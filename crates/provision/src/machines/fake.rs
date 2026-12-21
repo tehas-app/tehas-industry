@@ -45,6 +45,7 @@ pub enum Call {
     Put(Target, PutFile, usize),
     InstallProgram(Target, HostPath, ProgramName),
     Read(Target, GuestPath),
+    Remove(Target, GuestPath),
     Pull(Target, GuestPath, HostPath, bool, Duration),
     Ids(Target, UserName),
     RootDiskUsed(MachineName),
@@ -84,6 +85,7 @@ impl Call {
             Call::Put(..) => Op::Put,
             Call::InstallProgram(..) => Op::InstallProgram,
             Call::Read(..) => Op::Read,
+            Call::Remove(..) => Op::Remove,
             Call::Pull(..) => Op::Pull,
             Call::Ids(..) => Op::Ids,
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
@@ -235,6 +237,9 @@ pub type Files = BTreeMap<GuestPath, Vec<u8>>;
 /// which it may change. None leaves the run to the next, or to exit 0.
 type Guest = Box<dyn Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send>;
 
+/// What a copy down puts at its target on the host.
+type Lay = Box<dyn Fn(&std::path::Path) + Send>;
+
 #[derive(Default)]
 struct World {
     machines: BTreeMap<Target, Machine>,
@@ -242,6 +247,8 @@ struct World {
     exists: BTreeMap<Target, Got<bool>>,
     answers: BTreeMap<(Target, Who, GuestCommand), VecDeque<Ran>>,
     guests: Vec<Guest>,
+    /// What a copy down of a path lays on the host, where a test says.
+    lays: BTreeMap<GuestPath, Lay>,
     /// The users a machine launched at a target has: the ones its first
     /// steps make, for a test that launches it.
     launch_users: BTreeMap<Target, BTreeMap<UserName, Ids>>,
@@ -396,6 +403,14 @@ impl FakeMachines {
         guest: impl Fn(&Target, &Run, &[u8], &mut Files) -> Option<Ran> + Send + 'static,
     ) -> &Self {
         self.world().guests.push(Box::new(guest));
+        self
+    }
+
+    /// A copy down of `path` is laid on the host by `lay`, which is given the
+    /// target. Without one, a file comes down as its bytes and a folder as an
+    /// empty one.
+    pub fn lays(&self, path: &GuestPath, lay: impl Fn(&std::path::Path) + Send + 'static) -> &Self {
+        self.world().lays.insert(path.clone(), Box::new(lay));
         self
     }
 
@@ -633,6 +648,26 @@ fn without_stdin(run: &Run) -> (Run, Option<usize>) {
     (kept, len)
 }
 
+/// The files under `dir`, each with its path relative to `dir`. A folder
+/// that cannot be read holds nothing the fake can see: the refusal of the
+/// push itself is the port's user's to give, not the fake's.
+fn tree_bodies(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = base.join(entry.file_name());
+        if path.is_dir() {
+            tree_bodies(&path, &rel, out);
+        } else if let Ok(body) = std::fs::read(&path)
+            && let Some(rel) = rel.to_str()
+        {
+            out.push((rel.to_owned(), body));
+        }
+    }
+}
+
 impl MachineState for FakeMachines {
     fn state(&self, t: &Target) -> Got<Presence> {
         match self.status(t)? {
@@ -842,12 +877,26 @@ impl Machines for FakeMachines {
                 m.files.insert(to.path.clone(), bytes.clone());
                 Ok(())
             })?;
-            if !tree {
-                self.pushed.lock().unwrap_or_else(|e| e.into_inner()).push((
-                    t.clone(),
-                    to.path.clone(),
-                    bytes,
-                ));
+            let mut pushed = self.pushed.lock().unwrap_or_else(|e| e.into_inner());
+            if tree {
+                // Every member of the pushed folder, with the bytes it
+                // carried as it went in, under where the folder lands: a
+                // law can read what this very run pushed, the `install`
+                // of a recursive release push among them, from the port
+                // alone.
+                let Some(name) = from.as_path().file_name().and_then(|n| n.to_str()) else {
+                    return Ok(());
+                };
+                let prefix = format!("{}/{}", to.path.as_str().trim_end_matches('/'), name);
+                let mut bodies = Vec::new();
+                tree_bodies(from.as_path(), std::path::Path::new(""), &mut bodies);
+                for (rel, body) in bodies {
+                    if let Ok(path) = GuestPath::new(&format!("{prefix}/{rel}")) {
+                        pushed.push((t.clone(), path, body));
+                    }
+                }
+            } else {
+                pushed.push((t.clone(), to.path.clone(), bytes));
             }
             Ok(())
         })
@@ -888,6 +937,20 @@ impl Machines for FakeMachines {
         self.running(t, |m| Ok(m.files.get(p).cloned()))
     }
 
+    /// The file at `p` and everything under it, of a machine running or
+    /// stopped: one not there is no failure.
+    fn remove(&self, t: &Target, p: &GuestPath) -> Did {
+        self.apply(|| -> Did {
+            self.call(Call::Remove(t.clone(), p.clone()))?;
+            let under = format!("{}/", p.as_str());
+            self.there(t, |m| {
+                m.files
+                    .retain(|at, _| at != p && !at.as_str().starts_with(&under));
+                Ok(())
+            })
+        })
+    }
+
     fn pull(
         &self,
         t: &Target,
@@ -910,11 +973,16 @@ impl Machines for FakeMachines {
                     .cloned()
                     .ok_or_else(|| Fault::Refused(Refusal::Invalid, said(t, "no such file")))
             })?;
-            if !tree {
-                std::fs::write(to.as_path(), bytes)
-                    .map_err(|e| Fault::Refused(Refusal::Invalid, Said::new(&e.to_string())))?;
+            if let Some(lay) = self.world().lays.get(from) {
+                lay(to.as_path());
+                return Ok(());
             }
-            Ok(())
+            if tree {
+                std::fs::create_dir_all(to.as_path())
+            } else {
+                std::fs::write(to.as_path(), bytes)
+            }
+            .map_err(|e| Fault::Refused(Refusal::Invalid, Said::new(&e.to_string())))
         })
     }
 
@@ -1037,7 +1105,7 @@ impl BridgeProbe for FakeMachines {
         let w = self.world();
         Ok(targets
             .iter()
-            .map(|t| (*t, w.reachable.contains(t)))
+            .map(|t| (t.clone(), w.reachable.contains(t)))
             .collect())
     }
 }

@@ -2,7 +2,7 @@
 
 use decision::{Allowance, Priority, Why};
 use factory_api::Status;
-use industry_loop::control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe, reason};
+use industry_loop::control::{Answer, LIMIT_FOR, Sent, limit_to_send, observe};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
@@ -117,7 +117,7 @@ fn a_factory_at_its_budget_is_held_with_the_spec_s_reason() {
     a.why = Why::BudgetSpent;
     let l = limit_to_send(&a, None, 0).unwrap();
     assert_eq!(l.reason.as_deref(), Some("industry: token budget spent"));
-    assert_eq!(reason(Why::BudgetSpent), "industry: token budget spent");
+    assert_eq!(Why::BudgetSpent.reason(), "industry: token budget spent");
     assert!(
         crate::asked::limit_args(&l).is_some(),
         "tehas would take it"
@@ -138,7 +138,7 @@ fn a_first_limit_is_sent_with_an_expiry_of_three_periods() {
     let l = limit_to_send(&allowance(2, true), None, 1000).unwrap();
     assert_eq!((l.cycles, l.plan, l.for_seconds), (2, true, LIMIT_FOR));
     assert_eq!(LIMIT_FOR, 90);
-    assert_eq!(l.reason.as_deref(), Some(reason(Why::Priority)));
+    assert_eq!(l.reason.as_deref(), Some(Why::Priority.reason()));
     assert!(
         crate::asked::limit_args(&l).is_some(),
         "tehas would take it"

@@ -7,8 +7,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::{
-    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Join, Links, Mark, Marker, Outcome, Pool, PortName, Realm, Refusal, TicketWrites, Tickets,
+    Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    GitRemote, Got, Identity, Join, Links, Mark, Marker, Named, Outcome, Pool, PortName,
+    ProjectName, Realm, Refusal, SitePage, TicketWrites, Tickets, WebLink,
 };
 
 /// One realm's supplier for one project. A port it does not serve answers
@@ -17,6 +18,16 @@ use crate::{
 /// longer has, or a given token past its time, is `SignedOut`, and a write
 /// handle asked as `Anonymous` is `Forbidden`.
 pub trait Site: Send + Sync {
+    /// The words of the one project this copy serves, named by the host
+    /// before the first handle opens. A host that names none keeps every
+    /// web word of the site answering unwired: an empty cite, no link,
+    /// the reserved new ticket link, no file named in a text, and no row
+    /// in the meter. A host names the project once; what it names a
+    /// second time changes nothing, and the words are held as it gives
+    /// them.
+    fn configure_instance(&self, words: &InstanceWords) {
+        let _ = words;
+    }
     /// The realms this site serves: a code host serves all three where
     /// issues and tickets come from its own tracker.
     fn realms(&self) -> &[Realm];
@@ -36,25 +47,78 @@ pub trait Site: Send + Sync {
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>>;
     /// The joined reads. A site that serves all three ports answers it with
     /// one question and owns its cost; a site that does not answers
-    /// `Refused(Unsupported)`.
+    /// `refused` of `unsupported`.
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>>;
     /// Calls and points by caller, port and pool, since the site was made.
     fn meter(&self) -> Vec<MeterRow>;
     /// A mark as this site spells it, for terminal, log and MCP text: no
     /// handle and no request, so a caller never writes the site's word
-    /// itself. Every mark names a word but `Mark::Unknown`, and any word
+    /// itself. Every mark names a word but an unknown one, and any word
     /// this copy does not know, which name as `""`: they are never written.
-    /// In a body, `Cite::Mark` names it as the site shows it there.
+    /// In a body, a cite of a mark names it as the site shows it there.
     fn mark_name(&self, mark: &Mark) -> String;
     /// The text a person types to make a marker on this site, for
     /// terminal, log and MCP text: no handle and no request, so a caller
-    /// never writes the marker's syntax itself. Not quoted, unlike
-    /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
-    /// names as `""`. The default names every marker `""`: an implementer
-    /// that writes no marker leaves it.
+    /// never writes the marker's syntax itself. Not quoted, unlike a cite
+    /// of a marker in a body. An unknown, unreadable or bare marker, or one
+    /// the adapter's table cannot write, names as `""`, and is never asked.
+    /// The table cannot write: a `question` of an unknown kind; a number
+    /// over 9 digits as a question's blueprint or turn, a ticket a block
+    /// names, or the blueprint of a `park`, `finish`, `millwright` or
+    /// `link`; a `declined` question id other than `0` that is not 1 to 19
+    /// ASCII digits with no leading zero; a block of other than 1 to 20
+    /// tickets named by number; a `ticket-of` or block that names a
+    /// ticket of another project; or a project's own marker, which keeps
+    /// the port's rule but which the table has no row for: it names as
+    /// `""`, and a component without a text for it answers a write of one
+    /// `refused` of `unsupported`. A `ticket-of` takes any ticket key of
+    /// this project. A component that writes no marker
+    /// answers an empty text for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;
         String::new()
+    }
+    /// The items `text` names, in the order they stand: by whole address,
+    /// or in this site's own short form. The text is read whole or not at
+    /// all, and nothing of a named item is asked of the supplier: a name
+    /// may name nothing. A text inside code names nothing.
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        self.read_names(text).unwrap_or_default()
+    }
+    /// The items `text` names, as `names_in` gives them, with the truth
+    /// of a failure beside them. An `Err` is the reading itself failing:
+    /// a socket that broke, a component that trapped, a call cut. An
+    /// `Ok`, even of an empty list, is the site's answer: the site named
+    /// nothing.
+    fn read_names(&self, text: &str) -> Got<Vec<Named>>;
+    /// The project a git remote names on this site's host; None for a
+    /// remote of any other host.
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        let _ = remote;
+        None
+    }
+    /// The address of a page; None for a page the site has not, or a
+    /// filter its page cannot say.
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        self.read_page(page).unwrap_or(None)
+    }
+    /// The address of a page, as `page` gives it, with the truth of a
+    /// failure beside it. An `Err` is the reading itself failing: a
+    /// socket that broke, a component that trapped, a call cut. An
+    /// `Ok`, even of a None, is the site's answer: the site has no such
+    /// page.
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>>;
+    /// Whether `text` holds a marker of ours in any form, so it may not
+    /// be written out as it stands. True where the site cannot tell.
+    fn holds_marker(&self, text: &str) -> bool {
+        let _ = text;
+        true
+    }
+    /// The address git records for this account's commits; None where the
+    /// site has no rule for one.
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        let _ = who;
+        None
     }
     /// The same site, with the same meter, kept reads, tokens and
     /// sign-in, whose handles have a deadline: at or past `until`, every
@@ -107,12 +171,49 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     fn marker_text(&self, marker: &Marker) -> String {
         (**self).marker_text(marker)
     }
+    fn names_in(&self, text: &str) -> Vec<Named> {
+        (**self).names_in(text)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        (**self).read_names(text)
+    }
+    fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
+        (**self).project_of(remote)
+    }
+    fn page(&self, page: &SitePage) -> Option<WebLink> {
+        (**self).page(page)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        (**self).read_page(page)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        (**self).holds_marker(text)
+    }
+    fn commit_email(&self, who: &Account) -> Option<String> {
+        (**self).commit_email(who)
+    }
+    fn configure_instance(&self, words: &InstanceWords) {
+        (**self).configure_instance(words)
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         (**self).until(until)
     }
 }
 
-/// One line of the meter. `Serialize` only: `Caller` is a `&'static str`.
+/// What the host says of the one project this component serves. The
+/// component builds its web words from these: the cite of an item, its
+/// page, the page that files a ticket, the files a text links to on the
+/// site's own store, and the meter. It holds them as the host gives
+/// them, and reads no word of its own into one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct InstanceWords {
+    /// The repository's owner, as the host spells it.
+    pub owner: String,
+    /// The repository's name, as the host spells it.
+    pub name: String,
+}
+
+/// One line of the meter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct MeterRow {
@@ -262,4 +363,81 @@ impl Setup {
             })),
         }
     }
+}
+
+/// What one reading of the site said of one whole address. The port reads
+/// a text whole or not at all and answers the same empty list for a failed
+/// reading as for a text that names nothing, so the reading's maker keeps
+/// the two apart for its callers where it can: a reading that named
+/// nothing of a text that holds addresses is `Unread`, never a no item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkRead {
+    /// The site read the text and named the item the address stands for.
+    Named(Named),
+    /// The address names no item the site reads back: it is no whole
+    /// address at all, or the site read the text whole and named nothing
+    /// of it. A no item, judged.
+    NoItem,
+    /// The site's reading of the text came back with nothing to say for
+    /// any address of it and may have failed: the address is not judged
+    /// as filed anywhere, and the next ask in the poll asks the site
+    /// again. Nothing of it is cached.
+    Unread,
+}
+
+/// What one reading of the site says of a list of whole addresses, in
+/// their order: the addresses asked as one text, each judged by where the
+/// reading put its name. A closing slash is no word of the address. An
+/// address that is no whole address answers `NoItem` with no reading
+/// asked; a reading that failed answers `Unread` for every address it
+/// owed, and is never kept as the site naming nothing.
+pub fn read_links(site: &dyn Site, urls: &[String]) -> Vec<LinkRead> {
+    let parts: Vec<Option<String>> = urls
+        .iter()
+        .map(|u| {
+            WebLink::new(u.trim_end_matches('/'))
+                .ok()
+                .map(|l| l.as_str().to_string())
+        })
+        .collect();
+    let joined = parts
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect::<Vec<&str>>()
+        .join("\n");
+    let names = if joined.is_empty() {
+        Ok(Vec::new())
+    } else {
+        site.read_names(&joined)
+    };
+    // The reading itself failing is no answer of a site that named
+    // nothing: the addresses it owed stay unread for the next ask.
+    let names = match names {
+        Ok(names) => names,
+        Err(_) => {
+            return parts
+                .iter()
+                .map(|p| match p {
+                    Some(_) => LinkRead::Unread,
+                    None => LinkRead::NoItem,
+                })
+                .collect();
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for part in parts {
+        let Some(text) = part else {
+            out.push(LinkRead::NoItem);
+            continue;
+        };
+        let len = text.len();
+        let hit = names
+            .iter()
+            .find(|n| n.at as usize == at && usize::try_from(n.len).is_ok_and(|l| l == len));
+        out.push(hit.map_or(LinkRead::NoItem, |n| LinkRead::Named(n.clone())));
+        at += len + 1;
+    }
+    out
 }

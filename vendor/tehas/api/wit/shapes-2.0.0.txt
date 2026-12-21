@@ -1,0 +1,183 @@
+# The shapes of the plugins' WIT package, written by
+# `cargo xtask plugin-shapes --root .` from api/wit. Do not edit: change the
+# WIT and run it again. In blocks: a head line and its members, each
+# indented by two spaces, in the WIT's order. A head ends in its block's
+# law. closed: the members are exactly these, in this order. appends: these
+# come first, in this order, and new ones may follow. grows: these stay, in
+# this order, and new ones may join. A law holds every block here to the
+# WIT: a block the WIT no longer makes, or whose members break its law,
+# fails it.
+package tehas:plugin@2.0.0, grows
+  interface types
+  interface fs
+  interface git
+  interface model
+  interface run
+  interface wasm
+  interface log
+  interface driver
+  interface fake
+  interface tests
+interface types, grows
+  types.error variant
+types.error variant, closed
+  types.error.not-granted(string)
+  types.error.refused(string)
+  types.error.missing(string)
+  types.error.budget(string)
+  types.error.too-large(string)
+  types.error.timeout(string)
+  types.error.unavailable(string)
+interface fs, grows
+  fs.error = types.error
+  fs.kind enum
+  fs.entry record
+  fs.file-stat record
+  fs.read: func(path: string) -> result<list<u8>, fs.error>
+  fs.list: func(path: string, recursive: bool) -> result<list<fs.entry>, fs.error>
+  fs.stat: func(path: string) -> result<fs.file-stat, fs.error>
+  fs.write: func(path: string, data: list<u8>) -> result<_, fs.error>
+  fs.remove: func(path: string) -> result<_, fs.error>
+fs.kind enum, closed
+  fs.kind.file
+  fs.kind.dir
+  fs.kind.other
+fs.entry record, closed
+  fs.entry.path: string
+  fs.entry.kind: fs.kind
+fs.file-stat record, closed
+  fs.file-stat.kind: fs.kind
+  fs.file-stat.size: f64
+  fs.file-stat.mtime-ms: f64
+interface git, grows
+  git.error = types.error
+  git.object-kind enum
+  git.tree-entry record
+  git.commit record
+  git.change-kind enum
+  git.change record
+  git.head: func() -> result<string, git.error>
+  git.default-branch: func() -> result<string, git.error>
+  git.diff: func(base: string, head: string) -> result<string, git.error>
+  git.show: func(rev: string, path: string) -> result<list<u8>, git.error>
+  git.tree: func(rev: string, path: string) -> result<list<git.tree-entry>, git.error>
+  git.blob: func(sha: string) -> result<list<u8>, git.error>
+  git.is-ancestor: func(ancestor: string, rev: string) -> result<bool, git.error>
+  git.status: func() -> result<list<git.change>, git.error>
+  git.log: func(rev: string, path: option<string>, max: u32) -> result<list<git.commit>, git.error>
+  git.files: func(rev: string) -> result<list<string>, git.error>
+git.object-kind enum, closed
+  git.object-kind.blob
+  git.object-kind.tree
+  git.object-kind.commit
+git.tree-entry record, closed
+  git.tree-entry.path: string
+  git.tree-entry.kind: git.object-kind
+  git.tree-entry.sha: string
+git.commit record, closed
+  git.commit.sha: string
+  git.commit.subject: string
+  git.commit.author: string
+  git.commit.time: f64
+  git.commit.paths: list<string>
+git.change-kind enum, closed
+  git.change-kind.added
+  git.change-kind.modified
+  git.change-kind.deleted
+  git.change-kind.renamed
+  git.change-kind.other
+git.change record, closed
+  git.change.path: string
+  git.change.kind: git.change-kind
+interface model, grows
+  model.error = types.error
+  model.role enum
+  model.message record
+  model.chat-request record
+  model.chat-answer record
+  model.chat: func(req: model.chat-request) -> result<model.chat-answer, model.error>
+model.role enum, closed
+  model.role.system
+  model.role.user
+  model.role.assistant
+model.message record, closed
+  model.message.role: model.role
+  model.message.content: string
+model.chat-request record, closed
+  model.chat-request.messages: list<model.message>
+  model.chat-request.max-tokens: u32
+model.chat-answer record, closed
+  model.chat-answer.text: string
+  model.chat-answer.tokens: u32
+interface run, grows
+  run.error = types.error
+  run.exit record
+  run.module: func(path: string, argv: list<string>, env: list<tuple<string, string>>) -> result<run.exit, run.error>
+run.exit record, closed
+  run.exit.stdout: string
+  run.exit.code: s32
+interface wasm, grows
+  wasm.error = types.error
+  wasm.module resource
+  wasm.module.call: method(self: borrow<wasm.module>, name: string, args: list<f64>) -> result<list<f64>, wasm.error>
+  wasm.module.copy-in: method(self: borrow<wasm.module>, offset: u32, data: list<u8>) -> result<_, wasm.error>
+  wasm.module.copy-out: method(self: borrow<wasm.module>, offset: u32, len: u32) -> result<list<u8>, wasm.error>
+  wasm.load: func(name: string) -> result<own<wasm.module>, wasm.error>
+interface log, grows
+  log.log: func(line: string)
+interface driver, closed
+  driver.error = types.error
+  driver.run: func(ctx: string) -> result<string, driver.error>
+interface fake, grows
+  fake.error = types.error
+  fake.chat-request = model.chat-request
+  fake.chat-answer = model.chat-answer
+  fake.file-change record
+  fake.commit-spec record
+  fake.grants: func(asks: list<string>) -> result<_, fake.error>
+  fake.file: func(path: string, data: list<u8>) -> result<_, fake.error>
+  fake.commit: func(spec: fake.commit-spec) -> result<string, fake.error>
+  fake.leave-out: func(path: string) -> result<_, fake.error>
+  fake.answer: func(next: fake.chat-answer)
+  fake.fail: func(name: string, err: fake.error) -> result<_, fake.error>
+  fake.written: func(path: string) -> result<list<u8>, fake.error>
+  fake.writes: func() -> list<string>
+  fake.asked: func() -> list<fake.chat-request>
+  fake.logged: func() -> list<string>
+  fake.reset: func()
+fake.file-change record, closed
+  fake.file-change.path: string
+  fake.file-change.data: option<list<u8>>
+fake.commit-spec record, closed
+  fake.commit-spec.subject: string
+  fake.commit-spec.author: string
+  fake.commit-spec.time: f64
+  fake.commit-spec.changes: list<fake.file-change>
+interface tests, closed
+  tests.case record
+  tests.run: func(filter: option<string>) -> list<tests.case>
+tests.case record, closed
+  tests.case.name: string
+  tests.case.failure: option<string>
+world plugin imports, grows
+  types
+  fs
+  git
+  model
+  run
+  wasm
+  log
+world plugin exports, closed
+  driver
+world plugin-test imports, grows
+  types
+  model
+  fake
+  fs
+  git
+  run
+  wasm
+  log
+world plugin-test exports, closed
+  tests
+  driver

@@ -45,7 +45,7 @@ attack a running installation never reaches public view through triage.
   a planner session, or a cycle's brief.
 - **Where the fix goes depends on the component's repository.** Read it
   with `file-issue visibility <component>` in phase 1, once per component
-  per triage. It prints `private` only when GitHub says so plainly; an
+  per triage. It prints `private` only when the adapter says so plainly; an
   error, a component with no repository, or an answer that does not read
   prints `public`. The answer decides, not a list in an adapter.
   - **Public:** the fix is the owner's to route, a private security
@@ -98,7 +98,7 @@ carries only what a run or a person needs to do the work:
   issue and pull request numbers may stay;
 - nothing of a product the ticket's component does not own: its code, file
   paths, test names, issue titles or text, error messages that quote it.
-  Describe the platform's behaviour ("a product's test that stubs `gh`"),
+  Describe the platform's behaviour ("a product's test that stubs a command"),
   not the product's;
 - a line saying where the detail is: "Analysis: backlog#<n> (private)".
 
@@ -116,14 +116,17 @@ may call it when the backlog has grown.
 
 Read only, apart from labels and one comment per item on the backlog itself.
 
-1. **List the open items**, oldest first: `gh issue list -R "$MW_BACKLOG"
-   --state open`. Skip one triaged since its last change (`triaged` label,
+1. **List the open items**, oldest first: `industry-millwright list --repo
+   "$MW_BACKLOG"`. Skip one triaged since its last change (`triaged` label,
    no newer comment or edit).
 2. **For each item, check before judging.** Read the body and its evidence.
    Then:
    - Is it still true? Check the default branch and the merged pull requests
      of its component. Read the code the item names; run it when the claim
-     is about behaviour.
+     is about behaviour. The chat has no login that reads files: it clones a
+     public component without one, and cannot read a private one's code. An
+     item that only that code settles gets the verdict `owner`, with what to
+     look up.
    - Is it already filed? `file-issue search <words>` across the backlog and
      every component's tracker.
    - What do the passes know? `mw-mem recall <topic>`; a case or lesson may

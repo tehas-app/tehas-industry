@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use super::names::{EnvName, GuestPath, Image, Invalid, NameSuffix, UserName, no_nul};
+use super::names::{EnvName, GuestPath, HostName, Image, Invalid, NameSuffix, UserName, no_nul};
 
 /// A user's numeric ids in a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,12 +14,12 @@ pub struct Ids {
     pub gid: u32,
 }
 
-/// Who owns a file put in a machine: root, numeric ids, a user and its
-/// group of the same name, or root with a group that reads it.
+/// Who owns a file put in a machine: root, a user and its group of the same
+/// name, or root with a group that reads it. A user's file is written as
+/// that user.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Owner {
     Root,
-    Ids(Ids),
     User(UserName),
     Group(UserName),
 }
@@ -45,12 +45,13 @@ impl Mode {
     }
 }
 
-/// Where a pushed file goes in a machine, and whose it is there. A push
-/// names its owner by numeric ids only, as Incus takes them.
+/// Where a pushed file goes in a machine, and whose it is there: with no
+/// owner, the ids it has on the host. A push is root's or a user's, and a
+/// file that is a user's names its mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestFile {
     pub path: GuestPath,
-    pub owner: Option<Ids>,
+    pub owner: Option<Owner>,
     pub mode: Option<Mode>,
 }
 
@@ -504,9 +505,10 @@ pub struct BridgeSpec {
 }
 
 /// What a throwaway machine on the bridge is asked to reach.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reach {
-    GitHub,
+    /// A host of the code host's plugin, on https.
+    CodeHost(HostName),
     Gateway(SocketAddr),
 }
 

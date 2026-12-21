@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use millwright::facts::{self, Factory, Read, Skip};
 use millwright::marker::Action;
 use millwright::{hold_line, live};
+use tehas_ports::{BlueprintNo, MarkName, Marker, MarkerKind, MarkerWord, ParkMarker, Sha256};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -34,11 +35,25 @@ fn event(kind: EventKind, actor: &str, minute: u32) -> Event {
 }
 
 fn ready(actor: &str, minute: u32) -> Event {
-    event(EventKind::Labeled(facts::READY.into()), actor, minute)
+    event(
+        EventKind::Labeled(item::word(&facts::APPROVE)),
+        actor,
+        minute,
+    )
 }
 
 fn unready(actor: &str, minute: u32) -> Event {
-    event(EventKind::Unlabeled(facts::READY.into()), actor, minute)
+    event(
+        EventKind::Unlabeled(item::word(&facts::APPROVE)),
+        actor,
+        minute,
+    )
+}
+
+/// The word the site names the parked state with: the label a fixture
+/// gives when it means a stop waiting for a person.
+fn parked_word() -> String {
+    item::word(&facts::NEEDS_PERSON)
 }
 
 fn said(id: u64, author: &str, minute: u32, body: &str) -> Comment {
@@ -54,12 +69,20 @@ fn said(id: u64, author: &str, minute: u32, body: &str) -> Comment {
 
 fn park(issue: u64, sig: char) -> String {
     let sig = sig.to_string().repeat(64);
-    format!(
+    let mut p = ParkMarker::new(
+        BlueprintNo::new(issue).expect("a blueprint number"),
+        Sha256::new(&sig).expect("a park signature"),
+    );
+    p.step = MarkerWord::new("gate").expect("a word");
+    p.kind = MarkerWord::new("test").expect("a word");
+    let text = format!(
         "The cycle stopped.\n<!-- tehas:park issue={issue} step=gate kind=test provider=0 sig={sig} -->"
-    )
+    );
+    item::marked(&text, &[Marker::Park(p)]);
+    text
 }
 
-fn issue(labels: &[&str], events: Vec<Event>, comments: Vec<Comment>) -> Issue {
+fn issue(labels: &[String], events: Vec<Event>, comments: Vec<Comment>) -> Issue {
     Issue {
         number: 7,
         open: true,
@@ -76,7 +99,7 @@ fn issue(labels: &[&str], events: Vec<Event>, comments: Vec<Comment>) -> Issue {
 /// `tehas:ready` off.
 fn parked_and_held() -> Issue {
     issue(
-        &[facts::PARKED],
+        &[parked_word()],
         vec![ready("alice", 1), unready("alice", 20)],
         vec![
             said(100, "tehas-bot", 10, &park(7, 'a')),
@@ -166,7 +189,7 @@ fn a_ready_before_the_hold_does_not_release_it() {
 #[test]
 fn a_hold_in_another_s_name_holds_as_its_author_s() {
     let i = issue(
-        &[facts::PARKED],
+        &[parked_word()],
         vec![ready("alice", 1)],
         vec![
             said(100, "tehas-bot", 10, &park(7, 'a')),
@@ -180,16 +203,34 @@ fn a_hold_in_another_s_name_holds_as_its_author_s() {
 }
 
 /// A hold whose rest does not read holds, as a hold whose time does not
-/// read does: one polarity (#1269).
+/// read does: one polarity (#1269). The marker object says what does not
+/// read; no marker text is read anywhere.
 #[test]
 fn a_hold_that_does_not_read_holds() {
-    for body in [
-        "<!-- industry:hold by=alice -->",
-        "\n<!-- industry:hold by=alice -->\nHeld by alice: x",
-        "> <!-- industry:hold by=alice -->\n> Held by alice: x",
+    let rest = queue::ticket::hold_marker("alice", &[]);
+    let mut time = queue::ticket::hold_marker("alice", &[]);
+    if let Marker::Project { fields, .. } = &mut time {
+        fields.push((
+            queue::ticket::HOLD_WAITED_ON.to_owned(),
+            "not a number".to_owned(),
+        ));
+    }
+    let no_name = queue::ticket::hold_marker("", &[]);
+    let unreadable = Marker::Unreadable {
+        kind: MarkerKind::Project(MarkName::new(queue::ticket::HOLD).expect("a mark name")),
+    };
+    for (body, marker) in [
+        ("The person's words, in another shape.", rest),
+        ("Held by alice: x, but its time does not read.", time),
+        ("Held by alice: x, but its marker names nobody.", no_name),
+        (
+            "Held by alice: x, but its wrapper does not read.",
+            unreadable,
+        ),
     ] {
+        item::marked(body, &[marker]);
         let i = issue(
-            &[facts::PARKED],
+            &[parked_word()],
             vec![ready("alice", 1)],
             vec![
                 said(100, "tehas-bot", 10, &park(7, 'a')),
@@ -215,7 +256,7 @@ fn a_hold_edited_by_someone_else_is_not_a_hold() {
 #[test]
 fn a_comment_that_only_mentions_the_marker_is_not_a_hold() {
     let i = issue(
-        &[facts::PARKED],
+        &[parked_word()],
         vec![ready("alice", 1)],
         vec![
             said(100, "tehas-bot", 10, &park(7, 'a')),
@@ -230,9 +271,10 @@ fn a_comment_that_only_mentions_the_marker_is_not_a_hold() {
     assert_eq!(live(&item::item(&i, &factory())), None);
 }
 
-/// A hold comment as the workshop posts it: queue's hold, written in by
-/// the adapter's words, as a 1.0.x install wrote it too.
+/// A hold comment as the workshop posts it: queue's words, and its hold
+/// marker given as a site's read gives it, through [`item::marked`].
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
+    item::marked(&text, &[marker]);
+    text
 }

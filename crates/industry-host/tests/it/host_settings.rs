@@ -13,14 +13,14 @@ use provision::layout::Layout;
 use provision::layout::{Answers, parse};
 use provision::{Bridge, BridgeSpec, Call, NameSuffix, Op, Times, times_out};
 
-fn facts() -> Facts {
+pub fn facts() -> Facts {
     Facts {
         kernel: (6, 18),
         systemd: 257,
         cgroup2: true,
         apt: true,
         lxd: false,
-        incus: Some((7, 2)),
+        incus: Some((7, 7)),
         docker: false,
         ufw: false,
         firewalld: false,
@@ -50,6 +50,9 @@ fn host() -> (testing::TestDir, Layout) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&l.settings(), settings::adapter_cert_set);
     with_servers(&l.settings());
     (root, l)
 }
@@ -258,13 +261,19 @@ fn missing_tokens_are_asked_hidden() {
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
+    // The fresh host is asked for the key's new spelling alone, and its
+    // answer stands under it: no old name enters the layer.
     for v in [
-        "INDUSTRY_GITHUB_APP_KEY=ghp_x",
+        "INDUSTRY_ADAPTER_APP_KEY=ghp_x",
         "INDUSTRY_MODEL_TOKEN_MAIN=main-token",
         "INDUSTRY_MODEL_TOKEN_BACKUP=backup-token",
     ] {
         assert!(written.contains(v), "{v} in {written}");
     }
+    assert!(
+        !written.contains("INDUSTRY_GITHUB_APP_KEY"),
+        "no old name in the fresh layer: {written}"
+    );
     assert!(
         h.calls.borrow().iter().all(|c| !c.contains("main-token")),
         "no secret in argv"
@@ -305,7 +314,9 @@ fn with_industrys_own_app_its_key_is_asked_not_a_token() {
     );
     let mut p = Script::default();
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
-    assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
+    // A host with neither spelling of the key's pair is a fresh one: the
+    // ask names the new spelling alone, the one 2.3 keeps reading.
+    assert_eq!(needs.secrets, ["INDUSTRY_ADAPTER_APP_KEY"]);
 }
 
 #[test]
@@ -323,7 +334,8 @@ fn a_pool_with_no_servers_asks_for_no_model_token() {
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
+    // The fresh host is asked for the new spelling alone.
+    assert_eq!(needs.secrets, ["INDUSTRY_ADAPTER_APP_KEY"]);
 }
 
 #[test]
@@ -335,7 +347,7 @@ fn gateway_keys_are_generated_not_asked() {
     assert_eq!(
         needs.secrets,
         [
-            "INDUSTRY_GITHUB_APP_KEY",
+            "INDUSTRY_ADAPTER_APP_KEY",
             "INDUSTRY_MODEL_TOKEN_MAIN",
             "INDUSTRY_MODEL_TOKEN_BACKUP"
         ]
@@ -399,10 +411,12 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     .unwrap();
     // The workshop acts as industry's one app: its key, and the sign-in's
     // client ID and secret, under the app's names, never the workshop's.
+    // A host with neither spelling of these pairs is a fresh one: the ask
+    // names the new spellings alone, the ones 2.3 keeps reading.
     for name in [
-        "INDUSTRY_GITHUB_APP_KEY",
-        "INDUSTRY_GITHUB_CLIENT_ID",
-        "INDUSTRY_GITHUB_CLIENT_SECRET",
+        "INDUSTRY_ADAPTER_APP_KEY",
+        "INDUSTRY_ADAPTER_CLIENT_ID",
+        "INDUSTRY_ADAPTER_CLIENT_SECRET",
     ] {
         assert!(
             needs.secrets.iter().any(|s| s == name),
@@ -441,40 +455,83 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     );
 }
 
+/// The sign-in client set under the new spellings of its owner-held pairs
+/// needs no asking: either spelling of a pair speaks, and the old name stays
+/// the one an ask would write until 2.3.
 #[test]
-fn init_generates_the_wizard_s_key() {
+fn the_sign_in_client_under_the_new_spellings_is_not_asked_again() {
     let (_root, l) = host();
-    let dir = l.settings();
-    let toml = dir.join("industry.toml");
-    let mut text = std::fs::read_to_string(&toml).unwrap();
-    text.push_str(
-        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\nwizard = true\n\
-         \n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-    );
-    std::fs::write(&toml, text).unwrap();
-    let factory = dir.join("factories/acme-web");
-    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    with_workshop(&l);
     let h = Host::default();
     absent_bridge(&h);
-    let mut said = Vec::new();
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
-    assert!(
-        !needs.secrets.iter().any(|s| s == "INDUSTRY_WIZARD_KEY"),
-        "generated, not asked: {:?}",
-        needs.secrets
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_KEY=a\n\
+         INDUSTRY_ADAPTER_CLIENT_ID=id-1\nINDUSTRY_ADAPTER_CLIENT_SECRET=secret-1\n\
+         INDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+    );
+    let mut p = Script::default();
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(needs.secrets.is_empty(), "{:?}", needs.secrets);
+    assert!(p.asked_hidden.is_empty(), "{:?}", p.asked_hidden);
+}
+
+/// The law of the fresh host: with neither spelling of an owner-held pair
+/// set, the question and the refusal name the new one alone, the name 2.3
+/// keeps reading; where the old one stands it goes on as it is, unasked,
+/// until 2.3.
+#[test]
+fn a_fresh_host_is_asked_for_the_new_names_alone() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_ID=1\n\
+         INDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+    );
+    let mut p = Script::default();
+    p.hidden
+        .extend(["k-1".to_owned(), "id-1".to_owned(), "secret-1".to_owned()]);
+    let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(needs.secrets.is_empty(), "{:?}", needs.secrets);
+    assert_eq!(
+        p.asked_hidden,
+        [
+            "INDUSTRY_ADAPTER_APP_KEY",
+            "INDUSTRY_ADAPTER_CLIENT_ID",
+            "INDUSTRY_ADAPTER_CLIENT_SECRET",
+        ]
     );
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
-    let key = settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY")
-        .unwrap_or_else(|| panic!("no wizard key in {written}"));
-    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
-    assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
+    for (name, value) in [
+        (settings::ADAPTER_APP_KEY, "k-1"),
+        (settings::ADAPTER_CLIENT_ID, "id-1"),
+        (settings::ADAPTER_CLIENT_SECRET, "secret-1"),
+    ] {
+        assert_eq!(
+            settings::envfile::value_of(&written, name).as_deref(),
+            Some(value),
+            "the answer stands under the new name {name}: {written}"
+        );
+    }
+    for name in [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ] {
+        assert!(
+            settings::envfile::value_of(&written, name).is_none(),
+            "no answer stands under the old name {name}: {written}"
+        );
+    }
 }
 
 /// Settings with Obeya in 2.1's names: its entry, its plant table and
@@ -516,7 +573,7 @@ fn init_generates_obeyas_key() {
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
-    assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
+    assert!(key.len() >= settings::GATEWAY_KEY_MIN, "{key}");
     assert!(
         said.iter()
             .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY")
@@ -524,10 +581,6 @@ fn init_generates_obeyas_key() {
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").is_none(),
         "2.0's variable is not generated: {written}"
-    );
-    assert!(
-        settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY").is_none(),
-        "no wizard, no wizard key: {written}"
     );
 }
 
@@ -843,4 +896,102 @@ fn the_secrets_init_writes_keep_the_previous_layer_first() {
         .position(|c| c.starts_with("systemd-creds encrypt --name=industry.env"))
         .unwrap();
     assert!(cp < encrypt, "{calls:?}");
+}
+
+/// The example's workshop, which asks for the sign-in client.
+fn with_workshop(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+/// What init waits for and what the doctor and the gateway name are one
+/// list, in one order (#3112).
+#[test]
+fn init_waits_for_the_secrets_the_doctor_names() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    assert_eq!(needs.secrets.len(), 5, "{:?}", needs.secrets);
+    assert_eq!(needs.secrets, settings::secrets::unset(&s, |_| false));
+}
+
+/// Every secret the example with a workshop holds, but `without`.
+fn secrets_but(without: &[&str]) -> String {
+    [
+        "INDUSTRY_GITHUB_APP_KEY=a",
+        "INDUSTRY_GITHUB_CLIENT_ID=id-1",
+        "INDUSTRY_GITHUB_CLIENT_SECRET=secret-1",
+        "INDUSTRY_MODEL_TOKEN_MAIN=b",
+        "INDUSTRY_MODEL_TOKEN_BACKUP=c",
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123",
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT=0123456789abcdef0123456789abcdef4567",
+        "INDUSTRY_MCP_KEY_ACME_WEB=0123456789abcdef0123456789abcdef89ab",
+    ]
+    .iter()
+    .filter(|l| !without.iter().any(|w| l.starts_with(&format!("{w}="))))
+    .map(|l| format!("{l}\n"))
+    .collect()
+}
+
+/// Whether the settings phase, over the layer `secrets` with `given` typed
+/// in for what it lacks, left the gateway marked stale.
+fn gateway_stale_after(l: &Layout, secrets: &str, given: &[&str]) -> bool {
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer("systemd-creds decrypt", 0, secrets);
+    let mut p = Script::default();
+    p.hidden.extend(given.iter().map(|g| (*g).to_owned()));
+    run(&h, l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(h.ran("systemd-creds encrypt"), "the secrets were written");
+    l.gateway_stale().exists()
+}
+
+#[test]
+fn the_apps_key_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
+    let (_root, l) = host();
+    common::without_adapter_listener(&l.settings());
+    let without = secrets_but(&["INDUSTRY_GITHUB_APP_KEY"]);
+    assert!(
+        !gateway_stale_after(&l, &without, &["a"]),
+        "without the adapter listener the gateway reads no App key"
+    );
+    // The example as shipped names the listener, so the gateway reads the
+    // App's key at its start.
+    let (_root, l) = host();
+    assert!(gateway_stale_after(&l, &without, &["a"]));
+}
+
+#[test]
+fn the_sign_in_client_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    common::without_adapter_listener(&l.settings());
+    let without = secrets_but(&["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]);
+    assert!(
+        !gateway_stale_after(&l, &without, &["id-2", "secret-2"]),
+        "without the adapter listener the gateway reads no sign-in client"
+    );
+    for (name, given) in [
+        ("INDUSTRY_GITHUB_CLIENT_ID", "id-2"),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", "secret-2"),
+    ] {
+        // The example as shipped names the listener, so the gateway reads
+        // the sign-in client at its start.
+        let (_root, l) = host();
+        with_workshop(&l);
+        assert!(
+            gateway_stale_after(&l, &secrets_but(&[name]), &[given]),
+            "{name}"
+        );
+    }
 }

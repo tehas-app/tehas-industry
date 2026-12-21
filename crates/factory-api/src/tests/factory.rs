@@ -12,6 +12,7 @@ use crate::factory::{
     AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
     api_args, api_read_ok, drain_args, drain_wait_args, limit_args, limit_clear_args, order_args,
     quote, state_pack_args, state_unpack_args, status_args, status_text_args, update_args,
+    update_pending_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -80,7 +81,7 @@ impl Fake {
 }
 
 /// Every future here is ready at once, so one poll settles it.
-fn now<F: Future>(f: F) -> F::Output {
+pub(super) fn now<F: Future>(f: F) -> F::Output {
     match pin!(f).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(v) => v,
         Poll::Pending => panic!("the fake answers at once"),
@@ -268,6 +269,9 @@ fn every_command_built_is_one_tehas_lists() {
     now(f.disk(false)).unwrap();
     now(f.disk(true)).unwrap();
     now(f.plugin_skills(ChatHost::Obeya)).unwrap();
+    // The plugin read answers nothing to a Fake that prints nothing, and
+    // its arguments are checked with the rest.
+    let _ = now(f.plugin_read());
     now(f.host_message_list()).unwrap();
     let limit = LimitSet {
         cycles: 2,
@@ -324,6 +328,7 @@ fn every_command_built_is_one_tehas_lists() {
         status_args(),
         status_text_args(),
         update_args("v1.0.0"),
+        update_pending_args(),
         limit_args(),
         limit_clear_args(),
         drain_args(),
@@ -357,7 +362,7 @@ fn a_backend_without_refresh_or_start_says_so() {
 }
 
 /// Answers every command with `0` as given, and records the arguments.
-struct Answers(Output, Mutex<Vec<Vec<String>>>);
+pub(super) struct Answers(Output, pub(super) Mutex<Vec<Vec<String>>>);
 
 impl Backend for Answers {
     fn run(&self, _: &str, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send {
@@ -367,7 +372,7 @@ impl Backend for Answers {
     }
 }
 
-fn answers(status: i32, stdout: &str) -> Answers {
+pub(super) fn answers(status: i32, stdout: &str) -> Answers {
     Answers(
         Output {
             status: Some(status),

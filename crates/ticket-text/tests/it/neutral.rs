@@ -1,10 +1,22 @@
-use ticket_text::{BODY_CHARS, TITLE_CHARS, neutral};
+use ticket_text::{BODY_CHARS, Home, TITLE_CHARS, neutral};
 
 const REPO: &str = "acme/web";
 const HEAD: &str = "> Filed for a person.\n> Nobody checked who wrote this.";
 
+/// The project's own page, and one on another host with a path of its own.
+const HOME: Home = Home {
+    repo: REPO,
+    host: "github.com",
+    path: "acme/web",
+};
+const OTHER_HOME: Home = Home {
+    repo: REPO,
+    host: "code.example.net",
+    path: "groups/acme/web",
+};
+
 fn n(text: &str) -> String {
-    neutral(text, REPO)
+    neutral(text, &HOME)
 }
 
 /// What a reader makes of a filed body. No ticket is filed in a test, so this
@@ -263,12 +275,163 @@ fn same_repo_refs_stay() {
         "acme#12",
         "https://github.com/acme/web/issues/12",
         "https://github.com/Acme/Web/pull/12",
-        "https://github.com/other/repo",
         "https://example.org/page#12",
         "https://example.org/a/b#12",
         "HTTP://Example.org/a/b#12",
     ] {
         assert_eq!(n(text), text);
+    }
+}
+
+/// Any page of the host that is not the project's own is another's, whatever
+/// its kind, and so is a page of the host that names no project: the pass
+/// does not know which of them leave a back-link.
+#[test]
+fn every_page_of_the_host_that_is_not_the_projects_is_in_code() {
+    for text in [
+        "https://github.com/other/repo",
+        "https://github.com/other/repo/wiki",
+        "https://github.com/other/repo/releases/tag/v1",
+        "https://github.com/acme/web-x/issues/1",
+        "https://github.com/acme/web./issues/1",
+        "https://github.com/acme",
+        "https://docs.github.com/en/rest",
+    ] {
+        assert_eq!(n(text), format!("`{text}`"));
+        assert_eq!(n(&n(text)), n(text), "{text}");
+    }
+    for text in [
+        "https://github.com",
+        "https://github.com/",
+        "see github.com/.",
+    ] {
+        assert_eq!(n(text), text);
+    }
+}
+
+/// The project's own page stays as it is written: at the end of a sentence,
+/// in emphasis, and as the address it is cloned from.
+#[test]
+fn the_projects_own_page_stays_whatever_ends_it() {
+    for (home, page) in [
+        (&HOME, "https://github.com/acme/web"),
+        (&OTHER_HOME, "https://code.example.net/groups/acme/web"),
+    ] {
+        for end in [
+            "",
+            ".",
+            ":",
+            "!",
+            "?",
+            "/",
+            "...",
+            "/.",
+            ".git",
+            ".git.",
+            ".git/",
+            "**",
+            "?tab=x",
+            "#readme",
+            "/wiki",
+            "/issues/3.",
+        ] {
+            let text = format!("see {page}{end}");
+            assert_eq!(neutral(&text, home), text);
+            let loud = format!("see {}{end}", page.replace("acme/web", "Acme/Web"));
+            assert_eq!(neutral(&loud, home), loud);
+        }
+    }
+}
+
+/// What 2.1.3 took for a link to another repository's page, kept as the
+/// oracle: five kinds of page, on one host.
+fn wrapped_by_2_1_3(word: &str, host: &str, own: &str) -> bool {
+    let read = word.replace('\\', "");
+    let lower = read.to_ascii_lowercase();
+    lower.match_indices(host).any(|(at, found)| {
+        let Some(path) = read[at + found.len()..].strip_prefix('/') else {
+            return false;
+        };
+        let mut parts = path.split(['/', '?', '#']).filter(|p| !p.is_empty());
+        let (Some(owner), Some(name), Some(kind)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        ["issues", "pull", "discussions", "commit", "commits"]
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(kind))
+            && !format!("{owner}/{name}").eq_ignore_ascii_case(own)
+    })
+}
+
+/// Whatever 2.1.3 wrapped is wrapped still, and on another host as well: one
+/// word of address parts at a time. A backslash stands before a punctuation
+/// mark alone: before a letter it would end the word.
+#[test]
+fn whatever_2_1_3_wrapped_is_wrapped_still() {
+    const PARTS: [&str; 25] = [
+        "acme",
+        "web",
+        "web-x",
+        "web.",
+        "web.git",
+        "Acme",
+        "WEB",
+        "other",
+        "repo",
+        ".",
+        "..",
+        "!",
+        ":",
+        "issues",
+        "Pull",
+        "discussions",
+        "commit",
+        "commits",
+        "wiki",
+        "1",
+        "#",
+        "?",
+        "\\.",
+        "\\/",
+        "https://HOST/",
+    ];
+    let mut state: u64 = 0x6A09_E667_F3BC_C908;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for (host, path) in [
+        ("github.com", "acme/web"),
+        ("code.example.net", "other/repo"),
+    ] {
+        let home = Home {
+            repo: REPO,
+            host,
+            path,
+        };
+        let (mut wrapped, mut left) = (0, 0);
+        for _ in 0..40_000 {
+            let mut text = format!("https://{host}/");
+            for _ in 0..=next() % 6 {
+                let part = PARTS[(next() % PARTS.len() as u64) as usize];
+                text.push_str(&part.replace("HOST", host));
+                if next() % 4 != 0 {
+                    text.push('/');
+                }
+            }
+            let out = neutral(&text, &home);
+            if wrapped_by_2_1_3(&text, host, path) {
+                assert!(out.starts_with('`'), "{text} became {out}");
+                wrapped += 1;
+            } else {
+                left += 1;
+            }
+            assert_eq!(neutral(&out, &home), out, "{text}");
+        }
+        assert!(wrapped > 1_000 && left > 1_000, "{wrapped} and {left}");
     }
 }
 

@@ -259,3 +259,71 @@ fn a_gaps_file_that_cannot_be_made_stops_the_gateway() {
     assert_eq!(status.and_then(|s| s.code()), Some(78), "{stderr}");
     assert!(stderr.contains("gaps.jsonl"), "{stderr}");
 }
+
+const TOKEN: &str = "INDUSTRY_MODEL_TOKEN_MAIN";
+
+/// The end of a start of the example, its one model server asking for
+/// [`TOKEN`], with `--secrets secrets` and `d` as its working folder: its
+/// code and what it said.
+fn start_with_secrets(d: &TestDir, secrets: &Path) -> (Option<i32>, String) {
+    let repo = d.join("settings");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    testing::copy_example(&example, &repo, settings::adapter_cert_set);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let server = format!("[{{ url = \"https://m.example.org/v1\", token_env = \"{TOKEN}\" }}]");
+    let asks = text.replace("\nservers = []\n", &format!("\nservers = {server}\n"));
+    assert_ne!(asks, text);
+    std::fs::write(&toml, asks).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_industry-gateway"));
+    c.current_dir(d.path()).arg("--repo").arg(&repo);
+    c.arg("--secrets").arg(secrets);
+    let out = c.arg("--records").arg(d.join("records.jsonl")).output();
+    let out = out.unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), said)
+}
+
+/// The line that asks for `name`, with the command that sets it.
+fn wanted(name: &str) -> String {
+    format!("it wants {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}\n")
+}
+
+/// What a unit with no credentials gives: `--secrets ""` and no file (#3112).
+#[test]
+fn a_start_with_no_secrets_names_each_it_wants_and_stops_with_78() {
+    let d = dir("no-secrets");
+    let (code, said) = start_with_secrets(&d, Path::new(""));
+    assert_eq!(code, Some(78), "{said}");
+    for name in ["INDUSTRY_ADAPTER_APP_KEY", TOKEN] {
+        assert!(said.contains(&wanted(name)), "{name}: {said}");
+    }
+    let front = "the gateway's secrets: ";
+    assert!(said.lines().all(|l| l.starts_with(front)), "{said}");
+    assert!(!said.contains("is not set"), "it cannot know that: {said}");
+}
+
+#[test]
+fn a_start_that_lacks_one_name_says_its_command_and_no_value() {
+    let d = dir("one-secret");
+    let held = format!("INDUSTRY_GATEWAY_KEY_ACME_WEB={KEY}\n");
+    std::fs::write(d.join("industry.env"), held).unwrap();
+    let (code, said) = start_with_secrets(&d, d.path());
+    assert_eq!(code, Some(78), "{said}");
+    for name in ["INDUSTRY_ADAPTER_APP_KEY", TOKEN] {
+        assert!(said.contains(&wanted(name)), "{name}: {said}");
+    }
+    assert!(!said.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB"), "{said}");
+    assert!(!said.contains(KEY), "a value was said");
+}
+
+#[test]
+fn a_secrets_file_that_does_not_read_is_not_told_as_missing() {
+    let d = dir("unread-secrets");
+    std::fs::create_dir(d.join("industry.env")).unwrap();
+    let (code, said) = start_with_secrets(&d, d.path());
+    assert_eq!(code, Some(78), "{said}");
+    assert!(said.starts_with("the gateway's secrets: "), "{said}");
+    assert!(!said.contains("it wants"), "{said}");
+    assert!(!said.contains("systemd gave"), "{said}");
+}

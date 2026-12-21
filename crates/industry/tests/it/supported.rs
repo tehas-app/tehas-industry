@@ -12,6 +12,14 @@ fn example_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
 }
 
+/// The example copied into `to`, with a listener certificate beside it:
+/// the example names the gateway's adapter listener, and the certificate
+/// it names lives at a host path no test host has.
+fn copy_example(to: &Path) {
+    copy_tree(&example_dir(), to);
+    testing::give_example_listener_cert(to, settings::adapter_cert_set);
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -43,7 +51,7 @@ fn check(repo: &Path) -> (Option<i32>, String) {
 fn settings_check_refuses_a_factory_below_the_lowest_release() {
     let d = TestDir::new("industry-supported");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let (code, said) = check(&repo);
     assert_eq!(code, Some(0), "{said}");
 
@@ -67,7 +75,7 @@ fn settings_check_refuses_a_factory_below_the_lowest_release() {
 fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_leaves_out() {
     let d = TestDir::new("industry-required");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let env = repo.join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
     let without: String = text
@@ -94,7 +102,7 @@ fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_lea
 fn settings_check_leaves_each_value_to_the_factorys_own_release() {
     let d = TestDir::new("industry-shapes");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let env = repo.join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
     let odd = text.replace("TEHAS_REPO=example-org/acme-web", "TEHAS_REPO=acme-web");
@@ -112,7 +120,7 @@ fn settings_check_lists_every_refused_secrets_line() {
     use std::os::unix::fs::PermissionsExt;
     let d = TestDir::new("industry-secrets-check");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let secrets = d.path().join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
     let write = |file: &str, text: &str| {
@@ -145,8 +153,8 @@ fn settings_check_lists_every_refused_secrets_line() {
     assert_eq!(code, Some(78), "{said}");
     for want in [
         "industry.env: line 2: ",
-        "industry.env: line 3: B: ",
-        "acme-web.env: line 1: C: ",
+        "industry.env: line 3: more after the value",
+        "acme-web.env: line 1: a \\, $ or backquote",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");
     }
@@ -165,7 +173,7 @@ fn settings_check_lists_every_refused_secrets_line() {
     let (code, said) = run();
     assert_eq!(code, Some(78), "{said}");
     for want in [
-        "millwright.env: line 1: D: ",
+        "millwright.env: line 1: more after the value",
         "acme-web.env: readable by others",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");
@@ -181,13 +189,78 @@ fn settings_check_lists_every_refused_secrets_line() {
     );
 }
 
+/// A line that may be a value with no name is told by its number, in each
+/// layer, and the settings stay good: a file in use stops nothing (#3112).
+#[test]
+fn settings_check_says_a_secrets_line_that_may_have_no_name_and_passes() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-secrets-doubt");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let secrets = d.path().join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    for (file, text) in [
+        ("industry.env", "GH2=x\nc2VjcmV0XZhbHVl=\nGH_PAGER=\n"),
+        ("acme-web.env", "c2VjcmV0XZhbHVl==\n"),
+    ] {
+        let p = secrets.join(file);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(&repo)
+            .arg("--secrets")
+            .arg(&secrets)
+            .output()
+            .unwrap()
+    };
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    for (file, n, kept) in [
+        ("industry.env", 2, "in use and goes on to every factory."),
+        ("acme-web.env", 1, "in use."),
+    ] {
+        let at = secrets.join(file);
+        let want = format!(
+            "note: {}: line {n}: has nothing after its name's = but more = or what begins \
+             with = or #, and may be a value with no name. It stays {kept} Leave it if it is \
+             a name you set, whatever its value; if not, take the line out of the file\n",
+            at.display()
+        );
+        assert!(said.contains(&want), "{want:?} in {said}");
+    }
+    assert!(said.contains("the settings are good"), "{said}");
+    assert!(!said.contains("line 3"), "{said}");
+    assert!(
+        !said.contains("c2Vj"),
+        "no text of the line is said: {said}"
+    );
+
+    // Beside a refused line only the doubt has the mark: an upgrade prints
+    // both under its refusal.
+    std::fs::write(secrets.join("industry.env"), "c2VjcmV0XZhbHVl=\nA=b c\n").unwrap();
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    let at = secrets.join("industry.env");
+    let told = |n| {
+        let at = format!("{}: line {n}: ", at.display());
+        said.lines().find(|l| l.contains(&at)).unwrap()
+    };
+    assert!(told(1).contains("note: "), "{said}");
+    assert!(!told(2).contains("note: "), "{said}");
+}
+
 /// A URL that would send a key over plain http off the network stops the
 /// check with 78, and every one is listed with its fix (#1080, #1179).
 #[test]
 fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
     let d = TestDir::new("industry-key-hosts");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let public = text.replacen(
@@ -217,7 +290,9 @@ fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
 fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let d = TestDir::new("industry-supported-factory");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
+    // The copy names the gateway's adapter listener, so the refusal of
+    // the low tag is reached and not the one of a gateway with no upstream.
     let toml = repo.join("factories/acme-web/factory.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let old = text.replacen(
@@ -275,7 +350,7 @@ fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
     // tree loads too.
     let d = TestDir::new("industry-check-ignored");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = format!(
         "{}\n[disk]\npause_above = 92\n\n[mcp]\nlisten = \"127.0.0.1:8492\"\n\n[[app]]\nname = \"billing\"\n",
@@ -306,7 +381,7 @@ fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
 fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     let d = TestDir::new("industry-check-obeya-2-0");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let text = format!(
@@ -319,7 +394,8 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     assert!(
         said.contains(
             "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
-             a host on 2.0 takes Obeya out before the upgrade \
+             a host on 2.0 takes Obeya out before the upgrade, and where people use \
+             Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
              (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"
@@ -351,7 +427,7 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
 fn settings_check_refuses_tehas_s_old_repository_name() {
     let d = TestDir::new("industry-renamed");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let with = |name: &str| {
@@ -379,4 +455,89 @@ fn settings_check_refuses_tehas_s_old_repository_name() {
     assert!(!said.contains("the settings are good"), "{said}");
     let (code, said) = with("tehas-app/tehas-factory");
     assert_eq!(code, Some(0), "{said}");
+}
+
+/// No Obeya release starts with `memory = "vipune"` yet (#2479), so the
+/// check refuses it with 78, one sentence that says vipune waits on an
+/// Obeya that builds it. `memory = "local"` passes. This is the check
+/// `industry upgrade` asks of the new release before it swaps anything.
+#[test]
+fn settings_check_refuses_obeyas_vipune_memory() {
+    let d = TestDir::new("industry-check-vipune");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    std::fs::write(
+        repo.join("factories/acme-web/millwright.env"),
+        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+    )
+    .unwrap();
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    let with = |memory: &str| {
+        format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"0.0.0.0:8493\"\n\n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\n\
+             pool = \"main\"\nmemory = \"{memory}\"\n"
+        )
+    };
+    std::fs::write(&toml, with("local")).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+
+    std::fs::write(&toml, with("vipune")).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    let sentence = "industry.toml: [annex.obeya.plant] memory \"vipune\" is refused: no \
+        Obeya release starts with it yet, and vipune waits on an Obeya that builds it \
+        (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave it out";
+    assert!(said.contains(sentence), "{said}");
+    assert_eq!(said.matches("vipune waits").count(), 1, "{said}");
+    assert!(!said.contains("the settings are good"), "{said}");
+}
+
+/// `settings check` says the upstream a factory is given for the gateway's
+/// adapter listener, its name and port and the pins of the current and
+/// the next certificate, as the two lines of instance.env (#1773).
+#[test]
+fn settings_check_says_the_adapter_upstream_a_factory_pins() {
+    let d = TestDir::new("industry-adapter-upstream");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/tests/fixtures/adapter-upstream");
+    let spki = |name: &str| {
+        std::fs::read_to_string(fixtures.join(format!("{name}.spki")))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    // The copy names the listener and the current certificate; the law
+    // adds the next one, so the check says the pins of both.
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let anchor = "adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    assert!(text.contains(anchor), "the example names the listener key");
+    let keys = format!(
+        "{anchor}adapter_cert_next = \"{}\"\n",
+        fixtures.join("next.pem").display()
+    );
+    std::fs::write(&toml, text.replacen(anchor, &keys, 1)).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+    let line = format!(
+        "a factory reaches the adapter listener with TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481 and TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+        spki("current"),
+        spki("next")
+    );
+    assert!(
+        said.lines()
+            .any(|l| l.strip_prefix("industry: ") == Some(line.as_str())),
+        "{said}"
+    );
+    assert!(said.contains("the settings are good"), "{said}");
 }

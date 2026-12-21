@@ -38,7 +38,7 @@ is on the default branch, `release shipped <tracker> <tag> <next>` moves the
 done parts under "Shipped in <tag>" and renames the tracker. A tag with no release yet is
 read with `release tag <tag>`: the workflow takes minutes, so `pending` is
 normal and is not reported. Only `stuck` is, with the bound the line names.
-A plain read of GitHub's releases cannot tell the two apart: a missing
+A plain read of the code host's releases cannot tell the two apart: a missing
 release there has no age. A drain that answers drained while a poll is
 still starting cycles is #795: until it ships, read `factory decisions` after
 the drain for a `start` line before updating.

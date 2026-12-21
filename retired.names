@@ -1637,3 +1637,271 @@ x-industry-obeya	#2263
 \belevate_obeya\b	#2263
 \bobeya_create\b	#2263
 \bObeyaCreate\b	#2263
+
+# #2105 step 3: industry names no Obeya release. The pin of the pair went
+# with the 78 on another tag, and an annex release's signed declaration of
+# the APIs it needs decides (spec section 11.4, R2).
+\bCOMPATIBLE_OBEYA\b	#2105
+
+# #2527 A2: the annex recipe reads the registry, so provision names no
+# annex: its Obeya file names and key check went to the generic annex_files,
+# annex_requires and verify_signed, and Obeya words are registry data in
+# settings view annex now.
+\bOBEYA_REPO\b	#2527
+\bOBEYA_PROGRAM\b	#2527
+\bobeya_tarball\b	#2527
+\bobeya_files\b	#2527
+\bobeya_requires\b	#2527
+\bverify_obeya\b	#2527
+\bissue_search\b	#2618
+
+# #2679: a release is asked for the three tarball files only and
+# industry checks the tarball in process, so the loose installer check
+# steps are retired.
+\bcheck_step\b	#2679
+\bcheck_tarball\b	#2679
+
+# #2668 The read by a process that is not root walks the client file from
+# `/` as root's does, so the open that followed a parent link is gone:
+# root's read walks through open_under and the non root read through
+# open_unowned, both over the same walk.
+\bopen_unfollowed\b	#2668
+
+# #2664 The create installs the release from a fresh directory root makes
+# with mktemp, as the upgrade does for its root step: the fixed folder
+# under the world-writable /var/tmp is gone, so the name itself retires.
+\bRELEASE_DIR\b	#2664
+
+# #2667 The run no longer asks the machine what ~/tehas/current
+# points at: a link under the factory's own home decides nothing of what
+# root runs, so the question and its name retire together.
+\bat_tag\b	#2667
+
+# #2745 The ticket wizard is removed: its crate, its workshop routes and
+# its access, its key's const, its settings' types, its address, its menu
+# item, its caller name, its frame form of the ticket page and its read
+# token. The names of its settings stay off this list: 2.1 loads them
+# ignored, with a note. The variable and the program stay off it too: the
+# manual's upgrade note names them for a host that still holds them.
+\bwizard_api\b	#2745
+\bWizardAccess\b	#2745
+\bWIZARD_KEY\b	#2745
+\bWizardLimits\b	#2745
+\bWizardNames\b	#2745
+\bwizard_address\b	#2745
+\bwizard_route\b	#2745
+\bwizard_with\b	#2745
+\bWIZARD_ITEM\b	#2745
+\bWIZARD_LABEL\b	#2745
+\bP_WIZARD_PAGE\b	#2745
+\bWORKSHOP_WIZARD\b	#2745
+x-industry-wizard	#2745
+\belevate_wizard\b	#2745
+\bwizard_units\b	#2745
+service_containers::wizard	#2745
+\bticket_frame\b	#2745
+\bsessionHeaders\b	#2745
+\bisOrigin\b	#2745
+\bMINTS_PER_HOUR\b	#2745
+\bTOKEN_RENEW\b	#2745
+
+# The reads of App facts cut from provision (tehas-app/tehas-industry#2817):
+# the mint and its read, the whose-key-is-this login, the installation ask,
+# the app login method, the labels prepare, the bot login lookup of the
+# upgrade, and the kit word constant of the login line. The three common
+# words name live things elsewhere (the App installations, the ports login
+# and prepare, the mint counts of the fake), and two callers of the mints
+# stand until the siblings that delete them land, so each line names the
+# deleted definition itself and bot_login_of and the constant by name.
+pub fn mint<R: Runner	#2817
+pub fn mint_read<R: Runner	#2817
+pub fn login<R: Runner	#2817
+pub fn installation<R: Runner	#2817
+fn app_login(&self	#2817
+\bbot_login_of\b	#2817
+\bADAPTER_UPSTREAM_LOGIN\b	#2817
+Operator::new	#2897
+
+# The last uses of the GitHub client outside its crate and the gateway go
+# (#3058): the om command's Program, provision's command site, ambient
+# reach and App reads, and the workshop's App sign-in. The client's own
+# definitions stand until its crate goes.
+fn state_root	#3058
+\bstranger_facts\b	#3058
+fn is_public(	#3058
+fn github_api(	#3058
+fn code_host_site(	#3058
+fn app_login(app:	#3058
+fn ambient(	#3058
+ports::command_site	#3058
+github_client::API.to_owned()	#3058
+github_client::ports::Program	#3058
+github_client::app::App	#3058
+github_client::app::login	#3058
+github_client::app::jwt	#3058
+github_client::ports::gh_files	#3058
+crate::github::App	#3058
+crate::github::Reach	#3058
+provision::github::Reach	#3058
+
+# The client's crate itself goes (#2902): the adapter's public names, the
+# App's words, the limit's words, the fake and the ports' surface to its
+# consumers. The definitions left with the crate.
+github_client::App	#2902
+github_client::API	#2902
+github_client::agent_scope	#2902
+github_client::blocking	#2902
+github_client::remote_repo_path	#2902
+github_client::split_repo	#2902
+github_client::app	#2902
+github_client::fake	#2902
+github_client::limit	#2902
+github_client::ports	#2902
+github_client::app::Scope	#2902
+github_client::app::from	#2902
+github_client::app::agents	#2902
+github_client::app::read	#2902
+github_client::app::json	#2902
+github_client::app::installation_path	#2902
+github_client::app::installation_answer	#2902
+github_client::app::login_answer	#2902
+github_client::app::epoch_of	#2902
+github_client::app::pem_of_base64	#2902
+github_client::app::key_pair	#2902
+github_client::app::access_tokens_path	#2902
+github_client::app::InstallationToken	#2902
+github_client::app::AppInfo	#2902
+github_client::app::Converted	#2902
+github_client::app::Installation	#2902
+github_client::app::OwnerKind	#2902
+github_client::app::app_info	#2902
+github_client::app::convert	#2902
+github_client::app::installation	#2902
+github_client::app::installations	#2902
+github_client::app::owner_kind	#2902
+github_client::app::sign_in_exchange	#2902
+github_client::fake::TOKEN	#2902
+github_client::fake::USER_TOKEN	#2902
+github_client::fake::LOGIN	#2902
+github_client::fake::OTHER_USER_TOKEN	#2902
+github_client::fake::BOT_USER_TOKEN	#2902
+github_client::fake::DEVICE_CODE	#2902
+github_client::fake::Call	#2902
+github_client::fake::Script	#2902
+github_client::fake::OpenIssue	#2902
+github_client::fake::Limited	#2902
+github_client::fake::Gate	#2902
+github_client::fake::Tracker	#2902
+github_client::fake::Record	#2902
+github_client::fake::Fake	#2902
+github_client::fake::start	#2902
+github_client::fake::issue_id	#2902
+github_client::limit::RENEWED	#2902
+github_client::limit::Budget	#2902
+github_client::limit::spent	#2902
+github_client::limit::spent_named	#2902
+github_client::limit::is_spent	#2902
+github_client::limit::UNREACHABLE	#2902
+github_client::limit::unreachable_named	#2902
+github_client::limit::Notice	#2902
+github_client::limit::WORKS_AGAIN	#2902
+github_client::ports::KeptReads	#2902
+github_client::ports::Handles	#2902
+github_client::ports::blocking	#2902
+github_client::ports::off_runtime	#2902
+github_client::ports::on_own_runtime	#2902
+github_client::ports::prepare_labels	#2902
+github_client::ports::FILE_ISSUE	#2902
+github_client::ports::HOST	#2902
+github_client::ports::LOOP	#2902
+github_client::ports::MILLWRIGHT	#2902
+github_client::ports::MILLWRIGHT_RELEASE	#2902
+github_client::ports::OM	#2902
+github_client::ports::WORKSHOP_ACHIEVEMENTS	#2902
+github_client::ports::WORKSHOP_MILESTONES	#2902
+github_client::ports::WORKSHOP_PAGE	#2902
+github_client::ports::WORKSHOP_PERSON	#2902
+github_client::ports::WORKSHOP_REPORT	#2902
+github_client::ports::WORKSHOP_SIGN_IN	#2902
+github_client::ports::WORKSHOP_SYNC	#2902
+github_client::ports::WORKSHOP_TOKENS	#2902
+github_client::ports::DeltaOf	#2902
+github_client::ports::resume_cursor	#2902
+github_client::ports::GhLogin	#2902
+github_client::ports::api_root	#2902
+github_client::ports::Handoff	#2902
+github_client::ports::handoff	#2902
+github_client::ports::names_handoff	#2902
+github_client::ports::LEDGER_WAIT	#2902
+github_client::ports::DeviceClient	#2902
+github_client::ports::DeviceCode	#2902
+github_client::ports::Fresh	#2902
+github_client::ports::Kept	#2902
+github_client::ports::PersonTokens	#2902
+github_client::ports::Polled	#2902
+github_client::ports::RENEW_LEFT	#2902
+github_client::ports::TokenFault	#2902
+github_client::ports::due	#2902
+github_client::ports::person_tokens	#2902
+github_client::ports::People	#2902
+github_client::ports::Reach	#2902
+github_client::ports::SignInClient	#2902
+github_client::ports::app_site	#2902
+github_client::ports::command_site	#2902
+github_client::ports::person_site	#2902
+github_client::ports::blocked	#2902
+github_client::ports::label_of	#2902
+github_client::ports::mark_of	#2902
+github_client::ports::markers_of	#2902
+github_client::ports::read	#2902
+github_client::ports::write	#2902
+github_client::ports::holds_marker	#2902
+github_client::ports::milestone_of	#2902
+github_client::ports::target_of	#2902
+github_client::ports::same_title	#2902
+
+# The not-served hands and the one-key-per-login rule of the cut sign-in,
+# gone with the sign-in's return at I-P15b.
+\bPERSON_NOT_SERVED\b	#2926
+\bSIGN_IN_NOT_SERVED\b	#2926
+\bperson_key\b	#2926
+
+# The rows the check was to open, which nothing called: it knocks at the
+# host's rows alone.
+\bopenable_rows\b	#3113
+
+# pi's login of the code host in the workshop and its keeper, and the host's
+# and the container's gh: the verbs of industry-millwright stand in their
+# place. The check's probe asks each host of the plugin's entry.
+\bkeep_token\b	#2932
+\bpi_want\b	#2932
+\bpi_pass\b	#2932
+\btoken_once\b	#2932
+\bwrite_gh_config\b	#2932
+\bclear_gh_config\b	#2932
+\bholds_pair\b	#2932
+\bgh_config_dir\b	#2932
+GH_CONFIG_DIR	#2932
+githubcli-archive-keyring	#2932
+Reach::GitHub	#2932
+
+# The question whether a factory user's manager runs, which a create asked:
+# it asks for the instance's group, as an upgrade does.
+\bmanager_is_running\b	#3121
+
+# redact's list of the code host's prefixes and its two shapes of them: the
+# prefixes come from the vetted list now (host_prefixes()), under one shape,
+# HostToken.
+\bGITHUB_PREFIXES\b	#2827
+\bGithubToken\b	#2827
+\bGithubFineGrained\b	#2827
+
+# The parsers of an address or a remote that four crates held of their own:
+# port-site's entry reads both, with the host of the shipped entry.
+\bgithub_links\b	#2927
+\bgithub_url\b	#2927
+\brepo_of_url\b	#2927
+
+# The workshop's reader of the settings remote: the site reads a remote
+# back (Site::project_of).
+\brepo_of_remote\b	#2889

@@ -1,0 +1,292 @@
+# The public names tehas 2.1 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files.
+# api/surface-2.0.txt is closed: a name a later release brings goes at the
+# end of this file. A feature still being built is not here, nor is what
+# console/tests/surface.rs lists as open of a shipped feature, nor are the
+# flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+# Lines are only added, at the end, in the release that brings the name.
+# From v2.1.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
+# console/tests/surface.rs fails when the surface loses a name of either
+# file, when a name is in both, and when the surface has one neither lists
+# yet.
+
+field api.flags.adapter
+field api.flags.plugins
+setting TEHAS_ADAPTER
+setting TEHAS_PLUGIN
+setting TEHAS_PLUGINS
+setting TEHAS_PLUGINS_MAX
+setting TEHAS_PLUGINS_OFF
+setting TEHAS_PLUGIN_ACCESS
+setting TEHAS_PLUGIN_GATE_ADDR
+setting TEHAS_PLUGIN_GRANTS_<NAME>
+field plugins-signers.api
+field plugins-signers.signers
+field plugins-signers.signers[].issuer
+field plugins-signers.signers[].repository
+field plugins-signers.signers[].repository.id
+field plugins-signers.signers[].repository.name
+field plugins-signers.signers[].source_ref
+field plugins-signers.signers[].triggers
+field plugins-signers.signers[].workflow
+field vetted-list.about
+field vetted-list.api
+field vetted-list.expires
+field vetted-list.plugins
+field vetted-list.plugins[].about
+field vetted-list.plugins[].asks
+field vetted-list.plugins[].model
+field vetted-list.plugins[].name
+field vetted-list.plugins[].needs
+field vetted-list.plugins[].needs.tehas
+field vetted-list.plugins[].repo
+field vetted-list.plugins[].state
+field vetted-list.plugins[].vetted
+field vetted-list.plugins[].vetted.at
+field vetted-list.plugins[].vetted.blessed
+field vetted-list.plugins[].vetted.by
+field vetted-list.plugins[].vetted.commit
+field vetted-list.plugins[].vetted.dist_sha256
+field vetted-list.plugins[].vetted.grants
+field vetted-list.plugins[].vetted.manifest_sha256
+field vetted-list.plugins[].vetted.origins
+field vetted-list.plugins[].vetted.origins[].credential
+field vetted-list.plugins[].vetted.origins[].host
+field vetted-list.plugins[].vetted.origins[].id
+field vetted-list.plugins[].vetted.policy
+field vetted-list.plugins[].vetted.refusal
+field vetted-list.plugins[].vetted.repo
+field vetted-list.plugins[].vetted.routes_sha256
+field vetted-list.plugins[].vetted.state
+field vetted-list.plugins[].vetted.tests
+field vetted-list.plugins[].vetted.vendor
+field vetted-list.plugins[].vetted.version
+field vetted-list.plugins[].vetted.wasm
+field vetted-list.serial
+field api.flags.adapter-upstream
+setting TEHAS_ADAPTER_UPSTREAM
+setting TEHAS_ADAPTER_UPSTREAM_CERT
+setting TEHAS_ADAPTER_UPSTREAM_CERT_KEY
+setting TEHAS_ADAPTER_UPSTREAM_SPKI
+flag setup --upstream
+flag setup --upstream-cert
+flag setup --upstream-cert-key
+flag setup --upstream-spki
+command plugin
+command plugin check
+command plugin review
+command plugin skills
+command plugin test
+field plugin-check.api
+field plugin-check.asks
+field plugin-check.dir
+field plugin-check.dist_sha256
+field plugin-check.left
+field plugin-check.manifest_sha256
+field plugin-check.name
+field plugin-check.refusals
+flag plugin --json
+flag plugin check --json
+flag plugin review --json
+flag plugin skills --chat
+flag plugin skills --json
+flag plugin test --filter
+flag plugin test --json
+flag setup --app-client-id
+flag setup --app-secret-file
+setting TEHAS_BOT_LOGIN
+flag dispatch --once
+command phase
+command phase lift
+field plugin-ctx.clock
+field plugin-ctx.clock.due
+field plugin-ctx.clock.local
+field plugin-ctx.clock.missed
+field plugin-ctx.clock.word
+field plugin-ctx.clock.zone
+field plugin-ctx.commit
+field plugin-ctx.head
+field plugin-ctx.item
+field plugin-ctx.item.number
+field plugin-ctx.item.parentStableId
+field plugin-ctx.item.stableId
+field plugin-ctx.item.url
+field plugin-ctx.trigger
+field plugin-ctx.viewer
+field plugin-ctx.viewer.login
+field plugin-ctx.workOrder
+field plugin-manifest.actions
+field plugin-manifest.adapter
+field plugin-manifest.adapter.component
+field plugin-manifest.adapter.credential
+field plugin-manifest.adapter.ports
+field plugin-manifest.adapter.realms
+field plugin-manifest.adapter.world
+field plugin-manifest.asks
+field plugin-manifest.commit
+field plugin-manifest.driver
+field plugin-manifest.groups
+field plugin-manifest.groups[].area
+field plugin-manifest.groups[].group
+field plugin-manifest.groups[].id
+field plugin-manifest.groups[].order
+field plugin-manifest.groups[].title
+field plugin-manifest.hooks
+field plugin-manifest.hooks[].at
+field plugin-manifest.hooks[].entry
+field plugin-manifest.kind
+field plugin-manifest.label
+field plugin-manifest.name
+field plugin-manifest.origins
+field plugin-manifest.plugin
+field plugin-manifest.repo_id
+field plugin-manifest.requires
+field plugin-manifest.runtime
+field plugin-manifest.skills
+field plugin-manifest.solid
+field plugin-manifest.spec
+field plugin-manifest.timeout
+field plugin-manifest.vendor
+field plugin-manifest.version
+field plugin-manifest.view_wasm
+field plugin-manifest.views
+field plugin-manifest.views[].area
+field plugin-manifest.views[].entry
+field plugin-manifest.views[].group
+field plugin-manifest.views[].id
+field plugin-manifest.views[].open
+field plugin-manifest.views[].order
+field plugin-manifest.wasm
+field plugin-review.api
+field plugin-review.asks
+field plugin-review.asks[].ask
+field plugin-review.asks[].does
+field plugin-review.asks[].granted
+field plugin-review.changes
+field plugin-review.commit
+field plugin-review.dist_sha256
+field plugin-review.grants_commit
+field plugin-review.label
+field plugin-review.left
+field plugin-review.license
+field plugin-review.manifest_sha256
+field plugin-review.model
+field plugin-review.model.here
+field plugin-review.model.host
+field plugin-review.model.provider
+field plugin-review.name
+field plugin-review.pin
+field plugin-review.refusals
+field plugin-review.settings
+field plugin-review.unasked
+field plugin-review.url
+field plugin-review.warnings
+field plugin-skills.api
+field plugin-skills.chat
+field plugin-skills.skills
+field plugin-skills.skills[].about
+field plugin-skills.skills[].chats
+field plugin-skills.skills[].commit
+field plugin-skills.skills[].id
+field plugin-skills.skills[].label
+field plugin-skills.skills[].plugin
+field plugin-skills.skills[].sha256
+field plugin-skills.skills[].text
+field plugin-test.api
+field plugin-test.failed
+field plugin-test.passed
+field plugin-test.tests
+field plugin-test.tests[].cases
+field plugin-test.tests[].cases[].failure
+field plugin-test.tests[].cases[].name
+field plugin-test.tests[].failure
+field plugin-test.tests[].file
+field plugin-view-answer.error
+field plugin-view-answer.error.code
+field plugin-view-answer.error.text
+field plugin-view-answer.next
+field plugin-view-answer.nonce
+field plugin-view-answer.result
+field plugin-view-answer.type
+field plugin-view-answer.v
+field plugin-view-context.framed
+field plugin-view-context.locale
+field plugin-view-context.part
+field plugin-view-context.protocol
+field plugin-view-context.theme
+field plugin-view-context.type
+field plugin-view-context.v
+field plugin-view-context.view
+field plugin-view-end.id
+field plugin-view-end.type
+field plugin-view-end.v
+field plugin-view-end.why
+field plugin-view-error.code
+field plugin-view-error.text
+field plugin-view-error.type
+field plugin-view-error.v
+field plugin-view-event.data
+field plugin-view-event.id
+field plugin-view-event.name
+field plugin-view-event.type
+field plugin-view-event.v
+field plugin-view-output.files
+field plugin-view-output.next
+field plugin-view-output.run
+field plugin-view-output.run.at
+field plugin-view-output.run.id
+field plugin-view-output.type
+field plugin-view-output.v
+field plugin-view-press.action
+field plugin-view-press.args
+field plugin-view-press.nonce
+field plugin-view-press.type
+field plugin-view-press.v
+field plugin-view-ready.type
+field plugin-view-ready.v
+field plugin-view-request.body
+field plugin-view-request.id
+field plugin-view-request.method
+field plugin-view-request.path
+field plugin-view-request.type
+field plugin-view-request.v
+field plugin-view-response.body
+field plugin-view-response.id
+field plugin-view-response.status
+field plugin-view-response.type
+field plugin-view-response.v
+field plugin-view-subscribe.id
+field plugin-view-subscribe.path
+field plugin-view-subscribe.type
+field plugin-view-subscribe.v
+field plugin.adapter
+field plugin.api
+field plugin.plugins
+field plugin.plugins[].annex
+field plugin.plugins[].asset_sha256
+field plugin.plugins[].commit
+field plugin.plugins[].component_sha256
+field plugin.plugins[].grants
+field plugin.plugins[].kind
+field plugin.plugins[].last_run
+field plugin.plugins[].last_run.end
+field plugin.plugins[].last_run.kind
+field plugin.plugins[].last_run.result
+field plugin.plugins[].last_run.start
+field plugin.plugins[].last_run.tokens
+field plugin.plugins[].last_run.trigger
+field plugin.plugins[].manifest_sha256
+field plugin.plugins[].name
+field plugin.plugins[].package_sha256
+field plugin.plugins[].refusal
+field plugin.plugins[].standing
+field plugin.plugins[].standing_why
+field plugin.plugins[].state
+field plugin.plugins[].tag
+field plugin.plugins[].tokens_today
+field plugin.plugins[].url
+field plugin.plugins[].vetted_serial

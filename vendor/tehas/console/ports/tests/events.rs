@@ -195,6 +195,78 @@ fn every_sample_reads_back_as_it_was_written_full_and_bare() {
     }
 }
 
+// The data of an envelope with its `workOrder` set to `to`.
+fn with_work_order(node: &Node, to: &str) -> Node {
+    let Node::Map(top) = node.clone() else {
+        panic!("an envelope is a map")
+    };
+    let top = top
+        .into_iter()
+        .map(|(k, v)| match (k == text("data"), v) {
+            (true, Node::Map(data)) => {
+                let data = data
+                    .into_iter()
+                    .map(|(dk, dv)| {
+                        let dv = if dk == text("workOrder") {
+                            text(to)
+                        } else {
+                            dv
+                        };
+                        (dk, dv)
+                    })
+                    .collect();
+                (k, Node::Map(data))
+            }
+            (_, v) => (k, v),
+        })
+        .collect();
+    Node::Map(top)
+}
+
+#[test]
+fn a_work_order_sample_reads_back_and_a_work_order_of_another_shape_does_not() {
+    let mut carried = Vec::new();
+    for s in samples() {
+        let Some(e) = &s.work_order else { continue };
+        carried.push(s.name);
+        let node = to_node(e).unwrap();
+        let back: Envelope = from_node(node.clone()).unwrap();
+        assert_eq!(&back, e, "{:?}", s.name);
+        // It is the full sample and its work order, nothing else.
+        let (full, ordered) = (keys(&to_node(&s.full).unwrap()), keys(&node));
+        let more: Vec<&Node> = ordered.iter().filter(|k| !full.contains(k)).collect();
+        assert_eq!(more, [&text("workOrder")], "{:?}", s.name);
+        // A version 4 id, or the canonical text in upper case, is no work
+        // order: the data does not read, so the envelope is unknown.
+        for bad in [
+            "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+            "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+        ] {
+            let back: Envelope = from_node(with_work_order(&node, bad)).unwrap();
+            assert_eq!(back.event, Event::Unknown, "{:?} {bad}", s.name);
+        }
+    }
+    assert_eq!(
+        carried,
+        [
+            Name::CycleStarted,
+            Name::CycleParked,
+            Name::QuestionAsked,
+            Name::CycleEnded,
+            Name::ChangeOffered,
+            Name::ChangeMerged,
+        ]
+    );
+    for g in gate_samples() {
+        let node = to_node(&g.work_order).unwrap();
+        let back: Ask<StartAsk> = from_node(node.clone()).unwrap();
+        assert_eq!(back, g.work_order);
+        assert!(back.data.work_order.is_some());
+        let bad = with_work_order(&node, "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b");
+        assert!(from_node::<Ask<StartAsk>>(bad).is_err());
+    }
+}
+
 #[test]
 fn the_log_alone_takes_the_top_priority_and_runs_before_a_stop() {
     let calls: Calls = Arc::default();

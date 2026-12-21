@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "tests": [
+    {"file": "dist/test/map.wasm", "cases": [{"name": "draws the map"}, {"name": "keeps the old map", "failure": "expected 2 rooms, got 3"}]},
+    {"file": "dist/test/old.wasm", "cases": [], "failure": "not a component: a core module"}
+  ],
+  "passed": 1,
+  "failed": 2
+}

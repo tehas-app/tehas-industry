@@ -3,6 +3,8 @@
 //! before it are kept as `.prev`, and a failed check puts them back. Then,
 //! when the workshop's container is there, `workshop create` gives it the new
 //! programs and skills and restarts the workshop. It never touches a factory.
+//! On the way back to a release before the adapter hosts, it stops and
+//! disables them, once that release has taken the host and the container.
 
 use std::io;
 use std::path::Path;
@@ -82,14 +84,16 @@ struct Kept {
 }
 
 /// The programs a release puts in place beside [`PROGRAMS`]: those this
-/// release names, then every other program the unpacked release in `new`
-/// carries. This program's lists are only as new as this release: a program
+/// release names, then every other program the unpacked release carries
+/// in `progs`, the programs folder the judge answered for it. This
+/// program's lists are only as new as this release: a program
 /// a later release adds is put in place from the release itself, so an
-/// upgrade to it needs no second, forced run (#753).
-fn added_programs(new: &Path) -> Result<Vec<String>, String> {
+/// upgrade to it needs no second, forced run (#753). `back` is a move to an
+/// older release, which may carry the program this one has a stub of.
+fn added_programs(progs: &Path, back: bool) -> Result<Vec<String>, String> {
     let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
-    let aside = not_a_hosts()?;
-    let mut more: Vec<String> = std::fs::read_dir(new)
+    let aside = not_a_hosts(back)?;
+    let mut more: Vec<String> = std::fs::read_dir(progs)
         .into_iter()
         .flatten()
         .flatten()
@@ -103,11 +107,18 @@ fn added_programs(new: &Path) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
-/// The programs of a release a host does not run: the laptop's.
-fn not_a_hosts() -> Result<Vec<&'static str>, String> {
+/// The programs of a release a host does not run: the laptop's, and the
+/// stubs of those that are gone. On the way `back` such a name is put in
+/// place: in 2.0 it is the program itself, and where it is a stub the
+/// release's own `init --units-only` takes it away.
+fn not_a_hosts(back: bool) -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
-        .filter(|(_, g)| *g != release::Goes::Host)
+        .filter(|(_, g)| match g {
+            release::Goes::Host => false,
+            release::Goes::Laptop => true,
+            release::Goes::Gone => !back,
+        })
         .map(|(p, _)| p)
         .collect())
 }
@@ -125,17 +136,13 @@ fn a_later_program(name: &str, aside: &[&str]) -> bool {
     }) && !aside.contains(&name)
 }
 
-/// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
-/// comes before its version, beta before rc, and rc.10 after rc.9.
+/// The version as it sorts, by `queue::milestone::Tag`'s order: a
+/// prerelease (`-alpha.N`, `-beta.N`, `-rc.N`) comes before its version,
+/// beta before rc, and rc.10 after rc.9. The `v` is optional.
 fn version(v: &str) -> Result<queue::milestone::Tag, String> {
     queue::milestone::Tag::parse(v).ok_or_else(|| {
         format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N)")
     })
-}
-
-/// Whether `wanted` is newer than `current`.
-pub fn newer(current: &str, wanted: &str) -> Result<bool, String> {
-    Ok(version(wanted)? > version(current)?)
 }
 
 fn strs(a: &[&str]) -> Vec<String> {
@@ -156,16 +163,6 @@ fn output<R: Runner>(
         return Err(format!("{what}: {}", out.failure()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// What industry reads its own releases and its skills repositories as:
-/// its App, whose key is in the shared secrets (`INDUSTRY_GITHUB_APP_KEY`),
-/// `app_id` being `[github] app_id`. Each read is by the reader's rule
-/// (`provision::github`): with no credential for a public repository,
-/// else a token that reads code over that one repository alone.
-pub fn github_reach(tokens: &str, app_id: u64) -> Result<provision::github::Reach, String> {
-    let app = github_client::app::App::from(app_id, &settings::app_key(tokens)?)?;
-    Ok(provision::github::Reach::App(app))
 }
 
 /// A folder removed when the upgrade returns, whichever way.
@@ -192,9 +189,6 @@ struct Pending {
     /// The settings rewritten, on a copy: what this release loads and the
     /// new release's check judges.
     copy: Scratch,
-    /// `[github] app_id` as the rewritten industry.toml writes it: the ID
-    /// the release is read with when this release cannot load the settings.
-    app_id: Option<u64>,
 }
 
 /// Work out the rewrite of the settings in `dir` and of the secrets'
@@ -212,6 +206,9 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     root_only(&l.upgrade()).map_err(stop)?;
     let copy = Scratch(l.upgrade().join("settings"));
     let _ = std::fs::remove_dir_all(&copy.0);
+    // 2.0's names for Obeya's settings stay in the copy as they are: the
+    // new release's check refuses them before anything changes, and the
+    // person takes them out by hand (deploy/README.md, "Obeya from 2.0").
     let mut rewrite = settings::copy(dir, &copy.0, true)
         .and_then(|r| r.ok_or_else(|| "the copy was not rewritten".to_owned()))
         .map_err(stop)?;
@@ -237,7 +234,7 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
         .iter()
         .map(|(_, layer, text)| (layer.clone(), text.clone()))
         .collect();
-    let (app_id, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
+    let (_, said) = rewrite.move_app_id(&by_name).map_err(stop)?;
     let mut unset = Vec::new();
     for (i, (layer_of, _, text)) in layers.into_iter().enumerate() {
         let mut names = settings::unused_secrets(&text);
@@ -256,7 +253,6 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
         rewrite,
         unset,
         copy,
-        app_id,
     })
 }
 
@@ -313,6 +309,89 @@ fn apply_rewrite<R: Runner>(
     Ok(())
 }
 
+/// The rewrite unsets the names 1.x kept the app's key under. Where none
+/// stands under a name this release reads, that would be the only copy, and
+/// GitHub gives a key once: stop while every layer is as it was.
+fn a_key_is_read(tokens: &str) -> Result<(), String> {
+    settings::app_key(tokens).map(drop).map_err(|e| {
+        format!(
+            "{e}: set it first with sudo industry secrets set {}; nothing was changed",
+            settings::ADAPTER_APP_KEY
+        )
+    })
+}
+
+/// The first release that reads the adapter's app's secrets under their
+/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]). Every
+/// release before it reads the old `INDUSTRY_GITHUB_*` names alone.
+const NEW_SECRET_NAMES: &str = "v2.2.0-alpha.9";
+
+/// On the way back to `tag`, a release before [`NEW_SECRET_NAMES`]: each
+/// of the app's secrets that release reads (its key, its client's id and
+/// secret) and that the shared layer sets under its new name is written
+/// under its old name too, with the value this release acts with. Called
+/// before anything else on the host changes. Without it the host would run
+/// `tag` while the workshop's container, whose `workshop create` finds no
+/// key under the old name, stays on this release. The values go to
+/// `systemd-creds` on standard input alone, never on a command line or in a
+/// line said. A layer that cannot be read or written stops the upgrade
+/// with the step a person takes, and nothing else changed.
+fn old_secret_names<R: Runner>(
+    r: &R,
+    l: &Layout,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use settings::AppSecret;
+    if version(tag)? >= version(NEW_SECRET_NAMES)? {
+        return Ok(());
+    }
+    let layer = creds::layer(None);
+    let stop = |e: String, names: &[&str]| {
+        let steps: Vec<String> = names
+            .iter()
+            .map(|n| format!("sudo industry secrets set {n}"))
+            .collect();
+        format!(
+            "{tag} reads the adapter's app's secrets under their old names alone, and they \
+             could not be written from the new ones: {e}\nset them first, each value on \
+             standard input: {}; then run the upgrade again; nothing was changed",
+            steps.join("; ")
+        )
+    };
+    let all: Vec<&str> = [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret]
+        .iter()
+        .map(|w| w.names()[1])
+        .collect();
+    let text = creds::read(r, l, &layer).map_err(|e| stop(e, &all))?;
+    let mut out = text.clone();
+    let mut written = Vec::new();
+    for which in [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret] {
+        let [new, old] = which.names();
+        let filled =
+            |n: &str| settings::envfile::value_of(&text, n).filter(|v| !v.trim().is_empty());
+        let Some(value) = filled(new) else { continue };
+        let was = filled(old);
+        if was.as_deref() == Some(value.as_str()) {
+            continue;
+        }
+        out = creds::set_value(&out, old, &value).map_err(|e| stop(e, &[old]))?;
+        written.push((old, new, was.is_some()));
+    }
+    if written.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = written.iter().map(|(old, _, _)| *old).collect();
+    creds::write(r, l, &layer, &out, say).map_err(|e| stop(e, &names))?;
+    for (old, new, replaced) in written {
+        let how = if replaced { "replaced" } else { "set" };
+        say(&format!(
+            "{old} {how} in {layer} with the value of {new}: {tag} reads the old name alone"
+        ));
+    }
+    Ok(())
+}
+
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. The tarball is checked against its `.sha256` here
@@ -334,29 +413,22 @@ pub fn run<R: HostRunner>(
     let tokens = creds::read(r, l, &creds::layer(None))?;
     // Settings this program cannot read (a table a newer release added,
     // merged before the upgrade) do not stop it before the new release's
-    // `settings check` has judged them: the release is read with the ID
-    // written in `[github] app_id` meanwhile.
+    // `settings check` has judged them; the line is said and the upgrade
+    // goes on.
     // This release reads the settings as the rewrite leaves them, the app's
-    // ID moved into `[github]`.
+    // ID moved into `[adapter]`.
     let loaded = settings_phase::load(l, &pending.copy.0);
-    let app_id = match &loaded {
-        Ok(loaded) => settings::app_id(&loaded.settings)?,
-        Err(e) => {
-            say(&format!(
-                "this release cannot read the settings; the new release's check judges them: {}",
-                e.lines().next().unwrap_or_default()
-            ));
-            pending.app_id.ok_or(
-                "this release cannot read the settings, and industry.toml has no [github] \
-                 app_id to read the skills repositories with",
-            )?
-        }
-    };
+    if let Err(e) = &loaded {
+        say(&format!(
+            "this release cannot read the settings; the new release's check judges them: {}",
+            e.lines().next().unwrap_or_default()
+        ));
+    }
     let refused = settings::refused_secrets(&tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let reach = github_reach(&tokens, app_id)?;
+    a_key_is_read(&tokens)?;
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded.as_ref().is_ok_and(|s| {
         skill_repos::pending(&s.settings.skills, &skill_repos::installed(&l.skills()))
@@ -366,22 +438,24 @@ pub fn run<R: HostRunner>(
         Some(t) => t.to_owned(),
         None => provision::layout::latest(r).map_err(|e| format!("the newest release: {e}"))?,
     };
-    let older = newer(&tag, current)?;
+    let running = version(current)?;
+    let to = version(&tag)?;
+    let older = to < running;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
     // be to the release in place.
     let again = !older && skills_changed;
-    if again && !newer(current, &tag)? {
+    if again && to <= running {
         say(&format!(
             "{tag} is in place, and the skills repositories of the settings are not: \
              putting it in place again with them"
         ));
     }
-    if !newer(current, &tag)? && !force && !again {
+    if to <= running && !force && !again {
         return Err(format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
         ));
     }
-    if newer(&tag, OLDEST)? {
+    if to < version(OLDEST)? {
         return Err(format!(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
@@ -426,20 +500,13 @@ pub fn run<R: HostRunner>(
         .and_then(|()| release::sum_holds(&work, &tag, arch))
         .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
-    run_steps(
-        r,
-        &[Step::new(
-            "unpack it",
-            "tar",
-            vec![
-                "-xzf".into(),
-                tarball.display().to_string(),
-                "-C".into(),
-                new.display().to_string(),
-            ],
-        )],
-        say,
-    )?;
+    // The walk reads the tarball only after the sum and the signature
+    // checks above, streaming each member onto the disk of the folder
+    // this run cleared and made: the plain root-run tar is gone.
+    say("unpack it");
+    let top = provision::layout::release_is_new(&tag).then(|| provision::layout::top_folder(&tag));
+    unpack_release(&tarball, top.as_deref(), &new)
+        .map_err(|e| format!("{e}; nothing was changed"))?;
     // The new release judges the settings as the rewrite leaves them.
     let check_settings = vec![
         "settings".to_owned(),
@@ -447,7 +514,8 @@ pub fn run<R: HostRunner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let program = unpacked_program(l, &new)?;
+    let at = members_of(&new, &tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    let program = unpacked_program(l, &at)?;
     let checked = r.ask(&program, &check_settings);
     match checked {
         Ok(o) if o.ok() => {}
@@ -483,6 +551,7 @@ pub fn run<R: HostRunner>(
         Ok(loaded) => loaded,
         Err(_) => {
             drop(pending);
+            old_secret_names(r, l, &tag, say)?;
             return hand_over(r, l, &new, &tag, current, say);
         }
     };
@@ -492,7 +561,6 @@ pub fn run<R: HostRunner>(
         &dir,
         &pending,
         &loaded.settings,
-        &reach,
         &tag,
         current,
         Rollback::Here,
@@ -531,7 +599,8 @@ fn hand_over<R: Runner>(
         "{tag} reads the settings and this release does not: {tag}'s own program finishes \
          the upgrade"
     ));
-    let program = unpacked_program(l, new)?;
+    let at = members_of(new, tag)?;
+    let program = unpacked_program(l, &at)?;
     let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
     if let Some(p) = r.project() {
         args.extend(strs(&["--project", p]));
@@ -566,20 +635,188 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
     l.upgrade().join("release")
 }
 
+/// Unpack the verified tarball `tarball` into `new` through the shared
+/// walk, writing each member to disk as it is read: never the whole
+/// package in memory, never a member held whole past its own buffer.
+/// Only the root-owned work folder this run cleared and made (`new`,
+/// 0700, root's alone) is written, only regular files and directories
+/// are ever written, a name that stands already is refused rather than
+/// written through (the walk opens with exclusive create), directories
+/// go in with the host's own mode 0755, and a file goes in at
+/// [`unpacked_mode`] of its header's mode: 0755 when the tarball gives it
+/// an execute bit, else 0644. The release's own program runs from here,
+/// for its settings check and for a hand-over, before the swap's
+/// `install -m 0755` puts the programs in place.
+/// `top` is [`provision::layout::top_folder`] of the tag when the
+/// package has its one top folder, None for the flat shape.
+fn unpack_release(tarball: &Path, top: Option<&str>, new: &Path) -> Result<(), String> {
+    use std::io::BufReader;
+    let file = std::fs::File::open(tarball).map_err(|e| format!("{tarball:?}: {e}"))?;
+    // A folder the walk makes is written by its owner alone, the folders
+    // above it too: create_dir_all gives every new ancestor the mode of
+    // the umask, and a release must not lean on that.
+    let made = |what: &Path| -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut at = what;
+        while !at.exists() {
+            missing.push(at.to_owned());
+            match at.parent() {
+                Some(p) => at = p,
+                None => break,
+            }
+        }
+        std::fs::create_dir_all(what)?;
+        for dir in missing {
+            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        }
+        Ok(())
+    };
+    let shown = tarball.display().to_string();
+    provision::layout::walk_release(
+        BufReader::new(file),
+        &shown,
+        top,
+        |e| -> Result<(), provision::layout::EntryRefusal> {
+            let at = new.join(e.path);
+            let say = |e: std::io::Error| format!("{}: {e}", at.display());
+            if e.dir {
+                made(&at).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+                return Ok(());
+            }
+            if let Some(p) = at.parent() {
+                made(p).map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            }
+            let mut out = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&at)
+            {
+                Ok(f) => f,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(provision::layout::EntryRefusal::Say(format!(
+                        "{shown}: {} stands already: the release writes no member \
+                         through a name that exists",
+                        at.display()
+                    )));
+                }
+                Err(err) => return Err(provision::layout::EntryRefusal::Say(say(err))),
+            };
+            std::io::copy(e.bytes, &mut out)
+                .map_err(provision::layout::EntryRefusal::Unreadable)?;
+            out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(unpacked_mode(
+                e.mode,
+            )))
+            .map_err(|e| provision::layout::EntryRefusal::Say(say(e)))?;
+            Ok(())
+        },
+    )
+}
+
+/// The mode an unpacked file is written at, from the permission bits its
+/// tar header gives: 0755 when any execute bit is set, else 0644. Never
+/// setuid, setgid or sticky, and never written by the group or others,
+/// whatever the tarball says: only the execute bits are carried.
+fn unpacked_mode(given: u32) -> u32 {
+    if given & 0o111 != 0 { 0o755 } else { 0o644 }
+}
+
+/// What standing the pinned adapter program before the fetch added: a
+/// refusal before the swap takes it back the way the other refusals
+/// before the swap take their work back. The placing reads the release's
+/// own tar and never writes the programs folder, so taking away removes
+/// only a folder this run stood where none stood before.
+#[derive(Default)]
+struct TakesBack {
+    /// The pinned program folder, when this run made it where none stood.
+    made_dir: Option<std::path::PathBuf>,
+}
+
+impl TakesBack {
+    fn done(&mut self) {
+        self.made_dir = None;
+    }
+}
+
+impl Drop for TakesBack {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.made_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Whether an upgrade is under way, or ended without its release in place:
+/// what it unpacked is there until its check has passed. A 2.0 program, which
+/// drives the upgrade to this release, unpacks in the home folder.
+pub(crate) fn under_way(l: &Layout) -> bool {
+    work_folder(l).exists() || l.home().join("upgrade").exists()
+}
+
 /// A folder only root can change, made if it is not there: the upgrade's
 /// own, and in it the copy a root-run `industry settings check` judges.
 /// The host layout's ([`provision::layout::root_only`]), which root's
 /// loads of the settings use too.
 pub use provision::layout::root_only;
 
+/// Where the members of an unpacked release stand: the judge is asked
+/// once, here, and every host read of an unpacked release goes through
+/// this answer, so the flat roads of a 2.1 hand and the new roads ride
+/// the same code and hear the judge's word one time. The base folder,
+/// the folder the programs stand in, the skills folder, and the adapter
+/// folder a new-shape release carries beside them.
+struct Members {
+    base: std::path::PathBuf,
+    programs: std::path::PathBuf,
+    skills: std::path::PathBuf,
+    /// The adapter folder a new-shape package carries beside its `bin`,
+    /// `None` where the release carries its adapter files as the one flat
+    /// tar instead.
+    adapter: Option<std::path::PathBuf>,
+}
+
+fn members_of(new: &Path, tag: &str) -> Result<Members, String> {
+    let (base, programs, adapter) = match provision::layout::judge_unpacked(new, tag)? {
+        provision::layout::Unpacked::Flat => (new.to_owned(), new.to_owned(), None),
+        provision::layout::Unpacked::New => {
+            let base = new.join(provision::layout::top_folder(tag));
+            (base.clone(), base.join("bin"), Some(base.join("adapter")))
+        }
+    };
+    Ok(Members {
+        skills: base.join("skills"),
+        programs,
+        adapter,
+        base,
+    })
+}
+
+/// The installer folder a new-shape release's adapter folder stands at:
+/// the folder in the package, its place beside the adapter's other
+/// folders, and whether a folder stood there before this run. Made
+/// through a folder beside its place renamed in, so a put that fails
+/// halfway leaves the folder that stood untouched.
+struct Installer {
+    package: std::path::PathBuf,
+    installed: std::path::PathBuf,
+    stood: bool,
+}
+
+/// The program of an unpacked release, on the judge's answer already
+/// taken: its programs folder with `industry` on it, both shapes alike.
+fn unpacked_at(at: &Members) -> std::path::PathBuf {
+    at.programs.join("industry")
+}
+
 /// The path of the program unpacked in `new`, once it is shown that only
 /// root can change it, right before root runs it
-/// ([`provision::layout::roots_alone`]). A user who could rename or write
+/// ([`provision::layout::roots_alone`]). The judge says where the program
+/// stands, so the flat roads of a 2.1 hand and the new roads ride the
+/// same code. A user who could rename or write
 /// the program or a folder above it could put another program at that
 /// path between the signature check and the run. The owner's half of the
 /// rule needs root to be shown false, so the tests show the rest.
-fn unpacked_program(l: &Layout, new: &Path) -> Result<String, String> {
-    let program = new.join("industry");
+fn unpacked_program(l: &Layout, at: &Members) -> Result<String, String> {
+    let program = unpacked_at(at);
     provision::layout::roots_alone(l, &program).map_err(|(at, why)| {
         format!(
             "{} {why}: root runs no program another user could change or move; \
@@ -617,7 +854,13 @@ pub fn carry_on<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let new = work_folder(l).join("new");
-    if !unpacked_here(exe, &new.join("industry")) {
+    // The judge admits the running program at either place: the flat
+    // `new/industry` a 2.1 host's hand leaves, and the `new/<top>/bin`
+    // program of a new-shape run. Both shapes at once, and neither, are
+    // refused by name before anything is read.
+    let at = members_of(&new, tag)?;
+    let program = unpacked_at(&at);
+    if !unpacked_here(exe, &program) {
         return Err(format!(
             "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
              nothing was changed",
@@ -641,14 +884,13 @@ pub fn carry_on<R: HostRunner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let reach = github_reach(&tokens, settings::app_id(s)?)?;
+    a_key_is_read(&tokens)?;
     finish(
         r,
         l,
         &dir,
         &pending,
         s,
-        &reach,
         tag,
         current,
         Rollback::CannotRead,
@@ -668,6 +910,9 @@ enum Rollback {
 /// The upgrade from the release unpacked in the work folder, once every
 /// check before the download has passed: the skills repositories, the
 /// rewrite, the swap, the units and the workshop, with the rollback.
+/// Each skills repository is read by the asking: as a stranger where it
+/// is shown, else with the one files token minted for that repository
+/// alone.
 #[allow(clippy::too_many_arguments)]
 fn finish<R: HostRunner>(
     r: &R,
@@ -675,7 +920,6 @@ fn finish<R: HostRunner>(
     dir: &Path,
     pending: &Pending,
     s: &settings::Settings,
-    reach: &provision::github::Reach,
     tag: &str,
     current: &str,
     back: Rollback,
@@ -684,13 +928,77 @@ fn finish<R: HostRunner>(
     let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
+    // The judge says where this release's members stand; everything below
+    // reads the unpacked release from there.
+    let at = members_of(&new, tag).map_err(|e| format!("{e}; nothing was changed"))?;
+    // The adapter folder a new-shape package carries stands as the
+    // installer folder of its own tag, made beside its place and renamed
+    // in before the units step: the new release's own init reads the
+    // adapter files from there before any flat tar in the programs
+    // folder. A rollback takes away a folder this run made and puts back
+    // the one that stood; after a good settle it stays, for the new
+    // release's own init is the one that reads it and takes it away once
+    // the folder of its pin answers. The old release's pinned folders
+    // stay: this run writes none of them directly.
+    let mut installer = at.adapter.as_ref().map(|package| {
+        let installed = crate::adapter::program_dir(l, tag);
+        Installer {
+            package: package.clone(),
+            installed,
+            // Read for real just before the swap below, where the keeping
+            // of that folder is decided.
+            stood: false,
+        }
+    });
+    // Armed until the swap begins: a refusal before it takes back what the placing added.
+    let mut take = TakesBack::default();
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
-        // Each repository is read as the App, by the reader's rule.
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), reach, say)
-            .map_err(|e| format!("{e}\nnothing was changed"))?;
-        let release = skill_repos::release_skills(&new.join("skills"))
+        // The asking reads a hidden repository on the child of the
+        // adapter program the pin names: stand that folder up from the
+        // release's own tar through the checks of `place_program` before
+        // the reading. Where it already answers the pin, nothing moves.
+        // With no tar in the package the child answers the pin or the
+        // asking refuses it, and `place_program` says which.
+        let pin = crate::adapter::parse_pin(crate::adapter::ADAPTER_PIN)
+            .map_err(|e| format!("{e}; nothing was changed"))?;
+        let dir = crate::adapter::program_dir(l, &pin.tag);
+        if !crate::adapter::folder_holds(&dir, &pin) {
+            // Only a folder this run made where none stood goes back.
+            let stood = dir.exists();
+            // The new shape hands the folder the package carries beside
+            // its programs; the flat shape, the one tar at its top.
+            let folder = at
+                .adapter
+                .as_ref()
+                .filter(|d| d.is_dir())
+                .map(|d| d.as_path());
+            let tar = at.base.join(crate::adapter::ADAPTER_FILES);
+            let src = folder.or_else(|| tar.is_file().then_some(tar.as_path()));
+            let made =
+                crate::adapter::place_program(l, &pin, src, Some(&format!("v{current}")), say)
+                    .map_err(|e| format!("{e}; nothing was changed"))?;
+            take.made_dir = (!stood && made).then_some(dir);
+        }
+        // Each repository is read by the asking, its own site opened
+        // for it alone; the checks refuse the run before anything on
+        // this host changes.
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), say, &mut |repo| {
+            r.release_site(repo).map_err(|e| match back {
+                Rollback::Here => e,
+                // The release before this one is still in place, and its
+                // gateway gives no token for a repository that is not public.
+                Rollback::CannotRead => format!(
+                    "{e}\nwhere {repo} is not public, v{current} gives {tag} no token for it: \
+                     take its [[skills]] entry out of industry.toml, upgrade, put it back, and \
+                     once the settings are pulled run sudo industry upgrade --version {tag}, \
+                     which puts {tag} in place again with the skills"
+                ),
+            })
+        })
+        .map_err(|e| format!("{e}\nnothing was changed"))?;
+        let release = skill_repos::release_skills(&at.skills)
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
         let clashes = skill_repos::clashes(&release, &fetched);
         if !clashes.is_empty() {
@@ -702,8 +1010,9 @@ fn finish<R: HostRunner>(
             .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
         fetched
     };
-
-    let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
+    let older = version(tag)? < version(current)?;
+    let added =
+        added_programs(&at.programs, older).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -719,9 +1028,18 @@ fn finish<R: HostRunner>(
         skills: l.skills().is_dir(),
     };
     // Every gate that refuses has passed: only now are the settings and the
-    // secrets rewritten.
+    // secrets rewritten, the old names of the app's secrets first.
+    old_secret_names(r, l, tag, say)?;
     apply_rewrite(r, l, dir, pending, say)?;
-    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
+    // What stands at the installer place decides its keeping in the swap.
+    // The placing above may have stood that very folder in this very run
+    // (the old pin's tag equal to the tag being installed), so `stood` is
+    // read right here, just before the swap is made, and not before the
+    // placing had its turn.
+    if let Some(i) = installer.as_mut() {
+        i.stood = i.installed.exists();
+    }
+    let (keep, mut put) = swap(l, &at, tag, &kept, &added, installer.as_ref());
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -733,14 +1051,42 @@ fn finish<R: HostRunner>(
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    // The swap has begun: the placed program stands with the release now.
+    take.done();
     if let Err(e) = run_steps(r, &put, say) {
         // Halfway is worse than either release: the old ones go back.
-        restore(r, l, &kept, &added, say)?;
+        restore(r, l, &kept, &added, installer.as_ref(), say)?;
         return Err(format!("{e}; v{current} is back in place"));
     }
     let mut enabled = Vec::new();
     match settle(r, l, s, Some(&mut enabled), say) {
         Ok(()) => {
+            // The check passed on the program folder the new release's
+            // adapter files made: the release's copy beside the programs
+            // has nothing left to do.
+            let _ = r.ask(
+                "rm",
+                &[
+                    "-f".to_owned(),
+                    path(&l.bin().join(crate::adapter::ADAPTER_FILES)),
+                ],
+            );
+            // The installer folder this run stood keeps its files for the
+            // new release's own init, which reads the adapter files from
+            // it to stand the folder of its pin. This run is the OLD
+            // program: it cannot know the new release's pin, and a sweep
+            // here would take the very folder the units run on when the
+            // new release pins a factory of its own name. The sweep
+            // belongs to the one who knows both folders, the new program
+            // at the end of its sync. The upgrade keeps nothing but the
+            // removal of its `.prev`, the copy the swap made of a folder
+            // that stood before it.
+            if let Some(i) = installer.as_ref().filter(|i| i.stood) {
+                let _ = r.ask(
+                    "rm",
+                    &["-rf".to_owned(), format!("{}.prev", i.installed.display())],
+                );
+            }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
@@ -752,29 +1098,108 @@ fn finish<R: HostRunner>(
             } else {
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
+            // The switch is certain here: the host's adapter hosts, which
+            // a release before them does not use, stop now and not before.
+            let leaves = leaves_the_adapter_hosts(current, tag)?;
+            let why = format!("{tag} does not use the adapter host");
+            let mut left = Vec::new();
+            if leaves {
+                for unit in crate::adapter::host_units(l) {
+                    let off = argv_owners::systemd_argv("disable", &["--now"], &unit);
+                    say(&format!("stop and disable {unit}: {why}"));
+                    let failed = match r.ask(off[0], &strs(&off[1..])) {
+                        Ok(o) if o.ok() => continue,
+                        Ok(o) => o.failure(),
+                        Err(e) => e.to_string(),
+                    };
+                    left.push((
+                        format!("{unit}: {failed}"),
+                        format!("sudo {}", off.join(" ")),
+                    ));
+                }
+            }
             // A failure that ran out its bound says the bring-up may still
             // be running or done, and names its unit to wait for or stop,
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            workshop(r, l, s, dir, say).map_err(|e| {
+            let brought = workshop(r, l, s, dir, say).map_err(|e| {
                 format!(
                     "upgraded to {tag}, but the workshop's container did not report taking it: \
                      {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
                      it first; then sudo industry workshop create brings it up to date again"
                 )
-            })
+            });
+            let mut failed = Vec::new();
+            if !left.is_empty() {
+                failed.push(hosts_left(tag, current, &left));
+            }
+            match brought {
+                // The container's adapter hosts are its 2.2 workshop's until
+                // the release's own create has taken the container.
+                Ok(Brought::Taken) if leaves => {
+                    let mut left = Vec::new();
+                    match service_containers::workshop::adapter_hosts_down(r, &why) {
+                        Ok(down) => {
+                            for (unit, step) in down {
+                                if let Err(e) = run_steps(r, &[step], say) {
+                                    left.push((e, in_container(r, &unit)));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let unread = format!("the container's rows do not read: {e}");
+                            for (unit, stop) in unread_rows(r, l) {
+                                let why = match unit {
+                                    Some(u) => format!("{u}: {unread}"),
+                                    None => unread.clone(),
+                                };
+                                left.push((why, stop));
+                            }
+                        }
+                    }
+                    if !left.is_empty() {
+                        failed.push(hosts_left(tag, current, &left));
+                    }
+                }
+                // A container that may stand is not one that is gone: its
+                // adapter hosts may still run, and the release's own create
+                // knows nothing of them, so the words name them.
+                Ok(Brought::Untold(e)) if leaves => {
+                    if let Some(run) = still_run(r, l, current, tag, &why) {
+                        failed.push(format!(
+                            "upgraded to {tag}, but whether the workshop's container is here \
+                             could not be told: {e}{run}"
+                        ));
+                    }
+                }
+                Ok(_) => {}
+                Err(mut e) => {
+                    if leaves && let Some(run) = still_run(r, l, current, tag, &why) {
+                        e.push_str(&run);
+                    }
+                    failed.push(e);
+                }
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(failed.join("\n"))
+            }
         }
         Err(failed) => {
+            if let Some(line) = bridge_cause(&failed) {
+                say(&line);
+            }
             say(&format!("{tag} failed its check; putting v{current} back"));
-            restore(r, l, &kept, &added, say)
+            restore(r, l, &kept, &added, installer.as_ref(), say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
             // What the new release turned on goes off again: the old program
             // may not have what those units run.
             let off: Vec<Step> = enabled
                 .iter()
                 .map(|u| {
-                    let off = provision::systemd_argv("disable", &["--now"], u);
+                    let off = argv_owners::systemd_argv("disable", &["--now"], u);
                     Step::new(
                         &format!("turn off {u}, which was off before"),
                         off[0],
@@ -804,6 +1229,28 @@ fn finish<R: HostRunner>(
     }
 }
 
+/// The cause of a failed check when it is the host's network and not the
+/// release: a container on the bridge cannot reach a host no factory works
+/// without. The release put back needs it as much, so the words say what
+/// to open first before the upgrade runs again.
+fn bridge_cause(failed: &str) -> Option<String> {
+    let hosts = check::unreached_code_hosts(failed);
+    if hosts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the check needs {} reachable from a container on the host's bridge, and {}: \
+         open first the host's firewall for the bridge's traffic out (with Docker on the host, \
+         systemctl status industry-forward and iptables -S DOCKER-USER), then run the upgrade again",
+        hosts.join(" and "),
+        if hosts.len() == 1 {
+            "it is not"
+        } else {
+            "they are not"
+        }
+    ))
+}
+
 fn path(p: &Path) -> String {
     p.display().to_string()
 }
@@ -815,15 +1262,17 @@ fn prev(p: &Path) -> std::path::PathBuf {
 }
 
 /// The steps that keep what is there as `.prev`, and those that put the
-/// release's programs, [`PROGRAMS`] and `added`, and its skills in place. The
+/// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
+/// read from the folders the judge answered for the unpacked release. The
 /// skills are replaced, not merged, so a skill or file the release dropped
 /// does not stay.
 fn swap(
     l: &Layout,
-    new: &Path,
+    at: &Members,
     tag: &str,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
@@ -865,7 +1314,7 @@ fn swap(
             vec![
                 "-m".into(),
                 "0755".into(),
-                path(&new.join(p)),
+                path(&at.programs.join(p)),
                 path(&bin.join(p)),
             ],
         ));
@@ -881,10 +1330,114 @@ fn swap(
         Step::new(
             &format!("put {tag}'s skills in place"),
             "cp",
-            vec!["-a".into(), path(&new.join("skills")), path(&skills)],
+            vec!["-a".into(), path(&at.skills), path(&skills)],
         ),
     ]);
+    // The release's adapter folder, whole, at the installer place of its
+    // own tag: made beside that place and renamed in, so a failure in the
+    // putting leaves the folder that stood untouched. The keeping of that
+    // folder travels with the other keeps, before the swap begins: a put
+    // that then fails finds the way back whole, the folder in `.prev` and
+    // nothing of ours standing at its place.
+    if let Some(i) = installer {
+        let fresh = format!("{}.new", i.installed.display());
+        if i.stood {
+            // A `.prev` left by a run that died would make the plain mv
+            // take the folder INSIDE it, where the way back is wrong:
+            // the place is cleared first, as the skills keep does its own.
+            keep.push(Step::new(
+                "clear the adapter kept before",
+                "rm",
+                vec!["-rf".into(), format!("{}.prev", i.installed.display())],
+            ));
+            keep.push(Step::new(
+                "keep the adapter folder that stood",
+                "mv",
+                vec![
+                    "-T".into(),
+                    path(&i.installed),
+                    format!("{}.prev", i.installed.display()),
+                ],
+            ));
+        }
+        // The adapter folders stand under one parent a host that never
+        // saw the new shape never made: the steps make that parent first,
+        // as the skills make their own. Without it the copy below cannot
+        // create its destination, and an upgrade to a new-shape package
+        // dies in the swap on a host that never installed one.
+        put.push(Step::new(
+            "a directory for the adapter folders",
+            "install",
+            vec![
+                "-d".into(),
+                "-m".into(),
+                "0755".into(),
+                path(i.installed.parent().unwrap_or(&i.installed)),
+            ],
+        ));
+        put.push(Step::new(
+            "clear the adapter folder left from before",
+            "rm",
+            vec!["-rf".into(), fresh.clone()],
+        ));
+        put.push(Step::new(
+            &format!("make {tag}'s adapter folder beside its place"),
+            "cp",
+            vec!["-a".into(), path(&i.package), fresh.clone()],
+        ));
+        // The host's own walk keeps a member's execute bits and no other
+        // special bit, but the folder the units run on may not end
+        // unrunnable whatever the tarball said. Each member
+        // that must run takes the executable end the program puts and the
+        // pinned folder take, after the copy and before the rename; the
+        // data files keep the mode of the road.
+        for member in adapter_members(&i.package) {
+            let name = member.display().to_string();
+            if name.ends_with(".wasm") || name.ends_with(".json") {
+                continue;
+            }
+            put.push(Step::new(
+                &format!("end {name} of {tag}'s adapter runnable"),
+                "install",
+                vec![
+                    "-m".into(),
+                    "0755".into(),
+                    path(&i.package.join(&member)),
+                    path(&std::path::Path::new(&fresh).join(&member)),
+                ],
+            ));
+        }
+        put.push(Step::new(
+            &format!("put {tag}'s adapter folder in place"),
+            "mv",
+            vec!["-T".into(), fresh, path(&i.installed)],
+        ));
+    }
     (keep, put)
+}
+
+/// The members a package's adapter folder holds, by path beside it, in
+/// one order: the swap reads them at step time to end its runnable ones
+/// runnable. A folder that is not there holds nothing, and the copy
+/// below says so when it runs.
+fn adapter_members(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&at) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dir) {
+                out.push(rel.to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// What was kept as `.prev` put back in place, and what the host did not
@@ -894,6 +1447,7 @@ fn restore<R: Runner>(
     l: &Layout,
     kept: &Kept,
     added: &[String],
+    installer: Option<&Installer>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let bin = l.bin();
@@ -933,7 +1487,124 @@ fn restore<R: Runner>(
             vec!["-a".into(), path(&prev(&skills)), path(&skills)],
         ));
     }
+    // Nothing of ours stands where the failed release put its installer
+    // folder: the folder this run made goes, and the one that stood comes
+    // back.
+    if let Some(i) = installer {
+        back.push(Step::new(
+            "take away the adapter copy made beside its place",
+            "rm",
+            vec!["-rf".into(), format!("{}.new", i.installed.display())],
+        ));
+        back.push(Step::new(
+            "take away the adapter folder of the failed release",
+            "rm",
+            vec!["-rf".into(), path(&i.installed)],
+        ));
+        if i.stood {
+            back.push(Step::new(
+                "put the old adapter folder back",
+                "mv",
+                vec![
+                    "-T".into(),
+                    format!("{}.prev", i.installed.display()),
+                    path(&i.installed),
+                ],
+            ));
+        }
+    }
     run_steps(r, &back, say)
+}
+
+/// The release line from which a host runs the adapter hosts: every
+/// release of 2.2, its pre-releases too, has them, and none of 2.1.
+const ADAPTER_HOSTS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 2,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// the adapter hosts behind: the program running has them and the release
+/// it puts in place has none, so nothing else stops them.
+fn leaves_the_adapter_hosts(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= ADAPTER_HOSTS_SINCE
+        && version(tag)?.version < ADAPTER_HOSTS_SINCE)
+}
+
+/// The words for the adapter hosts that did not stop on the way back: why
+/// each did not, and the command that stops it.
+fn hosts_left(tag: &str, current: &str, left: &[(String, String)]) -> String {
+    let mut words = format!(
+        "upgraded to {tag}, but adapter hosts of v{current}, which {tag} does not use, \
+         did not stop:"
+    );
+    for (why, stop) in left {
+        words.push_str(&format!("\n  {why}\n  stop it with {stop}"));
+    }
+    words
+}
+
+/// The words that the container's adapter hosts of `current` still run,
+/// each with the command that stops it once the container has taken `tag`;
+/// none when its rows say it has none. When its rows cannot be read, the
+/// host's own rows file names them, as [`unread_rows`] says.
+fn still_run<R: Runner>(r: &R, l: &Layout, current: &str, tag: &str, why: &str) -> Option<String> {
+    let units: Vec<String> = match service_containers::workshop::adapter_hosts_down(r, why) {
+        Ok(d) => d.into_iter().map(|(u, _)| in_container(r, &u)).collect(),
+        Err(_) => unread_rows(r, l)
+            .into_iter()
+            .map(|(_, stop)| stop)
+            .collect(),
+    };
+    (!units.is_empty()).then(|| {
+        format!(
+            "\nthe adapter hosts of v{current} in the container still run, \
+             and {tag} does not use them: once the container has taken {tag}, \
+             stop them with {}",
+            units.join("; ")
+        )
+    })
+}
+
+/// The container's adapter hosts when its own rows cannot be read, each
+/// with the command that stops it: the workshop's rows of the host's own
+/// rows file name them. When that file names none, or does not read, one
+/// command stops every adapter host the container has, unit by unit.
+fn unread_rows<R: Runner>(r: &R, l: &Layout) -> Vec<(Option<String>, String)> {
+    match crate::adapter::workshop_units(l) {
+        Some(units) => units
+            .into_iter()
+            .map(|u| {
+                let stop = in_container(r, &u);
+                (Some(u), stop)
+            })
+            .collect(),
+        None => vec![(None, in_container_as(r, EVERY_ADAPTER_HOST))],
+    }
+}
+
+/// The command, run in the container, that stops and disables each
+/// adapter host whose unit file stands there.
+const EVERY_ADAPTER_HOST: &str = "sh -c 'for u in /etc/systemd/system/industry-adapter@*.service; \
+     do [ -f \"$u\" ] && systemctl disable --now \"$(basename \"$u\")\"; done'";
+
+/// The command a person runs to stop and disable `unit` in the
+/// workshop's container.
+fn in_container<R: Runner>(r: &R, unit: &str) -> String {
+    in_container_as(r, &format!("systemctl disable --now {unit}"))
+}
+
+/// The command a person runs to run `command` in the workshop's container.
+fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
+    let project = r
+        .project()
+        .map(|p| format!(" --project {p}"))
+        .unwrap_or_default();
+    format!(
+        "sudo incus{project} exec {} -- {command}",
+        service_containers::workshop::CONTAINER
+    )
 }
 
 /// The workshop's container brought up to date by the program now in place,
@@ -949,22 +1620,22 @@ fn workshop<R: Runner>(
     current: &settings::Settings,
     dir: &Path,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Brought, String> {
     if current.workshop.is_none() {
-        return Ok(());
+        return Ok(Brought::NotThere);
     }
     match service_containers::workshop::has_container(r) {
         Ok(true) => {}
         Ok(false) => {
             say("no workshop container here; workshop create makes it");
-            return Ok(());
+            return Ok(Brought::NotThere);
         }
         Err(e) => {
             say(&format!(
                 "cannot tell whether the workshop container is here: {e}; \
                  workshop create brings it up"
             ));
-            return Ok(());
+            return Ok(Brought::Untold(e.to_string()));
         }
     }
     let layer = l
@@ -987,13 +1658,21 @@ fn workshop<R: Runner>(
     args.extend(elevate_workshop(l, dir, layer));
     say(what);
     match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
-        Ok(out) if out.ok() => Ok(()),
+        Ok(out) if out.ok() => Ok(Brought::Taken),
+        // systemd counts an end by a termination signal as clean and
+        // reports it as success: the supervisor of the elevated line
+        // turns it into the stopped code, which says so here; the caller
+        // adds the unit to wait for and the create that continues it
+        // (#2942).
+        Ok(out) if matches!(creds::end(out.status), creds::End::Stopped) => Err(format!(
+            "{what}: the run was stopped by a termination signal"
+        )),
         Ok(out) => Err(format!("{what}: {}", out.failure())),
         Err(e) if e.kind() == io::ErrorKind::TimedOut => {
             // The wait is over and the unit may still run: it is told to
             // stop, and the words say which unit, since a create run while
             // it still runs would race it.
-            let stop = provision::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
+            let stop = argv_owners::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
             let told = r.ask(stop[0], &strs(&stop[1..])).is_ok_and(|o| o.ok());
             let asked = if told {
                 format!("{BRING_UP_UNIT} was told to stop")
@@ -1006,6 +1685,19 @@ fn workshop<R: Runner>(
         }
         Err(e) => Err(format!("{what}: {e}")),
     }
+}
+
+/// What became of the workshop's container on an upgrade that did not fail
+/// to bring it up.
+#[derive(Debug, PartialEq, Eq)]
+enum Brought {
+    /// The bring-up ran and reported taking the release.
+    Taken,
+    /// The settings have no workshop, or its container is not there.
+    NotThere,
+    /// Whether its container is there could not be told, for this reason:
+    /// it may stand and run what the release before put in it.
+    Untold(String),
 }
 
 /// The unit `systemd-run` runs the bring-up as, named so that it can be
@@ -1044,7 +1736,7 @@ fn settle<R: HostRunner>(
         return Err(format!("the units: {}", out.failure()));
     }
     for u in check::running(s) {
-        let probe = provision::systemd_argv("is-enabled", &["--quiet"], u);
+        let probe = argv_owners::systemd_argv("is-enabled", &["--quiet"], u);
         let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {
             // Named before the step, so a step that fails halfway is
@@ -1052,10 +1744,10 @@ fn settle<R: HostRunner>(
             if let Some(e) = enabled.as_deref_mut() {
                 e.push(u);
             }
-            let on = provision::systemd_argv("enable", &["--now"], u);
+            let on = argv_owners::systemd_argv("enable", &["--now"], u);
             Step::new(&format!("enable and start {u}"), on[0], strs(&on[1..]))
         } else {
-            let again = provision::systemd_argv("try-restart", &[], u);
+            let again = argv_owners::systemd_argv("try-restart", &[], u);
             Step::new(&format!("restart {u}"), again[0], strs(&again[1..]))
         };
         run_steps(r, &[step], say)?;

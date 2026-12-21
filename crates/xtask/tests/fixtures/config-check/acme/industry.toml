@@ -1,6 +1,6 @@
 # A 1.0.x industry, cleaned of real names, that holds every key 2.0
 # ignores.
-[github]
+[adapter]
 app_id = 1
 
 [backend]
@@ -48,7 +48,7 @@ pool = "main"
 
 [concierge.limits]
 tokens_per_day = 500000
-# The concierge's filings, which the ticket wizard took over in #1619.
+# The concierge's filings, a 1.x setting (#1619).
 filed_per_day = 5
 
 [concierge.factory.acme-web]

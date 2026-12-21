@@ -9,15 +9,16 @@ use std::path::{Path, PathBuf};
 use settings::{Settings, envfile};
 
 use super::HostRunner;
+use super::adapter_app_setup::{self, On, Options, RealClock};
 use super::creds;
-use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
+use argv_owners::git_argv;
 use provision::create::Runner;
 use provision::layout::Answers;
 use provision::layout::Loaded;
 use provision::layout::{Layout, USER};
-use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
+use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,13 +27,11 @@ pub struct Needs {
     pub deploy_key: Option<String>,
     /// The secrets no one has given yet, by name.
     pub secrets: Vec<String>,
-    /// industry.toml has no `[github]` yet: `industry github setup` makes or
-    /// takes the app and prints the `[github] app_id` lines, and the host
-    /// waits for the pull request that adds them to reach it.
+    /// industry.toml has no `[adapter]` yet: the host waits for the pull
+    /// request that adds `[adapter] app_id` to reach it.
     pub github: bool,
-    /// The app's key is already in the shared layer, as the wizard left it
-    /// or a person stored it: of `github`, only the merge is left, and a
-    /// second `industry github setup` would stop.
+    /// The app's key is already in the shared layer, stored by a person
+    /// or by `industry github setup`: of `github`, only the merge is left.
     pub app_key: bool,
 }
 
@@ -261,10 +260,10 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
 
 /// The secrets the settings name: asked when a person can give them,
 /// generated when they are keys, listed when no one is there. Without
-/// `[github]` and without the app's key, the GitHub wizard runs first; it
-/// prints the `[github] app_id` lines for a pull request, and the host waits
-/// for that merge, since the ID is kept nowhere else. With `[github]`, only
-/// the app's key is asked (and the sign-in's client ID and secret for a
+/// `[adapter]`, the host waits for the pull request that adds `[adapter]
+/// app_id`, since the ID is kept nowhere else, and the app's setup runs
+/// first where its key is not there. With `[adapter]`, only the
+/// app's key is asked (and the sign-in's client ID and secret for a
 /// workshop).
 fn secrets<R: Runner, P: Prompt>(
     r: &R,
@@ -282,15 +281,20 @@ fn secrets<R: Runner, P: Prompt>(
         return Err(refused.join("\n"));
     }
     let no_app = s.github.is_none();
-    if no_app {
-        if settings::app_key(&first).is_err() {
-            let o = github_setup::Options::default();
-            match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
-                Ok(_) | Err(github_setup::Stop::NoOne(_)) => {}
-                Err(github_setup::Stop::Failed(e)) => return Err(e),
-            }
-        } else {
-            say("the app's key is in industry.env, and industry.toml has no [github] app_id yet");
+    if no_app && settings::app_key(&first).is_ok() {
+        say("the app's key is in industry.env, and industry.toml has no [adapter] app_id yet");
+    } else if no_app {
+        let on = On {
+            r,
+            l,
+            s,
+            dir,
+            settings_url,
+        };
+        match adapter_app_setup::setup(&on, &Options::default(), p, &mut RealClock, say) {
+            Ok(_) => {}
+            Err(adapter_app_setup::Stop::NoOne(e)) => say(&e),
+            Err(adapter_app_setup::Stop::Failed(e)) => return Err(e),
         }
     }
     // The wizard writes the layer itself, so it is read after it.
@@ -300,18 +304,45 @@ fn secrets<R: Runner, P: Prompt>(
     let mut asked = Vec::new();
     if !no_app {
         if settings::app_key(&text).is_err() {
-            asked.push(settings::GITHUB_APP_KEY.to_owned());
+            asked.push(settings::ADAPTER_APP_KEY.to_owned());
         }
-        // The workshop's sign-in.
+        // The workshop's sign-in: each client name is asked only when
+        // neither spelling of its owner-held pair speaks. A host with
+        // neither is a fresh one: the ask names the new spelling alone, the
+        // one 2.3 keeps reading; the answer is written under it. Where the
+        // old one speaks nothing is asked, and it goes on as it stands
+        // until 2.3.
         if s.workshop.is_some() {
-            asked.push(settings::GITHUB_CLIENT_ID.to_owned());
-            asked.push(settings::GITHUB_CLIENT_SECRET.to_owned());
+            if settings::app_secret(&text, settings::AppSecret::ClientId).is_none() {
+                asked.push(settings::ADAPTER_CLIENT_ID.to_owned());
+            }
+            if settings::app_secret(&text, settings::AppSecret::ClientSecret).is_none() {
+                asked.push(settings::ADAPTER_CLIENT_SECRET.to_owned());
+            }
         }
     }
     if let Some(g) = &s.gateway {
         for servers in g.servers.values() {
             asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
             gateway_reads.extend(servers.iter().filter_map(|v| v.token_env.clone()));
+        }
+        // The adapter listener mints as the App and makes the sign-in's
+        // code exchange: with `[adapter]` set it reads the App's key and the
+        // sign-in client at the gateway's start, so a change to any of the
+        // three under either spelling leaves the running gateway on the old
+        // value until it starts again.
+        if g.adapter_listen.is_some() && s.github.is_some() {
+            gateway_reads.extend(
+                [
+                    settings::GITHUB_APP_KEY,
+                    settings::ADAPTER_APP_KEY,
+                    settings::GITHUB_CLIENT_ID,
+                    settings::ADAPTER_CLIENT_ID,
+                    settings::GITHUB_CLIENT_SECRET,
+                    settings::ADAPTER_CLIENT_SECRET,
+                ]
+                .map(str::to_owned),
+            );
         }
     }
     let mut generated: Vec<String> = s
@@ -324,12 +355,8 @@ fn secrets<R: Runner, P: Prompt>(
     if let Some(workshop) = &s.workshop {
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
-    // The key the workshop takes the wizard's calls with: both get it, from
-    // `workshop create` and `wizard create`.
-    if s.wizard.is_some() {
-        generated.push(settings::WIZARD_KEY.to_owned());
-    }
-    // The same for Obeya's key: the workshop and Obeya both get it.
+    // The key the workshop takes Obeya's calls with: the workshop and Obeya
+    // both get it, from `workshop create` and `annex apply`.
     if s.obeya_on() {
         generated.push(settings::view::annex::ANNEX_OBEYA_KEY.to_owned());
     }

@@ -1,0 +1,11 @@
+{
+  "type": "request",
+  "v": 1,
+  "id": "c2",
+  "method": "POST",
+  "path": "f/1/drafts",
+  "body": {
+    "title": "Weekly board",
+    "draft": "The board, as the view wrote it."
+  }
+}

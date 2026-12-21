@@ -9,9 +9,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use port_site::testing::Hosts;
+use tehas_ports::Site;
+use tehas_ports::fake::{BoardOp, Fault, Op, World};
 use testing::{TestDir, write_exe};
 
+use crate::seam;
 use crate::unreached::NOWHERE;
 
 const SSH: &str = r#"#!/usr/bin/env bash
@@ -401,7 +406,7 @@ fn the_factory_s_stderr_comes_on_with_no_secret() {
         f.put("tehas.err", &s.text);
         let o = f.run(&["status", "--json"]);
         assert_eq!((o.code, o.lines()), (0, r#"{"api":1}"#.to_owned()));
-        assert!(!o.err.contains(&s.value), "{:?}: {}", s.shape, o.err);
+        assert!(!s.shows_in(&o.err), "{:?}: {}", s.shape, o.err);
         assert!(o.err.contains(redact::HIDDEN), "{:?}: {}", s.shape, o.err);
     }
     let plain = format!("{}\n", redact::plain_lines().join("\n"));
@@ -418,7 +423,7 @@ fn the_factory_s_stderr_comes_on_with_no_secret() {
 fn the_factory_s_status_comes_on_with_no_secret() {
     let f = F::new();
     let hidden = |o: &Out, s: &redact::Sample, what: &str| {
-        assert!(!o.out.contains(&s.value), "{what} {:?}: {}", s.shape, o.out);
+        assert!(!s.shows_in(&o.out), "{what} {:?}: {}", s.shape, o.out);
         assert!(
             o.out.contains(redact::HIDDEN),
             "{what} {:?}: {}",
@@ -933,22 +938,27 @@ fn over_mcp_stops_not_read_fail_the_sweep() {
     assert_eq!(f.read("mcp.log"), "status-sweep\n");
 }
 
-/// The chain is all GitHub's: not read, it prints nothing and exits 2,
-/// naming the read.
+/// The chain is all the code host's: its epic read refused by the port,
+/// it prints nothing and exits 2, naming the read.
 #[test]
 fn chain_says_which_read_github_refused() {
     let f = F::new();
+    let w = World::new().named("o/r");
+    let site: Arc<dyn Site> =
+        seam::faulty(&w, &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)]);
+    let _hosts = Hosts::of(&[("o/r", site)]);
+    seam::point(&f.dir.join("mw"), &_hosts);
     let o = f.run(&["chain", "10"]);
     assert_eq!((o.code, o.out.as_str()), (2, ""));
     assert!(
         o.err
-            .contains("millwright: t1: chain #10: GitHub not read (epic): #10: "),
+            .contains("millwright: t1: chain #10: the adapter was not read (epic): #10: "),
         "{}",
         o.err
     );
     assert_eq!(f.run(&["chain", "x"]).code, 64);
     assert_eq!(f.run(&["chain"]).code, 64);
-    // Over MCP it reads GitHub the same way.
+    // Over MCP it reads the code host the same way.
     f.mcp(&[]);
     assert_eq!(f.run(&["chain", "10"]).code, 2);
 }
@@ -960,7 +970,7 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
     assert_eq!(o.code, 2, "GitHub not read");
     assert!(
         o.err
-            .contains("industry-millwright: o/r: overlap: GitHub not read"),
+            .contains("industry-millwright: o/r: overlap: the adapter was not read"),
         "{}",
         o.err
     );
@@ -1057,4 +1067,35 @@ fn titles_hands_over_what_tehas_api_printed() {
     assert_eq!(f.read("ssh.log"), "gate factory api t1\n");
     f.mcp(&["MW_FACTORY_LOGIN=f-bot[bot]"]);
     assert_eq!(f.run(&["titles"]).code, 3, "without a gate, no title");
+}
+
+/// Without industry's gate, as in an agent session of the workshop, which
+/// holds none, every verb that would go through it says so plainly, and
+/// what it then leaves undone: no verb asks the gate, and none passes it
+/// over in silence.
+#[test]
+fn without_a_gate_each_gate_verb_says_the_session_holds_none() {
+    let f = F::new();
+    f.mcp(&["MW_FACTORY_LOGIN=f-bot[bot]"]);
+    let said = |args: &[&str]| {
+        let o = f.run(args);
+        let line = format!("{}: no gate to industry's host", args[0]);
+        assert!(o.err.contains(&line), "{args:?}: {}", o.err);
+        assert!(o.err.contains("MW_GATE is unset"), "{args:?}: {}", o.err);
+        o
+    };
+    assert_eq!(said(&["disk"]).code, 69);
+    assert_eq!(said(&["clean", "--dry-run"]).code, 69);
+    let sweep = said(&["status", "--sweep"]);
+    assert!(sweep.err.contains("drained or stopped"), "{}", sweep.err);
+    let stale = said(&["stale"]);
+    assert!(stale.err.contains("nothing is taken over"), "{}", stale.err);
+    let titles = said(&["titles"]);
+    assert_eq!(titles.code, 3, "no title is written");
+    assert!(titles.err.contains("no title is written"), "{}", titles.err);
+    assert!(
+        !f.read("ssh.log").lines().any(|l| l.starts_with("gate ")),
+        "{}",
+        f.read("ssh.log")
+    );
 }

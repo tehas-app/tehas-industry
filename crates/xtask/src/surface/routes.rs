@@ -6,7 +6,7 @@
 //!   match arm or an `if let`;
 //! - a slice of segments with a guard naming the method, `["f", project] if
 //!   get`;
-//! - a chain of conditions, `method == Method::POST && path == "/wizard/take"`;
+//! - a chain of conditions, `method == Method::POST && path == "/annex/obeya/take"`;
 //! - a router's registration, `.route("/host/ticket/{n}", any(h_host_link))`:
 //!   the path is its literal or the `const` of the same file naming it, and
 //!   the method is the `get` or `post` or `any` wrapper, through any chain of

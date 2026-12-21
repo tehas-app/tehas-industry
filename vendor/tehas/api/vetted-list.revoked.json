@@ -1,0 +1,97 @@
+{
+  "api": 1,
+  "about": "The vetted list after a revocation.",
+  "serial": 13,
+  "expires": "2027-06-30T00:00:00Z",
+  "plugins": [
+    {
+      "name": "review",
+      "about": null,
+      "repo": "https://github.com/tehas-app/tehas-plugin-review",
+      "asks": [
+        "view",
+        "menu"
+      ],
+      "model": false,
+      "needs": {
+        "tehas": "2.1"
+      },
+      "state": "revoked",
+      "vetted": {
+        "repo": "tehas-app/tehas-plugin-review",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "version": "1.2.0",
+        "dist_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "vendor": {
+          "left-pad": {
+            "version": "1.3.0",
+            "upstream": "registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+            "matches": true
+          }
+        },
+        "wasm": {
+          "review.wasm": {
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "rebuilt": true
+          }
+        },
+        "grants": [
+          "view",
+          "menu"
+        ],
+        "policy": "tehas:plugin@2.0.0",
+        "tests": "passed",
+        "blessed": false,
+        "state": "revoked",
+        "at": "2026-12-02T00:00:00Z",
+        "by": "vet.yml",
+        "refusal": "withdrawn: a vendor library no longer matched its upstream"
+      }
+    },
+    {
+      "name": "github",
+      "about": "The GitHub adapter.",
+      "repo": "https://github.com/tehas-app/tehas-plugin-github",
+      "asks": [
+        "view"
+      ],
+      "model": false,
+      "needs": {
+        "tehas": "2.1"
+      },
+      "state": "vetted",
+      "vetted": {
+        "repo": "tehas-app/tehas-plugin-github",
+        "commit": "89abcdef0123456789abcdef0123456789abcdef",
+        "version": "1.0.0",
+        "dist_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "routes_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "vendor": {},
+        "wasm": {
+          "github.wasm": {
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "rebuilt": true
+          }
+        },
+        "origins": [
+          {
+            "id": "api",
+            "host": "api.github.com",
+            "credential": true
+          }
+        ],
+        "grants": [
+          "view"
+        ],
+        "policy": "tehas:adapter@2.0.0",
+        "tests": "passed",
+        "blessed": true,
+        "state": "vetted",
+        "at": "2026-12-02T00:00:00Z",
+        "by": "vet.yml"
+      }
+    }
+  ]
+}

@@ -25,6 +25,7 @@ pub(crate) mod triage;
 // the memory.
 pub use subject::{Is, Read, SiteSubjects, Subject, Subjects};
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -131,14 +132,14 @@ pub const USAGE: &str = queue::fill!(
                                           so the workshop offers them as buttons.
                                           --pr names the pull request it is
                                           about. The issue and the pull request
-                                          are read on GitHub first: a closed
+                                          are read first: a closed
                                           issue, or one not read, is refused
                                           (1); a merged pull request is said
   ask open [--all|--limit <n>]            this factory's unanswered asks whose
                                           work is not done, one a line: id,
                                           time, issue, question and options,
                                           separated by a tab. Each ask's issue
-                                          and pull request are read on GitHub:
+                                          and pull request are read:
                                           one whose issue is closed or whose
                                           pull request is merged is not shown
                                           but named on a line in brackets, and
@@ -350,7 +351,7 @@ impl Settings {
             read_from.push(format!("{key}={v} ({from})"));
             now.push(format!("{key}={v}"));
         }
-        let hours = set("MW_STALE_HOURS").unwrap_or_else(|| "12".into());
+        let hours = set("MW_STALE_HOURS").unwrap_or_else(|| STALE_HOURS.into());
         if !stale_hours_ok(&hours) {
             return Err(Stop::setting(format!(
                 "MW_STALE_HOURS is whole hours, 1 to 720, not {hours}"
@@ -398,10 +399,14 @@ impl Settings {
         let Some(dir) = &self.scripts_dir else {
             return String::new();
         };
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["rev-parse", "HEAD"])
+        let words = argv_owners::git_argv(&[
+            OsStr::new("-C"),
+            dir.as_os_str(),
+            OsStr::new("rev-parse"),
+            OsStr::new("HEAD"),
+        ]);
+        std::process::Command::new(words[0])
+            .args(&words[1..])
             .stderr(std::process::Stdio::null())
             .output()
             .ok()
@@ -411,8 +416,12 @@ impl Settings {
     }
 }
 
+/// The hours a ticket goes untouched before it is abandoned when
+/// `MW_STALE_HOURS` is unset, as `mw_load` defaults it.
+pub const STALE_HOURS: &str = "12";
+
 /// `mw_load`'s rule: 1 to 720, no leading zero.
-fn stale_hours_ok(h: &str) -> bool {
+pub fn stale_hours_ok(h: &str) -> bool {
     !h.starts_with('0')
         && (1..=3).contains(&h.len())
         && h.bytes().all(|b| b.is_ascii_digit())

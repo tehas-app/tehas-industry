@@ -1,0 +1,32 @@
+[fields.name]
+type = "ident"
+doc = "the schema's name: api/<name>.schema.json"
+
+[fields.repo]
+type = "ident"
+doc = "the owner's repository in tehas-app, for $id"
+example = "tehas-factory"
+
+[fields.title]
+type = "string"
+doc = "what prints or sends it, such as `tehas disk --json`"
+
+[fields.description]
+type = "string"
+doc = "what the object is and who reads it; the jig adds the closing sentences"
+
+[fields.test]
+type = "path"
+doc = "the test that checks the samples against the schema and the code"
+example = "console/tests/json_contract.rs"
+
+[fields.version_key]
+type = "string"
+default = "api"
+doc = "the top-level field that carries the shape's version"
+
+[fields.version]
+type = "int"
+default = 1
+min = 1
+doc = "the shape's version"

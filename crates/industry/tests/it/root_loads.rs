@@ -12,13 +12,9 @@ use std::path::{Path, PathBuf};
 const OWNER: &str = "crates/provision/src/layout/root_settings.rs";
 
 /// The crates left out, each with why no code of theirs runs as root.
-const NOT_ROOTS: [(&str, &str); 6] = [
+const NOT_ROOTS: [(&str, &str); 5] = [
     ("settings", "the loader itself and its own edits"),
     ("gateway", "industry-gateway runs as the industry user"),
-    (
-        "mcp",
-        "the MCP server runs inside a factory's or the workshop's machine",
-    ),
     ("workshop", "the workshop runs in its own container"),
     (
         "xtask",
@@ -26,6 +22,15 @@ const NOT_ROOTS: [(&str, &str); 6] = [
     ),
     ("testing", "the tests' helpers"),
 ];
+
+/// The files of a crate that runs as root that are themselves no root's
+/// code, each with why. `industry-mcp` was the mcp crate's, left out whole
+/// for that reason; it is millwright's second binary now (#1952), so its
+/// file is left out by name and the rest of millwright is still read.
+const NOT_ROOT_FILES: [(&str, &str); 1] = [(
+    "crates/millwright/src/bin/industry_mcp.rs",
+    "industry-mcp runs inside the workshop's machine, as pi's command",
+)];
 
 /// The direct reads that read a copy root already made, by file and line,
 /// each with why.
@@ -89,7 +94,7 @@ fn direct_loads(root: &Path) -> Vec<String> {
         rust_files(&c.path().join("src"), &mut files);
         for f in files {
             let shown = f.strip_prefix(root).unwrap().display().to_string();
-            if shown == OWNER {
+            if shown == OWNER || NOT_ROOT_FILES.iter().any(|(file, _)| shown == *file) {
                 continue;
             }
             let text = std::fs::read_to_string(&f).unwrap();

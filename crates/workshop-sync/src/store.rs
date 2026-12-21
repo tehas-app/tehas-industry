@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use queue::ticket::{Hold, Source, Ticket};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::board::Book;
@@ -205,7 +205,7 @@ pub struct ChatRow {
 /// The most rows of a chat one read gives: the newest of them.
 pub const CHAT_MAX: u32 = 500;
 
-/// What the wizard did for one draft of one person.
+/// What a filing did for one draft of one person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(into = "FiledRow")]
 pub enum Filed {
@@ -267,12 +267,23 @@ impl From<Filed> for FiledRow {
     }
 }
 
-/// One change the wizard made to an issue: who, and when.
+/// One change a person made to an issue through the workshop: who, and
+/// when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRow {
     pub login: String,
     pub at: i64,
 }
+
+/// How long one statement waits for the write lock before it fails. A
+/// loaded machine can put a writer to sleep while it holds the lock, so
+/// a statement can wait past a few seconds and still get its turn: a
+/// press waits rather than fails with database is locked. A statement
+/// that waits holds the write connection's mutex while it waits, up to
+/// this bound, so other writes on the handle wait with it; reads answer
+/// on the read only connection and do not wait, and a claim waits at
+/// most once.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ORDER: &str = "order";
 const CURSOR: &str = "cursor";
@@ -286,9 +297,17 @@ const COLOURS: (&str, &str) = ("", "usage colours");
 const RELEASES: &str = "releases";
 
 pub struct Store {
-    // A mutex, so sessions on other threads append while the web server
-    // reads. Each call holds it for one short statement.
+    // The write connection, behind a mutex so sessions on other threads
+    // append while the web server runs. A statement that waits for the
+    // write lock holds this mutex while it waits, up to BUSY_TIMEOUT, so
+    // other writes on the handle wait with it; reads answer on the read
+    // connection below and do not wait, and a claim waits at most once.
     db: Mutex<Connection>,
+    // The same file, opened read only, for every call whose body runs
+    // SELECTs alone: a WAL reader never waits on a writer, so a statement
+    // waiting for the write lock on the write connection cannot stall a
+    // read with it.
+    rd: Mutex<Connection>,
     /// The factories a release press is being handled for: one at a time,
     /// so two presses at once cannot both open a bump.
     presses: Mutex<HashSet<String>>,
@@ -333,7 +352,7 @@ impl Store {
         // WAL lets the page read lines while a session appends them.
         db.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(sqlerr)?;
         db.execute_batch(SCHEMA)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         // A store made before answers said whether plugin skills shaped
@@ -364,15 +383,26 @@ impl Store {
             db.execute_batch("ALTER TABLE comment_keys ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
                 .map_err(sqlerr)?;
         }
+        // The read connection opens only after the schema and the column
+        // upgrades ran on the write connection, so it finds a built file.
+        let rd = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        rd.busy_timeout(BUSY_TIMEOUT).map_err(sqlerr)?;
         Ok(Store {
             db: Mutex::new(db),
+            rd: Mutex::new(rd),
             presses: Mutex::new(HashSet::new()),
         })
     }
 
     /// The commit of each skills repository `shift` ran, by repository.
     pub fn shift_skill_repos(&self, shift: i64) -> Result<BTreeMap<String, String>, String> {
-        let db = self.db();
+        let db = self.rd();
         let mut q = db
             .prepare("SELECT repo, commit_id FROM shift_skill_repos WHERE shift = ?1")
             .map_err(sqlerr)?;
@@ -384,7 +414,7 @@ impl Store {
 
     /// What `shift` read, by path, with how many times.
     pub fn skill_reads(&self, shift: i64) -> Result<Vec<(String, i64)>, String> {
-        let db = self.db();
+        let db = self.rd();
         let mut q = db
             .prepare("SELECT path, count FROM skill_reads WHERE shift = ?1 ORDER BY path")
             .map_err(sqlerr)?;
@@ -400,6 +430,13 @@ impl Store {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The read only connection, for calls whose body runs SELECTs alone.
+    fn rd(&self) -> MutexGuard<'_, Connection> {
+        // As with the write connection: a panic leaves the connection
+        // usable, a reader changes nothing.
+        self.rd.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The line of `factory` numbered `seq`, if it has one.
     pub fn line(&self, factory: &str, seq: i64) -> Result<Option<Line>, String> {
         let got = self.select(
@@ -412,7 +449,7 @@ impl Store {
     /// The reply to the sender's message whose line is `id`, once a turn
     /// answered it.
     pub fn answer(&self, factory: &str, id: i64) -> Result<Option<String>, String> {
-        self.db()
+        self.rd()
             .query_row(
                 "SELECT answer FROM answers WHERE factory = ?1 AND id = ?2",
                 params![factory, id],
@@ -437,7 +474,7 @@ impl Store {
     /// whole history.
     pub fn before_last(&self, factory: &str, n: u32) -> Result<i64, String> {
         let got = self
-            .db()
+            .rd()
             .query_row(
                 "SELECT seq FROM lines WHERE factory = ?1
                  ORDER BY seq DESC LIMIT 1 OFFSET ?2",
@@ -451,7 +488,7 @@ impl Store {
 
     /// The sequence number of `factory`'s last line, 0 when it has none.
     pub fn last_seq(&self, factory: &str) -> Result<i64, String> {
-        self.db()
+        self.rd()
             .query_row(
                 "SELECT COALESCE(MAX(seq), 0) FROM lines WHERE factory = ?1",
                 params![factory],
@@ -464,7 +501,7 @@ impl Store {
     /// last message: the tab's dot.
     pub fn waits_for_admin(&self, factory: &str) -> Result<bool, String> {
         let kind: Option<String> = self
-            .db()
+            .rd()
             .query_row(
                 "SELECT json_extract(line, '$.kind') AS k FROM lines
                  WHERE factory = ?1 AND k IN ('question', 'admin')
@@ -478,7 +515,7 @@ impl Store {
     }
 
     fn select(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<(i64, Line)>, String> {
-        let db = self.db();
+        let db = self.rd();
         let mut q = db.prepare(sql).map_err(sqlerr)?;
         let rows = q
             .query_map(args, |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
@@ -538,7 +575,7 @@ impl Store {
         self.set(COLOURS.0, COLOURS.1, &json)
     }
 
-    /// What the wizard did for `draft` of `login` on `factory`: the issue it
+    /// What a filing did for `draft` of `login` on `factory`: the issue it
     /// filed, or a press that began and recorded no issue. A retry returns
     /// the first and checks GitHub for the second.
     pub fn filed(&self, factory: &str, login: &str, draft: &str) -> Result<Option<Filed>, String> {
@@ -631,7 +668,7 @@ impl Store {
     /// Every kept ticket of `factory`: its state and the time of the newest
     /// label event recorded for it.
     pub fn tickets(&self, factory: &str) -> Result<BTreeMap<u64, (Ticket, Option<i64>)>, String> {
-        let db = self.db();
+        let db = self.rd();
         let mut q = db
             .prepare("SELECT issue, state, seen FROM tickets WHERE factory = ?1")
             .map_err(sqlerr)?;
@@ -660,7 +697,7 @@ impl Store {
         issue: u64,
     ) -> Result<Option<(Ticket, Vec<HistoryRow>)>, String> {
         let n = issue_key(issue)?;
-        let db = self.db();
+        let db = self.rd();
         let json: Option<String> = db
             .query_row(
                 "SELECT state FROM tickets WHERE factory = ?1 AND issue = ?2",
@@ -708,7 +745,7 @@ impl Store {
     /// The live hold of one ticket of `factory`, as the last sync read it.
     pub fn hold(&self, factory: &str, issue: u64) -> Result<Option<Hold>, String> {
         let got: Option<(String, String, String)> = self
-            .db()
+            .rd()
             .query_row(
                 "SELECT by, reason, waited_on FROM holds WHERE factory = ?1 AND issue = ?2",
                 params![factory, issue_key(issue)?],
@@ -913,7 +950,7 @@ impl Store {
         factory: &str,
         issue: u64,
     ) -> Result<Option<crate::ticket_chat::Pending>, String> {
-        self.db()
+        self.rd()
             .query_row(
                 "SELECT kind, choice, by, at FROM pending WHERE factory = ?1 AND issue = ?2",
                 params![factory, issue_key(issue)?],
@@ -959,7 +996,7 @@ impl Store {
         login: &str,
     ) -> Result<Option<crate::ticket_chat::Cut>, String> {
         let text: Option<String> = self
-            .db()
+            .rd()
             .query_row(
                 "SELECT cut FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
                 params![factory, issue_key(issue)?, login.to_ascii_lowercase()],
@@ -1046,7 +1083,7 @@ impl Store {
     ) -> Result<CommentKey, String> {
         if peek {
             let row = self
-                .db()
+                .rd()
                 .query_row(
                     "SELECT url FROM comment_keys
                      WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
@@ -1061,8 +1098,14 @@ impl Store {
                 None => CommentKey::Claimed,
             });
         }
-        let made = self
-            .db()
+        // The three statements share one immediate transaction, so the
+        // claim waits for the write lock once, at its opening, whatever
+        // the answer. The transaction commits before any answer returns.
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        let made = tx
             .execute(
                 "INSERT INTO comment_keys (factory, issue, login, key, url, at)
                  VALUES (?1, ?2, ?3, ?4, NULL, ?5)
@@ -1077,10 +1120,10 @@ impl Store {
             )
             .map_err(sqlerr)?;
         if made == 1 {
+            tx.commit().map_err(sqlerr)?;
             return Ok(CommentKey::Claimed);
         }
-        let row = self
-            .db()
+        let row = tx
             .query_row(
                 "SELECT url, at FROM comment_keys
                  WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4",
@@ -1091,6 +1134,7 @@ impl Store {
             .map_err(sqlerr)?;
         let (url, at) = row.unwrap_or((None, 0));
         if let Some(url) = url {
+            tx.commit().map_err(sqlerr)?;
             return Ok(CommentKey::Posted(url));
         }
         if now - at >= crate::ticket_chat::PENDING_STALE {
@@ -1098,8 +1142,7 @@ impl Store {
             // it. The one UPDATE takes the row only from the state just
             // read, so two claims of one aged key leave one winner and
             // the other sees a fresh Pending.
-            let taken = self
-                .db()
+            let taken = tx
                 .execute(
                     "UPDATE comment_keys SET at = ?5
                      WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
@@ -1115,9 +1158,11 @@ impl Store {
                 )
                 .map_err(sqlerr)?;
             if taken == 1 {
+                tx.commit().map_err(sqlerr)?;
                 return Ok(CommentKey::Claimed);
             }
         }
+        tx.commit().map_err(sqlerr)?;
         Ok(CommentKey::Pending)
     }
 
@@ -1158,6 +1203,8 @@ impl Store {
             .map_err(sqlerr)
     }
 
+    // The keys keep the words 2.0 stored them under, so the drafts and the
+    // changes noted before 2.1 are still found.
     fn draft_key(login: &str, draft: &str) -> String {
         format!("wizard-draft:{}:{draft}", login.to_ascii_lowercase())
     }
@@ -1188,7 +1235,7 @@ impl Store {
     }
 
     fn chat_rows(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<ChatRow>, String> {
-        let db = self.db();
+        let db = self.rd();
         let mut q = db.prepare(sql).map_err(sqlerr)?;
         let rows = q
             .query_map(args, |r| {
@@ -1223,7 +1270,7 @@ impl Store {
     }
 
     fn get(&self, factory: &str, key: &str) -> Result<Option<String>, String> {
-        self.db()
+        self.rd()
             .query_row(
                 "SELECT value FROM kv WHERE factory = ?1 AND key = ?2",
                 params![factory, key],
@@ -1307,7 +1354,7 @@ impl Keep for Store {
 
     fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String> {
         let n: Option<i64> = self
-            .db()
+            .rd()
             .query_row(
                 "SELECT count FROM guard_holds WHERE factory = ?1 AND day = ?2",
                 params![factory, day],

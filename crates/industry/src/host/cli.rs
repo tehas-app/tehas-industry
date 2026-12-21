@@ -6,11 +6,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use industry_host::creds::{self, elevate, elevate_annex, elevate_wizard, elevate_workshop};
-use industry_host::github_setup::{self, RealClock};
+use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
 use industry_host::upgrade;
+use industry_host::{GithubOptions, GithubStop, On, RealClock};
 use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
@@ -23,6 +23,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry upgrade --continue vX.Y.Z [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
+       industry secrets unset --line N [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
@@ -38,9 +39,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   again. --dump prints the answers it keeps. --units-only
                   writes only the units, from the current settings, and
                   has systemd read them when one changed
-  bootstrap       from a laptop with gh signed in: download the release
-                  for the host, check its signature, copy it over ssh and
-                  run init there, asking here
+  bootstrap       from a laptop: download the release for the host, check
+                  its signature, copy it over ssh and run init there,
+                  asking here
   doctor          the preflight and the check, and each factory's
                   machine against its size, changing nothing
   upgrade         move this host's programs and the workshop's skills to a
@@ -57,19 +58,20 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
-                  one is not a name or the layer does not set it
-  github setup    make the industry's one GitHub App from a manifest (one
-                  link to open, one code to paste back), or take one with
-                  --existing; its key, client ID and secret go into
-                  industry.env. Prints the [github] lines for industry.toml.
-                  On a host that has its app it only checks. --factory
-                  makes or takes an app of that factory alone: its key goes
-                  into <factory>.env, and it prints the [github] lines for
-                  the factory's factory.toml
+                  one is not a name or the layer does not set it. list
+                  tells a line that is refused, or may be a value with no
+                  name, by its number: unset --line takes that one out
+  github setup    make the industry's one app for the adapter from a
+                  manifest (one link to open, one code to paste back), or
+                  take one with --existing; its key, client ID and secret
+                  go into industry.env. Prints the [adapter] lines for
+                  industry.toml. On a host that has its app it only checks.
+                  --factory does it for an app of that factory alone, with
+                  <factory>.env and the factory's factory.toml
   github check    the app's login and permissions, one token made, and
                   whether it reaches every repository the settings name;
-                  then each factory with an app of its own, on its own
-                  repositories. --factory checks that factory's app alone
+                  then each factory with an adapter's app of its own, on its
+                  own repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -90,8 +92,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run that died left. status says what holds the industry.
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, workshop create, wizard
-  create and annex apply as root with millwright's";
+  run as industry with that factory's secrets, workshop create and annex
+  apply as root with millwright's";
 
 // The statuses the host commands end with, named: 1, 64, 77 and 78, the
 // same statuses as the binary's own in main.rs, with the meanings
@@ -106,12 +108,9 @@ pub const EX_CONFIG: u8 = 78;
 fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
-    // The GitHub wizard's link is pasted into a browser whole: no prefix.
-    if line.starts_with("data:text/html;base64,") {
-        eprintln!("{line}");
-    } else {
-        eprintln!("industry: {line}");
-    }
+    // The App setup's link is pasted into a browser whole: no prefix.
+    let whole = line.starts_with("data:text/html;base64,");
+    eprintln!("{}{line}", if whole { "" } else { "industry: " });
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -159,9 +158,19 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_workshop)
 }
 
-/// `wizard create` on a host init set up: run as root, without `--repo`.
-fn wizard(rest: &[String]) -> Option<ExitCode> {
-    as_root(rest, elevate_wizard)
+/// What `industry wizard create` answers, whatever follows it: 2.1 removed
+/// the ticket wizard (#2745), and a script of a 2.0 host that still runs
+/// the command learns why it fails. Deprecated: this answer is for removal
+/// in v3.0, when the command is unknown as any other.
+const WIZARD_REMOVED: &str = "wizard create: the ticket wizard was removed in industry 2.1, \
+    and there is nothing to create; file tickets as issues of the product repository \
+    (deploy/README.md, \"The ticket wizard from 2.0\")";
+
+/// `industry wizard create`: [`WIZARD_REMOVED`] and a failure. Deprecated:
+/// for removal in v3.0.
+fn wizard_removed() -> ExitCode {
+    say(WIZARD_REMOVED);
+    ExitCode::from(EX_FAILED)
 }
 
 /// `annex apply [<name>]` on a host init set up: run as root, without
@@ -173,19 +182,29 @@ fn annex(rest: &[String]) -> Option<ExitCode> {
         [apply, name] if apply == "apply" && !name.starts_with('-') => Some(name.as_str()),
         _ => return None,
     };
-    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name))
+    let command = match name {
+        Some(name) => format!("annex apply {name}"),
+        None => "annex apply".to_owned(),
+    };
+    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name), &command)
 }
 
 fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
-    elevated(elevate)
+    elevated(elevate, "workshop create")
 }
 
 /// Run what `elevate` names through `systemd-run` as root, on a host init
 /// set up, when this is root; None otherwise, for `main.rs` to parse.
-fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
+/// A run a termination signal stopped is a failure with the words of
+/// [`creds::stopped_host`]: systemd counts such an end as clean, so the
+/// exit code alone would say the run finished (#2942).
+fn elevated(
+    elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>,
+    command: &str,
+) -> Option<ExitCode> {
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let a = provision::layout::load(&l).ok().flatten()?;
@@ -201,7 +220,13 @@ fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<Exi
         .args(elevate(&l, &dir, layer))
         .status();
     Some(match ran {
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        Ok(s) => match creds::end(s.code()) {
+            creds::End::Stopped => {
+                say(&creds::stopped_host(command));
+                ExitCode::from(EX_FAILED)
+            }
+            creds::End::Code(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
+        },
         Err(e) => {
             say(&format!("systemd-run: {e}"));
             ExitCode::from(EX_FAILED)
@@ -234,13 +259,13 @@ fn waiting(needs: &Needs) {
     }
     if needs.github && needs.app_key {
         say(
-            "waiting for [github] app_id in industry.toml: merge the [github] lines industry \
-             github setup printed in the settings repository and let the merge reach this host \
+            "waiting for [adapter] app_id in industry.toml: merge the [adapter] app_id lines in \
+             the settings repository and let the merge reach this host \
              (sudo systemctl start industry-pull)",
         );
     } else if needs.github {
         say(
-            "waiting for [github] app_id in industry.toml: sudo industry github setup makes or \
+            "waiting for [adapter] app_id in industry.toml: sudo industry github setup makes or \
              takes the app and prints the lines; merge them in the settings repository and let \
              the merge reach this host (sudo systemctl start industry-pull)",
         );
@@ -297,9 +322,9 @@ fn init(args: &[String]) -> Option<ExitCode> {
                     return code(78);
                 }
             };
-            init::run(&r, &l, Some(a), &mut Never, &mut say)
+            init::run(&r, &l, Some(&crate::tag()), Some(a), &mut Never, &mut say)
         }
-        None => init::run(&r, &l, None, &mut Terminal, &mut say),
+        None => init::run(&r, &l, Some(&crate::tag()), None, &mut Terminal, &mut say),
     };
     match done {
         Ok(Outcome::Done) => {
@@ -333,15 +358,18 @@ fn skills_waiting(l: &Layout) {
         &loaded.settings.skills,
         &industry_host::installed(&l.skills()),
     ) {
-        say("the skills repositories of the settings are not in place: \
-             sudo industry upgrade fetches them and puts them there");
+        let tag = crate::tag();
+        say(&format!(
+            "the skills repositories of the settings are not in place: sudo industry upgrade \
+             --version {tag} puts {tag} in place again with them"
+        ));
     }
 }
 
 /// The units from this program and the current settings, for `upgrade` and
 /// after every pull.
 fn units(l: &Layout) -> ExitCode {
-    match init::units_only(&System, l, &mut say) {
+    match init::units_only(&System, l, Some(&crate::tag()), &mut say) {
         Ok(_) => ExitCode::SUCCESS,
         Err(Stop::Settings(e)) => {
             e.lines().for_each(say);
@@ -366,7 +394,7 @@ fn doctor(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    Some(doctor_run(project.as_deref()))
+    Some(doctor_run(project.as_deref(), preflight::gather))
 }
 
 /// The arguments of `industry doctor`: Some with the `--project` of the
@@ -410,7 +438,11 @@ fn host_memory_gib() -> Option<u32> {
     u32::try_from(kib / (1024 * 1024)).ok()
 }
 
-fn doctor_run(project: Option<&str>) -> ExitCode {
+/// The doctor's run, which asks `gather` what the host is.
+fn doctor_run(
+    project: Option<&str>,
+    gather: impl FnOnce(&OnProject) -> Result<preflight::Facts, String>,
+) -> ExitCode {
     let l = host();
     // The settings are read before the host is asked: `[backend] project`
     // is what the port carries and what the warning compares against.
@@ -428,7 +460,7 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
         }
     });
     let r = OnProject::new(want.clone());
-    let facts = match preflight::gather(&r) {
+    let facts = match gather(&r) {
         Ok(f) => f,
         Err(e) => {
             say(&e);
@@ -461,7 +493,10 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
                 ),
             }
         }
-        Some(Err(e)) => bad.push(e),
+        Some(Err(e)) => {
+            bad.push(e);
+            bad.extend(industry_host::workshop_held(&l, "the settings do not load"));
+        }
         None => bad.push("init has not run on this host".to_owned()),
     }
     if bad.is_empty() {
@@ -477,16 +512,19 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
     let (sub, rest) = args.split_first()?;
     let (mut name, mut factory) = (None, None);
     let mut unset_names: Vec<String> = Vec::new();
+    let mut line: Option<usize> = None;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--factory" => factory = Some(it.next()?.clone()),
+            "--line" if sub == "unset" && line.is_none() => line = Some(it.next()?.parse().ok()?),
             n if sub == "unset" => unset_names.push(n.to_owned()),
             n if name.is_none() && sub == "set" => name = Some(n.to_owned()),
             _ => return None,
         }
     }
-    if sub == "unset" && unset_names.is_empty() {
+    // Names or one line: the numbers move when a name goes.
+    if sub == "unset" && unset_names.is_empty() == line.is_none() {
         return None;
     }
     if let Err(c) = root() {
@@ -512,7 +550,11 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
         }
         "unset" => {
             let names: Vec<&str> = unset_names.iter().map(String::as_str).collect();
-            match creds::unset(&r, &l, factory.as_deref(), &names, &mut say) {
+            let done = match line {
+                Some(n) => creds::unset_line(&r, &l, factory.as_deref(), n, &mut say),
+                None => creds::unset(&r, &l, factory.as_deref(), &names, &mut say),
+            };
+            match done {
                 Ok(()) => code(0),
                 Err(e) => {
                     say(&e);
@@ -520,16 +562,16 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
                 }
             }
         }
-        "list" => match creds::read(&r, &l, &creds::layer(factory.as_deref())) {
-            Ok(text) => {
-                creds::names(&text).iter().for_each(|n| println!("{n}"));
-                code(0)
+        "list" => {
+            let mut show = |name: &str| println!("{name}");
+            match creds::list(&r, &l, factory.as_deref(), &mut show, &mut say) {
+                Ok(()) => code(0),
+                Err(e) => {
+                    say(&e);
+                    code(1)
+                }
             }
-            Err(e) => {
-                say(&e);
-                code(1)
-            }
-        },
+        }
         _ => None,
     }
 }
@@ -537,7 +579,7 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
 /// `industry github setup …` and `industry github check`.
 fn github(args: &[String]) -> Option<ExitCode> {
     let (sub, rest) = args.split_first()?;
-    let mut o = github_setup::Options::default();
+    let mut o = GithubOptions::default();
     let (mut existing, mut id, mut key) = (false, None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -563,101 +605,76 @@ fn github(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
+    let stop = |e: &str, status| {
+        e.lines().for_each(say);
+        code(status)
+    };
     let (l, r) = (host(), System);
     let a = match provision::layout::load(&l) {
         Ok(Some(a)) => a,
-        Ok(None) => {
-            say("init has not run on this host");
-            return code(78);
-        }
-        Err(e) => {
-            say(&e);
-            return code(78);
-        }
+        Ok(None) => return stop("init has not run on this host", EX_CONFIG),
+        Err(e) => return stop(&e, EX_CONFIG),
     };
     let loaded = match industry_host::load(&l, &industry_host::settings_dir(&l, &a)) {
         Ok(loaded) => loaded,
-        Err(e) => {
-            e.lines().for_each(say);
-            return code(78);
-        }
+        Err(e) => return stop(&e, EX_CONFIG),
     };
-    // Every file of the settings is read from the tree they were loaded
-    // from: root's copy.
-    let (s, dir) = (&loaded.settings, loaded.dir());
     let secrets = match creds::read(&r, &l, &creds::layer(None)) {
         Ok(t) => t,
-        Err(e) => {
-            say(&e);
-            return code(1);
-        }
+        Err(e) => return stop(&e, EX_FAILED),
     };
     let refused = settings::refused_secrets(&secrets);
     if !refused.is_empty() {
-        refused.iter().for_each(|e| say(e));
-        return code(78);
+        return stop(&refused.join("\n"), EX_CONFIG);
     }
+    let on = On {
+        r: &r,
+        l: &l,
+        s: &loaded.settings,
+        dir: loaded.dir(),
+        settings_url: &a.settings_url,
+    };
     if sub == "check" {
-        let industry = match &o.factory {
-            Some(_) => None,
-            None => Some(github_setup::check(&r, s, dir, &a.settings_url, &secrets)),
-        };
-        // Each factory with an app of its own, or the one --factory names.
-        let own: Vec<&String> = match &o.factory {
-            Some(name) => vec![name],
-            None => s
-                .factories
-                .iter()
-                .filter(|(_, f)| f.app.is_some())
-                .map(|(n, _)| n)
-                .collect(),
-        };
-        let mut reports = industry.into_iter().collect::<Vec<_>>();
-        for name in own {
-            reports.push(
-                creds::read(&r, &l, &creds::layer(Some(name)))
-                    .and_then(|t| github_setup::check_factory(&r, s, dir, name, &t)),
-            );
-        }
-        let mut status = 0;
-        for report in reports {
-            match report {
-                Ok(report) => {
-                    report.lines.iter().for_each(|l| say(l));
-                    if !report.ok() && status == 0 {
-                        status = 1;
-                    }
-                }
-                Err(e) => {
-                    say(&e);
-                    status = 78;
+        return code(github_check(&on, &secrets, o.factory.as_ref()));
+    }
+    match industry_host::adapter_app_setup(&on, &o, &mut Terminal, &mut RealClock, &mut say) {
+        Ok(_) => code(0),
+        Err(GithubStop::NoOne(e)) => stop(&e, EX_CONFIG),
+        Err(GithubStop::Failed(e)) => stop(&e, EX_FAILED),
+    }
+}
+
+/// `industry github check`, said, and its status: every app, or `factory`'s.
+fn github_check(on: &On<System>, secrets: &str, factory: Option<&String>) -> u8 {
+    let industry = factory
+        .is_none()
+        .then(|| industry_host::github_check(on, secrets));
+    let own = on.s.factories.iter().filter(|(_, f)| f.app.is_some());
+    let own: Vec<&String> = match factory {
+        Some(name) => vec![name],
+        None => own.map(|(name, _)| name).collect(),
+    };
+    let own = own.into_iter().map(|name| {
+        creds::read(on.r, on.l, &creds::layer(Some(name)))
+            .map_err(GithubStop::Failed)
+            .and_then(|text| industry_host::github_check_factory(on, name, &text))
+    });
+    let mut status = 0;
+    for report in industry.into_iter().chain(own) {
+        match report {
+            Ok(report) => {
+                report.lines.iter().for_each(|l| say(l));
+                if !report.ok() && status == 0 {
+                    status = EX_FAILED;
                 }
             }
-        }
-        return code(status);
-    }
-    let done = github_setup::setup(
-        &r,
-        &l,
-        s,
-        dir,
-        &a.settings_url,
-        &o,
-        &mut Terminal,
-        &mut RealClock,
-        &mut say,
-    );
-    match done {
-        Ok(_) => code(0),
-        Err(github_setup::Stop::NoOne(e)) => {
-            say(&e);
-            code(78)
-        }
-        Err(github_setup::Stop::Failed(e)) => {
-            e.lines().for_each(say);
-            code(1)
+            Err(e) => {
+                e.to_string().lines().for_each(say);
+                status = EX_CONFIG;
+            }
         }
     }
+    status
 }
 
 fn developer(args: &[String]) -> Option<ExitCode> {
@@ -715,20 +732,161 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
         }
     }
     let given = dir?;
-    // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
-    // so the check never writes the settings it is given.
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let scratch = match check_scratch(&status, &Layout::system()) {
+    check_settings_on(&status, &Layout::system(), &given, secrets.as_deref())
+}
+
+/// `check_settings` with the process `status` and the host `l` given,
+/// public for the wiring test: a written status and a temporary layout
+/// stand for the root run that judges the upgrade's copy, without one.
+///
+/// A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
+/// so the check never writes the settings it is given. Every tree is
+/// judged as it is otherwise, whoever runs the check and wherever the
+/// copy is: 2.1's own upgrade's copy in root's folder, a released 2.0
+/// program's copy in the home folder, and a clone given by hand alike. A
+/// tree that holds 2.0's names for Obeya's settings is refused with the
+/// load's own sentences, one per name and file, each naming the deploy
+/// guide's "Obeya from 2.0", and nothing is written. Only the tree given
+/// is judged: industry v2.1.0's upgrade hands over a copy it has already
+/// taken those names out of, so that copy passes, and v2.1.0 then takes
+/// them out of the checkout itself, as the guide says.
+pub fn check_settings_on(
+    status: &str,
+    l: &Layout,
+    given: &Path,
+    secrets: Option<&Path>,
+) -> Option<ExitCode> {
+    let scratch = match check_scratch(status, l) {
         Ok(scratch) => scratch,
         Err(e) => {
             say(&e);
             return code(EX_FAILED);
         }
     };
+    // Root's copy has a lock of its own, taken before the copy is made and
+    // held while the check runs: a load as root leaves the copy while it is
+    // held, and clears it once a killed check has let go (#2357).
+    let _held = if is_root(status) {
+        match check_lock(&scratch) {
+            Ok(held) => Some(held),
+            Err(e) => {
+                say(&e);
+                return code(EX_FAILED);
+            }
+        }
+    } else {
+        None
+    };
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = check_rewritten(&given, &scratch, secrets.as_deref());
+    let checked = check_rewritten(given, &scratch, secrets);
     let _ = std::fs::remove_dir_all(&scratch);
     checked
+}
+
+/// The lock of the settings check's copy in root's folder, taken: the
+/// file of the copy's name and `.lock`, taken away when this is dropped,
+/// and let go of last.
+struct CheckLock {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl Drop for CheckLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+/// Make and take the lock of the check's copy `scratch`. A lock already
+/// at its name is never taken away: a load's clearing may hold it and go on
+/// to clear what is under the name. One no command holds, which a check of
+/// the same number left, is taken as it is; one held is waited on a while,
+/// as the clearing takes it away, and then the check stops, saying another
+/// command holds it. A load's clearing may also take the lock in the moment
+/// between its file being made and taken, so it is tried a few times. A
+/// link, a pipe, a folder or anything else that is not a file at the lock's
+/// name is no lock: nothing holds it or takes it away, so the check stops
+/// at once, saying what it found.
+fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut path = scratch.as_os_str().to_owned();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    for _ in 0..20 {
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(m) = std::fs::symlink_metadata(&path)
+                    && let Some(what) = not_a_lock(&m)
+                {
+                    return Err(no_lock(&path, what));
+                }
+                // Opened with no link followed and no wait on a pipe.
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&path)
+                    .ok()
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Some(what) = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .and_then(|m| not_a_lock(&m))
+        {
+            return Err(no_lock(&path, what));
+        }
+        // Taken, and still the file at its name.
+        if let Some(file) = file
+            && file.try_lock().is_ok()
+            && matches!(
+                (file.metadata(), std::fs::symlink_metadata(&path)),
+                (Ok(a), Ok(b)) if a.is_file() && b.is_file() && a.dev() == b.dev() && a.ino() == b.ino()
+            )
+        {
+            return Ok(CheckLock { path, file });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Err(format!(
+        "{}: the check's lock is held by another command",
+        path.display()
+    ))
+}
+
+/// What is at a lock's name when it is no lock file, as `m`, a look that
+/// followed no link, says: a link, a pipe, a folder, or another thing.
+fn not_a_lock(m: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+    let t = m.file_type();
+    if t.is_file() {
+        None
+    } else if t.is_symlink() {
+        Some("a link")
+    } else if t.is_fifo() {
+        Some("a pipe")
+    } else if t.is_dir() {
+        Some("a folder")
+    } else {
+        Some("a device or a socket")
+    }
+}
+
+/// The check's refusal when `what` is at its lock's name `path`, which no
+/// command holds as a lock: there is nothing to wait on.
+fn no_lock(path: &Path, what: &str) -> String {
+    format!(
+        "{}: {what} is at the check's lock's name, not a lock file",
+        path.display()
+    )
 }
 
 /// Where `industry settings check` copies the settings it judges, for the
@@ -747,6 +905,7 @@ pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
+/// Judge the settings in `given` on a copy under `dir`, rewritten.
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
     match settings::copy(given, dir, true) {
         Ok(rewrite) => rewrite
@@ -766,13 +925,30 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             s.notes.iter().for_each(|n| say(n));
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
+            refused.extend(service_containers::obeya::memory_refused(s));
+            // The plugin list against the kept vouched sets: an entry
+            // naming a plugin an annex embeds has no entry of its own
+            // (#2527 A3, the trust guard). It judges the copy, as every
+            // check here does. The check holds no release package, so it
+            // reads the kept set of each pinned release, and a release
+            // not applied yet on this host names nothing here: `annex
+            // apply` holds the guard against the set it vouches for,
+            // before that set is written.
+            refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             refused.extend(match secrets {
-                Some(secrets) => secrets_refused_in(s, dir, secrets),
+                Some(secrets) => secrets_refused_in(s, dir, secrets, &mut say),
                 None => host_secrets_refused(s, dir),
             });
             if !refused.is_empty() {
                 refused.iter().for_each(|p| say(p));
                 return code(78);
+            }
+            // What a factory is given for the gateway's adapter listener
+            // (#1773), said once its name is set; the load has checked it.
+            if let Ok(([upstream, pins], _)) = settings::view::adapter_upstream(s, None) {
+                say(&format!(
+                    "a factory reaches the adapter listener with {upstream} and {pins}"
+                ));
             }
             say("the settings are good");
             code(0)
@@ -784,26 +960,31 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
     }
 }
 
-/// The layers the settings check reads: the shared one, millwright's, and
-/// each factory's own.
-fn checked_layers(s: &settings::Settings) -> Vec<String> {
-    std::iter::once(creds::layer(None))
-        .chain(creds::OWN_LAYERS.iter().map(|o| creds::layer(Some(*o))))
-        .chain(s.factories.keys().map(|f| creds::layer(Some(f))))
-        .collect()
-}
-
 /// What the settings check refuses of the tokens in a directory of them:
-/// every problem of each of [`checked_layers`]. A directory that is not
-/// there is one: the check cannot vouch for files it did not find.
-fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Vec<String> {
+/// every problem of each of [`creds::layers`]. A directory that is not
+/// there is one: the check cannot vouch for files it did not find. A line
+/// that may be a value with no name goes to `say` and refuses nothing.
+fn secrets_refused_in(
+    s: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    say: &mut impl FnMut(&str),
+) -> Vec<String> {
     if !secrets.is_dir() {
         return vec![format!("{}: not a directory of secrets", secrets.display())];
     }
-    checked_layers(s)
-        .iter()
-        .flat_map(|file| provision::create::refused_in(secrets, repo, file))
-        .collect()
+    let mut out = Vec::new();
+    for file in creds::layers(s) {
+        out.extend(provision::create::refused_in(secrets, repo, &file));
+        let at = secrets.join(&file);
+        if at.is_file()
+            && let Ok(text) = std::fs::read_to_string(&at)
+        {
+            let notes = creds::doubts(&at.display().to_string(), &file, &text);
+            notes.iter().for_each(|n| say(n));
+        }
+    }
+    out
 }
 
 /// The same of the host's encrypted secrets, when this runs as root on a
@@ -818,7 +999,7 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    host_secrets_refused_on(&System, &status, s, dir, &Layout::system())
+    host_secrets_refused_on(&System, &status, s, dir, &Layout::system(), &mut say)
 }
 
 /// `host_secrets_refused` with the machine, the process status and the
@@ -831,6 +1012,7 @@ pub fn host_secrets_refused_on<R: Runner>(
     s: &settings::Settings,
     dir: &Path,
     l: &Layout,
+    say: &mut impl FnMut(&str),
 ) -> Vec<String> {
     if !is_root(status) || !matches!(provision::layout::load(l), Ok(Some(_))) {
         return Vec::new();
@@ -839,9 +1021,11 @@ pub fn host_secrets_refused_on<R: Runner>(
         Ok(line) => line.into_iter().collect(),
         Err(e) => vec![e],
     };
-    for layer in checked_layers(s) {
+    for layer in creds::layers(s) {
         match creds::read(r, l, &layer) {
             Ok(text) => {
+                let notes = creds::doubts(&layer, &layer, &text);
+                notes.iter().for_each(|n| say(n));
                 out.extend(
                     settings::envfile::problems(&text)
                         .into_iter()
@@ -895,7 +1079,17 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .args(args)
         .status();
     Some(match ran {
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
+        // A run a termination signal stopped counts as a clean end to
+        // systemd, which would report it as success with the machine not
+        // at its end: the factory of a stopped upgrade stays drained
+        // (#2942).
+        Ok(s) => match creds::end(s.code()) {
+            creds::End::Stopped => {
+                say(&creds::stopped_factory(rest));
+                ExitCode::from(EX_FAILED)
+            }
+            creds::End::Code(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
+        },
         Err(e) => {
             say(&format!("systemd-run: {e}"));
             ExitCode::from(EX_FAILED)
@@ -1137,7 +1331,9 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        "wizard" => return wizard(rest),
+        "wizard" if rest.first().map(String::as_str) == Some("create") => {
+            return Some(wizard_removed());
+        }
         "annex" => return annex(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
@@ -1179,6 +1375,28 @@ mod tests {
     }
 
     const LINK: &str = "factories is a symbolic link";
+
+    /// The removed wizard's command answers that it was removed, and fails,
+    /// with the 2.0 flags or without them. Deprecated: for removal in v3.0.
+    #[test]
+    fn wizard_create_says_the_wizard_was_removed_and_fails() {
+        for args in [
+            &["wizard", "create"][..],
+            &["wizard", "create", "--repo", "r", "--secrets", "s"],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = main(&args);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", Some(ExitCode::from(EX_FAILED))),
+                "{args:?}"
+            );
+            assert_eq!(said, [WIZARD_REMOVED], "{args:?}");
+        }
+        assert!(WIZARD_REMOVED.contains("removed in industry 2.1"));
+    }
 
     /// `run` on the host as root sees it, init's answers kept, and what it
     /// said.
@@ -1237,6 +1455,25 @@ mod tests {
         stopped_on_the_link(code, &said);
     }
 
+    /// `secrets unset` takes names or one line by its number, not both, and
+    /// what stands where the number should is not repeated.
+    #[test]
+    fn secrets_unset_takes_names_or_one_line_by_its_number() {
+        for bad in [
+            &["unset"][..],
+            &["unset", "--line"],
+            &["unset", "--line", "c2VjcmV0"],
+            &["unset", "--line", "2", "GH_X"],
+            &["unset", "--line", "2", "--line", "3"],
+            &["list", "--line", "2"],
+            &["set", "--line", "2"],
+        ] {
+            let (code, said) = on_linked_host(|_| secrets(&args(bad)));
+            assert!(code.is_none(), "{bad:?}");
+            assert!(said.is_empty(), "{bad:?}: {said:?}");
+        }
+    }
+
     /// doctor, the upgrade's look at the project and init's look at the
     /// skills repositories go on, each in its own words, when the settings
     /// do not load; what they load is this.
@@ -1245,5 +1482,469 @@ mod tests {
         let (got, _) = on_linked_host(host_settings);
         let e = got.expect_err("loaded through the link");
         assert!(e.contains(LINK), "{e}");
+    }
+
+    /// The doctor says what settings that do not load leave the workshop,
+    /// beside why they do not load, on a host whose gateway has a row of it.
+    #[test]
+    fn doctor_says_what_unread_settings_leave_the_workshop() {
+        let facts = preflight::Facts {
+            kernel: (6, 18),
+            systemd: 257,
+            cgroup2: true,
+            apt: true,
+            lxd: false,
+            incus: Some((7, 7)),
+            docker: false,
+            ufw: false,
+            firewalld: false,
+            nets: Vec::new(),
+            project: None,
+        };
+        let (code, said) = on_linked_host(|l| {
+            let file = provision::rows_file(l);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let rows = provision::RowsDoc {
+                listener: provision::Listener {
+                    name: "192.0.2.1".to_owned(),
+                    port: 8481,
+                    addresses: Vec::new(),
+                    spki: Vec::new(),
+                },
+                also: Vec::new(),
+                rows: vec![provision::RowEntry {
+                    id: "0123abcd".to_owned(),
+                    place: "workshop".to_owned(),
+                    repository: "example-org/acme-web".to_owned(),
+                    spki: vec!["a".repeat(64)],
+                }],
+                factories: Vec::new(),
+            };
+            std::fs::write(file, provision::render_rows(&rows)).unwrap();
+            doctor_run(None, |_| Ok(facts))
+        });
+        assert_eq!(code, ExitCode::from(EX_FAILED), "{said:#?}");
+        assert!(said.iter().any(|e| e.contains(LINK)), "{said:#?}");
+        let held = "nothing else: the settings do not load. Put it right there";
+        assert!(said.iter().any(|e| e.contains(held)), "{said:#?}");
+    }
+
+    /// The check on a copy of Obeya's settings: Obeya registered with its
+    /// release pinned to `v1.1.0`, one `[[plugin]]` entry per name of
+    /// `plugins`, and a kept vouched set of that tag under the host's
+    /// releases, vouching for `embedded`. The check's folder holds the
+    /// copy it judges, as the command puts it there. With `tampered` the
+    /// kept set is bytes that do not read as a set. Returns what the check
+    /// stopped with and what it said (#2527 A3).
+    fn check_with(
+        plugins: &[&str],
+        embedded: &[&str],
+        tampered: bool,
+    ) -> (Option<ExitCode>, Vec<String>) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), t).unwrap();
+                }
+            }
+        }
+        let root = testing::TestDir::new("industry-check-plugin");
+        let l = Layout::under(&root);
+        let given = root.join("given");
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &given,
+        );
+        // The example names the gateway's listener certificate at a host path
+        // no test host has: the copy carries one that reads beside it.
+        testing::give_example_listener_cert(&given, settings::adapter_cert_set);
+        let toml = given.join(std::path::Path::new("industry").with_extension("toml"));
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
+        let mut text = format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\
+             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
+        );
+        for (i, name) in plugins.iter().enumerate() {
+            text.push_str(&format!(
+                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
+                commit = format!("{:02x}", i).repeat(20),
+            ));
+        }
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(given.join("obeya-minisign.pub"), "a key\n").unwrap();
+        std::fs::write(
+            given.join("factories/acme-web/millwright.env"),
+            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+        )
+        .unwrap();
+        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let kept: Vec<String> = embedded
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
+                    "0".repeat(40),
+                    format!("{:02x}", i + 1).repeat(32)
+                )
+            })
+            .collect();
+        std::fs::write(
+            at.join("vouched.json"),
+            format!(
+                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
+                settings::view::annex::NAME,
+                "a".repeat(64),
+                kept.join(",")
+            ),
+        )
+        .unwrap();
+        if tampered {
+            std::fs::write(at.join("vouched.json"), "{").unwrap();
+        }
+        let dir = root.join("copy");
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = check_rewritten(&given, &dir, Some(&secrets));
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// The settings check refuses a `[[plugin]]` entry naming a plugin the
+    /// kept set of a registered annex's pinned release embeds, with the
+    /// one sentence, and stops with 78 like every settings refusal; an
+    /// entry naming nothing embedded passes the guard and is never said
+    /// in that sentence (#2527 A3, the trust guard).
+    #[test]
+    fn the_check_refuses_an_entry_naming_an_embedded_plugin() {
+        let (code, said) = check_with(&["board", "roomy"], &["room", "board"], false);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l == "board comes with annex obeya; it has no entry of its own"),
+            "{said:#?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("roomy comes with")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], false);
+        assert!(
+            !said.iter().any(|l| l.contains("comes with annex")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "the good list did not pass the check: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+    }
+
+    /// A kept set that does not read refuses the check only when the list
+    /// has an entry the set cannot rule out: with no `[[plugin]]` entry
+    /// the check passes, and the fault stays in the status
+    /// (`plugins_fault`); with one, the check stops with 78 and names the
+    /// annex and why its set does not read (#2527 A3).
+    #[test]
+    fn a_kept_set_that_does_not_read_refuses_only_a_listed_entry() {
+        let (code, said) = check_with(&[], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "an empty list was refused on a set that does not read: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(
+                |l| l.starts_with("obeya: the kept vouched set does not read: ")
+                    && l.contains("vouched.json")
+            ),
+            "{said:#?}"
+        );
+    }
+
+    /// The settings check's copy and its lock in a folder of the test's,
+    /// as [`check_scratch`] names them in root's: the lock is made and taken
+    /// by [`check_lock`] directly, which needs no root (#2357).
+    fn check_copy() -> (testing::TestDir, PathBuf, PathBuf) {
+        let root = testing::TestDir::new("industry-check-lock");
+        let scratch = root.join(format!("industry-settings-check-{}", std::process::id()));
+        let lock = root.join(format!(
+            "industry-settings-check-{}.lock",
+            std::process::id()
+        ));
+        (root, scratch, lock)
+    }
+
+    fn inode(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn the_check_makes_and_takes_its_lock_and_takes_it_away_when_done() {
+        let (_root, scratch, lock) = check_copy();
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert!(lock.is_file());
+        let other = std::fs::File::open(&lock).unwrap();
+        assert!(other.try_lock().is_err(), "the check's lock is not held");
+        drop(held);
+        assert!(!lock.exists(), "the check's lock is left");
+    }
+
+    /// A lock at the check's name that a load's clearing holds is never
+    /// taken away: the clearing goes on to clear what is under the name.
+    #[test]
+    fn the_check_never_takes_away_a_lock_another_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let clearing = std::fs::File::open(&lock).unwrap();
+        clearing.try_lock().unwrap();
+        let before = inode(&lock);
+        let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+        assert!(e.contains("held by another command"), "{e}");
+        assert_eq!(inode(&lock), before, "the held lock was taken away");
+        clearing.unlock().unwrap();
+    }
+
+    /// A link, a pipe or a folder at the lock's name is no lock: the check
+    /// stops at once, says what it found there, and leaves it as it is.
+    #[test]
+    fn the_check_stops_at_once_on_a_link_a_pipe_or_a_folder_at_its_lock() {
+        let (root, scratch, lock) = check_copy();
+        let target = root.join("target.lock");
+        std::fs::write(&target, "").unwrap();
+        type Plant = fn(&Path, &Path);
+        let plants: [(&str, Plant); 3] = [
+            ("a link", |lock, target| {
+                std::os::unix::fs::symlink(target, lock).unwrap()
+            }),
+            ("a pipe", |lock, _| {
+                let made = std::process::Command::new("mkfifo")
+                    .arg(lock)
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+            }),
+            ("a folder", |lock, _| std::fs::create_dir(lock).unwrap()),
+        ];
+        for (what, plant) in plants {
+            plant(&lock, &target);
+            let before = inode(&lock);
+            let started = std::time::Instant::now();
+            let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+            let took = started.elapsed();
+            assert!(e.contains(&format!("{what} is at")), "{what}: {e}");
+            assert!(!e.contains("held by another command"), "{what}: {e}");
+            assert!(
+                took < std::time::Duration::from_millis(250),
+                "{what}: the check waited {took:?}"
+            );
+            assert_eq!(inode(&lock), before, "{what} was taken away");
+            let m = std::fs::symlink_metadata(&lock).unwrap();
+            if m.is_dir() {
+                std::fs::remove_dir(&lock).unwrap();
+            } else {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        }
+        assert!(target.is_file(), "the link was followed");
+    }
+
+    /// One a check of the same number left, which no command holds, is
+    /// taken as it is.
+    #[test]
+    fn the_check_takes_a_lock_left_at_its_name_that_no_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let before = inode(&lock);
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(inode(&lock), before, "the lock was made again");
+        drop(held);
+        assert!(!lock.exists());
+    }
+
+    /// The tree at the gate's Obeya fixture, copied whole.
+    fn copy_obeya_tree(to: &Path) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), &t).unwrap();
+                }
+            }
+        }
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../settings/tests/fixtures/obeya-from-2.0/on-2.0"),
+            to,
+        );
+    }
+
+    /// A host with its answers kept and its checkout holding the gate's
+    /// 2.0 Obeya tree: the tree and the host's layout.
+    fn host_with_the_2_0_obeya_tree(name: &str) -> (testing::TestDir, Layout) {
+        let root = testing::TestDir::new(name);
+        let l = Layout::under(&root);
+        provision::layout::save(
+            &l,
+            &provision::layout::Answers {
+                settings_url: "git@github.com:acme/settings.git".to_owned(),
+                settings_dir: None,
+                names: None,
+            },
+        )
+        .unwrap();
+        copy_obeya_tree(&l.settings());
+        (root, l)
+    }
+
+    /// Every file under `root` with its bytes, so a test can say that
+    /// nothing under it was written.
+    fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push((e.path(), std::fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Every check this release makes of a tree that holds 2.0's names for
+    /// Obeya refuses it with 78 and writes nothing: the copy 2.1's own
+    /// upgrade makes in root's folder, the copy a released 2.0 program's
+    /// upgrade stages in the home folder, the checkout itself, and another
+    /// user's run. Each refusal is the load's own sentence, one for each
+    /// name in each file, and each points at the deploy guide's section.
+    /// This release takes nothing out: the person does, by the guide.
+    #[test]
+    fn every_check_refuses_the_2_0_obeya_names_and_writes_nothing() {
+        let (_root, l) = host_with_the_2_0_obeya_tree("industry-check-obeya-2-0");
+        let ours = l.upgrade().join("settings");
+        copy_obeya_tree(&ours);
+        let staged = l.home().join("upgrade-settings");
+        copy_obeya_tree(&staged);
+        let before = tree_bytes(&l.settings());
+        let root = "Uid:\t0\t0\t0\t0\n";
+        let other = "Uid:\t1000\t1000\t1000\t1000\n";
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        let guide = "(deploy/README.md, \"Obeya from 2.0\")";
+        for (status, given) in [
+            (root, &ours),
+            (root, &staged),
+            (root, &l.settings()),
+            (other, &ours),
+        ] {
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = check_settings_on(status, &l, given, None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            let at = given.display();
+            assert_eq!(code, Some(ExitCode::from(EX_CONFIG)), "{at}: {said:#?}");
+            let name = settings::view::annex::NAME;
+            for start in [
+                format!("industry.toml: [{name}] is not read since 2.1"),
+                format!("industry.toml: [workshop] {name} is not read since 2.1"),
+                format!("factories/acme-api/factory.toml: [workshop] {name} is not read since 2.1"),
+            ] {
+                assert_eq!(
+                    said.iter()
+                        .filter(|s| s.starts_with(&start) && s.ends_with(guide))
+                        .count(),
+                    1,
+                    "{at}: {start}: {said:#?}"
+                );
+            }
+            assert!(
+                !said.iter().any(|s| s == "the settings are good"),
+                "{at}: {said:#?}"
+            );
+            assert_eq!(tree_bytes(&l.settings()), before, "{at}: the check wrote");
+        }
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert!(provision::layout::load_settings(&l, &l.settings()).is_err());
+    }
+
+    /// A line of industry.toml that does not parse is said by the check,
+    /// root's run for an upgrade and another user's alike, with the
+    /// parser's error, which quotes the line: a token on it is hidden,
+    /// plain, behind a written line end or behind a colour code, and the
+    /// line's number is still said.
+    #[test]
+    fn the_check_says_a_broken_line_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::HostToken)
+            .expect("the corpus has a host's token");
+        let root = "Uid:\t0\t0\t0\t0\n";
+        let other = "Uid:\t1000\t1000\t1000\t1000\n";
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let dir = testing::TestDir::new("industry-check-broken-line");
+            let l = Layout::under(&dir);
+            let given = dir.join("given");
+            std::fs::create_dir_all(&given).unwrap();
+            let broken = format!("[adapter]\napp_id = 1\nnote = {before}{}\n", sample.value);
+            let toml = given.join(Path::new("industry").with_extension("toml"));
+            std::fs::write(toml, broken).unwrap();
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            for status in [root, other] {
+                SAID.with(|s| s.borrow_mut().clear());
+                let code = check_settings_on(status, &l, &given, None);
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                assert_eq!(code, Some(ExitCode::from(EX_CONFIG)), "{said:#?}");
+                assert!(
+                    said.iter()
+                        .any(|s| s.contains("TOML parse error at line 3")),
+                    "{before:?}: {said:#?}"
+                );
+                shown.extend(said.into_iter().filter(|s| sample.shows_in(s)));
+            }
+            HOST.with(|h| *h.borrow_mut() = None);
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
     }
 }

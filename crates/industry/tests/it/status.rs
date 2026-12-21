@@ -19,7 +19,19 @@ fn industry() -> Result<PathBuf, String> {
 /// The example settings, which name no workshop: no run asks anything of
 /// any container, as in status_view_command.
 fn example_repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
+    // A copy, not the example itself: it names the gateway's listener
+    // certificate at a host path no test host has, and the command whose
+    // `--repo` this is loads the settings. The copy carries a certificate
+    // that reads beside it.
+    let d = testing::TestDir::new("industry-status-example");
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &d,
+        settings::adapter_cert_set,
+    );
+    let repo = PathBuf::from(d.path());
+    std::mem::forget(d);
+    repo
 }
 
 /// Run the command and report its exit code, its output and its error.

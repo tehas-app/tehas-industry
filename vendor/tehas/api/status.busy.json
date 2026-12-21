@@ -30,6 +30,7 @@
   "running": [
     {
       "issue": 12,
+      "title": "The console names the step it is on",
       "cycle": "12-3",
       "since": "2026-10-17T11:20:00Z",
       "how": "approved",
@@ -59,6 +60,7 @@
   ],
   "last": {
     "issue": 11,
+    "title": "The history keeps the cycle id",
     "cycle": "11-2",
     "since": "2026-10-17T09:05:00Z",
     "how": "approved",
@@ -127,9 +129,11 @@
       "latest": "v0.11.0",
       "behind": false
     },
-    "rukas": {
-      "image": "9b3e7d1",
+    "harness": {
+      "name": "pi-rukas",
       "version": "v0.14.53",
+      "commit": "9b3e7d1",
+      "image": "tehas/pi-rukas:uid1000",
       "latest": "v0.14.54",
       "behind": true
     },
@@ -181,6 +185,13 @@
   ],
   "completed": [
     {
+      "number": 11,
+      "title": "The history keeps the cycle id",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/11",
+      "updatedAt": "2026-10-17T11:15:00Z",
+      "closedAt": "2026-10-17T11:15:00Z"
+    },
+    {
       "number": 4,
       "title": "A closed issue",
       "url": "https://github.com/tehas-app/tehas-factory/issues/4",
@@ -195,5 +206,6 @@
     "completed": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped",
     "all": "https://github.com/tehas-app/tehas-factory/issues"
   },
-  "noResources": false
+  "noResources": false,
+  "queueTime": "2026-10-17T13:58:00Z"
 }

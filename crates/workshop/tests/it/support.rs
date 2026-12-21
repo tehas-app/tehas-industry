@@ -2,7 +2,7 @@
 
 use queue::{Item, State};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use workshop_sessions::{Input, Sink};
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 
@@ -10,8 +10,7 @@ use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 pub const FACTORY: &str = "acme-web";
 pub const REPO: &str = "acme/acme-web";
 pub const LANDING: &str = "industry.example.org";
-/// A factory the workshop knows, which Obeya is not on for and whose
-/// dashboard does not show the wizard.
+/// A factory the workshop knows, which Obeya is not on for.
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
@@ -30,8 +29,6 @@ pub fn obeya_keys() -> AnnexKeys {
         .with_key("obeya".into(), OBEYA_KEY.into())
         .with_grants("obeya".into(), person_grants())
 }
-pub const WIZARD: &str = "http://wizard.tehas";
-pub const WIZARD_KEY: &str = "wizard-key-not-real";
 
 /// Stands in for the session: keeps what it is handed.
 #[derive(Default)]
@@ -70,63 +67,13 @@ pub fn frame_path(origin: &str, challenge: &str) -> String {
     )
 }
 
-/// The made-up GitHub app's key, the one fixture both the made-up
-/// sign-in sites and the served programs' app-key secret read.
+/// The made-up GitHub app's key, the one fixture the served programs'
+/// app-key secret reads.
 pub fn app_key_pem() -> String {
     std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../github-client/tests/fixtures/test-app-key.pem"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/test-app-key.pem"),
     )
     .unwrap()
-}
-
-/// The made-up GitHub apps the sign-in arms answer against, as web.rs's
-/// own tests do: one site per origin in `origins`, with the token
-/// exchange pointed at a closed port so GitHub is never reached and a
-/// callback cannot finish. Returns the sites, the `People` their tokens
-/// are held for, and the dirs they live in.
-pub fn made_up_sign_ins(
-    origins: &[&str],
-) -> (
-    std::collections::BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-    github_client::ports::People,
-    Vec<testing::TestDir>,
-) {
-    let pem = app_key_pem();
-    let people = github_client::ports::People::new();
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
-    };
-    let mut sites: std::collections::BTreeMap<String, Arc<dyn tehas_ports::Site>> =
-        std::collections::BTreeMap::new();
-    let mut dirs = Vec::new();
-    for origin in origins {
-        let dir = testing::TestDir::new("route-snapshots-signin");
-        let site = github_client::ports::Program::new(dir.path())
-            .person_site(
-                "industry-workshop-test",
-                REPO,
-                github_client::app::App {
-                    id: 1,
-                    pem: pem.clone(),
-                },
-                Some(&closed),
-                None,
-                &people,
-                Some(github_client::ports::SignInClient {
-                    web: "https://github.example.org".into(),
-                    exchange: closed.clone(),
-                    id: "client-id".into(),
-                    secret: tehas_ports::Secret::new("client-secret"),
-                    callback: workshop_auth::callback(origin),
-                }),
-            )
-            .unwrap();
-        sites.insert((*origin).to_owned(), site);
-        dirs.push(dir);
-    }
-    (sites, people, dirs)
 }
 
 pub fn item(issue: u64, state: State) -> Item {

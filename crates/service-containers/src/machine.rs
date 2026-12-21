@@ -95,9 +95,20 @@ pub(crate) fn apt_install(what: &str, on: Service, packages: &[&str]) -> Built<S
     step(what, on, run, APT_BOUND)
 }
 
-/// The host's file at `from`, or with `tree` its directory, pushed to `to`
-/// in `on` as it is.
-pub(crate) fn push(what: &str, on: Service, from: &Path, to: &str, tree: bool) -> Built<Step> {
+/// The host's directory at `from`, pushed into `to` in `on` as it is: a
+/// folder of root's.
+pub(crate) fn push(what: &str, on: Service, from: &Path, to: &str) -> Built<Step> {
+    push_tree(what, on, from, to, None)
+}
+
+/// The host's file or directory at `from`, written into `to` in `on` by
+/// `user`, whose folder it is.
+pub(crate) fn push_as(what: &str, on: Service, user: &str, from: &Path, to: &str) -> Built<Step> {
+    let owner = Owner::User(UserName::new(user).map_err(bad(what))?);
+    push_tree(what, on, from, to, Some(owner))
+}
+
+fn push_tree(what: &str, on: Service, from: &Path, to: &str, owner: Option<Owner>) -> Built<Step> {
     Ok(Step::machine(
         what,
         on.name(),
@@ -105,10 +116,10 @@ pub(crate) fn push(what: &str, on: Service, from: &Path, to: &str, tree: bool) -
             from: HostPath::new(from).map_err(bad(what))?,
             to: GuestFile {
                 path: GuestPath::new(to).map_err(bad(what))?,
-                owner: None,
+                owner,
                 mode: None,
             },
-            tree,
+            tree: true,
         },
     ))
 }
@@ -118,7 +129,8 @@ pub(crate) fn unless(s: Step, on: Service, probe: Run) -> Step {
     s.unless_in(on.name(), probe)
 }
 
-/// A directory of `owner`'s, its group's of the same name, in `on`.
+/// A directory of `owner`'s, its group's of the same name, in `on`, made by
+/// root in a folder of root's.
 pub(crate) fn dir_in(on: Service, owner: &str, path: &str, mode: &str) -> Built<Step> {
     dir_of(on, owner, owner, path, mode)
 }
@@ -136,7 +148,7 @@ pub(crate) fn dir_of(on: Service, owner: &str, group: &str, path: &str, mode: &s
     ))
 }
 
-/// `p` written in `on`: root's, or a user's and its group's.
+/// `p` written in `on`: root's by root, and a user's by that user.
 pub(crate) fn put_in(on: Service, p: &Put) -> Built<Step> {
     let owner = if p.owner == "root" {
         Owner::Root

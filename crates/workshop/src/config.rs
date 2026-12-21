@@ -17,6 +17,10 @@ pub struct FactoryConfig {
     pub reserved: BTreeSet<u64>,
     pub markers: BTreeSet<String>,
     pub mcp_url: String,
+    /// `MW_BACKLOG` and `MW_COMPONENTS` as they are written, where they are
+    /// set: the verb that reads them judges them.
+    pub backlog: Option<String>,
+    pub components: Option<String>,
 }
 
 /// `MW_RESERVED` expanded, as the skill reads it: one parser for the chat
@@ -72,6 +76,7 @@ pub fn factory_config(
             String::new()
         }
     };
+    let set = |name: &str| env_value(millwright_env, name).filter(|v| !v.trim().is_empty());
     if lanes == 0 {
         problems.push("its size's concurrency is 0".to_owned());
     }
@@ -88,6 +93,8 @@ pub fn factory_config(
         reserved,
         markers,
         mcp_url,
+        backlog: set("MW_BACKLOG"),
+        components: set("MW_COMPONENTS"),
     })
 }
 

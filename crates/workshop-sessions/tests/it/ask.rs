@@ -353,6 +353,72 @@ fn a_link_is_only_a_github_issue_or_pull() {
 }
 
 #[test]
+fn a_link_is_the_plain_page_on_github_com_alone() {
+    for no in [
+        "https://github.com/o/r/pull/9/",
+        "https://github.com/o/r/pull/9/files",
+        "https://github.com/o/r/pull/9#issuecomment-1",
+        "https://github.com/o/r/Pull/9",
+        "https://github.com/o/r/Issues/9",
+        "https://GitHub.com/o/r/pull/9",
+        "https://github.com:443/o/r/pull/9",
+        "https://user:token@github.com/o/r/pull/9",
+        "https://ghe.example.com/o/r/pull/9",
+        "https://github.com//r/pull/9",
+        "https://github.com/o//pull/9",
+        "https://github.com/o/r`x/pull/9",
+        "https://github.com/o/r\\x/pull/9",
+        "https://github.com/o/r/pull/-9",
+        "https://github.com/o/r/pull/18446744073709551616",
+    ] {
+        assert_eq!(link(no, None), None, "{no}");
+    }
+    // The tail is at most 256 bytes long.
+    let name = "r".repeat(256 - "o//pull/9".len());
+    let longest = format!("o/{name}/pull/9");
+    assert_eq!(
+        link(&format!("https://github.com/{longest}"), None),
+        Some(longest)
+    );
+    let too_long = format!("https://github.com/o/{name}x/pull/9");
+    assert_eq!(link(&too_long, None), None);
+    // With no own issue, the last page named is the link.
+    assert_eq!(
+        link(
+            "https://github.com/o/r/pull/1 then https://github.com/o/r/issues/2",
+            None
+        ),
+        Some("o/r/issues/2".into())
+    );
+}
+
+/// The owner, the name and the number follow the one rule of the ports'
+/// reader: a name a repository can have, and a number from 1 that fits in 64
+/// bits with no leading zero.
+#[test]
+fn a_link_takes_the_owner_and_the_number_the_ports_reader_takes() {
+    for (text, want) in [
+        (
+            "https://github.com/o/r/pull/18446744073709551615",
+            "o/r/pull/18446744073709551615",
+        ),
+        ("https://github.com/O/R/pull/9", "O/R/pull/9"),
+    ] {
+        assert_eq!(link(text, None), Some(want.into()), "{text}");
+    }
+    for text in [
+        "https://github.com/o/r/pull/09",
+        "https://github.com/o/r/pull/0",
+        "https://github.com/../r/pull/9",
+        "https://github.com/o%20x/r/pull/9",
+        "https://github.com/o@x/r/pull/9",
+        "https://github.com/o:x/r/pull/9",
+    ] {
+        assert_eq!(link(text, None), None, "{text}");
+    }
+}
+
+#[test]
 fn a_link_joined_to_punctuation_still_opens_its_page() {
     // "merge https://github.com/o/r/pull/1260, then close it" is how an ask
     // is written, and a row with no link is worse for the reader than one

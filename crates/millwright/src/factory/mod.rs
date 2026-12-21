@@ -6,8 +6,8 @@
 //! The tehas adapter talks to the factory only as the factory API allows
 //! (AGENTS.md rule 1): its own commands as its user over SSH, through
 //! factory-api's `Factory` handle over millwright's `Backend` (`backend`),
-//! or its read-only MCP server through `industry-mcp`, and GitHub on tehas's
-//! ports as `gh` is logged in (`board`).
+//! or its read-only MCP server through `industry-mcp`, and the repository
+//! reads on tehas's ports (`board`).
 //! The reads of the factory's files where the API has no answer yet are
 //! marked GAP: each is a thing to propose for the factory API, not a habit
 //! to spread.
@@ -48,7 +48,6 @@ use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
 use factory_api::{History, HistoryLines, Status};
-use github_client::ports::GhLogin;
 use tehas_ports::Site;
 
 use crate::site::{self, Operator, Said};
@@ -85,7 +84,7 @@ pub const USAGE: &str = queue::fill!(
   decisions [n]        its scheduler's last n decisions (start, skip, wait)
   history [issue]      runs that ended, one JSON object a line
   park-evidence <n>    why issue n's last run stopped: the failing checks;
-                       exit 2 when GitHub was not read, after every
+                       exit 2 when the adapter was not read, after every
                        section the host gave
   follow               events as they happen, one line each, until killed;
                        with MW_WATCHED set the chat keeps the watch, so it
@@ -94,21 +93,23 @@ pub const USAGE: &str = queue::fill!(
   chain <epic>         the epic's parts in order: done, review, running,
                        parked, waits (and on what), can start, not queued;
                        then the head, the parts that run or can start;
-                       exit 0 read, 2 GitHub not read, 64 a bad argument
+                       exit 0 read, 2 the adapter was not read, 64 a bad
+                       argument
   overlap <issue>      each running cycle, ready issue and open pull
                        request whose paths meet the paths the issue
                        names, one a line:
                          running #<n> <shared paths>
                          ready #<n> <shared paths>
                          pull #<n> <shared paths>
-                       exit 0 none, 1 an overlap, 2 GitHub not read,
-                       3 the issue names no paths
+                       exit 0 none, 1 an overlap, 2 the adapter was not
+                       read, 3 the issue names no paths
   stuck                the factory's open pull requests that are stopped:
                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>
                            since=<ISO time> for=<age> <title>
                          left #<pr> <why its state was not read>
-                       with - for what GitHub does not say.
-                       exit 0 read, 2 GitHub not read, 78 a setting
+                       with - for what the adapter does not say.
+                       exit 0 read, 2 the adapter was not read, 78 a
+                       setting
   titles               the state labels of its pull requests, by the rule
                        in the adapter's README, and an old title prefix off:
                          labelled #<pr> <label>   put on
@@ -116,8 +117,8 @@ pub const USAGE: &str = queue::fill!(
                          titled #<pr> <title>    an old prefix taken off
                          failed #<pr> <why>      not written
                          left #<pr> <why>        state not read, nothing written
-                       exit 0 read, 2 GitHub not read, 3 tehas api not
-                       read, so nothing written, 78 a setting
+                       exit 0 read, 2 the adapter was not read, 3 tehas
+                       api not read, so nothing written, 78 a setting
   stale                the stopped or questioned issues with no open pull
                        request, and the factory's pull requests, that
                        nobody but MW_MILLWRIGHT_LOGIN has touched for
@@ -129,9 +130,10 @@ pub const USAGE: &str = queue::fill!(
                            conflict=<yes|no|unknown> also=<n,...|->
                            closed=<yes|no|-> takeover=<yes|no> <title>
                        mw=<ISO>: the millwright acted since anyone else
-                       touched it. conflict=unknown: GitHub has not worked
-                       it out. also=: other open pull requests that close
-                       the issue. closed=: whether that issue is closed.
+                       touched it. conflict=unknown: the code host has not
+                       worked it out. also=: other open pull requests that
+                       close the issue. closed=: whether that issue is
+                       closed.
                        takeover=yes: it conflicts at a head industry asked
                        the factory to refresh, the factory took or declined
                        that ask MW_STALE_HOURS ago or more, no refresh is
@@ -141,7 +143,8 @@ pub const USAGE: &str = queue::fill!(
                        {label::NEEDS_PERSON}. The asks come from industry
                        status --json through MW_GATE; without it every
                        pull request is takeover=no.
-                       exit 0 read, 2 GitHub not read, 78 a setting
+                       exit 0 read, 2 the adapter was not read, 78 a
+                       setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
   clean [--dry-run]    one run of the factory's own cleaner, or what it
@@ -155,6 +158,11 @@ The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
 MCP server refused the request (401, 403, 405, or 502 from its proxy), and
 for status the health page did not answer either."
 );
+
+/// `industry-mcp status --json`: industry-mcp's own verb for the whole
+/// status object, its words split on single spaces, which its parser takes
+/// and `status --json` over MCP sends.
+pub const MCP_STATUS_JSON: &str = "status --json";
 
 const VERBS: &[&str] = &[
     "status",
@@ -204,6 +212,16 @@ fn exit(code: u8) -> Next {
 
 fn say(why: impl std::fmt::Display) {
     eprintln!("millwright: {why}");
+}
+
+/// Says that `what` goes through industry's gate, which this run does not
+/// hold, and `so`, what it leaves undone. An agent session of the workshop
+/// holds none: the gate is a host's, above the agent's scope.
+fn no_gate(what: &str, so: &str) {
+    say(format!(
+        "{what}: no gate to industry's host: MW_GATE is unset, as in an agent session of the \
+         workshop, which holds none; {so}"
+    ));
 }
 
 /// A process's exit status as a code to exit with.
@@ -702,7 +720,7 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
-            operator: Operator::new(GhLogin::new(), env.set(site::API_SETTING).map(String::from)),
+            operator: Operator::default(),
             rt: OnceCell::new(),
             loud: Ssh::new(env, false),
             quiet: Ssh::new(env, true),
@@ -791,7 +809,9 @@ impl<'a> Tehas<'a> {
             "status" => match arg {
                 "--sweep" => self.mcp_sweep(),
                 "" => exit(inherit(&mut self.mcp(&["status"]))),
-                "--json" => exit(inherit(&mut self.mcp(&["status", "--json"]))),
+                "--json" => exit(inherit(
+                    &mut self.mcp(&MCP_STATUS_JSON.split(' ').collect::<Vec<_>>()),
+                )),
                 other => {
                     say(format!("status: unknown argument: {other}"));
                     exit(64)
@@ -837,9 +857,10 @@ impl<'a> Tehas<'a> {
             "eras" => no_mcp("eras", "the agent image on its sessions"),
             "disk" | "clean" => {
                 if !self.has_gate() {
-                    say(format!(
-                        "{verb} needs industry's gate over MCP: set MW_GATE, or until tehas has a tool for it"
-                    ));
+                    no_gate(
+                        verb,
+                        "a person runs it through industry on the host, until tehas has a tool for it",
+                    );
                     return Some(exit(69));
                 }
                 let known = matches!(
@@ -917,6 +938,13 @@ impl<'a> Tehas<'a> {
                 .unwrap_or("")
                 .to_owned()
         } else {
+            no_gate(
+                "status",
+                &format!(
+                    "whether a person drained or stopped {}, and its disk, are not read",
+                    self.factory
+                ),
+            );
             String::new()
         };
         // A refused /mcp (a key turned away, or 502 from the proxy) is read
@@ -1207,7 +1235,7 @@ impl<'a> Tehas<'a> {
             None => exit(0),
             Some((what, why)) => {
                 say(format!(
-                    "{}: chain #{n}: GitHub not read ({what}): {why}",
+                    "{}: chain #{n}: the adapter was not read ({what}): {why}",
                     self.factory
                 ));
                 exit(2)
@@ -1230,7 +1258,7 @@ impl<'a> Tehas<'a> {
         };
         match verb {
             "stale" => {
-                own.extend(["--hours", hours("MW_STALE_HOURS", "12")]);
+                own.extend(["--hours", hours("MW_STALE_HOURS", crate::mem::STALE_HOURS)]);
                 let mw = self.env.get("MW_MILLWRIGHT_LOGIN");
                 if !mw.is_empty() {
                     own.extend(["--ignore", mw]);
@@ -1238,6 +1266,7 @@ impl<'a> Tehas<'a> {
                 // The takeover reads industry's refresh asks. With no gate
                 // the verb says it read none, and takes nothing over.
                 if !self.has_gate() {
+                    no_gate("stale", "no refresh ask is read, and nothing is taken over");
                     return self.own(&own, None);
                 }
                 let status = capture(&mut self.gate("status --json"), None, false).out;
@@ -1257,6 +1286,7 @@ impl<'a> Tehas<'a> {
                     )
                     .out
                 } else {
+                    no_gate("titles", "tehas api is not read, and no title is written");
                     String::new()
                 };
                 own.push("--api-stdin");

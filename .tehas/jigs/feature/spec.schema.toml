@@ -1,0 +1,47 @@
+[fields.name]
+type = "ident"
+doc = "the feature's name, kebab-case"
+
+[fields.state]
+type = "enum"
+values = ["building", "shipped", "retiring", "retired"]
+doc = "where it is in its life (C11 item 7)"
+
+[fields.default]
+type = "bool"
+default = false
+doc = "on unless a person turns it off; a building feature is always off"
+
+[fields.description]
+type = "string"
+doc = "what it does, for a person reading the settings"
+
+[fields.added]
+type = "date"
+doc = "the day it entered the record"
+
+[fields.retire_by]
+type = "date"
+optional = true
+doc = "building: the day it is shipped, dropped or given a new date, at most 90 days after added"
+
+[fields.why]
+type = "string"
+optional = true
+doc = "building with no retire-by: why it needs longer"
+
+[fields.removal]
+type = "string"
+optional = true
+doc = "retiring: the release that removes its flag"
+example = "3.0.0"
+
+[fields.seam]
+type = "bool"
+default = true
+doc = "false while the feature has no seam yet (C11 item 9; counted by [ratchet] without-seam)"
+
+[fields.replaces]
+type = "string"
+optional = true
+doc = "C12: the old part's feature, <repository>:<feature>"

@@ -26,10 +26,10 @@ pub struct Refreshes {
 }
 
 /// How long after the loop asked for a refresh the workshop counts it as
-/// asked: twice the loop's `control::refresh::RECHECK`, which asks again
+/// asked: twice [`decision::RECHECK`], after which the loop asks again
 /// while the pull request still conflicts. An ask the factory dropped
 /// stops holding after it.
-pub const ASKED_HOLDS: Seconds = 1_200;
+pub const ASKED_HOLDS: Seconds = 2 * decision::RECHECK;
 
 /// A refresh the loop holds for the overlap hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,19 +49,30 @@ pub struct Ask {
     pub since: Seconds,
     /// When the last ask was answered.
     pub at: Seconds,
-    /// `asked` (the factory wrote the request), `declined` (it said why it
-    /// does not refresh it) or `retry` (the ask failed and is made again).
-    pub outcome: String,
+    pub outcome: AskOutcome,
     /// The factory's reason for a decline, or why an ask failed.
     #[serde(default)]
     pub why: Option<String>,
+}
+
+/// What came of the last ask, as the snapshot spells it. The loop is the
+/// one writer, and the schema closes the set at these three words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskOutcome {
+    /// `asked`: the factory wrote the request.
+    Asked,
+    /// `declined`: the factory said why it does not refresh it.
+    Declined,
+    /// `retry`: the ask failed and is made again.
+    Retry,
 }
 
 impl Ask {
     /// The factory took the ask or answered it with a reason: industry did
     /// its part at this head.
     pub fn answered(&self) -> bool {
-        self.outcome == "asked" || self.outcome == "declined"
+        matches!(self.outcome, AskOutcome::Asked | AskOutcome::Declined)
     }
 
     /// The factory took the ask within [`ASKED_HOLDS`] of `now`, so a
@@ -69,7 +80,7 @@ impl Ask {
     /// later than `now` counts, so a clock set back never lets an issue
     /// start beside it.
     pub fn pending(&self, now: Seconds) -> bool {
-        self.outcome == "asked" && (self.at > now || now - self.at < ASKED_HOLDS)
+        self.outcome == AskOutcome::Asked && (self.at > now || now - self.at < ASKED_HOLDS)
     }
 }
 

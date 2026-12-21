@@ -23,11 +23,64 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// A settings checkout holding the fixture instances `names`.
+/// The adapter listener's lines, with the certificate copied into the tree
+/// beside the settings: the load reads its pins and never the key. The
+/// vendored kit's words open the upstream, so every factory a render makes
+/// is asked for the two lines and the settings must give an upstream; the
+/// factories stay on releases before the kit's, so the render writes
+/// neither line.
+fn with_adapter(dir: &testing::TestDir, instance: &str) {
+    let toml = dir.join(instance).join("industry.toml");
+    let cert = dir.join(instance).join("adapter-cert.pem");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
+        &cert,
+    )
+    .unwrap();
+    let lines = format!(
+        "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+         adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        cert.display()
+    );
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = if text.contains("[gateway]") {
+        text.replace(
+            "url = \"http://192.0.2.1:8480\"\n",
+            &format!("url = \"http://192.0.2.1:8480\"\n{lines}"),
+        )
+    } else {
+        format!(
+            "{text}\n[gateway]\nlisten = \"192.0.2.1:8480\"\n\
+             url = \"http://192.0.2.1:8480\"\n{lines}"
+        )
+    };
+    std::fs::write(&toml, text).unwrap();
+    // With a [gateway], industry's models.json is the factories' default,
+    // so a tree without one loads no further than its own file.
+    let models = dir.join(instance).join("models.json");
+    if !models.exists() {
+        std::fs::write(
+            &models,
+            "{\"providers\":{\"fleet\":{\"baseUrl\":\"http://192.0.2.1:8480/v1\",\
+             \"apiKey\":\"$TEHAS_MODEL_KEY_GATEWAY\",\
+             \"models\":[{\"id\":\"qwen3.8-flash-next\",\"contextWindow\":262144}]}}}",
+        )
+        .unwrap();
+    }
+}
+
+/// A settings checkout holding the fixture instances `names`, each with a
+/// named adapter listener for the upstream the vendored kit opens.
 fn checkout(names: &[&str]) -> testing::TestDir {
-    let dir = testing::TestDir::new("xtask-config-check");
+    // The name holds no `sk-`: the tree path goes into the settings as the
+    // certificate's path, and a value with `sk-` and 16 more reads as a
+    // model key, which the load refuses. "task" would hide one in its
+    // ending.
+    let dir = testing::TestDir::new("config-check-tree");
     for n in names {
         copy(&fixtures().join(n), &dir.join(n));
+        with_adapter(&dir, n);
     }
     dir
 }
@@ -117,6 +170,37 @@ fn an_instance_that_does_not_load_fails_with_its_reason() {
             "pass example-org/web",
             "pass example-org"
         ]
+    );
+}
+
+/// The load refuses a factory's own `instance.env` that holds the login
+/// line, the fifth of the adapter upstream's block and industry's to
+/// write, and the config check fails the instance with the load's
+/// reason: a hand written `TEHAS_BOT_LOGIN` stops the check by name,
+/// never by value, before a render would write anything.
+#[test]
+fn an_instance_holding_the_login_line_fails_with_the_load_s_reason() {
+    let dir = checkout(&["example-org"]);
+    let env = dir.join("example-org/factories/web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, format!("{text}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
+    let scratch = testing::TestDir::new("xtask-config-check-scratch");
+    let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
+    assert!(checked.failed);
+    assert!(
+        checked.lines.iter().any(|l| {
+            l.starts_with("fail example-org:")
+                && l.contains("factories/web/instance.env")
+                && l.contains("TEHAS_BOT_LOGIN is industry's to write")
+                && l.contains("take it out")
+        }),
+        "{:#?}",
+        checked.lines
+    );
+    assert!(
+        !checked.lines.iter().any(|l| l.contains("hand[bot]")),
+        "{:#?}",
+        checked.lines
     );
 }
 
@@ -243,6 +327,8 @@ fn the_render_writes_what_provision_pushes() {
          # Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
          PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
          PI_ENSEMBLE_PROVIDER_OPS=local\n\
+         # Set by industry: the dashboard listens on every address of the machine.\n\
+         TEHAS_HOST_ADDR=0.0.0.0\n\
          # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=2\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
         "the size's line stays last"
@@ -335,7 +421,7 @@ fn nothing_is_rendered_for_an_instance_that_fails() {
     let dir = checkout(&["example-org"]);
     let toml = dir.join("example-org/industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, text.replace("[github]\napp_id = 2\n", "")).unwrap();
+    std::fs::write(&toml, text.replace("[adapter]\napp_id = 2\n", "")).unwrap();
     let out = scratch.join("render-no-app");
     let checked = xtask::config_check(&dir, &scratch.join("copies-no-app"), Some(&out));
     assert!(checked.failed, "{:#?}", checked.lines);
@@ -343,7 +429,7 @@ fn nothing_is_rendered_for_an_instance_that_fails() {
         checked
             .lines
             .iter()
-            .any(|l| l.starts_with("fail example-org: web: industry.toml has no [github]")),
+            .any(|l| l.starts_with("fail example-org: web: industry.toml has no [adapter]")),
         "{:#?}",
         checked.lines
     );
@@ -409,35 +495,6 @@ fn a_render_inside_the_settings_is_refused() {
     ]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out_dir.join("web/instance.env").is_file());
-}
-
-/// A factory with an app of its own acts as it, and trusts industry's app
-/// as its millwright: the render writes a stand-in for industry's login,
-/// which provision asks GitHub for and the render cannot.
-#[test]
-fn a_factory_with_its_own_app_is_rendered_with_a_stand_in_millwright() {
-    let dir = checkout(&["example-org"]);
-    let toml = dir.join("example-org/factories/web/factory.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(
-        &toml,
-        format!("{text}\n[github]\napp_id = 77\nslug = \"example-web-app\"\n"),
-    )
-    .unwrap();
-    let scratch = testing::TestDir::new("xtask-config-check-scratch");
-    let out = scratch.join("render");
-    let checked = xtask::config_check(&dir, &scratch.join("copies"), Some(&out));
-    assert!(!checked.failed, "{:#?}", checked.lines);
-    let env = std::fs::read_to_string(out.join("web/instance.env")).unwrap();
-    assert!(
-        env.ends_with(
-            "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
-             # Set by industry: its millwright, industry's app.\n\
-             TEHAS_MILLWRIGHT_APP=industry-app-stand-in[bot]\n\
-             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
-        ),
-        "{env}"
-    );
 }
 
 /// The staging directory each instance is written through is gone after

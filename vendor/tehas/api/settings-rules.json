@@ -169,24 +169,35 @@
         "1",
         "0"
       ],
-      "reason": "expected on or off",
-      "building": true
+      "reason": "expected on or off"
     },
     {
       "name": "TEHAS_PLUGINS",
       "rule": "plugins",
       "when": "given",
       "default": "",
-      "reason": "expected <name>=<url>@<commit> entries separated by single spaces",
-      "building": true
+      "reason": "expected <name>=<url>@<commit> entries separated by single spaces"
+    },
+    {
+      "name": "TEHAS_PLUGINS_MAX",
+      "rule": "count",
+      "when": "always",
+      "default": "42",
+      "reason": "expected a positive whole number"
+    },
+    {
+      "name": "TEHAS_PLUGINS_OFF",
+      "rule": "plugin-off",
+      "when": "given",
+      "default": "",
+      "reason": "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
     },
     {
       "name": "TEHAS_PLUGIN_GRANTS_<NAME>",
       "rule": "plugin-grants",
       "when": "given",
       "default": null,
-      "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces",
-      "building": true
+      "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces"
     },
     {
       "name": "TEHAS_PLUGIN_ACCESS",
@@ -200,32 +211,14 @@
         "maintain",
         "admin"
       ],
-      "reason": "expected read, triage, write, maintain or admin",
-      "building": true
-    },
-    {
-      "name": "TEHAS_PLUGIN_LIMITS",
-      "rule": "plugin-limits",
-      "when": "always",
-      "default": "memory=2 cpus=2 disk=4",
-      "reason": "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999",
-      "building": true
-    },
-    {
-      "name": "TEHAS_PLUGIN_MODEL_DAY",
-      "rule": "count",
-      "when": "always",
-      "default": "5000000",
-      "reason": "expected a positive whole number",
-      "building": true
+      "reason": "expected read, triage, write, maintain or admin"
     },
     {
       "name": "TEHAS_PLUGIN_GATE_ADDR",
       "rule": "gate-address",
       "when": "always",
       "default": null,
-      "reason": "expected a private address and a port other than the dashboard's 8080 and the router's 8081, as 127.0.0.1:8095, an IPv6 address in brackets, as [::1]:8095",
-      "building": true
+      "reason": "expected a private address and a port other than the dashboard's 8080 and the router's 8081, as 127.0.0.1:8095, an IPv6 address in brackets, as [::1]:8095"
     },
     {
       "name": "TEHAS_WORKSTREAMS",
@@ -379,6 +372,48 @@
     },
     {
       "name": "TEHAS_ADAPTER",
+      "rule": "selector",
+      "when": "given",
+      "default": null,
+      "reason": "expected no value or the one this release names, github; take the line out to run the default this release names"
+    },
+    {
+      "name": "TEHAS_ADAPTER_UPSTREAM",
+      "rule": "upstream",
+      "when": "given",
+      "default": null,
+      "reason": "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address"
+    },
+    {
+      "name": "TEHAS_ADAPTER_UPSTREAM_SPKI",
+      "rule": "spki-pins",
+      "when": "given",
+      "default": null,
+      "reason": "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space"
+    },
+    {
+      "name": "TEHAS_ADAPTER_UPSTREAM_CERT",
+      "rule": "path",
+      "when": "given",
+      "default": null,
+      "reason": "expected an absolute path"
+    },
+    {
+      "name": "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+      "rule": "path",
+      "when": "given",
+      "default": null,
+      "reason": "expected an absolute path"
+    },
+    {
+      "name": "TEHAS_BOT_LOGIN",
+      "rule": "app-login",
+      "when": "given",
+      "default": null,
+      "reason": "expected the login of a GitHub App, <slug>[bot]"
+    },
+    {
+      "name": "TEHAS_ADAPTER_EGRESS",
       "rule": "one-of",
       "when": "always",
       "default": "0",
@@ -389,38 +424,6 @@
         "0"
       ],
       "reason": "expected on or off",
-      "building": true
-    },
-    {
-      "name": "TEHAS_ADAPTER_UPSTREAM",
-      "rule": "one-word",
-      "when": "given",
-      "default": null,
-      "reason": "expected one word",
-      "building": true
-    },
-    {
-      "name": "TEHAS_ADAPTER_UPSTREAM_SPKI",
-      "rule": "token",
-      "when": "given",
-      "default": null,
-      "reason": "expected one word of printable characters, with no quote, backslash, $ or backtick",
-      "building": true
-    },
-    {
-      "name": "TEHAS_ADAPTER_UPSTREAM_CERT",
-      "rule": "path",
-      "when": "given",
-      "default": null,
-      "reason": "expected an absolute path",
-      "building": true
-    },
-    {
-      "name": "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
-      "rule": "path",
-      "when": "given",
-      "default": null,
-      "reason": "expected an absolute path",
       "building": true
     },
     {
@@ -437,6 +440,71 @@
       "when": "given",
       "default": null,
       "reason": "expected one word",
+      "building": true
+    },
+    {
+      "name": "TEHAS_WORK_ORDERS",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_RUNNER",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
+      "name": "TEHAS_PLACEMENT",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "local",
+        "remote",
+        "local-then-remote"
+      ],
+      "reason": "expected local, remote or local-then-remote",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_ROOM",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
+      "building": true
+    },
+    {
+      "name": "TEHAS_LOCAL_SLOTS",
+      "rule": "slots",
+      "when": "given",
+      "default": null,
+      "reason": "expected a whole number of 0 or more",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_CHECKIN_S",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
       "building": true
     },
     {
@@ -639,14 +707,14 @@
       "reason": "expected one word of letters, digits, dots and dashes"
     },
     {
-      "name": "TEHAS_GITHUB_APP_ID",
+      "name": "TEHAS_ADAPTER_APP_ID",
       "rule": "app-id",
       "when": "given",
       "default": "",
       "reason": "expected the ID GitHub shows, a whole number"
     },
     {
-      "name": "TEHAS_GITHUB_RENEW_EVERY",
+      "name": "TEHAS_ADAPTER_RENEW_EVERY",
       "rule": "count",
       "when": "given",
       "default": null,
@@ -700,6 +768,18 @@
       "when": "given",
       "default": "",
       "reason": "expected name:address pairs separated by commas, such as models.example:192.0.2.10"
+    },
+    {
+      "name": "PI_ENSEMBLE_CHILD_EXTENSION_LOAD",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "aot",
+        "warm",
+        "source"
+      ],
+      "reason": "expected aot, warm or source"
     },
     {
       "name": "TEHAS_REPO",

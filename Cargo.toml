@@ -4,6 +4,7 @@ resolver = "2"
 # change what cargo builds.
 members = [
     "crates/a2ui",
+    "crates/argv-owners",
     "crates/bounded",
     "crates/decision",
     "crates/factory-api",
@@ -11,7 +12,6 @@ members = [
     "crates/fleet",
     "crates/gate-client",
     "crates/gateway",
-    "crates/github-client",
     "crates/industry",
     "crates/industry-host",
     "crates/industry-loop",
@@ -19,6 +19,7 @@ members = [
     "crates/millwright",
     "crates/model-client",
     "crates/net",
+    "crates/port-site",
     "crates/provision",
     "crates/queue",
     "crates/redact",
@@ -30,7 +31,6 @@ members = [
     "crates/testing",
     "crates/ticket-text",
     "crates/wire",
-    "crates/wizard",
     "crates/workshop",
     "crates/workshop-auth",
     "crates/workshop-sessions",
@@ -38,21 +38,22 @@ members = [
     "crates/xtask",
 ]
 # A path dependency under the root would join the members on its own.
-exclude = ["vendor/tehas/console/ports"]
+exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
 # build of one crate reuses what a build of the workspace compiled.
 askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
-# The axum move (#2091): the union of the feature sets the wizard and the
-# gateway will ask for. http1 only: these are HTTP/1 servers.
+# The axum move (#2091): the union of the feature sets the workshop and the
+# gateway ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
+# The prehash mode of a minisign release signature: the signature is
+# over the blake2b-512 of the file (tests of the made releases).
+blake2 = "0.10"
 bytes = "1"
 calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-# Pinned: github-client's marker oracle holds its reader to a corpus
-# recorded with this comrak (src/ports/tests/markers_oracle.rs).
 comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -66,6 +67,12 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 # each target; no call of its own is made.
 libc = "0.2"
 minisign-verify = "0.2"
+# The workshop's drop from root: the user's identity and the calls that
+# shed it (setgroups, setgid, setuid) and the one that stops a core dump
+# (set_dumpable); the real group that bounded starts a program with
+# (getgid); and the agent's wait for its stream's hang-up (poll). Nothing
+# else of nix is used, and no unsafe.
+nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll"] }
 pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
@@ -74,7 +81,16 @@ regex = "1"
 ring = "0.17"
 rpassword = "7"
 rusqlite = { version = "0.41", features = ["bundled"] }
+# The gateway's adapter listener (#1773): rustls's server with ring, the
+# provider hyper-rustls already brings, and TLS 1.2 for its AEAD suites.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.12"
+rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "ring"] }
 serde = { version = "1", features = ["derive"] }
+# tehas's adapter api, vendored whole by the same pull: the caller links the
+# caller's half, so the component feature and the wasmtime and URL reader it
+# holds stay out of this build and lock.
+tehas-adapter-api = { path = "vendor/tehas/console/adapter-api", default-features = false }
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
 tehas-ports = { path = "vendor/tehas/console/ports" }
@@ -83,14 +99,12 @@ sha2 = "0.10"
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
-# Wipes a buffer that held a secret before its memory is freed: the
-# person's tokens' requests, answers and sealed files (#1846).
-zeroize = "1"
 
 [workspace.package]
 edition = "2024"
@@ -100,6 +114,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

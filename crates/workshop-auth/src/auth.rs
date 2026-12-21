@@ -24,20 +24,17 @@
 //! `/auth/take`. A factory's own site, `<factory>.<suffix>`, holds no
 //! session at all: a script of the factory's could read it there (#816).
 //!
-//! The ticket wizard is shown in a frame on each factory's dashboard, on a
-//! name of its own, where neither site's cookie reaches (spec
-//! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
-//! the landing site's `/auth/frame` in a pop-up with the challenge of a
-//! verifier it made and keeps, as PKCE does. The pop-up, signed in, hands
-//! the frame a one-use code by `postMessage` to the wizard's origin alone.
-//! The wizard trades the code and the verifier for a frame session, which
-//! the frame sends as a header, never as a cookie. A frame session lives in
-//! memory beside the others and ends when its person signs out.
-//!
-//! Obeya signs in the same way, through its own origin and key (tehas-obeya's
-//! spec `2026-11-18-obeya.md`, "Sign-in"). Each code and frame session
-//! belongs to the program it was made for, its [`Seat`], and only that
-//! program's routes take it.
+//! Obeya is shown in a frame on each factory's dashboard, on a name of its
+//! own, where neither site's cookie reaches (tehas-obeya's spec
+//! `2026-11-18-obeya.md`, "Sign-in"). The frame opens the landing site's
+//! `/auth/frame` in a pop-up with the challenge of a verifier it made and
+//! keeps, as PKCE does. The pop-up, signed in, hands the frame a one-use
+//! code by `postMessage` to Obeya's origin alone. Obeya trades the code and
+//! the verifier, with its key, for a frame session, which the frame sends
+//! as a header, never as a cookie. A frame session lives in memory beside
+//! the others and ends when its person signs out. Each code and frame
+//! session belongs to the program it was made for, its [`Seat`], and only
+//! that program's routes take it.
 //!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser. GitHub's side of
@@ -55,6 +52,7 @@ use base64::Engine;
 use redact::Secret;
 use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
+pub use site::callback;
 
 /// The cookie that holds a session id.
 pub const COOKIE: &str = "industry_session";
@@ -76,25 +74,75 @@ pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
-/// A signed-in person: their GitHub login and their user token, which the
-/// pages write to GitHub with. Its `Debug` shows the token as `Secret(..)`.
+/// A signed-in person: their GitHub login and account id, the kept end of
+/// their user token, and the Secret of it, which the pages write to GitHub
+/// with. The token lives in this process's memory alone: nothing of it goes
+/// to a keyring, a folder or a file, and a restart leaves nothing to sweep.
+/// The key is the session's own: a random word made with the person, for it
+/// rides in the adapter's frames while the cookie must not. Two browsers of
+/// one person are two sessions with two keys and two tokens. The `Debug` of
+/// a person shows the token as `Secret(..)` and nothing of it elsewhere.
 #[derive(Clone, Debug)]
 pub struct Person {
     pub login: String,
+    /// GitHub's account id, as the exchange answered it. The sessions a
+    /// test opens without a sign-in carry one account of their own.
+    account: String,
     token: Secret,
+    /// The token's true end, in seconds since the epoch, as the gateway
+    /// answered it. The sessions a test opens end far away.
+    ends: i64,
+    /// The session's key: what the workshop's lender knows this person by.
+    key: String,
 }
 
 impl Person {
+    /// A person with a token, for a test and for the hand-offs of one
+    /// already signed in: account "1", an account of the test's own, and
+    /// a kept end far away.
     pub fn new(login: String, token: String) -> Person {
+        Person::signed_in(login, "1".into(), token, i64::MAX)
+    }
+
+    /// The person the gateway's exchange answered, whose token is good as
+    /// `account` until `ends`, the true end it answered.
+    pub fn signed_in(login: String, account: String, token: String, ends: i64) -> Person {
         Person {
             login,
+            account,
             token: Secret::new(token),
+            ends,
+            // A key without randomness would let one session lend another
+            // browser's token, so the word comes from the system's source
+            // and the process stops when that one cannot answer.
+            key: random_id().expect("the system hands out random words"),
         }
     }
 
     /// The person's GitHub token, for a write made as them.
     pub fn token(&self) -> &str {
         self.token.expose()
+    }
+
+    /// GitHub's account id, for the person token the lender lends.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    /// The token's true end, in seconds since the epoch.
+    pub fn ends(&self) -> i64 {
+        self.ends
+    }
+
+    /// The session's key: what the lender knows this person by.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// True when the token's kept end has come: nothing is lent after it,
+    /// and the session goes with it.
+    pub fn ended(&self, now: i64) -> bool {
+        now >= self.ends
     }
 }
 
@@ -148,7 +196,6 @@ struct Handoff {
 /// The program a frame's code and session are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seat {
-    Wizard,
     Obeya,
 }
 
@@ -352,8 +399,40 @@ impl Auth {
             sessions.remove(id);
             return None;
         }
+        if kept.person.ended(now) {
+            // The kept end is end_login's second reason, beside the
+            // refusal it answers today: the token died in the middle of
+            // the person's day, so every session of the login goes and
+            // the person sees the sign-in page again.
+            let login = kept.person.login.clone();
+            drop(sessions);
+            self.end_login(&login);
+            return None;
+        }
         kept.last = now;
         Some(kept.person.clone())
+    }
+
+    /// The person of the session or frame made with `key`, the session's
+    /// own random word: the door the workshop's lender lends through. A
+    /// token that reached its kept end lends nothing and ends its login
+    /// on the way out, so a press after the end answers the one sentence.
+    pub fn person_by_key(&self, key: &str, now: i64) -> Option<Person> {
+        let found = lock(&self.sessions)
+            .values()
+            .find(|k| k.person.key() == key)
+            .map(|k| k.person.clone())
+            .or_else(|| {
+                lock(&self.frames)
+                    .values()
+                    .find(|f| f.person.key() == key)
+                    .map(|f| f.person.clone())
+            })?;
+        if found.ended(now) {
+            self.end_login(&found.login);
+            return None;
+        }
+        Some(found)
     }
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
@@ -562,7 +641,7 @@ impl Auth {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
-            return Err("GitHub's answer holds no code".into());
+            return Err("the sign-in's answer holds no code".into());
         }
         Ok(Finished {
             code: code.to_owned(),
@@ -599,8 +678,9 @@ impl Auth {
         self.end_frames(&login);
     }
 
-    /// Ends every session of `login`: GitHub no longer takes its token, so
-    /// the next sign-in has to go through GitHub again.
+    /// Ends every session of `login`, and its frames: GitHub no longer
+    /// takes its token, or the kept end of the token has come, so the next
+    /// press has to go through the sign-in again.
     pub fn end_login(&self, login: &str) {
         lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
         self.end_frames(login);
@@ -714,11 +794,6 @@ impl Auth {
     pub fn pending(&self) -> usize {
         lock(&self.states).len()
     }
-}
-
-/// Where GitHub sends a person back to on `site`.
-pub fn callback(site: &str) -> String {
-    format!("{}/auth/callback", site.trim_end_matches('/'))
 }
 
 /// A cookie's value in a `Cookie` header.
@@ -894,74 +969,10 @@ pub fn is_challenge(v: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-/// What a program's access tells the routes both programs share.
+/// What a program's access tells the routes it shares with the workshop.
 pub trait Served: Send + Sync {
     /// Whether the program is on for `factory`.
     fn serves(&self, factory: &str) -> bool;
     /// The sentence that says it is not.
     fn not_on(&self) -> &'static str;
-}
-
-/// What lets the wizard's service call the workshop's `/wizard/` routes, and the
-/// one origin the frame's code may be posted to. Its `Debug` shows the key
-/// as `Secret(..)`.
-pub struct WizardAccess {
-    /// `[wizard] url`.
-    pub origin: String,
-    key: Secret,
-    /// The factories whose dashboard shows the wizard. None given, none
-    /// served: a factory not named here is not filed to.
-    on: BTreeSet<String>,
-}
-
-impl WizardAccess {
-    pub fn new(origin: String, key: String) -> WizardAccess {
-        WizardAccess {
-            origin,
-            key: Secret::new(key),
-            on: BTreeSet::new(),
-        }
-    }
-
-    /// The same access for these factories.
-    pub fn with_factories(mut self, on: impl IntoIterator<Item = String>) -> WizardAccess {
-        self.on = on.into_iter().collect();
-        self
-    }
-
-    /// The factories the wizard is on for, as this run of the workshop read
-    /// them when it started.
-    pub fn served(&self) -> impl Iterator<Item = &str> {
-        self.on.iter().map(String::as_str)
-    }
-
-    /// Whether the wizard is on for `factory`.
-    pub fn serves(&self, factory: &str) -> bool {
-        self.on.contains(factory)
-    }
-
-    /// Whether an `X-Industry-Wizard` header holds the wizard's key.
-    pub fn admits(&self, header: Option<&str>) -> bool {
-        let key = self.key.expose();
-        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
-    }
-}
-
-impl Served for WizardAccess {
-    fn serves(&self, factory: &str) -> bool {
-        WizardAccess::serves(self, factory)
-    }
-    fn not_on(&self) -> &'static str {
-        "the wizard is not on for that factory"
-    }
-}
-
-// The key shows as `Secret(..)` (rule 5).
-impl fmt::Debug for WizardAccess {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WizardAccess")
-            .field("origin", &self.origin)
-            .field("key", &self.key)
-            .finish_non_exhaustive()
-    }
 }

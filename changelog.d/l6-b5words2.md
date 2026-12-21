@@ -1,0 +1,3 @@
+### Changes
+
+- The guide (deploy/README.md) follows v2.2.0-beta.5. "The app's key from 2.1" no longer asks a host that moved the key to set it under `INDUSTRY_GITHUB_APP_KEY` again before it goes back to 2.1: the way back writes the old name itself and says `INDUSTRY_GITHUB_APP_KEY set in industry.env with the value of INDUSTRY_ADAPTER_APP_KEY: <the 2.1 tag> reads the old name alone`, and both names may stay set. The secrets table and the workshop's steps give the client ID and secret as `INDUSTRY_ADAPTER_CLIENT_ID` and `INDUSTRY_ADAPTER_CLIENT_SECRET`, with the older `INDUSTRY_GITHUB_*` names read until 2.3. A host that went back to 2.1 before v2.2.0-beta.5, not v2.2.0-rc.1, still runs the adapter hosts of 2.2, and the pre-release example is `tag=v2.2.0-beta.5`.

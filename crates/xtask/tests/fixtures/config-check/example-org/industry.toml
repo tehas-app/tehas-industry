@@ -1,5 +1,5 @@
 # A 1.0.x industry that 2.0 loads as it is.
-[github]
+[adapter]
 app_id = 2
 
 [backend]

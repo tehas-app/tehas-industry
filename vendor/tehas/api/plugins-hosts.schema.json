@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugins-hosts.schema.json",
+  "title": "The git hosts the release names for plugin distribution",
+  "description": "api/plugins-hosts, the gate file that names the git hosts a plugin's distribution may be read from, each with the address one file of one commit is fetched at (tehas-app/tehas-factory#5087, DS8 3.2). The reader compiled this file in beside the other api files: the release's own reading of a remote can name no host the file does not name; the vetting of a vendor library and the address one file of an upstream is read at read this file too, all three readers now asking it. Every object is closed, so a field tehas adds is added here first. host is a lower case domain name whose last label begins with a letter. file starts with https://, carries no user, port, query or fragment, and its host is literal. It holds each of the four words owner, repo, commit and file exactly once in braces and nothing else in braces; a second provider is one more row of the list, the same shape. The reader parse in console/core/src/plugin/hosts.rs is held to this schema and to the shipped file by the law the_named_hosts_file_fits_its_schema of console/tests/json_contract.rs; the reader is the stricter: it also refuses a byte order mark, a second row naming a host a row already names, and a path part that is empty, one dot, two dots or holds a character the schema does not let; the literal parts of a path stand in both.",
+  "type": "object",
+  "required": [
+    "api",
+    "git"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "git": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "host",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "description": "The lower case domain name of the provider, as a remote and the entry name it, the last label beginning with a letter.",
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "file": {
+            "description": "The address one file of one commit is read at. https, no user, no port, no query, no fragment, the host a literal plain domain whose last label begins with a letter, and the four words owner, repo, commit and file each once in braces and nothing else in braces; the reader holds the braces, their words and the domain of the host strictly.",
+            "type": "string",
+            "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z]([a-z0-9-]*[a-z0-9])?(/[A-Za-z0-9._~/{}-]+)+$"
+          }
+        }
+      }
+    }
+  }
+}

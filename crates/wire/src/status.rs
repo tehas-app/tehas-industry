@@ -118,13 +118,39 @@ pub struct View {
     /// the ones it has not seen on the `/annex/obeya` stream of their factory.
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
+    /// The served APIs and the version of each, as [`crate::SERVED_APIS`]
+    /// names them (`{"obeya": "2.0", ...}`). Empty from a writer before
+    /// 2.1, which said nothing of them.
+    #[serde(default)]
+    pub apis: std::collections::BTreeMap<String, String>,
+}
+
+/// One embedded plugin of a registered annex, as `industry status` lists
+/// it beside its release (#2527): the folder's name under `plugin/`, the
+/// package digest the annex's kept vouched set carries for it, and
+/// whether it has been delivered to the factories the annex is on for.
+/// The shape is closed, every field written; the read of the kept set is
+/// the command's, as the view lists are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnnexPlugin {
+    /// The plugin's folder name, as the kept set names it.
+    pub name: String,
+    /// The package digest the kept set carries: the sha256 of the
+    /// plugin's package index, never one recomputed from a claim.
+    pub digest: String,
+    /// Whether the plugin has been delivered to the factories the annex
+    /// is on for. False for every plugin until a release delivers
+    /// (#2527 A4): nothing delivers yet.
+    pub delivered: bool,
 }
 
 /// One registered annex as `industry status` lists it (#2272): its
 /// name, the factories it is on for, the release industry runs of it,
-/// whether it answered the workshop's last ask for its view list, and
-/// when that list last read. Every field is written, null where it is
-/// not known; the shape is closed as a view list entry's is.
+/// its embedded plugins beside that release (#2527), whether it answered
+/// the workshop's last ask for its view list, and when that list last
+/// read. Every field is written, null where it is not known; the shape
+/// is closed as a view list entry's is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Annex {
@@ -150,6 +176,184 @@ pub struct Annex {
     /// its view list entry says.
     #[serde(deserialize_with = "crate::present")]
     pub fault: Option<String>,
+    /// The embedded plugins the annex's kept vouched set vouches for, in
+    /// the order the set holds them (#2527): what `industry status`
+    /// prints beside the release. The read of the set is the command's,
+    /// as the view lists are: a missing set, or one that did not read,
+    /// gives the empty list, never a guess. It must be there, as every
+    /// field is.
+    pub plugins: Vec<AnnexPlugin>,
+    /// Why the kept vouched set of its pinned release does not read, while
+    /// it does not (#2527 A3): a tampered or unreadable set lists no
+    /// plugins, and this tells it from a release that embeds none. None
+    /// when the set read, when there is none, and when no release is
+    /// pinned.
+    #[serde(deserialize_with = "crate::present")]
+    pub plugins_fault: Option<String>,
+}
+
+/// What the loop last read of a factory's adapter (#2506), from the
+/// plugin of kind `adapter` inside the `plugins` array of
+/// `tehas plugin --json`; the top-level `adapter`, a name, is not read.
+/// `read` says how the last ask ended; the rest are the row's own fields,
+/// written always and null where that read has none, so a reader tells a
+/// field not known from a shape that lacks it, as it does across the view.
+/// The shape is closed, as the annex row's. Building until the tehas
+/// release that ships the row (`api/status.schema.json`, docs/contract.md,
+/// "What is building").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRow {
+    /// How the last ask of the factory's plugin read ended.
+    pub read: AdapterRead,
+    /// The release tag of the adapter, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub tag: Option<String>,
+    /// The commit the adapter stands at, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub commit: Option<String>,
+    /// The sha256 of the adapter's asset, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub asset_sha256: Option<String>,
+    /// The sha256 of the adapter's component, while the factory named
+    /// one.
+    #[serde(deserialize_with = "crate::present")]
+    pub component_sha256: Option<String>,
+    /// `ready` or `refused`, as the factory says; null while it named no
+    /// row. An answer with another word does not read.
+    #[serde(deserialize_with = "crate::present")]
+    pub state: Option<AdapterState>,
+    /// Why the row did not read, while it did not; null otherwise.
+    #[serde(deserialize_with = "crate::present")]
+    pub why: Option<String>,
+}
+
+/// Whether the factory's adapter may run or was refused, as it reported
+/// (#2506). The two words tehas prints; a row with another state does not
+/// read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterState {
+    Ready,
+    Refused,
+}
+
+impl AdapterState {
+    /// The word the view keeps for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            AdapterState::Ready => "ready",
+            AdapterState::Refused => "refused",
+        }
+    }
+}
+
+impl From<factory_api::AdapterState> for AdapterState {
+    fn from(s: factory_api::AdapterState) -> AdapterState {
+        match s {
+            factory_api::AdapterState::Ready => AdapterState::Ready,
+            factory_api::AdapterState::Refused => AdapterState::Refused,
+        }
+    }
+}
+
+/// How the loop's last ask of a factory's adapter row ended (#2506).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterRead {
+    /// The factory named its adapter.
+    Row,
+    /// The factory answered the read and said it has no adapter row.
+    None,
+    /// The read did not answer, or the answer did not read: why, in
+    /// `why`.
+    Unreadable,
+    /// The loop has never asked this factory: what a snapshot written
+    /// before the field keeps, and what a factory not yet asked keeps.
+    #[default]
+    #[serde(rename = "not_asked")]
+    NotAsked,
+}
+
+impl AdapterRow {
+    /// The row as the factory named it.
+    pub fn row(
+        tag: String,
+        commit: String,
+        asset_sha256: String,
+        component_sha256: String,
+        state: AdapterState,
+    ) -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::Row,
+            tag: Some(tag),
+            commit: Some(commit),
+            asset_sha256: Some(asset_sha256),
+            component_sha256: Some(component_sha256),
+            state: Some(state),
+            why: None,
+        }
+    }
+
+    /// The factory answered the read and said it has no adapter row.
+    pub fn no_row() -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::None,
+            ..Default::default()
+        }
+    }
+
+    /// The read did not answer, or the answer did not read: why, as the
+    /// reader said it, kept as one short line ([`kept_reason`]).
+    pub fn unreadable(why: String) -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::Unreadable,
+            why: Some(kept_reason(&why)),
+            ..Default::default()
+        }
+    }
+}
+
+/// The most of a reason an adapter row keeps, in characters: the cap
+/// industry puts on the other factory reasons it prints (factory-api's
+/// first line of an answer, and tehas's own cap on a reason).
+const WHY_MAX: usize = 200;
+
+/// The one place a reason that reaches an adapter row is made fit to keep
+/// (#2506): a refused read's message, an answer that does not read, and
+/// the loop's own guard on the tag all pass here. The reason is built of
+/// what the factory printed, so each character [`crate::view_list::hides_char`]
+/// refuses (a control character, a format character, a line or paragraph
+/// separator) is shown as its escape, and the line is cut to [`WHY_MAX`]
+/// characters, its last an ellipsis when cut. An escape is one unit: the
+/// cut falls between whole shown characters, never inside an escape. No
+/// byte of the factory's can then forge a line of `industry status`, of
+/// `status.json` or of a log, or make the row any longer.
+fn kept_reason(why: &str) -> String {
+    let mut shown = String::with_capacity(why.len().min(WHY_MAX * 4));
+    let mut count = 0;
+    // Where the line is cut if it must be: the end of the last whole
+    // shown character that leaves room for the ellipsis.
+    let mut cut = 0;
+    for ch in why.chars() {
+        let piece = if crate::view_list::hides_char(ch) {
+            ch.escape_default().collect::<String>()
+        } else {
+            ch.to_string()
+        };
+        let n = piece.chars().count();
+        if count + n > WHY_MAX {
+            shown.truncate(cut);
+            shown.push('\u{2026}');
+            return shown;
+        }
+        shown.push_str(&piece);
+        count += n;
+        if count < WHY_MAX {
+            cut = shown.len();
+        }
+    }
+    shown
 }
 
 /// The events list, read and written one envelope at a time: an envelope
@@ -239,6 +443,10 @@ impl View {
             view_lists: Vec::new(),
             annexes: Vec::new(),
             events,
+            apis: crate::SERVED_APIS
+                .iter()
+                .map(|(api, v)| ((*api).to_owned(), (*v).to_owned()))
+                .collect(),
         }
     }
 
@@ -358,6 +566,14 @@ pub struct Factory {
     /// Default: see [`Snapshot`].
     #[serde(default)]
     pub refreshes: crate::refreshes::Refreshes,
+    /// What the loop last read of this factory's adapter from
+    /// `tehas plugin --json` (#2506): the row the factory named, none
+    /// when it named none, the reason when the read did not answer, and
+    /// not asked when the loop never asked. Building with the plugins,
+    /// until the tehas release that ships the row. Default: see
+    /// [`Snapshot`].
+    #[serde(default)]
+    pub adapter: AdapterRow,
 }
 
 impl Snapshot {

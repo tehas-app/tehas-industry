@@ -13,10 +13,7 @@ use provision::create::{Step, already_done, run_steps};
 use provision::layout::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
-const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \
-&& curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
-&& echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list \
-&& apt-get update -q && apt-get install -y -q git gh minisign";
+const TOOLS: &str = "apt-get update -q && apt-get install -y -q git minisign";
 
 fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
@@ -85,13 +82,8 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         before.extend(preflight::fix_steps(Fix::InstallIncus, BRIDGE));
     }
     before.push(
-        Step::new("git, gh and minisign", "sh", args(&["-c", TOOLS])).unless_cmd(
-            "sh",
-            &[
-                "-c",
-                "command -v git && command -v gh && command -v minisign",
-            ],
-        ),
+        Step::new("git and minisign", "sh", args(&["-c", TOOLS]))
+            .unless_cmd("sh", &["-c", "command -v git && command -v minisign"]),
     );
     let mut out = Vec::new();
     out.push(
@@ -157,11 +149,42 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         out.push(dir("a state directory", &l.state(part), USER, "0750"));
     }
     out.push(dir("the credentials", &l.credstore(), "root", "0700"));
+    // The adapter hosts' base folders; the rows' folders go with the rows.
+    out.push(dir(
+        "the adapter's certificates",
+        &crate::adapter::etc(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the factories' client pairs",
+        &crate::adapter::upstream_base(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter's programs",
+        &crate::adapter::lib(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter hosts' sockets",
+        &crate::adapter::tehas_home(l),
+        "root",
+        "0755",
+    ));
+    out.push(dir(
+        "the adapter hosts' records",
+        &crate::adapter::instances_base(l),
+        "root",
+        "0755",
+    ));
     if let Some(parent) = l.answers().parent() {
         out.push(dir("init's answers", parent, "root", "0755"));
     }
     if reload {
-        let reload_words = provision::systemd_argv_no_unit("daemon-reload", &[]);
+        let reload_words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
         out.push(Step::new(
             "systemd: read the units",
             reload_words[0],

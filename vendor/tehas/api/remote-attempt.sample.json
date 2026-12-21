@@ -1,0 +1,36 @@
+{
+  "api": 1,
+  "store": "0123456789abcdef0123456789abcdef",
+  "cycle": "12-4",
+  "kind": "cycle",
+  "cpuMilli": 2000,
+  "memBytes": 4294967296,
+  "platform": "linux/amd64",
+  "image": {
+    "registry": "ghcr.io/acme/runner",
+    "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "command": [
+    "tehas-run",
+    "--cycle",
+    "12-4"
+  ],
+  "limits": {
+    "workTimeoutMs": 21600000,
+    "workStallMs": 3600000,
+    "workGraceMs": 30000,
+    "scratchMaxBytes": 21474836480
+  },
+  "egressHosts": [
+    "github.com",
+    "models.example.org:8443"
+  ],
+  "workspace": {
+    "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "bytes": 1048576
+  },
+  "models": [
+    "main"
+  ],
+  "placedAt": "2026-12-07T09:01:00Z"
+}

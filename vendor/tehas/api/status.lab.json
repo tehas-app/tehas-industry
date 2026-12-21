@@ -5,13 +5,16 @@
   "stale": false,
   "state": "warn",
   "reasons": [
-    "A lab build: TEHAS_TEST_FEATURES names plugins, still being built. No release reads it."
+    "A lab build: TEHAS_TEST_FEATURES names work-orders, still being built. No release reads it."
   ],
   "paused": {
     "local": false,
     "label": false
   },
   "limit": {
+    "state": "none"
+  },
+  "order": {
     "state": "none"
   },
   "running": [],
@@ -28,9 +31,11 @@
       "latest": null,
       "behind": null
     },
-    "rukas": {
-      "image": null,
+    "harness": {
+      "name": null,
       "version": null,
+      "commit": null,
+      "image": null,
       "latest": null,
       "behind": null
     },
@@ -42,7 +47,7 @@
   "testFeatures": {
     "read": true,
     "features": [
-      "plugins"
+      "work-orders"
     ],
     "lab": true
   }

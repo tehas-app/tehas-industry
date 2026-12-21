@@ -345,7 +345,7 @@ fn an_issue_closed_by_hand_with_no_factory_time_is_no_card() {
 fn a_parent_the_read_gives_sub_issues_is_an_epic_here_as_it_is_in_the_queue() {
     // The queue will not move an unlabelled parent with sub-issues as a loose
     // item, so the panel must not draw it as two unrelated tickets either:
-    // one epic rule, `github::is_epic`, behind both.
+    // one epic rule, `open_work::is_epic`, behind both.
     let parent = closed(
         1,
         json!({"labels": {"nodes": []}, "subIssues": {"nodes": [{"number": 2}]}}),

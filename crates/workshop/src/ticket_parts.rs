@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use port_site::entry::{item_of_page, label};
 use serde_json::Value;
 use site::escape;
 use site::markdown::{self, Refs};
@@ -69,34 +70,10 @@ fn partial(v: &Value) -> &'static str {
     }
 }
 
-/// Whether `url` is an issue or a pull request on GitHub, or a comment on
-/// one: the only links out of the head and the logbook.
-pub fn github_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://github.com/") else {
-        return false;
-    };
-    let (path, anchor) = match rest.split_once('#') {
-        Some((p, a)) => (p, Some(a)),
-        None => (rest, None),
-    };
-    let name = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    };
-    let anchored = anchor.is_none_or(|a| {
-        !a.is_empty()
-            && a.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    });
-    let p: Vec<&str> = path.split('/').collect();
-    anchored
-        && p.len() == 4
-        && name(p[0])
-        && name(p[1])
-        && matches!(p[2], "issues" | "pull")
-        && !p[3].is_empty()
-        && p[3].bytes().all(|b| b.is_ascii_digit())
+/// Whether `url` is the page of an issue or a pull request, or of a comment
+/// on one: the only links out of the head and the logbook.
+pub fn item_url(url: &str) -> bool {
+    item_of_page(url).is_some()
 }
 
 /// Whether `href` is an address of the web, for a link in the status box.
@@ -125,12 +102,11 @@ fn when(tag: &str, at: &Value, attrs: &str) -> String {
 }
 
 /// The page's head: the number and title, the state, and the way out to
-/// GitHub, in a new tab, since the page may be in the wizard's frame and
-/// GitHub refuses to be framed.
+/// GitHub, in a new tab.
 pub fn head(v: &Value) -> String {
     let n = v["issue"].as_u64().unwrap_or(0);
     let url = text(v, "url");
-    let linked = github_url(url);
+    let linked = item_url(url);
     let number = if linked {
         format!("<a href=\"{}\" rel=\"noreferrer\">#{n}</a>", escape(url))
     } else {
@@ -152,8 +128,9 @@ pub fn head(v: &Value) -> String {
     if linked {
         let _ = write!(
             out,
-            "<a class=\"tk-github\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Open on GitHub ↗</a>",
-            escape(url)
+            "<a class=\"tk-github\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Open on {} ↗</a>",
+            escape(url),
+            escape(label())
         );
     }
     out.push_str("</div>");
@@ -377,17 +354,11 @@ fn part(p: &Value, ask: bool) -> String {
 // ---- the chat ----
 //
 // The person's own chat about the ticket, with everything it may show: the
-// forms for Hold, Withdraw and "Change it" and the dock's opening after
-// filing are here, hidden, and the page shows the one the person opened
-// (ticket.js). A button says what it does in data attributes the page
-// reads: `data-press` the press as JSON, `data-open` the form it opens,
-// `data-close` closes it, `data-send` sends the message, `data-save` saves
-// a proposed change, `data-log` opens "Add to logbook" on a row.
-
-/// The words the dock's chat opens with after filing, and its buttons.
-const ASK_PLAN: &str = "Ask for a blueprint";
-const CHANGE: &str = "Change it";
-const WITHDRAW: &str = "Withdraw";
+// form for Hold is here, hidden, and the page shows it when the person
+// opens it (ticket.js). A button says what it does in data attributes the
+// page reads: `data-press` the press as JSON, `data-open` the form it
+// opens, `data-close` closes it, `data-send` sends the message, `data-log`
+// opens "Add to logbook" on a row.
 
 /// A button's `disabled` and `title` from whether it may be pressed and why
 /// not.
@@ -400,11 +371,6 @@ fn barred(enabled: bool, why: &Value) -> String {
         let _ = write!(out, " title=\"{}\"", escape(why));
     }
     out
-}
-
-/// Whether the workshop offers `what` of Withdraw and "Change it".
-fn offered(v: &Value, what: &str) -> bool {
-    v["walk"][what] == true
 }
 
 /// Plain text of the chat, escaped, its `#N` links to tickets.
@@ -447,7 +413,6 @@ fn actions(v: &Value) -> &[Value] {
 fn thread(v: &Value, n: u64) -> String {
     let rows = v["chat"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut out = String::from("<div class=\"tk-thread\" aria-live=\"polite\">");
-    out.push_str(&opening(v, n));
     if rows.is_empty() && !v["question"].is_object() {
         let ask = if v["assistant"]["on"] == true {
             " Ask the assistant anything about it."
@@ -476,7 +441,7 @@ fn thread(v: &Value, n: u64) -> String {
             "assistant" => reply(row, v),
             "file" => attached(row),
             "propose" => proposed(row),
-            "edit" => edited(row, v, n),
+            "edit" => edited(row),
             _ => bubble(row, v),
         });
     }
@@ -524,45 +489,10 @@ fn thread(v: &Value, n: u64) -> String {
     out
 }
 
-/// What the dock says first after the wizard filed the ticket: what it is
-/// now, and the next steps it offers. Hidden: the page shows it when the
-/// wizard says it filed the ticket.
-fn opening(v: &Value, n: u64) -> String {
-    let mut buttons = String::new();
-    if let Some(plan) = actions(v).iter().find(|a| a["kind"] == "plan") {
-        let _ = write!(
-            buttons,
-            "<button class=\"tk-choice\" type=\"button\" data-press=\"{}\"{}>{ASK_PLAN}</button>",
-            escape("{\"kind\":\"plan\"}"),
-            barred(plan["enabled"] == true, &plan["why"])
-        );
-    }
-    if offered(v, "may_change") {
-        let _ = write!(
-            buttons,
-            "<button class=\"tk-choice\" type=\"button\" data-open=\"change\">{CHANGE}</button>"
-        );
-    }
-    if offered(v, "may_withdraw") {
-        let _ = write!(
-            buttons,
-            "<button class=\"tk-choice\" type=\"button\" data-open=\"withdraw\">{WITHDRAW}</button>"
-        );
-    }
-    let choices = if buttons.is_empty() {
-        String::new()
-    } else {
-        format!("<div class=\"tk-choices\">{buttons}</div>")
-    };
-    format!(
-        "<div class=\"tk-msg them tk-opening\" hidden><p>Filed as #{n}. Nothing is being worked on yet.</p>{choices}</div>"
-    )
-}
-
 /// Where a row went in the logbook, linked when GitHub gave its address.
 fn filed(logged: &str, who: &str) -> String {
     let says = format!("In the logbook as {}", escape(who));
-    if github_url(logged) {
+    if item_url(logged) {
         format!(
             "<span class=\"tk-filed\"><a href=\"{}\" rel=\"noreferrer\">{says}</a></span>",
             escape(logged)
@@ -594,7 +524,10 @@ fn log_button(row: &Value, v: &Value) -> String {
         row["id"].as_i64().unwrap_or(0),
         escape(text(row, "text")),
         if lock.is_some() { " disabled" } else { "" },
-        escape(lock.unwrap_or("Read and edit it, then post it to the ticket on GitHub as you"))
+        escape(lock.unwrap_or(&format!(
+            "Read and edit it, then post it to the ticket on {} as you",
+            label()
+        )))
     )
 }
 
@@ -672,10 +605,9 @@ fn proposed(row: &Value) -> String {
     )
 }
 
-/// A new title and text the assistant proposed, shown whole. Only the press
-/// on "Save to GitHub" saves it, and the server saves this row's text,
-/// never text the page sends.
-fn edited(row: &Value, v: &Value, n: u64) -> String {
+/// A new title and text the assistant proposed, shown whole. This page
+/// saves none: one saved elsewhere says so.
+fn edited(row: &Value) -> String {
     let body = text(row, "body");
     let mut out = format!(
         "<div class=\"tk-msg them tk-edit\"><div class=\"tk-who\">Proposed change{}</div><p class=\"tk-edit-title\"><b>{}</b></p><p class=\"tk-edit-body\">{}</p>",
@@ -684,24 +616,17 @@ fn edited(row: &Value, v: &Value, n: u64) -> String {
         escape(if body.is_empty() { "(no text)" } else { body })
     );
     if row["saved"] == true {
-        out.push_str("<div class=\"tk-note\">Saved to GitHub.</div></div>");
+        let _ = write!(
+            out,
+            "<div class=\"tk-note\">Saved to {}.</div></div>",
+            escape(label())
+        );
         return out;
     }
-    let may = offered(v, "may_change");
-    let note = if may {
-        format!("Pressing saves this title and text to #{n} as you.")
-    } else {
-        "It cannot be changed now.".to_owned()
-    };
     let _ = write!(
         out,
-        "<button type=\"button\" class=\"tk-choice\" data-save=\"{}\"{}>Save to GitHub</button><div class=\"tk-note\">{note}</div></div>",
-        row["id"].as_i64().unwrap_or(0),
-        if may {
-            ""
-        } else {
-            " disabled title=\"It cannot be changed now.\""
-        }
+        "<button type=\"button\" class=\"tk-choice\" disabled title=\"It cannot be changed now.\">Save to {}</button><div class=\"tk-note\">It cannot be changed now.</div></div>",
+        escape(label())
     );
     out
 }
@@ -724,27 +649,13 @@ fn shaped_with(row: &Value) -> String {
 /// The place to write: the quick actions, the forms they open, the box and
 /// what the page says about them.
 fn compose(v: &Value, n: u64) -> String {
-    let may_change = offered(v, "may_change");
-    let may_withdraw = offered(v, "may_withdraw");
     let actions = actions(v);
     let mut out = String::from("<div class=\"tk-compose\">");
-    if !actions.is_empty() || may_change || may_withdraw {
+    if !actions.is_empty() {
         let _ = write!(
             out,
             "<div class=\"tk-quick\" role=\"toolbar\" aria-label=\"Actions on #{n}\">"
         );
-        if may_change {
-            let _ = write!(
-                out,
-                "<button type=\"button\" data-kind=\"change\" data-open=\"change\">{CHANGE}</button>"
-            );
-        }
-        if may_withdraw {
-            let _ = write!(
-                out,
-                "<button type=\"button\" data-kind=\"withdraw\" data-open=\"withdraw\">{WITHDRAW}</button>"
-            );
-        }
         for a in actions {
             let kind = text(a, "kind");
             let does = if kind == "hold" {
@@ -765,24 +676,10 @@ fn compose(v: &Value, n: u64) -> String {
         }
         out.push_str("</div>");
     }
-    if may_withdraw {
-        let _ = write!(
-            out,
-            "<form class=\"tk-reason tk-walk\" data-form=\"withdraw\" hidden><p class=\"tk-note\">This closes #{n} as not planned, with your reason as a comment from you.</p><input type=\"text\" maxlength=\"300\" required placeholder=\"Why withdraw it?\" aria-label=\"Why withdraw it?\"><button type=\"submit\">{WITHDRAW}</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>"
-        );
-    }
-    if may_change {
-        out.push_str("<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden><span>Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\".</span><button type=\"button\" class=\"quiet\" data-close>Not now</button></div>");
-    }
     if actions.iter().any(|a| a["kind"] == "hold") {
         out.push_str("<form class=\"tk-reason\" data-form=\"hold\" hidden><input type=\"text\" maxlength=\"300\" placeholder=\"Why is it held?\" aria-label=\"Why is it held?\"><button type=\"submit\">Hold</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>");
     }
     let asks = format!("Message about #{n}");
-    let change = if may_change {
-        format!(" data-change=\"What should change in #{n}?\"")
-    } else {
-        String::new()
-    };
     // Files are read for the assistant, so the box takes them only when
     // it answers here. The page lists the chosen ones in `.tk-files`.
     let attach = if v["assistant"]["on"] == true {
@@ -798,7 +695,7 @@ fn compose(v: &Value, n: u64) -> String {
     };
     let _ = write!(
         out,
-        "<ul class=\"tk-files\" aria-label=\"Files to send\" hidden></ul><div class=\"tk-row\">{attach}<textarea rows=\"1\" placeholder=\"{asks}\" aria-label=\"{asks}\" data-ask=\"{asks}\"{change}></textarea><button type=\"button\" data-send>Send</button></div><div class=\"tk-said\" role=\"alert\" hidden></div>"
+        "<ul class=\"tk-files\" aria-label=\"Files to send\" hidden></ul><div class=\"tk-row\">{attach}<textarea rows=\"1\" placeholder=\"{asks}\" aria-label=\"{asks}\" data-ask=\"{asks}\"></textarea><button type=\"button\" data-send>Send</button></div><div class=\"tk-said\" role=\"alert\" hidden></div>"
     );
     let hint = if v["lock"].is_string() {
         "Locked while the work runs: logging opens again when it stops.".to_owned()
@@ -821,9 +718,10 @@ fn compose(v: &Value, n: u64) -> String {
 pub fn logbook(v: &Value) -> String {
     let entries = v["logbook"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut out = format!(
-        "<section class=\"tk-pane tk-logbook\" data-part=\"logbook\"{} data-count=\"{}\" aria-label=\"Logbook\"><div class=\"tk-ph\"><h2>Logbook</h2><span>the record on GitHub · read only</span></div><ul class=\"tk-book\">",
+        "<section class=\"tk-pane tk-logbook\" data-part=\"logbook\"{} data-count=\"{}\" aria-label=\"Logbook\"><div class=\"tk-ph\"><h2>Logbook</h2><span>the record on {} · read only</span></div><ul class=\"tk-book\">",
         partial(v),
-        entries.len()
+        entries.len(),
+        escape(label())
     );
     for e in entries {
         let kind = text(e, "kind");
@@ -833,7 +731,7 @@ pub fn logbook(v: &Value) -> String {
             k => format!(" <span class=\"tk-kind\">{}</span>", escape(k)),
         };
         let url = text(e, "url");
-        let at = if github_url(url) {
+        let at = if item_url(url) {
             when(
                 "a",
                 &e["at"],
@@ -854,8 +752,8 @@ pub fn logbook(v: &Value) -> String {
         // A long entry is cut on the server; say so, and where the rest is.
         let more = e["more"].as_u64().unwrap_or(0);
         if more > 0 {
-            let rest = format!("{more} more characters on GitHub");
-            if github_url(url) {
+            let rest = format!("{more} more characters on {}", escape(label()));
+            if item_url(url) {
                 let _ = write!(
                     out,
                     "<div class=\"tk-more\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{rest} ↗</a></div>",
@@ -867,7 +765,11 @@ pub fn logbook(v: &Value) -> String {
         }
         out.push_str("</li>");
     }
-    out.push_str("</ul><div class=\"tk-ro\">A reference: every entry is a comment on GitHub. Entries come from the chat, one press each.</div></section>");
+    let _ = write!(
+        out,
+        "</ul><div class=\"tk-ro\">A reference: every entry is a comment on {}. Entries come from the chat, one press each.</div></section>",
+        escape(label())
+    );
     out
 }
 

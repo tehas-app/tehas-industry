@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The liveness show's systemctl words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 chrono.workspace = true
 decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }
@@ -15,6 +17,8 @@ futures-util.workspace = true
 # The gateway's records and its usage answer, which the budgets and
 # `usage --json` read.
 gateway = { path = "../gateway" }
+# The host of an alert's link, compiled in: the loop opens no site itself.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 rusqlite.workspace = true
 serde.workspace = true

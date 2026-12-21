@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "cycle": "12-4",
+  "state": "lost",
+  "fenceUntil": "2026-12-07T10:16:00Z",
+  "tokensRevoked": 1,
+  "tokensUnrevoked": 1
+}

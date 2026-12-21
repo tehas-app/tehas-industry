@@ -1,0 +1,7 @@
+# The red test paths of the alpha stage (tehas-app/tehas-industry#2890,
+# #2894, #2896). The gate of scripts/verify.sh tolerates exactly what stands
+# here: one tolerated red a line, everything else fails the gate as ever.
+# A line is the package directory, one space, the test path as the test
+# runner prints it. A line beginning with the number sign is a comment.
+# A line goes in only with its reason, and it comes out with its cure. From
+# the first beta on the list stands empty.

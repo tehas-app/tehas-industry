@@ -29,8 +29,11 @@
   "driver-no-timeout.json": [
     "timeout is missing: a driver runs, and a run has seconds"
   ],
+  "entry-script.json": [
+    "views[0].entry \"dist/view/map.js\": expected an HTML page under dist/view/, a .html file the host frames"
+  ],
   "entry-shared.json": [
-    "views[1]: the entry dist/view/map.js is the view map's too"
+    "views[1]: the entry dist/view/map.html is the view map's too"
   ],
   "every-bare.json": [
     "asks: every:6: every: 6 has no unit, and means every:6h"
@@ -90,11 +93,17 @@
     "adapter.realms: forge is no realm: expected code-host, issues or tickets",
     "adapter is missing: kind adapter is part 10's adapter"
   ],
+  "requires-annex.json": [
+    "requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"
+  ],
+  "requires-keys-over.json": [
+    "requires: at most 4 keys: the parts it needs, one annex need, and the annex claim"
+  ],
   "requires-range.json": [
     "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
   ],
   "requires-unknown.json": [
-    "requires.yokoten: not a part tehas knows: tehas, industry or obeya"
+    "requires.Yokoten: not a part tehas knows: tehas, industry or an annex name"
   ],
   "schedule-both.json": [
     "asks: every: and clock: together, and a plugin holds one schedule kind"

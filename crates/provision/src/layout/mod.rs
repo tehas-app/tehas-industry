@@ -18,11 +18,26 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use release::{
-    OBEYA_PROGRAM, OBEYA_REPO, ROOT, arch, download, files, is_key, latest, obeya_files,
-    obeya_tarball, read_latest, sum_matches, tarball, url, verify_industry, verify_obeya,
+    EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
+    ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,
+    annex_requires, annex_tarball, arch, checked_tehas_tarball, download, files, is_key,
+    judge_unpacked, latest, named_sum, read_latest, release_is_new, sum_matches, tarball,
+    tehas_front, tehas_member, tehas_tarball, top_folder, url, verify_industry, verify_signed,
+    walk_release,
+};
+/// The signed fixture releases of [`release`], for the tests of this crate
+/// and of the crates that take the `fakes` feature: the other crates build
+/// their tehas releases with these, not with a tarball of their own.
+#[cfg(feature = "fakes")]
+pub use release::{
+    signed_tehas_release, signed_tehas_release_of_key, signed_tehas_release_under_comment,
+    signed_tehas_release_with_sum, tehas_fixture_key,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
-pub use units::{ENABLE, units};
+pub use units::{
+    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, adapter_dropin,
+    adapter_unit, adapter_unit_name, units,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -89,11 +104,12 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
-    /// Where `industry obeya create` keeps Obeya's releases, a folder per
-    /// tag: root's alone, for the reason [`Layout::upgrade`] is. Root reads
-    /// the program it unpacks there and installs it in Obeya's container.
-    pub fn obeya_releases(&self) -> PathBuf {
-        self.at("var/lib/industry-obeya")
+    /// Where `industry annex apply` keeps the releases of the annex `annex`,
+    /// a folder per tag: root's alone, for the reason [`Layout::upgrade`]
+    /// is. Root reads the program it unpacks there and installs it in the
+    /// annex's container (#2527 A2).
+    pub fn annex_releases(&self, annex: &str) -> PathBuf {
+        self.at(&format!("var/lib/industry-{annex}"))
     }
 
     /// The gate user's home, which holds only its `authorized_keys`.
@@ -146,7 +162,8 @@ impl Layout {
         self.at("etc/industry/init.toml")
     }
 
-    /// There while the secrets hold what the running gateway has not read.
+    /// There while the secrets hold what the running gateway has not read,
+    /// or `deploy/install` put a newer program in its place.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }

@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 /// sources its env with, does not expand `*`, `?` or `[` in an assignment,
 /// so a login such as `app[bot]` needs no quotes. It does expand braces
 /// after `export`: `export A=x{b,c}` sets `xc`.
-pub const SPECIAL: &str = " \t'\"\\$`;&|<>(){}~";
+pub(crate) const SPECIAL: &str = " \t'\"\\$`;&|<>(){}~";
 
 /// A line of a secrets file that is not refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,8 +51,8 @@ fn is_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// What one line is, or why it is refused. The reason names the variable
-/// when the line has one, and never says the value.
+/// What one line is, or why it is refused. The reason holds no text of the
+/// line.
 pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
     if l.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return Err(if l.ends_with('\r') {
@@ -83,8 +83,7 @@ pub(crate) fn line(l: &str) -> Result<Line<'_>, String> {
                 .to_owned()
         });
     }
-    let value = value(&rest[eq + 1..]).map_err(|why| format!("{name}: {why}"))?;
-    Ok(Line::Set(name, value))
+    Ok(Line::Set(name, value(&rest[eq + 1..])?))
 }
 
 /// The value after `=` and what may follow it, without quotes.
@@ -126,8 +125,8 @@ fn lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     text.strip_suffix('\n').unwrap_or(text).split('\n')
 }
 
-/// Every line of `text` that is refused, as `line N: why`, in order. Empty
-/// when the whole file reads.
+/// Every line of `text` that is refused, as `line N: why`, in order, with
+/// none of its text. Empty when the whole file reads.
 pub fn problems(text: &str) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();

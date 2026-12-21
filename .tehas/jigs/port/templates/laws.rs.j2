@@ -1,0 +1,20 @@
+//! The laws every `{{ name | pascal }}` keeps, one function each. A law
+//! takes the implementation under test and answers `Ok` or what it found
+//! broken; `run_laws` runs them all.
+
+#[allow(unused_imports)]
+use super::*;
+#[allow(unused_imports)]
+use super::run_laws::{Law, broken, hold};
+{% for l in laws %}
+{% set n = (l | split(":") | list)[0] | trim %}
+
+{% set d = (l | split(":") | list)[1:] | join(":") | trim %}
+/// {{ d[:1] | upper }}{{ d[1:] }}.
+pub fn {{ n }}(h: &mut dyn {{ name | pascal }}) -> Law {
+    const LAW: &str = {{ ("laws::" ~ n) | rust_str }};
+    let _ = (h, LAW);
+    // TODO(jig): the law; `hold(cond, LAW, || what)` or `broken(LAW, what)`.
+    Ok(())
+}
+{% endfor %}

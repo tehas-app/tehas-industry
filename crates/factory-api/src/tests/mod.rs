@@ -3,6 +3,7 @@
 //! industry's other crates and the end-to-end tests use, and semver holds
 //! them from 1.0.
 
+mod adapter_row;
 mod answer;
 mod disk;
 mod factory;
@@ -10,6 +11,7 @@ mod factory_api;
 mod host_message;
 mod mcp;
 mod order;
+mod plugin_features;
 mod plugin_skills;
 mod question;
 mod refresh;

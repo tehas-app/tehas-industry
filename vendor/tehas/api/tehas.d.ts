@@ -24,8 +24,9 @@ declare module 'tehas:plugin/plugin@2.0.0' {
 
 declare module 'tehas:plugin/driver@2.0.0' {
   /**
-   * ctx is the run's context as JSON, with its trigger. The answer is
-   * JSON too: a gate listener's is a gate answer.
+   * ctx is the run's context, JSON by api/plugin-ctx.schema.json: its
+   * members only ever grow, and a driver ignores a member it does not
+   * know. The answer is JSON too: a gate listener's is a gate answer.
    *
    * @throws {Error} To return the error of the result, throw it, or an `Error` that has it as its `payload`.
    */
@@ -263,7 +264,7 @@ declare module 'tehas:plugin/types@2.0.0' {
     val: string,
   }
   /**
-   * The run's read, token or time budget is spent.
+   * The run's read, token, module or host-call budget is spent.
    */
   export interface ErrorBudget {
     tag: 'budget',
@@ -277,8 +278,12 @@ declare module 'tehas:plugin/types@2.0.0' {
     val: string,
   }
   /**
-   * The call ran past its own deadline (operator part 1, H2). The call
-   * is abandoned, and the run goes on or ends on its own limits.
+   * The call ran past its deadline, or the run had no time left when
+   * it started (operator part 1, H2): a call's deadline is its own,
+   * cut to what is left of the run. The run's time answers a host
+   * call with `timeout`, never `budget`. A call past its deadline is
+   * abandoned and a call that never started is not made; the run goes
+   * on or ends on its own limits.
    */
   export interface ErrorTimeout {
     tag: 'timeout',

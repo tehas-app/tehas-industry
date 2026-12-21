@@ -61,7 +61,7 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     let issues = issues();
     let items = crate::ports_fake::queue_items(&issues);
     let view =
-        workshop_sync::github::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+        workshop_sync::open_work::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     let created = created(&issues);
     let slots = Slots {
         lanes: 3,
@@ -127,7 +127,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let issues = issues();
     let items = crate::ports_fake::queue_items(&issues);
     let view =
-        workshop_sync::github::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
+        workshop_sync::open_work::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
     app.board().line_read(FACTORY, created(&issues), 1);
     let r = app.line_record(FACTORY, NOW, 1800, 3, None);

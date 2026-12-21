@@ -74,10 +74,10 @@ impl Hub for Hubbed {
         Ok(())
     }
 
-    // No factory here has a milestones pass: these tests run the sync, the
-    // events and the achievements reads.
+    // Nothing here presses for a milestones pass: the loop's own start runs
+    // the one a test reads.
     fn milestones_wanted(&self, _factory: &str) -> Option<Arc<tokio::sync::Notify>> {
-        None
+        Some(Arc::default())
     }
 
     fn milestones_read(&self, _factory: &str, _read: Result<milestones::View, String>) {}
@@ -143,23 +143,6 @@ pub fn at_of(v: &serde_json::Value) -> Option<tehas_ports::At> {
         .map(|t| tehas_ports::At::new(t.timestamp()))
 }
 
-/// The markers a test wrote into a comment's text, as GitHub's adapter
-/// reads them out of it: the hold, the blocked markers, the millwright's
-/// decisions and the factory's parks. The text left is the comment's body.
-pub fn markers_of(body: &str, n: u64) -> (Vec<tehas_ports::Marker>, String) {
-    use github_client::ports;
-    let hold = tehas_ports::MarkName::new(queue::ticket::HOLD).unwrap();
-    let (mut markers, rest) = ports::read(body, &[&hold]);
-    markers.extend(ports::blocked(body));
-    let (theirs, _) = ports::markers_of(body, n);
-    for m in theirs {
-        if !markers.contains(&m) {
-            markers.push(m);
-        }
-    }
-    (markers, rest)
-}
-
 /// The account `login` names in `world`: an App's (`[bot]`) is a
 /// program's.
 fn account_of(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::Account {
@@ -178,11 +161,11 @@ fn happened(
     Option<String>,
     Option<tehas_ports::At>,
 )> {
-    use github_client::ports;
+    use queue::ticket::mark_of;
     use tehas_ports::{Happened, Item, Kind, Ref};
     let what = match e["__typename"].as_str()? {
-        "LabeledEvent" => Happened::Marked(ports::mark_of(e["label"]["name"].as_str()?)),
-        "UnlabeledEvent" => Happened::Unmarked(ports::mark_of(e["label"]["name"].as_str()?)),
+        "LabeledEvent" => Happened::Marked(mark_of(e["label"]["name"].as_str()?)),
+        "UnlabeledEvent" => Happened::Unmarked(mark_of(e["label"]["name"].as_str()?)),
         "IssueTypeAddedEvent" | "IssueTypeChangedEvent" => Happened::Kind(Some(Kind::named(
             e["issueType"]["name"].as_str().unwrap_or("Task"),
         ))),
@@ -218,12 +201,12 @@ fn happened(
 }
 
 /// Files `v`, an issue as the 1.x queue read gave it, into `world`: its
-/// title, state, body with its markers, author, labels as marks, type,
+/// title, state, body as given, author, labels as marks, type,
 /// milestone as a target, sub-issues as parts, links as blockers, label,
-/// type and link events, comments with their markers, and the pull
+/// type and link events, comments as given, and the pull
 /// requests that close it as changes with their labels as marks.
 pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
-    use github_client::ports;
+    use queue::ticket::mark_of;
     use tehas_ports::{ChangeState, CloseReason, Item, Kind, TicketKey};
     let nodes = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let n = v["number"].as_u64().unwrap();
@@ -285,7 +268,7 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         world.clone().change(no, &head, |c| {
             let mut c = c.closes(n).state(state);
             for l in &labels {
-                c = c.mark(ports::mark_of(l));
+                c = c.mark(mark_of(l));
             }
             if added.is_some() || deleted.is_some() {
                 let a = u32::try_from(added.unwrap_or(0)).unwrap_or(u32::MAX);
@@ -305,7 +288,6 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
         .filter_map(happened)
         .collect();
     let body = v["body"].as_str().unwrap_or("").to_owned();
-    let body_markers = ports::blocked(&body);
     let open = v["state"].as_str().is_none_or(|s| s == "OPEN");
     let reason = match v["stateReason"].as_str() {
         Some("NOT_PLANNED") => CloseReason::NotPlanned,
@@ -313,20 +295,20 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
     };
     world.clone().ticket(n, |t| {
         let mut t = t.title(v["title"].as_str().unwrap_or("")).text(&body);
+        for m in markers_of(&v["markers"]) {
+            t = t.marker(m);
+        }
         if let Some(a) = v["author"]["login"].as_str() {
             t = t.author(a);
         }
         for l in &labels {
-            t = t.mark(ports::mark_of(l));
+            t = t.mark(mark_of(l));
         }
         if let Some(k) = v["issueType"]["name"].as_str() {
             t = t.kind(Kind::named(k));
         }
         if v["milestone"]["title"].is_string() {
             t = t.target(&v["milestone"]["number"].as_u64().unwrap_or(1).to_string());
-        }
-        for m in &body_markers {
-            t = t.marker(m.clone());
         }
         for s in nodes(&v["subIssues"]) {
             if let Some(p) = s["number"].as_u64() {
@@ -353,12 +335,100 @@ pub fn put(world: &tehas_ports::fake::World, v: &serde_json::Value) {
             .as_str()
             .unwrap_or("someone")
             .to_owned();
-        let (markers, body) = markers_of(c["body"].as_str().unwrap_or(""), n);
-        world
-            .clone()
-            .ticket(n, |t| t.comment_marked(&who, &body, markers));
+        let body = c["body"].as_str().unwrap_or("");
+        let markers = markers_of(&c["markers"]);
+        world.clone().ticket(n, |t| {
+            if markers.is_empty() {
+                t.comment(&who, body)
+            } else {
+                t.comment_marked(&who, body, markers)
+            }
+        });
     }
     world.set_now(then);
+}
+
+/// The markers a fixture node names beside its words, each one a value of
+/// the port's own type, never read out of a text:
+/// `{"blocked": [2, 3]}`, `{"unreadable": "blocked"}`, `{"bare": [2]}`,
+/// `{"hold": {"by": "jules", "waited_on": [4]}}`,
+/// `{"millwright": {"issue": 431, "action": "ask"}}`,
+/// `{"park": {"issue": 7, "step": "build", "kind": "stop", "sig": "0123...ef"}}`.
+/// A millwright action outside the port's set gives the unreadable marker of
+/// its kind, as the adapter's read did.
+pub fn markers_of(v: &serde_json::Value) -> Vec<tehas_ports::Marker> {
+    use tehas_ports::{
+        BlueprintNo, Marker, MarkerKind, MarkerWord, MillwrightAction, MillwrightMarker,
+        ParkMarker, Ref, Sha256, TicketKey,
+    };
+    let nums = |v: &serde_json::Value| -> Vec<u64> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default()
+    };
+    let here = |n: u64| {
+        Ref::Here(TicketKey::Number(
+            std::num::NonZeroU64::new(n.max(1)).unwrap(),
+        ))
+    };
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            if let Some(by) = m.get("blocked") {
+                return Marker::Blocked {
+                    by: nums(by).into_iter().map(here).collect(),
+                };
+            }
+            if let Some(read) = m.get("bare") {
+                let by = nums(read).into_iter().map(here).collect();
+                return Marker::Bare {
+                    kind: MarkerKind::Blocked,
+                    read: Some(Box::new(Marker::Blocked { by })),
+                };
+            }
+            if let Some(h) = m.get("hold") {
+                return queue::ticket::hold_marker(
+                    h["by"].as_str().unwrap_or(""),
+                    &nums(&h["waited_on"]),
+                );
+            }
+            if let Some(w) = m.get("millwright") {
+                let no = BlueprintNo::new(w["issue"].as_u64().unwrap_or(1)).unwrap();
+                let action = match w["action"].as_str().unwrap_or("") {
+                    "retry" => MillwrightAction::Retry,
+                    "change" => MillwrightAction::Change,
+                    "answer" => MillwrightAction::Answer,
+                    "finish" => MillwrightAction::Finish,
+                    "person" => MillwrightAction::Person,
+                    "ask" => MillwrightAction::Ask,
+                    _ => {
+                        return Marker::Unreadable {
+                            kind: MarkerKind::Millwright,
+                        };
+                    }
+                };
+                return Marker::Millwright(MillwrightMarker::new(no, action));
+            }
+            if let Some(p) = m.get("park") {
+                let mut park = ParkMarker::new(
+                    BlueprintNo::new(p["issue"].as_u64().unwrap_or(1)).unwrap(),
+                    Sha256::new(p["sig"].as_str().unwrap_or("")).unwrap(),
+                );
+                park.step = MarkerWord::new(p["step"].as_str().unwrap_or("")).unwrap();
+                park.kind = MarkerWord::new(p["kind"].as_str().unwrap_or("")).unwrap();
+                return Marker::Park(park);
+            }
+            match m["unreadable"].as_str() {
+                Some("millwright") => Marker::Unreadable {
+                    kind: MarkerKind::Millwright,
+                },
+                _ => Marker::Unreadable {
+                    kind: MarkerKind::Blocked,
+                },
+            }
+        })
+        .collect()
 }
 
 /// `item` with what the World cannot hold put back from `v`, its 1.x read:
@@ -431,11 +501,11 @@ pub fn queue_item(
     let site = tehas_ports::fake::FakeSite::new(world);
     let mut board = site
         .board(
-            &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_SYNC,
+            &workshop_sync::open_work::QUEUE_ACTOR,
+            port_site::callers::WORKSHOP_SYNC,
         )
         .unwrap();
-    board.work_item(&world.key(n), &workshop_sync::github::queue_ask())
+    board.work_item(&world.key(n), &workshop_sync::open_work::queue_ask())
 }
 
 /// `issues`, 1.x reads, as a sync reads them through the board, each from
@@ -478,17 +548,20 @@ pub fn issues_of_pages(pages: &[serde_json::Value]) -> Vec<serde_json::Value> {
 }
 
 /// A World holding `issues`, 1.x reads, and the queue site over it, as the
-/// sync reads a factory: tehas's fake site, with no kept reads.
+/// sync reads a factory: tehas's fake site, which keeps nothing.
 pub fn queue_of(
     issues: &[serde_json::Value],
-) -> (workshop_sync::github::QueueSite, tehas_ports::fake::World) {
+) -> (
+    workshop_sync::open_work::QueueSite,
+    tehas_ports::fake::World,
+) {
     let world = tehas_ports::fake::World::new();
     for v in issues {
         put(&world, v);
     }
     let site: std::sync::Arc<dyn tehas_ports::Site> =
         std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world));
-    (workshop_sync::github::QueueSite::new(site, None), world)
+    (workshop_sync::open_work::QueueSite::new(site), world)
 }
 
 /// The nodes of a 1.x closed-issues read, as the achievements read gives
@@ -529,8 +602,8 @@ pub fn closed_items(nodes: &[serde_json::Value]) -> Vec<tehas_ports::WorkItem> {
     let site = tehas_ports::fake::FakeSite::new(&world);
     let mut board = site
         .board(
-            &workshop_sync::github::QUEUE_ACTOR,
-            github_client::ports::WORKSHOP_ACHIEVEMENTS,
+            &workshop_sync::open_work::QUEUE_ACTOR,
+            port_site::callers::WORKSHOP_ACHIEVEMENTS,
         )
         .unwrap();
     kept.into_iter()

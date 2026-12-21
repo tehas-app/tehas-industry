@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.1.0-rc.1"
+version = "2.2.0-beta.5"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -43,13 +43,20 @@ redact = { path = "../redact" }
 gateway = { path = "../gateway" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
-github-client = { path = "../github-client" }
+# The seam: the site of each repository from the rows file, the pass bridge.
+port-site = { path = "../port-site" }
 tehas-ports.workspace = true
 sha2.workspace = true
+# The open of a lock already there with no link followed and no wait on
+# a pipe (#2357).
+libc.workspace = true
 
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
 base64.workspace = true
+# The test host: each fake site served on the sockets of its row, with a
+# rows file naming it (the om tests drive intake over real sockets).
+port-site = { path = "../port-site", features = ["testing"] }
 # tehas's fake site over a World, which mints the batch millwright's token
 # (I4 slice 22c).
 tehas-ports.workspace = true

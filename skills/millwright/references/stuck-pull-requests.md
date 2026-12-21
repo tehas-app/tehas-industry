@@ -13,10 +13,10 @@ is left to do.
 
 1. Read each row's state, whether it is a draft and whether it conflicts, in
    one call per pull request: the adapter names the read and its fields
-   (tehas, `parks.md`: `gh pr view <n> --json state,isDraft,mergeable,…`).
+   (tehas, `parks.md`: `industry-millwright change <n>`).
    What its verbs already print (`draft=`, `conflict=`, `mergeable=`) needs no
    second read.
-   Read the state first: one GitHub says finished takes the row off the board,
+   Read the state first: one the adapter says finished takes the row off the board,
    and a `mergeable` it has not computed on a finished pull request means
    nothing. A state that was not read is not a state: say so in the report and
    leave the row on the board, and read no `mergeable` for it. A `left` line

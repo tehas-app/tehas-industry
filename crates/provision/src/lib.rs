@@ -3,9 +3,9 @@
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
 //! its archive, analytics and history, the Incus backend, the GitHub reads
-//! of an install, the host's layout, and systemctl's and git's argv owners
-//! (`systemd` and `git`, IND-G5). The industry binary passes in its
-//! own version where an install writes it, so nothing here reads one of its
+//! of an install and the host's layout; systemctl's and git's words it asks
+//! of their owners in the argv-owners crate (#1978). The industry binary
+//! passes in its own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
 //!
 //! The machine port (IND-G1) and its Incus adapter are at the root: the
@@ -20,7 +20,12 @@
 //! and the system units named there), the GitHub reads of an install
 //! ([`github`]) and the disk guard ([`disk`]). The others are
 //! crate-private, the factory API's backend over Incus with them, and
-//! every item a reader names from them has a name here at the root. Where
+//! every item a reader names from them has a name here at the root.
+//! Among them the adapter rules (`adapter`: the certificate making and
+//! renewal, the pin shape and the one run shift, the rules a rows file
+//! must pass and the one writer of the machine's), the machine's own, which
+//! its adapter hosts in industry-host and the workshop container's in
+//! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
 //! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
@@ -31,23 +36,27 @@
 
 pub mod create;
 pub mod disk;
-pub mod github;
 pub mod layout;
 pub mod lifecycle;
+pub mod releases;
 
+mod adapter;
 mod adopt;
 mod analytics;
 mod archive;
 mod bounds;
 mod downloads;
-mod git;
 mod history;
 mod hold;
 mod incus;
 mod journal;
 mod machines;
-mod systemd;
 
+pub use adapter::{
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
+    cert_pin, cert_probe, change_rows, check_rows, ensure_cert, is_hex64, is_row_id, parse_pin,
+    parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki, workshop_rows,
+};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
@@ -61,6 +70,11 @@ pub use archive::{
     archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
 };
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+/// The vendored kit's feature words, which `cargo xtask config-check`'s
+/// push is held to as the install's is ([`create::plugin_push`],
+/// [`create::upstream_push`]), never the live factory's `tehas api`, and
+/// the word that opens the upstream's lines.
+pub use factory_api::{ADAPTER_UPSTREAM, kit_words};
 pub use history::{
     KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
     lock as history_lock, no_answer, read as history_read,
@@ -76,13 +90,9 @@ pub use hold::{
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
-/// The git argv owner's one fn, named here for its callers outside the
-/// crate: service-containers and industry-host build a git command's
-/// words with it. The module stays private and this re-export carries it,
-/// so the tests-reach check holds: the module holds the fn and its unit
-/// tests, and no integration test names a public module for it.
-pub use git::argv as git_argv;
-pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
+pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
+#[cfg(feature = "fakes")]
+pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
 pub use incus::transport::{Replay, Sample};
@@ -93,17 +103,9 @@ pub use machines::fake::{
 };
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
-    Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
+    Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
     NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
     Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
     Version, Who,
 };
-/// The systemctl argv owner's fns, named here for their callers outside
-/// the crate: service-containers builds a unit verb's words with
-/// `systemd_argv`, industry-host a verb with no unit's with
-/// `systemd_argv_no_unit`. The module stays private and these re-exports
-/// carry them, so the tests-reach check holds: the module holds the fns
-/// and their unit tests, and no integration test names a public module
-/// for them.
-pub use systemd::{argv as systemd_argv, argv_no_unit as systemd_argv_no_unit};

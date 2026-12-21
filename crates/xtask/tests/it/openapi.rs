@@ -495,13 +495,13 @@ fn status_name(n: u16) -> Option<&'static str> {
     })
 }
 
-/// How a file says a fault: the wizard's family answers with a number,
-/// the rest of the doors with the tower's name. The wizard's numbers are
+/// How a file says a fault: the person acts answer with a number, the
+/// rest of the doors with the tower's name. The person acts' numbers are
 /// matched with the whitespace gone, so an arm written across lines
 /// still says its number. The text arrives with comments and strings
 /// already gone: see `code_only`.
 fn says(text: &str, file: &str, n: u16) -> bool {
-    if file.ends_with("wizard_api.rs") {
+    if file.ends_with("ticket_acts.rs") {
         let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         flat.contains(&format!("fail({n},")) || flat.contains(&format!("status:{n}"))
     } else {
@@ -685,13 +685,12 @@ fn the_schemes_name_the_doors_the_code_reads() {
     let names: Vec<&String> = schemes.keys().collect();
     assert_eq!(
         names,
-        vec!["obeyaKey", "senderKey", "session", "wizardKey"],
+        vec!["obeyaKey", "senderKey", "session"],
         "the document's schemes",
     );
     assert_eq!(schemes["senderKey"]["type"], "http");
     assert_eq!(schemes["senderKey"]["scheme"], "bearer");
     for (name, header) in [
-        ("wizardKey", "x-industry-wizard"),
         ("obeyaKey", "x-industry-annex-key"),
         ("session", "x-industry-session"),
     ] {
@@ -704,7 +703,6 @@ fn the_schemes_name_the_doors_the_code_reads() {
     // Obeya's header is read through the annex module's const (#2260):
     // the door may name the literal or the const that holds it.
     for (header, spellings) in [
-        ("x-industry-wizard", &["\"x-industry-wizard\""][..]),
         (
             "x-industry-annex-key",
             &[
@@ -732,8 +730,8 @@ fn the_schemes_name_the_doors_the_code_reads() {
 }
 
 /// The door each operation stands behind is written into it: the
-/// messages take the sender key, the wizard and Obeya families their
-/// own key with a person's session, all but the four seats' entries.
+/// messages take the sender key, Obeya's family its own key with a
+/// person's session, all but its two entries, which take the key alone.
 /// The four reads an annex may make as itself (`factory.read`, #2271)
 /// declare the annex's key alone as a second alternative.
 #[test]
@@ -757,10 +755,6 @@ fn every_operation_declares_the_key_of_its_door() {
         }
         let want: &[&str] = if route.contains(" /api/") {
             &["senderKey"]
-        } else if route == "POST /wizard/take" || route == "GET /wizard/serves" {
-            &["wizardKey"]
-        } else if route.contains(" /wizard/") {
-            &["wizardKey", "session"]
         } else if route == "POST /annex/obeya/take" || route == "GET /annex/obeya/serves" {
             &["obeyaKey"]
         } else if route.contains(" /annex/obeya/") {
@@ -780,10 +774,11 @@ fn every_operation_declares_the_key_of_its_door() {
 }
 
 const WEB: &str = "crates/workshop/src/web.rs";
-const WIZ: &str = "crates/workshop/src/wizard_api.rs";
+const ACTS: &str = "crates/workshop/src/ticket_acts.rs";
 const OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
 const SITE: &str = "crates/site/src/lib.rs";
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
 
 /// The gates a door borrows an answer from by calling it: the token the
 /// owning function's own text must hold, the gate's file, and the gate
@@ -793,14 +788,13 @@ const SITE: &str = "crates/site/src/lib.rs";
 /// matching. The body gate's token is absent on purpose: the doors that
 /// read their bodies past this file's view answer at the interface, in
 /// `AT_INTERFACE`.
-const SHARED: [(&str, &str, &str); 6] = [
-    // The wizard's API, which both gated families reach by calling it.
-    ("wizard_api::serve", WIZ, "serve"),
-    ("wizard_api::token", WIZ, "token"),
-    ("wizard_api::who", WIZ, "who"),
-    ("wizard_api::triage", WIZ, "triage"),
-    ("wizard_api::point_refused", WIZ, "point_refused"),
-    ("wizard_api::secret_refused", WIZ, "secret_refused"),
+const SHARED: [(&str, &str, &str); 5] = [
+    // The person acts, which Obeya's family reaches by calling them.
+    ("ticket_acts::walk", ACTS, "walk"),
+    ("ticket_acts::who", ACTS, "who"),
+    ("ticket_acts::triage", ACTS, "triage"),
+    ("ticket_acts::point_refused", ACTS, "point_refused"),
+    ("ticket_acts::secret_refused", ACTS, "secret_refused"),
 ];
 
 /// The pairs a door answers through a function other than its owner:
@@ -812,7 +806,39 @@ const SHARED: [(&str, &str, &str); 6] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 203] = [
+const NAMED: [(&str, u16, &str, &str, &str); 177] = [
+    ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
+     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
+    ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
+     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
+    ("GET /relay/<annex>/<path>", 404, RELAY, "relay",
+     "dispatch -> App::relay; an annex not served now is NOT_FOUND in relay's own body"),
+    ("GET /relay/<annex>/<path>", 409, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
+    ("GET /relay/<annex>/<path>", 502, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
+    ("GET /relay/<annex>/<path>", 503, RELAY, "relay",
+     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
+    ("GET /relay/<annex>/<path>", 504, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
+    ("POST /relay/<annex>/<path>", 401, RELAY, "relay",
+     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
+    ("POST /relay/<annex>/<path>", 403, RELAY, "relay",
+     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
+    ("POST /relay/<annex>/<path>", 404, RELAY, "relay",
+     "dispatch -> App::relay; an annex not served now is NOT_FOUND in relay's own body"),
+    ("POST /relay/<annex>/<path>", 409, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
+    ("POST /relay/<annex>/<path>", 502, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
+    ("POST /relay/<annex>/<path>", 503, RELAY, "relay",
+     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
+    ("POST /relay/<annex>/<path>", 504, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
+    ("POST /relay/<annex>/<path>", 413, RELAY, "relay",
+     "dispatch -> App::relay; a call over CALL_MAX is PAYLOAD_TOO_LARGE in relay's own body"),
+    ("GET /v/<part>/<view>", 404, SITE, "not_found",
+     "landing_router -> h_view_page -> App::view_page; the page's 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /api/<factory>/messages/<id>", 401, WEB, "message_answer",
      "dispatch -> chat_data -> message_answer; sender_of finds no key, the handler itself answers UNAUTHORIZED"),
     ("GET /api/<factory>/messages/<id>", 403, WEB, "message_answer",
@@ -820,7 +846,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
     ("GET /api/<factory>/messages/<id>", 404, SITE, "not_found",
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /auth/frame", 400, WEB, "frame",
-     "auth_router GET /auth/frame -> h_frame -> App::frame; an origin that is not the wizard's or Obeya's, or a challenge that is not one, is BAD_REQUEST in frame's own body"),
+     "auth_router GET /auth/frame -> h_frame -> App::frame; an origin that is not Obeya's, or a challenge that is not one, is BAD_REQUEST in frame's own body"),
     ("GET /auth/frame", 404, SITE, "not_found",
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /auth/frame", 503, WEB, "frame",
@@ -834,60 +860,60 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
     ("GET /annex/obeya/f/<factory>/activity", 400, OBEYA, "obeya_activity",
      "obeya_factory -> obeya_activity; a missing or non-numeric issue param is BAD_REQUEST in the handler itself"),
     ("GET /annex/obeya/f/<factory>/activity", 403, OBEYA, "obeya_reader",
-     "obeya_factory -> obeya_reader; wizard_api::triage answering not-a-reader is refused FORBIDDEN in obeya_reader"),
-    ("GET /annex/obeya/f/<factory>/activity", 409, WIZ, "refused",
+     "obeya_factory -> obeya_reader; ticket_acts::triage answering not-a-reader is refused FORBIDDEN in obeya_reader"),
+    ("GET /annex/obeya/f/<factory>/activity", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/activity", 422, WIZ, "refused",
-     "read gate obeya_reader -> wizard_api::triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
+    ("GET /annex/obeya/f/<factory>/activity", 422, ACTS, "refused",
+     "read gate obeya_reader -> ticket_acts::triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/activity", 502, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; a triage error maps to StatusCode::BAD_GATEWAY in obeya_reader"),
-    ("GET /annex/obeya/f/<factory>/activity", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/activity", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site reaching GitHub for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/events", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN before the stream is ever opened"),
-    ("GET /annex/obeya/f/<factory>/events", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/events", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/events", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/events", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/events", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("GET /annex/obeya/f/<factory>/events", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/events", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/queue", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/queue", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/queue", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/queue", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/queue", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/queue", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("GET /annex/obeya/f/<factory>/queue", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/queue", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/releases", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/releases", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/releases", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/releases", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/releases", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/releases", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("GET /annex/obeya/f/<factory>/releases", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/releases", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/report", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/report", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/report", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/report", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/report", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/report", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error (reporter's GitHub read, through triage) to StatusCode::BAD_GATEWAY"),
-    ("GET /annex/obeya/f/<factory>/report", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/report", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/skills", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/skills", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/skills", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/skills", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/skills", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/skills", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
@@ -897,45 +923,45 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_ticket -> obeya_ticket_saying -> ticket_of; an issue number that is not a number in range is BAD_REQUEST in ticket_of"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>", 502, WEB, "ticket_view",
      "obeya_ticket_saying -> ticket_view; the issue read failing is refused BAD_GATEWAY in ticket_view"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 400, WEB, "ticket_of",
      "obeya_debug -> ticket_of; a bad issue number is BAD_REQUEST in ticket_of"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY (obeya_debug itself is in web/debug_output.rs, outside the three files)"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/debug", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 400, WEB, "ticket_of",
      "obeya_entry -> ticket_of; a bad issue number is BAD_REQUEST in ticket_of"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 502, OBEYA, "obeya_entry",
      "obeya_entry answers StatusCode::BAD_GATEWAY itself when the recent issue read fails"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 400, OBEYA, "obeya_session",
      "obeya_session itself answers BAD_REQUEST when the offset is not a number of bytes"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/ticket/<n>/session", 502, OBEYA, "obeya_session",
      "obeya_session answers StatusCode::BAD_GATEWAY itself when the issue or the console cannot be read"),
@@ -945,44 +971,28 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_session answers GATEWAY_TIMEOUT itself when the console read passes CONSOLE_WAIT"),
     ("GET /annex/obeya/f/<factory>/tickets", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("GET /annex/obeya/f/<factory>/tickets", 409, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/tickets", 409, ACTS, "refused",
      "the door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/f/<factory>/tickets", 422, WIZ, "refused",
+    ("GET /annex/obeya/f/<factory>/tickets", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("GET /annex/obeya/f/<factory>/tickets", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("GET /annex/obeya/f/<factory>/tickets", 503, WIZ, "site_of",
+    ("GET /annex/obeya/f/<factory>/tickets", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
-    ("GET /annex/obeya/who", 400, WIZ, "who",
+    ("GET /annex/obeya/who", 400, ACTS, "who",
      "the gate who answers 400 in its own body; the typed accessor of the same name says no fault"),
-    ("GET /annex/obeya/who", 403, WIZ, "refused",
-     "obeya_route -> wizard_api::who -> standing; refused maps GitHub's Forbidden outcome to fail(403,"),
-    ("GET /annex/obeya/who", 404, WIZ, "repo_of",
+    ("GET /annex/obeya/who", 403, ACTS, "refused",
+     "obeya_route -> ticket_acts::who -> standing; refused maps GitHub's Forbidden outcome to fail(403,"),
+    ("GET /annex/obeya/who", 404, ACTS, "repo_of",
      "obeya_route -> who -> repo_of; a factory Obeya is not on for answers fail(404,"),
-    ("GET /annex/obeya/who", 409, WIZ, "refused",
+    ("GET /annex/obeya/who", 409, ACTS, "refused",
      "the standing read reaches refused, whose Conflict arm answers CONFLICT"),
-    ("GET /annex/obeya/who", 422, WIZ, "refused",
+    ("GET /annex/obeya/who", 422, ACTS, "refused",
      "obeya_route -> who -> standing; refused maps GitHub's Refused outcome to fail(422,"),
-    ("GET /annex/obeya/who", 502, WIZ, "refused",
+    ("GET /annex/obeya/who", 502, ACTS, "refused",
      "the standing read reaches refused, whose fallback arm answers BAD_GATEWAY"),
-    ("GET /annex/obeya/who", 503, WIZ, "site_of",
+    ("GET /annex/obeya/who", 503, ACTS, "site_of",
      "obeya_route -> who -> standing -> site_of; no site for the factory answers fail(503,"),
-    ("GET /wizard/who", 400, WIZ, "who",
-     "the gate who answers 400 in its own body; the typed accessor of the same name says no fault"),
-    ("GET /wizard/who", 401, WEB, "wizard_route",
-     "dispatch -> wizard_route; a missing or wrong wizard key, or a dead session, is refused UNAUTHORIZED in wizard_route's own body"),
-    ("GET /wizard/who", 403, WIZ, "refused",
-     "wizard_route -> serve -> who -> standing; refused maps GitHub's Forbidden outcome to fail(403,"),
-    ("GET /wizard/who", 404, WIZ, "repo_of",
-     "serve -> who -> repo_of; a factory the wizard is not on for answers fail(404,"),
-    ("GET /wizard/who", 409, WIZ, "refused",
-     "the standing read reaches refused, whose Conflict arm answers CONFLICT"),
-    ("GET /wizard/who", 422, WIZ, "refused",
-     "serve -> who -> standing; refused maps GitHub's Refused outcome to fail(422,"),
-    ("GET /wizard/who", 502, WIZ, "refused",
-     "the standing read reaches refused, whose fallback arm answers BAD_GATEWAY"),
-    ("GET /wizard/who", 503, WIZ, "site_of",
-     "serve -> who -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /api/<factory>/messages", 400, WEB, "post_message",
      "chat_data -> post_message; a message with no text is BAD_REQUEST in the handler itself"),
     ("POST /api/<factory>/messages", 401, WEB, "post_message",
@@ -999,8 +1009,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/file", 409, OBEYA, "file_target",
      "obeya_file -> file_target; releases not both made, or the epic not open, is refusal StatusCode::CONFLICT in file_target"),
-    ("POST /annex/obeya/f/<factory>/file", 422, WIZ, "refused",
-     "obeya_file -> wizard_api::file -> refused maps GitHub's Refused outcome to fail(422,"),
+    ("POST /annex/obeya/f/<factory>/file", 422, ACTS, "refused",
+     "obeya_file -> ticket_acts::file -> refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/file", 502, OBEYA, "obeya_file",
      "obeya_file answers BAD_GATEWAY itself when the filed numbers cannot be read or the milestone place is refused"),
     ("POST /annex/obeya/f/<factory>/file", 503, OBEYA, "obeya_file",
@@ -1011,11 +1021,11 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/queue", 409, OBEYA, "obeya_move",
      "obeya_move -> queue::apply refusing the move is error StatusCode::CONFLICT in obeya_move's own body"),
-    ("POST /annex/obeya/f/<factory>/queue", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/queue", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/queue", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("POST /annex/obeya/f/<factory>/queue", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/queue", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/releases/apply", 400, OBEYA, "obeya_apply",
      "obeya_apply answers BAD_REQUEST itself when the press names no plan"),
@@ -1023,7 +1033,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/releases/apply", 409, OBEYA, "obeya_apply",
      "obeya_apply answers CONFLICT itself when the board moved since the plan (PLAN_STALE)"),
-    ("POST /annex/obeya/f/<factory>/releases/apply", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/releases/apply", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/releases/apply", 502, OBEYA, "write_releases",
      "obeya_apply -> write_releases; a failed milestone write is refuse(StatusCode::BAD_GATEWAY in write_releases"),
@@ -1035,7 +1045,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/releases/move", 409, OBEYA, "obeya_place",
      "obeya_place answers CONFLICT itself for a stale basis, a slot that is not open, or release::place refusing"),
-    ("POST /annex/obeya/f/<factory>/releases/move", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/releases/move", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/releases/move", 502, OBEYA, "write_releases",
      "obeya_place -> write_releases; a failed milestone write is refuse(StatusCode::BAD_GATEWAY"),
@@ -1045,11 +1055,11 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/releases/plan", 409, OBEYA, "plans",
      "obeya_plan -> plans; releases or queue not read yet is refusal StatusCode::CONFLICT in plans' own body"),
-    ("POST /annex/obeya/f/<factory>/releases/plan", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/releases/plan", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/releases/plan", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("POST /annex/obeya/f/<factory>/releases/plan", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/releases/plan", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/releases/prepare", 400, OBEYA, "release_press",
      "obeya_prepare -> release_press; a press naming no kind of release is refuse(StatusCode::BAD_REQUEST in release_press"),
@@ -1057,7 +1067,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/releases/prepare", 409, OBEYA, "obeya_prepare",
      "obeya_prepare answers CONFLICT itself when the offer cannot be prepared or the pass refuses with Refused::Conflict"),
-    ("POST /annex/obeya/f/<factory>/releases/prepare", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/releases/prepare", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/releases/prepare", 502, OBEYA, "release_failed",
      "obeya_prepare -> release_failed; a press GitHub failed is error(StatusCode::BAD_GATEWAY in release_failed"),
@@ -1069,7 +1079,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/releases/release", 409, OBEYA, "obeya_release",
      "obeya_release answers CONFLICT itself when the offer is not prepared or the pass refuses with Refused::Conflict"),
-    ("POST /annex/obeya/f/<factory>/releases/release", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/releases/release", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/releases/release", 502, OBEYA, "release_failed",
      "obeya_release -> release_failed; a press GitHub failed is error(StatusCode::BAD_GATEWAY in release_failed"),
@@ -1079,13 +1089,13 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_report (web/debug_output.rs) reads its body through read_body_up_to, which answers BAD_REQUEST when the request cannot be read"),
     ("POST /annex/obeya/f/<factory>/report", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
-    ("POST /annex/obeya/f/<factory>/report", 409, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/report", 409, ACTS, "refused",
      "the report door's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("POST /annex/obeya/f/<factory>/report", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/report", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/report", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY (obeya_report's own refusals are in web/debug_output.rs)"),
-    ("POST /annex/obeya/f/<factory>/report", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/report", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/act", 400, OBEYA, "obeya_act",
      "obeya_act answers BAD_REQUEST itself for a press of kind log, a body that is not an answer, or a body that is not a press"),
@@ -1093,7 +1103,7 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/act", 409, OBEYA, "obeya_act",
      "obeya_act answers CONFLICT itself for To the top before the first sync"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/act", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/act", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/act", 502, WEB, "press_on",
      "obeya_act -> press_on; the issue read failing is refuse(StatusCode::BAD_GATEWAY in press_on"),
@@ -1103,15 +1113,15 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "answer_routed -> answer_on; tehas answer with no answer in time is refuse(StatusCode::GATEWAY_TIMEOUT in answer_on"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 400, OBEYA, "object",
      "obeya_walk -> object; a body that is not a JSON object is refuse(StatusCode::BAD_REQUEST in object"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 403, WIZ, "target",
-     "obeya_walk -> App::walk -> wizard_api::serve -> change -> target; a person who cannot read the repository is fail(403, in target"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 403, ACTS, "target",
+     "obeya_walk -> App::walk -> ticket_acts::walk -> change -> target; a person who cannot read the repository is fail(403, in target"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 409, OBEYA, "unfrozen",
      "obeya_walk -> unfrozen; text frozen while the ticket or its epic is planned or built is refuse(StatusCode::CONFLICT in unfrozen"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 422, ACTS, "refused",
      "change -> save -> refused maps GitHub's Refused outcome on the edit to fail(422,"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 502, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 502, ACTS, "refused",
      "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 503, ACTS, "site_of",
      "change -> target -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 400, OBEYA, "obeya_comment",
      "obeya_comment answers BAD_REQUEST itself for a press with no comment, nothing to post, or a text too long"),
@@ -1119,106 +1129,38 @@ const NAMED: [(&str, u16, &str, &str, &str); 203] = [
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 409, OBEYA, "obeya_comment",
      "obeya_comment's guard answering an open millwright ask it does not answer is json_answer(StatusCode::CONFLICT, ASK_WAITS) in the handler"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 422, ACTS, "refused",
      "read gate obeya_reader -> triage -> standing; refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 502, OBEYA, "obeya_comment",
      "obeya_comment answers StatusCode::BAD_GATEWAY itself when the issue read for the ask fails"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 503, ACTS, "site_of",
      "read gate triage -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 400, OBEYA, "obeya_text",
      "obeya_text answers BAD_REQUEST itself when the press holds nothing to add or rules::point_of refuses"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 403, WIZ, "target",
-     "obeya_text -> wizard_api::append -> target; a person who cannot read the repository is fail(403, in target"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 403, ACTS, "target",
+     "obeya_text -> ticket_acts::append -> target; a person who cannot read the repository is fail(403, in target"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 409, OBEYA, "unfrozen",
      "obeya_text -> unfrozen; text frozen while the ticket or its epic is planned or built is refuse(StatusCode::CONFLICT in unfrozen"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 422, WIZ, "refused",
-     "obeya_text -> wizard_api::append -> target -> seen -> refused maps GitHub's Refused outcome to fail(422,"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 422, ACTS, "refused",
+     "obeya_text -> ticket_acts::append -> target -> seen -> refused maps GitHub's Refused outcome to fail(422,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 502, OBEYA, "obeya_reader",
      "obeya_reader maps a triage error to StatusCode::BAD_GATEWAY"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/text", 503, ACTS, "site_of",
      "append -> target -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 400, OBEYA, "object",
      "obeya_walk -> object; a body that is not a JSON object is refuse(StatusCode::BAD_REQUEST in object"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 403, WIZ, "target",
-     "obeya_walk -> App::walk -> wizard_api::serve -> withdraw -> target; a person who cannot read the repository is fail(403, in target"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 409, WIZ, "withdraw",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 403, ACTS, "target",
+     "obeya_walk -> App::walk -> ticket_acts::walk -> withdraw -> target; a person who cannot read the repository is fail(403, in target"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 409, ACTS, "withdraw",
      "obeya_walk -> walk -> serve -> withdraw; the issue already closed is fail(409, in withdraw's own body"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 422, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 422, ACTS, "refused",
      "withdraw -> ticket_port::press_as, whose Pressed::Failed goes to refused mapping GitHub's Refused outcome to fail(422,"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 502, WIZ, "refused",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 502, ACTS, "refused",
      "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 503, WIZ, "site_of",
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 503, ACTS, "site_of",
      "withdraw -> site_of; no site reaching GitHub for the factory answers fail(503,"),
     ("POST /annex/obeya/take", 400, WEB, "take",
      "obeya_route -> take; a body that is not JSON, or without a code and a verifier, is BAD_REQUEST in take's own body"),
-    ("POST /wizard/change", 400, WIZ, "change",
-     "wizard_route -> serve -> change; a missing title or body, a title over one line or 256, or a body too long is fail(400, in change's own body"),
-    ("POST /wizard/change", 401, WEB, "wizard_route",
-     "dispatch -> wizard_route; a missing or wrong wizard key, or a dead session, is refused UNAUTHORIZED in wizard_route's own body"),
-    ("POST /wizard/change", 403, WIZ, "target",
-     "serve -> change -> target; a person who cannot read the repository is fail(403, in target's own body"),
-    ("POST /wizard/change", 404, WIZ, "repo_of",
-     "change -> target -> repo_of; a factory the wizard is not on for answers fail(404,"),
-    ("POST /wizard/change", 409, WIZ, "change",
-     "change answers fail(409, itself when the issue is closed or a cycle, blueprint turn or refresh runs on it"),
-    ("POST /wizard/change", 422, WIZ, "refused",
-     "change -> save -> refused maps GitHub's Refused outcome on the edit to fail(422,"),
-    ("POST /wizard/change", 500, WIZ, "save",
-     "save's own body answers the store that cannot note"),
-    ("POST /wizard/change", 502, WIZ, "refused",
-     "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
-    ("POST /wizard/change", 503, WIZ, "site_of",
-     "change -> target -> standing -> site_of; no site for the factory answers fail(503,"),
-    ("POST /wizard/file", 400, WIZ, "file",
-     "wizard_route -> serve -> file; a missing field, a bad draft id, a bad title or a body too long is fail(400, in file's own body"),
-    ("POST /wizard/file", 401, WEB, "wizard_route",
-     "dispatch -> wizard_route; a missing or wrong wizard key, or a dead session, is refused UNAUTHORIZED in wizard_route's own body"),
-    ("POST /wizard/file", 403, WIZ, "file",
-     "file answers fail(403, itself when the person cannot open issues on the repository"),
-    ("POST /wizard/file", 404, WIZ, "repo_of",
-     "file -> repo_of; a factory the wizard is not on for answers fail(404,"),
-    ("POST /wizard/file", 409, WIZ, "file",
-     "file answers fail(409, PRESS_WAITS itself when a press may still be filing the draft"),
-    ("POST /wizard/file", 422, WIZ, "refused",
-     "file -> refused maps GitHub's Refused outcome on the filing to fail(422,"),
-    ("POST /wizard/file", 500, WIZ, "file",
-     "file answers fail(500, itself when the store cannot record the press"),
-    ("POST /wizard/file", 502, WIZ, "file",
-     "file answers fail(502, itself when GitHub's answer to the new issue cannot be read"),
-    ("POST /wizard/file", 503, WIZ, "site_of",
-     "file -> site_of; no site reaching GitHub for the factory answers fail(503,"),
-    ("POST /wizard/take", 413, WEB, "read_body_up_to",
-     "take -> read_body -> read_body_up_to; a body over BODY_MAX is refuse(StatusCode::PAYLOAD_TOO_LARGE"),
-    ("POST /wizard/token", 403, WIZ, "refused",
-     "wizard_route -> wizard_api::token -> standing; refused maps GitHub's Forbidden outcome to fail(403,"),
-    ("POST /wizard/token", 409, WIZ, "refused",
-     "the mint's standing reads reach refused, whose Conflict arm answers CONFLICT"),
-    ("POST /wizard/token", 413, WEB, "read_body_up_to",
-     "wizard_route reads the POST body through read_body -> read_body_up_to before token; over BODY_MAX is PAYLOAD_TOO_LARGE"),
-    ("POST /wizard/token", 422, WIZ, "refused",
-     "token -> standing -> refused maps GitHub's Refused outcome to fail(422,"),
-    ("POST /wizard/token", 429, WIZ, "token",
-     "the mint's own body answers the hour's ceiling in the gate token"),
-    ("POST /wizard/token", 502, WIZ, "token",
-     "the mint's own body answers a GitHub that gave no token in the gate token"),
-    ("POST /wizard/token", 503, WIZ, "site_of",
-     "token -> standing -> site_of; no site for the factory answers fail(503,"),
-    ("POST /wizard/withdraw", 400, WIZ, "withdraw",
-     "wizard_route -> serve -> withdraw; a reason that will not be one line is fail(400, in withdraw's own body"),
-    ("POST /wizard/withdraw", 401, WEB, "wizard_route",
-     "dispatch -> wizard_route; a missing or wrong wizard key, or a dead session, is refused UNAUTHORIZED in wizard_route's own body"),
-    ("POST /wizard/withdraw", 403, WIZ, "target",
-     "serve -> withdraw -> target; a person who cannot read the repository is fail(403, in target"),
-    ("POST /wizard/withdraw", 404, WIZ, "repo_of",
-     "withdraw -> target -> repo_of; a factory the wizard is not on for answers fail(404,"),
-    ("POST /wizard/withdraw", 409, WIZ, "withdraw",
-     "withdraw answers fail(409, itself when the issue is already closed"),
-    ("POST /wizard/withdraw", 422, WIZ, "refused",
-     "withdraw -> ticket_port::press_as, whose Pressed::Failed goes to refused mapping GitHub's Refused outcome to fail(422,"),
-    ("POST /wizard/withdraw", 502, WIZ, "refused",
-     "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
-    ("POST /wizard/withdraw", 503, WIZ, "site_of",
-     "withdraw -> site_of; no site reaching GitHub for the factory answers fail(503,"),
 ];
 
 /// Does the file answer the fault for its owning function: in the text
@@ -1316,11 +1258,11 @@ fn neither_a_comment_nor_a_string_holds_an_answer() {
 /// makes, or one that stands only in a comment, borrows nothing.
 #[test]
 fn a_borrowed_gate_must_be_called_by_the_door_itself() {
-    let text = "fn door() {\n    wizard_api::serve();\n    ok()\n}\n\
-                fn stranger() {\n    wizard_api::serve();\n}\n\
-                fn quiet() {\n    // wizard_api::serve\n    ok()\n}\n\
-                fn serve() {\n    StatusCode::FORBIDDEN\n}";
-    let shared = [("wizard_api::serve", "f.rs", "serve")];
+    let text = "fn door() {\n    ticket_acts::walk();\n    ok()\n}\n\
+                fn stranger() {\n    ticket_acts::walk();\n}\n\
+                fn quiet() {\n    // ticket_acts::walk\n    ok()\n}\n\
+                fn walk() {\n    StatusCode::FORBIDDEN\n}";
+    let shared = [("ticket_acts::walk", "f.rs", "walk")];
     let mut files = |_f: &str| -> String { code_only(text) };
     let door = [("f.rs".to_owned(), "door".to_owned())];
     let stranger = [("f.rs".to_owned(), "stranger".to_owned())];
@@ -1335,7 +1277,7 @@ fn a_borrowed_gate_must_be_called_by_the_door_itself() {
     );
     // The family's other doors borrow nothing from `door`'s call: the
     // route-keyed table, not the file, is what answers for them.
-    let keyed = [("GET /other", 403u16, "f.rs", "serve", "another door's pair")];
+    let keyed = [("GET /other", 403u16, "f.rs", "walk", "another door's pair")];
     assert!(
         !answer_of("GET /x", 403, &stranger, &keyed, &[], &mut files),
         "no other door's pair answers for this route",
@@ -1343,13 +1285,11 @@ fn a_borrowed_gate_must_be_called_by_the_door_itself() {
 }
 
 /// The faults this test does not read because one hop stands in the
-/// way: the wizard's and Obeya's POST doors and the messages door
+/// way: Obeya's POST doors and the messages door
 /// answer 413 in the gate of `web.rs` that reads their body, a hop the
 /// route reader cannot follow (#2197), and no text in the reader's
 /// vocabulary can name it without becoming a second owner of the route
 /// knowledge. Each pair is proven at the interface instead, by
-/// `the_wizard_post_doors_answer_413_over_the_body_cap`
-/// in `crates/workshop/tests/it/wizard_api.rs`,
 /// `the_obeya_post_doors_answer_413_over_the_body_cap` in
 /// `crates/workshop/tests/it/obeya_routes.rs`, and
 /// `the_messages_door_answers_413_over_the_body_cap` in
@@ -1357,10 +1297,7 @@ fn a_borrowed_gate_must_be_called_by_the_door_itself() {
 /// one byte to the running App. Listed by route and number: every other
 /// fault of these doors still answers in the code here.
 #[rustfmt::skip]
-const AT_INTERFACE: [(&str, u16); 17] = [
-    ("POST /wizard/change", 413),
-    ("POST /wizard/file", 413),
-    ("POST /wizard/withdraw", 413),
+const AT_INTERFACE: [(&str, u16); 14] = [
     // The chat's messages door reads its body in the same gate.
     ("POST /api/<factory>/messages", 413),
     // Obeya's twelve factory doors and the frame code's door. Their

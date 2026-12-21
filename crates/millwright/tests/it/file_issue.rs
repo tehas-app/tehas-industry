@@ -12,16 +12,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
+use crate::seam;
 use millwright::{
     FileIssuePlaces, FileIssueSettings, Finding, MARKER, TOKEN, Verb, comment, file,
     file_issue_run, parse, search,
 };
+use port_site::testing::Hosts;
 use tehas_ports::fake::{CodeHostOp, Wrote};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CloseReason, CodeHost,
-    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Outcome, Passing,
-    Realm, Sent, Site, TicketKey, TicketWrites, Tickets, Write,
+    CodeHostWrites, Colour, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Named, Outcome,
+    Passing, Realm, Sent, Site, SitePage, TicketKey, TicketWrites, Tickets, WebLink, Write,
 };
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake, Seen};
@@ -148,13 +150,29 @@ impl Rig {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("stub/gh.log")).unwrap_or_default()
     }
+}
 
-    /// A `gh` on the PATH whose `auth token` fails, as one logged out.
-    fn gh_logged_out(&self) {
-        testing::write_exe(
-            &self.dir.join("stub/gh"),
-            "#!/bin/sh\necho 'not logged in to any hosts' >&2\nexit 1\n",
-        );
+/// The verb of `r`, started on `hosts`: the script way finds the binary
+/// through the wrapper of its stub folder, the binary way takes the rows
+/// file as an argument of its own.
+fn run_on(r: &Rig, args: &[&str], hosts: &Hosts) -> Output {
+    match r.way {
+        Way::Script => {
+            seam::point(&r.dir.join("stub"), hosts);
+            r.run(args)
+        }
+        Way::Binary => Command::new(BIN)
+            .arg("file-issue")
+            .args(args)
+            .args(hosts.args())
+            .envs(r.settings.iter().map(|(k, v)| (k, v)))
+            .env("PATH", format!("{}:/usr/bin:/bin", r.path("stub")))
+            .env_remove("MW_FACTORY_FILE")
+            .env_remove("MW_CONFIG_DIR")
+            .env_remove("MW_SETTINGS_DIR")
+            .env("HOME", r.dir.join("home"))
+            .output()
+            .unwrap(),
     }
 }
 
@@ -389,6 +407,21 @@ fn parse_takes_the_scripts_shapes() {
 
 #[test]
 fn a_gh_that_is_logged_out_or_a_github_that_fails_exits_1() {
+    let w = World::new().named("o/backlog");
+    let fail = |fault| {
+        [
+            (Op::Tickets(TicketsOp::Search), fault),
+            (Op::Tickets(TicketsOp::Note), fault),
+        ]
+    };
+    let down = Hosts::of(&[(
+        "o/backlog",
+        seam::faulty(&w, &fail(Fault::Server { applied: false })) as Arc<dyn Site>,
+    )]);
+    let signed_out = Hosts::of(&[(
+        "o/backlog",
+        seam::faulty(&w, &fail(Fault::SignedOut)) as Arc<dyn Site>,
+    )]);
     for way in WAYS {
         let r = Rig::new(way);
         let body = r.path("body.md");
@@ -397,28 +430,26 @@ fn a_gh_that_is_logged_out_or_a_github_that_fails_exits_1() {
             vec!["new", "comp-a", "high", "t", body.as_str()],
             vec!["comment", "42", body.as_str()],
         ];
-        // GitHub fails each request: nothing is filed, and it says why.
+        // The site fails each read: nothing is filed, and it says why.
         for args in &verbs {
-            let out = r.run(args);
+            let out = run_on(&r, args, &down);
             assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
             assert!(
                 String::from_utf8_lossy(&out.stderr).contains("the site failed"),
                 "{way:?} {args:?}: {out:?}"
             );
         }
-        assert!(!r.log().is_empty(), "{way:?}: GitHub was not asked");
-        // No credential: nothing is asked of GitHub.
-        let _ = std::fs::remove_file(r.dir.join("stub/gh.log"));
-        r.gh_logged_out();
+        // The credential is no longer good: the port says so, and nothing
+        // is filed. Where the old rig's `gh` said "not logged in to any
+        // hosts", the port says "the credential is no longer good".
         for args in &verbs {
-            let out = r.run(args);
+            let out = run_on(&r, args, &signed_out);
             assert_eq!(out.status.code(), Some(1), "{way:?} {args:?}");
             assert!(
-                String::from_utf8_lossy(&out.stderr).contains("not logged in"),
+                String::from_utf8_lossy(&out.stderr).contains("the credential is no longer good"),
                 "{way:?} {args:?}: {out:?}"
             );
         }
-        assert_eq!(r.log(), "", "{way:?}: GitHub was asked with no credential");
     }
 }
 
@@ -518,8 +549,66 @@ impl Site for LostPass {
     fn mark_name(&self, mark: &Mark) -> String {
         self.0.mark_name(mark)
     }
+    fn holds_marker(&self, text: &str) -> bool {
+        self.0.holds_marker(text)
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.0.until(until)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+}
+
+/// A site that cannot tell: `holds_marker` stands at the port's own
+/// true-of-every-text answer. Every other read is the inner site's.
+struct CannotTell(Arc<dyn Site>);
+
+impl Site for CannotTell {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.0.tickets(by, caller)
+    }
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.0.ticket_writes(by, caller)
+    }
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.0.blueprints(by, caller)
+    }
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.0.blueprint_writes(by, caller)
+    }
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.0.code_host(by, caller)
+    }
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.0.code_host_writes(by, caller)
+    }
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(by, caller)
+    }
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.0.board(by, caller)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.0.until(until)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
     }
 }
 
@@ -781,9 +870,11 @@ async fn a_pass_lost_around_the_filing_may_have_been_filed() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
     let dir = TestDir::new("millwright-file-issue-marker");
-    let marker = "<!-- tehas:park reason=x -->";
+    // Pinned to the seam answer: a marker form in the component's words.
+    let marker = "Park(7)";
     let w = backlog().ticket(42, |t| t.title("a finding"));
-    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let component = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let at = Sites::of(vec![(BACKLOG, component.clone() as Arc<dyn Site>)]);
     let body = dir.path().join("marked.md");
     std::fs::write(&body, format!("a finding\n{marker}\n")).unwrap();
     let body = body.display().to_string();
@@ -796,24 +887,140 @@ async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
         let code = file_issue_run(&verb, &settings(), &at, &mut out, &mut err).await;
         let err = String::from_utf8(err).unwrap();
         assert_eq!(code, MARKER, "{args:?}: {err}");
-        assert!(err.contains("holds a marker"), "{err}");
+        assert!(
+            err.contains("holds a marker of tehas or industry; not"),
+            "{err}"
+        );
     }
-    // The library's own route refuses it too.
+    // The library's own route refuses it too, the title as well as the body.
+    let finding = |title: &str, text: &str| Finding {
+        component: "comp-a".to_owned(),
+        severity: "high".to_owned(),
+        title: title.to_owned(),
+        text: text.to_owned(),
+        security: false,
+    };
+    let body_marked = format!("a finding\n{marker}");
+    let stop = file(&settings(), &at, &finding("t", &body_marked))
+        .await
+        .unwrap_err();
+    assert_eq!(stop.code, MARKER, "{stop:?}");
+    assert!(stop.why.starts_with("the body holds a marker"), "{stop:?}");
+    let stop = file(
+        &settings(),
+        &at,
+        &finding(&format!("t {marker}"), "a finding"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stop.code, MARKER, "{stop:?}");
+    let stop = comment(&settings(), &at, 42, marker).await.unwrap_err();
+    assert_eq!(stop.code, MARKER, "{stop:?}");
+    // Nothing was asked of the component: the boolean is answered by it
+    // before its first request, so no search, label or write was asked.
+    assert!(component.asked().is_empty(), "{:?}", component.asked());
+    assert!(writes(&w).is_empty());
+    // A site whose holds_marker is unread answers refused too: the plain
+    // body stays unfiled, and the refusal says the site could not be asked.
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let deaf = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let deaf_site: Arc<dyn Site> = Arc::new(CannotTell(deaf.clone() as Arc<dyn Site>));
+    let at = Sites::of(vec![(BACKLOG, deaf_site)]);
+    let (code, out, err) = run(&at, &dir, &["new", "comp-a", "high", "t2", "BODY"]).await;
+    assert_eq!((code, out.as_str()), (MARKER, ""), "{err}");
+    assert!(
+        err.contains("could not be asked") && err.contains("not filed"),
+        "{err}"
+    );
+    assert!(!err.contains("holds a marker"), "{err}");
+    assert!(deaf.asked().is_empty(), "{:?}", deaf.asked());
+    assert!(writes(&w).is_empty());
+}
+
+/// A body too long for one frame to the host is never asked about, and is
+/// told so: the host that did not hear it would stand for one that read a
+/// marker in it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_body_too_long_to_be_asked_about_is_told_so() {
+    let dir = TestDir::new("millwright-file-issue-long");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let hosts = Hosts::of(&[(BACKLOG, Arc::new(FakeSite::new(&w)) as Arc<dyn Site>)]);
+    let site = hosts.sites().site(BACKLOG).expect("the row is there");
+    let at = Sites::of(vec![(BACKLOG, site)]);
+    let path = dir.path().join("long.md");
+    std::fs::write(&path, "a plain line\n".repeat(100_000)).unwrap();
+    let path = path.display().to_string();
+    for args in [
+        vec!["new", "comp-a", "high", "t", path.as_str()],
+        vec!["comment", "42", path.as_str()],
+    ] {
+        let verb = parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = file_issue_run(&verb, &settings(), &at, &mut out, &mut err).await;
+        let err = String::from_utf8(err).unwrap();
+        assert_eq!(code, MARKER, "{args:?}: {err}");
+        assert!(
+            err.contains("long.md is too long to be asked about markers"),
+            "{err}"
+        );
+    }
+    assert!(writes(&w).is_empty());
+}
+
+/// The same four guards, the other way through the port: a text the
+/// site's own boolean does not know as marked passes them as it stands.
+/// A plain comment is no marker: the text here is a note from the log,
+/// one no check of ours reads as a marker, at the served site and at
+/// the real component alike, and the finding is filed and the note
+/// posted, at the verbs and at the library's own routes alike.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_the_site_does_not_know_as_marked_is_filed_and_posted() {
+    let dir = TestDir::new("millwright-file-issue-not-marked");
+    let w = backlog().ticket(42, |t| t.title("a finding"));
+    let at = Sites::of(vec![(
+        BACKLOG,
+        Arc::new(Faulty::new(FakeSite::new(&w))) as Arc<dyn Site>,
+    )]);
+    let form = "<!-- a plain note from the log -->";
+    let path = dir.path().join("plain.md");
+    std::fs::write(&path, format!("a finding\n{form}\n")).unwrap();
+    let path = path.display().to_string();
+    for args in [
+        vec!["new", "comp-a", "high", "t", path.as_str()],
+        vec!["comment", "42", path.as_str()],
+    ] {
+        let verb = parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = file_issue_run(&verb, &settings(), &at, &mut out, &mut err).await;
+        let (out, err) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
+        assert_eq!(code, 0, "{args:?}: link {out}, said {err}");
+    }
+    assert_eq!(filed(&w).len(), 1);
+    assert_eq!(
+        writes(&w)
+            .iter()
+            .filter(|x| matches!(x, Write::TicketNote { .. }))
+            .count(),
+        1
+    );
+    // The library's own routes carry the same text too.
     let finding = Finding {
         component: "comp-a".to_owned(),
         severity: "high".to_owned(),
-        title: "t".to_owned(),
-        text: format!("a finding\n{marker}"),
+        title: "t2".to_owned(),
+        text: format!("a finding\n{form}"),
         security: false,
     };
-    let stop = file(&settings(), &at, &finding).await.unwrap_err();
-    assert_eq!(stop.code, MARKER, "{stop:?}");
-    assert!(stop.why.contains("holds a marker"), "{stop:?}");
-    let stop = comment(&settings(), &at, 42, marker).await.unwrap_err();
-    assert_eq!(stop.code, MARKER, "{stop:?}");
-    // Nothing was asked of any site: no search, no label, no write.
-    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
-    assert!(writes(&w).is_empty());
+    file(&settings(), &at, &finding).await.expect("filed");
+    comment(&settings(), &at, 42, form).await.expect("posted");
+    assert_eq!(filed(&w).len(), 2);
+    assert_eq!(
+        writes(&w)
+            .iter()
+            .filter(|x| matches!(x, Write::TicketNote { .. }))
+            .count(),
+        2
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -857,7 +1064,8 @@ async fn comment_writes_one_note_on_the_backlog_issue() {
             markers: Vec::new(),
         }]
     );
-    assert_eq!(*at.asked.lock().unwrap(), [BACKLOG]);
+    // The backlog answers the marker question, then takes the note.
+    assert_eq!(*at.asked.lock().unwrap(), [BACKLOG, BACKLOG]);
     // A comment whose answer was lost is not posted again.
     let w = backlog().ticket(42, |t| t.title("a finding"));
     let lost = Fault::TimeoutMaybe { applied: true };
@@ -978,13 +1186,14 @@ fn a_component_s_label_is_a_mark_s_name_or_left_out() {
 
 /// Each sample of redact's corpus is refused with 65 at each place it could
 /// leave by: the body of `new` and `comment`, the title of `new`, and the
-/// search words. The refusal names the place, never the value, and nothing
-/// is asked of any site.
+/// search words. The refusal names the place, never the value, and no
+/// request is made of the component behind the seam.
 #[tokio::test(flavor = "current_thread")]
 async fn every_sample_is_refused_at_each_field_before_any_request() {
     let dir = TestDir::new("millwright-file-issue-secret");
     let w = backlog().ticket(42, |t| t.title("a finding"));
-    let at = Sites::of(vec![(BACKLOG, site(&w))]);
+    let component = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let at = Sites::of(vec![(BACKLOG, component.clone() as Arc<dyn Site>)]);
     let secret = dir.path().join("secret.md");
     for sample in redact::secret_samples() {
         let text = sample.text.as_str();
@@ -999,7 +1208,7 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             let (code, out, err) = run(&at, &dir, &args).await;
             assert_eq!((code, out.as_str()), (TOKEN, ""), "{text:?}");
             assert!(err.contains("looks like a token or key"), "{err}");
-            assert!(!err.contains(&sample.value), "{err}");
+            assert!(!sample.shows_in(&err), "{err}");
         }
         let finding = |title: &str, body: &str| Finding {
             component: "comp-a".to_owned(),
@@ -1015,7 +1224,7 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             let stop = file(&settings(), &at, &f).await.unwrap_err();
             assert_eq!(stop.code, TOKEN, "{text:?}");
             assert!(stop.why.starts_with(place), "{stop:?}");
-            assert!(!stop.why.contains(&sample.value), "{stop:?}");
+            assert!(!sample.shows_in(&stop.why), "{stop:?}");
         }
         let stop = comment(&settings(), &at, 42, text).await.unwrap_err();
         assert_eq!(stop.code, TOKEN, "{text:?}");
@@ -1025,18 +1234,20 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
         assert_eq!(stop.code, TOKEN, "{text:?}");
         assert!(stop.why.starts_with("the search words"), "{stop:?}");
     }
-    assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
+    // No handle opens and no request goes out: the marker boolean, if
+    // asked at all, is answered before the component's first request.
+    assert!(component.asked().is_empty(), "{:?}", component.asked());
     assert!(writes(&w).is_empty());
 }
 
-/// What the old check refused inside a word is refused still: a GitHub
+/// What the old check refused inside a word is refused still: a host
 /// token's or a model key's prefix with 20 or more after it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_token_inside_a_word_is_refused_as_before() {
     let dir = TestDir::new("millwright-file-issue-inside");
     let at = Sites::of(vec![(BACKLOG, site(&backlog()))]);
     let tail = "abcdefghijklmnopqrst";
-    for p in redact::GITHUB_PREFIXES {
+    for p in redact::host_prefixes() {
         let words = format!("x{p}{tail}");
         let (code, _, err) = run(&at, &dir, &["search", &words]).await;
         assert_eq!(code, TOKEN, "{words}: {err}");

@@ -1,0 +1,12 @@
+// The shape of two of wasi:io's names, as small as the check of
+// `tests/laws/imports.rs` needs: both are refused.
+
+package wasi:io@0.2.4;
+
+interface poll {
+  ask: func(n: u32) -> u32;
+}
+
+interface streams {
+  ask: func(n: u32) -> u32;
+}

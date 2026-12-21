@@ -1,22 +1,31 @@
 //! A parked issue as the rules' tests write it, and the `WorkItem` tehas's
 //! ports give for it on GitHub: one item, ticket and blueprint, its
-//! comments the blueprint's. Each comment's markers are read out of its
-//! text by the adapter's own reader of markers (`ports::markers_of`),
-//! so a text 1.0 wrote reads as the run reads it today.
+//! comments the blueprint's. A comment's markers are the ports' typed ones:
+//! the fixture names them beside the comment with [`marked`], and the read
+//! gives them as a site's read gives them. The adapter's reader of marker
+//! text is gone with unit I-P5t and no port reads marker words: the laws
+//! that pinned the shapes of that read left the file and stand named beside
+//! the plugin law of tehas-app/tehas-plugin-github#299. Every law here
+//! names its markers as values beside the words. The hold fixtures take
+//! their markers as typed objects since unit I-P6.
 //!
 //! Who an account is goes by the factory of the test: millwright's login
 //! is `Ours`, the factory's own App's and any `[bot]` a Bot, anyone else a
 //! person, as GitHub types them.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use std::sync::OnceLock;
 
 use millwright::facts::Factory;
-use millwright::marker::{self, Action, Park};
+use millwright::marker::{self, Action};
 use queue::login::{login_fold, same_login};
 use tehas_ports::{
     Account, AccountKind, At, Blueprint, BlueprintNo, Comment as PortComment, CommentId, Happened,
-    Login, Marker, Realm, Revision, Ticket, TicketDigest, TicketEvent, TicketKey, TicketState,
-    Took, WebLink, WorkItem,
+    Login, Mark, Marker, Marks, Realm, Revision, Site, Ticket, TicketDigest, TicketEvent,
+    TicketKey, TicketState, Took, WebLink, WorkItem,
+    fake::{FakeSite, World},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,10 +94,50 @@ fn link(n: u64) -> WebLink {
     WebLink::new(format!("https://github.com/acme/web/issues/{n}")).expect("a link")
 }
 
-/// The markers 1.0 or the adapter's writer put in `text` of issue `n`, as
-/// the adapter reads them.
-pub fn markers(text: &str, n: u64) -> Vec<Marker> {
-    github_client::ports::markers_of(text, n).0
+/// The site the tests take their words from: the fake's own naming, which
+/// is what the ports' word map holds.
+fn word_site() -> &'static FakeSite {
+    static SITE: OnceLock<FakeSite> = OnceLock::new();
+    SITE.get_or_init(|| FakeSite::new(&World::new()))
+}
+
+/// The word to mark map of [`word_site`], built once.
+fn marks() -> &'static Marks {
+    static MAP: OnceLock<Marks> = OnceLock::new();
+    MAP.get_or_init(|| Marks::open(word_site()))
+}
+
+/// The word the site names `mark` with: the label a fixture gives when it
+/// means that mark, as the site that owns the words names it (the rule of
+/// the host, #3325).
+pub fn word(mark: &Mark) -> String {
+    word_site().mark_name(mark)
+}
+
+/// The mark `label` is, as the ports' word map reads it at the site: the
+/// mark of the closed list the site names the word with, a project's own
+/// name else, and no mark's word refused as Unknown.
+pub fn mark_of(label: &str) -> Mark {
+    marks().word(label).unwrap_or(Mark::Unknown)
+}
+
+thread_local! {
+    /// The typed markers a comment's body stands for, as a site's read
+    /// gives them for it. The fixture names them with [`marked`] beside
+    /// the body it will give the comment; a body given none reads as one
+    /// with no markers. The laws whose whole question was how marker
+    /// text reads left the file, so no law here waits on a reader.
+    static MARKED: RefCell<BTreeMap<String, Vec<Marker>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The markers a comment of this body carries, as a site's read gives them.
+pub fn marked(body: &str, markers: &[Marker]) {
+    MARKED.with(|m| m.borrow_mut().insert(body.to_owned(), markers.to_vec()));
+}
+
+/// The markers given for `body`.
+pub fn given(body: &str) -> Vec<Marker> {
+    MARKED.with(|m| m.borrow().get(body).cloned().unwrap_or_default())
 }
 
 /// The text 1.0 wrote, and the adapter's writer writes, for millwright's
@@ -100,27 +149,17 @@ pub fn line(issue: u64, action: Action) -> String {
     )
 }
 
-/// The decision a text carries for issue `n`.
+/// The decision the comment of `text` carries for issue `n`, from the
+/// markers the fixture gave it beside the words.
 pub fn decision_of(text: &str, n: u64) -> Option<Action> {
-    marker::decision(&markers(text, n), n)
+    marker::decision(&given(text), n)
 }
 
-/// The park a text carries for issue `n`.
-pub fn park_of(text: &str, n: u64) -> Option<Park> {
-    markers(text, n).iter().find_map(|m| match m {
-        Marker::Park(p) if p.blueprint.get() == n => Some(Park::of(p)),
-        _ => None,
-    })
-}
-
-/// The key of the script's question a text carries.
-pub fn asked_of(text: &str, n: u64) -> Option<String> {
-    marker::asked(&markers(text, n))
-}
-
-/// Whether a text carries one of millwright's markers.
-pub fn is_millwrights(text: &str, n: u64) -> bool {
-    markers(text, n).iter().any(marker::is_millwrights)
+/// Whether the comment of `text` carries one of millwright's markers, from
+/// the markers the fixture gave it beside the words. `n` names the issue
+/// the law reads the comment on.
+pub fn is_millwrights(text: &str, _n: u64) -> bool {
+    given(text).iter().any(marker::is_millwrights)
 }
 
 /// `issue` as tehas's ports give it, for factory `f`.
@@ -146,11 +185,7 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
         link(issue.number),
     );
     digest.title = issue.title.clone();
-    digest.marks = issue
-        .labels
-        .iter()
-        .map(|l| github_client::ports::mark_of(l))
-        .collect();
+    digest.marks = issue.labels.iter().map(|l| mark_of(l)).collect();
     let mut ticket = Ticket::new(digest);
     ticket.text = issue.body.clone();
     let events: Vec<TicketEvent> = issue
@@ -158,8 +193,8 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
         .iter()
         .map(|e| {
             let what = match &e.kind {
-                EventKind::Labeled(l) => Happened::Marked(github_client::ports::mark_of(l)),
-                EventKind::Unlabeled(l) => Happened::Unmarked(github_client::ports::mark_of(l)),
+                EventKind::Labeled(l) => Happened::Marked(mark_of(l)),
+                EventKind::Unlabeled(l) => Happened::Unmarked(mark_of(l)),
                 EventKind::Renamed => Happened::Retitled {
                     from: String::new(),
                     to: issue.title.clone(),
@@ -185,9 +220,8 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
             pc.author = (!c.author.is_empty()).then(|| account(&c.author, f));
             pc.editor = c.editor.as_deref().map(|e| account(e, f));
             pc.edited = c.edited_at.as_deref().map(at);
-            let (markers, body) = github_client::ports::markers_of(&c.body, issue.number);
-            pc.body = body;
-            pc.markers = markers;
+            pc.body = c.body.clone();
+            pc.markers = given(&c.body);
             pc
         })
         .collect();
@@ -206,12 +240,13 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
 /// The comment millwright writes for `d`, as its text stands on GitHub:
 /// its decision marker first, then the words, then the script's question's
 /// mark when it asked one, as the adapter's writer places them (1.0's
-/// places).
-pub fn written(d: &millwright::check::Decision, repo: &str, model: &str, by: &str) -> String {
+/// places). The markers a site gives for the comment come from [`marked`],
+/// not from this text.
+pub fn written(d: &millwright::check::Decision, model: &str, by: &str) -> String {
     let mut text = format!(
         "{}\n{}",
         line(d.issue, d.action),
-        millwright::render(d, repo, model, by)
+        millwright::render(d, model, by)
     );
     if let Some(key) = d.asked {
         text.push_str(&format!("\n<!-- tehas:millwright asked={key} -->"));

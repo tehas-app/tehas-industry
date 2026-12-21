@@ -23,16 +23,14 @@ pub fn tag() -> String {
     format!("v{}", version())
 }
 
-/// The one tehas-obeya release this program runs: the pin of the pair.
-/// Private APIs may break within 2.x (tehas-standard v3, contracts,
-/// "Public and private"), so the pair is exact: `annex apply` and its
-/// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
-/// (tehas-industry#2105). It is the second Obeya that asks at the annex
-/// door, `/annex/obeya/...` with the annex key (tehas-obeya#473), and the
-/// first whose vipune memory works (tehas-obeya#272); the settings' floor
-/// stays the first, v1.1.0-beta.1. The end-to-end repository's manifest
-/// records the sets.
-pub const COMPATIBLE_OBEYA: &str = "v1.1.0-beta.2";
+/// The served APIs and the version of each (docs/specs/2026-12-01-ui-layer.md,
+/// section 11.3): `wire`'s table, read from `api/versions.toml` at build
+/// time, so the workshop that serves `/annex/obeya/*` and this program say
+/// the same versions. An annex release is checked against it: `annex apply`
+/// reads the release's signed declaration of the APIs it needs and refuses
+/// one that does not fit with 78, so industry names no annex release
+/// (#2105, spec section 11.4).
+pub use wire::SERVED_APIS;
 
 /// The workshop's container on Incus, as the loop's liveness check and line
 /// read it: the container and its state directory are the host's names

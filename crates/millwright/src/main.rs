@@ -1,8 +1,8 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
-//! its scripts. The verbs reach GitHub through tehas's ports as the
-//! operator, the login `gh` has (`millwright::OPERATOR`, on
-//! `millwright::Operator`'s sites): `gh auth token` gives the token, asked
-//! once, and `MW_GITHUB_API` may point them at a test's stand-in. `held`
+//! its scripts. The verbs reach the code host through tehas's ports as the
+//! operator (`millwright::OPERATOR`), on the sites the rows file gives
+//! (`millwright::Operator`'s sites): no rows file, no
+//! read. `held`
 //! moved in I4 slice 14, `file-issue` in 12, `release` and `mem`'s
 //! subjects in 15, `overlap`, `stuck`, `titles`, `stale` and `approvals`
 //! in 16.
@@ -25,14 +25,13 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::process::ExitCode;
 
-use github_client::ports::GhLogin;
 use millwright::mem;
 use millwright::{
-    BAD_USAGE, Env, FileIssueSettings, GH_FAILED, IN_AUDIT, Io, Line, Memory, Next,
-    PseudonymPlaces, SETTINGS, Stop, Tracker, Waiting, api_of, approvals_read, asks, exit,
-    factory_run, factorys, file_issue_run, hold_line, hours, is_login, keep, overlap, overlap_line,
-    pseudonym_run, refused_in_audit, release_run, reserved_run, stale, stale_read, stuck_of,
-    sweep_run, verb,
+    ADAPTER_FAILED, BAD_USAGE, Env, FileIssueSettings, IN_AUDIT, Io, ItemSettings, Line, Memory,
+    NOT_READ, Next, PseudonymPlaces, SETTINGS, Stop, Tracker, WRITE_FAILED, Waiting, api_of,
+    approvals_read, asks, exit, factory_run, factorys, file_issue_run, hold_line, hours, is_login,
+    item_parse, item_refused_in_audit, item_run, keep, overlap, overlap_line, pseudonym_run,
+    refused_in_audit, release_run, reserved_run, stale, stale_read, stuck_of, sweep_run, verb,
 };
 use net::now;
 
@@ -46,6 +45,18 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
        industry-millwright mem <command> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
+       industry-millwright change <change> [--repo OWNER/NAME]
+       industry-millwright changes <branch> [--repo OWNER/NAME]
+       industry-millwright issue <issue> [--body|--comments] [--repo OWNER/NAME]
+       industry-millwright branch <branch> [--repo OWNER/NAME]
+       industry-millwright epics [--repo OWNER/NAME]
+       industry-millwright list [--without <mark>] [--repo OWNER/NAME]
+       industry-millwright search <backlog> <words...>
+       industry-millwright edit <issue> --body-file <file> [--repo OWNER/NAME]
+       industry-millwright comment <issue> <file> [--repo OWNER/NAME]
+       industry-millwright mark <issue> +<word>|-<word> [--repo OWNER/NAME]
+       industry-millwright open <title> <file> [--repo OWNER/NAME]
+       industry-millwright close <issue> done|dropped [--repo OWNER/NAME]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
        industry-millwright industry status [industry]
        industry-millwright pseudonym <name...> | list
@@ -59,13 +70,13 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              running #<n> <shared paths>
              ready #<n> <shared paths>
              pull #<n> <shared paths>
-  exit: 0 no overlap, 1 an overlap, 2 GitHub could not be read or the issue
-        is not there, 3 the issue names no paths so nothing was compared,
+  exit: 0 no overlap, 1 an overlap, 2 the adapter could not be read or the
+        issue is not there, 3 the issue names no paths so nothing was compared,
         64 bad argument
   stuck    the factory's open pull requests that are stopped, one a line:
              stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
-           cap, since and for are - when GitHub does not say. since is when
+           cap, since and for are - when the adapter does not say. since is when
            {label::NEEDS_PERSON} last went on the issue. checks is ok,
            failing (a check failed or was cancelled), pending, none (no
            check on the head) or unreadable (the read failed, or a check
@@ -81,8 +92,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              titled #<pr> <title>     an old prefix taken off
              failed #<pr> <why>       not written; the rest go on
              left #<pr> <why>         the state was not read, nothing written
-  exit: 0 read, 2 GitHub could not be read, 3 (titles) tehas api could not
-        be read or is of another repository so nothing was written, 64 bad
+  exit: 0 read, 2 the adapter could not be read, 3 (titles) tehas api could
+        not be read or is of another repository so nothing was written, 64 bad
         argument, 78 the login is not one
   stale    the stopped or questioned issues with no open pull request, and the
            factory's pull requests, that nobody but the --ignore logins has
@@ -90,8 +101,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
              stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no|unknown> also=<n,...|-> closed=<yes|no|-> takeover=<yes|no> <title>
            mw=: an --ignore login's touch since the last other one, so it has
-           acted already. conflict=unknown: GitHub has not worked it out
-           yet. also=: the other open pull requests that close the issue.
+           acted already. conflict=unknown: the code host has not worked it
+           out yet. also=: the other open pull requests that close the issue.
            closed=: whether that issue is closed, - when the pull request
            does not close it. takeover=yes: it conflicts at a head industry
            asked FACTORY to refresh, and the factory took or declined that
@@ -104,14 +115,14 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            not read, every pull request is takeover=no and standard error
            says why. An issue a run owns, or one whose last touch cannot be
            known, is left out.
-  exit: 0 read, 2 GitHub could not be read or its answer lacks a list or a
-        field asked for, so no line is printed, 64 bad argument, 78 a login
+  exit: 0 read, 2 the adapter could not be read or its answer lacks a list
+        or a field asked for, so no line is printed, 64 bad argument, 78 a login
         or the hours are not one
-  held     whether a person holds the issue on GitHub: a hold comment with
+  held     whether a person holds the issue: a hold comment with
            no {label::READY} added after it. When it is held, one line:
              held #<n> by=<login> <reason>
-  exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
-        there or a hold's time does not read, 64 bad argument
+  exit: 0 held, 1 not held, 2 the adapter could not be read, the issue is
+        not there or a hold's time does not read, 64 bad argument
   approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
@@ -124,8 +135,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            so it is not asked for approval this time. FILE is the verb's own
            record of what it listed, read first and written after; a missing
            FILE is the first digest.
-  exit: 0 read, 2 GitHub could not be read, 3 the queue on standard input
-        did not read, 64 bad argument, 78 FILE does not read or could not
+  exit: 0 read, 2 the adapter could not be read, 3 the queue on standard
+        input did not read, 64 bad argument, 78 FILE does not read or could not
         be written
   mem      the millwright's memory, as `mw-mem` runs it after loading the
            factory's settings: every verb of mw-mem, with its arguments,
@@ -144,16 +155,65 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            settings first: search, new, comment and visibility on the
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
-  exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
-        usage, 65 the title, the body or the search words look like they
-        hold a token or key, 77 new or comment from an audit's agent
-        (MW_AUDIT set), 78 a setting missing or malformed, or the backlog
-        is one of the components' repositories
+  exit: 0 done, 1 the code host could not be read, 3 an open backlog issue
+        has the title, 64 bad usage, 65 the title, the body or the search
+        words look like they hold a token or key, 77 new or comment from an
+        audit's agent (MW_AUDIT set), 78 a setting missing or malformed, or
+        the backlog is one of the components' repositories
+  change   one line for one change, its head's checks read with it:
+             state=<open|merged|closed> merged=<yes|no> draft=<yes|no> conflict=<yes|no|unknown> head=<commit> reviews=<approved|changes|commented|none> checks=<checks> <title>
+           checks is ok, failing, pending, none or unreadable, as `stuck`
+           says; a field whose own read failed prints unread, and the rest
+           of the line prints. reviews is the latest word of each reviewer,
+           folded to one.
+  changes  the changes whose head is that branch, open, merged and closed,
+           oldest filed first, one a line:
+             #<n> state=<open|merged|closed> draft=<yes|no> <title>
+  issue    one item, its state and its title:
+             #<n> state=<open|closed> <title>
+           with --body, its body alone. With --comments, its comments,
+           oldest first, each as
+             comment by=<login> at=<ISO>
+           with its text under it, set in by two spaces; nothing when it has
+           none, and past the newest 100 standard error says there are
+           older. A change has no such read.
+  branch   the commit a branch stands at, alone on a line; 1 when there
+           is no such branch.
+  epics    the open epics whose approve mark moved, one event a line,
+           oldest epics first:
+             #<n> approved by=<login> at=<ISO> <title>
+             #<n> set back by=<login> at=<ISO> <title>
+  list     the open items, oldest filed first, one a line:
+             #<n> <marks|-> <title>
+           marks are the item's mark words, comma joined, or - for none.
+           --without drops the items carrying that mark's word.
+  search   the open and closed items of one backlog whose title or text
+           holds the words, one a line, in the site's order of relevance:
+             #<n> state=<open|closed> <title>
+           The backlog is the OWNER/NAME the call gives, not --repo or
+           MW_REPO, for the case where the settings name no backlog; words
+           that look like a token or key are refused.
+  edit     replace an item's body with the file's, at the revision just
+           read; prints the link.
+  comment  one note, read from the file, on the item; prints the link.
+  mark     put a word on an item (+word) or take it off (-word); a word
+           no mark answers to is refused; prints nothing.
+  open     file an item with that title and the file's text as its body;
+           prints the link.
+  close    close an item: done, or dropped when nothing will come of it;
+           prints nothing.
+  exit: 0 read or written, 1 a write failed or (branch) no such branch,
+        2 a read not answered, 64 bad argument, 77 a write from an audit's
+        agent (MW_AUDIT set), 78 a setting missing or malformed, or the
+        repository is not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS
+        (`search` names its backlog in its own arguments, which the
+        settings need not name).
+        None of the twelve merges, tags, releases or pushes.
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
-  exit: 0 done (show: can be tagged), 1 show: parts still open, or a GitHub
-        call failed, 64 bad argument or a refused take
+  exit: 0 done (show: can be tagged), 1 show: parts still open, or a call
+        to the adapter failed, 64 bad argument or a refused take
   industry  the industry sweep, as scripts/industry documents it: one line
            per factory of the industry, its reasons for a pass and why.
            MW_SCRIPTS_DIR names the skill's scripts folder, whose mw-env.sh
@@ -365,7 +425,18 @@ fn number(n: &str) -> Result<u64, String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // The test host names the rows file with the hidden argument; the sites
+    // open there, over that file's folder, before any verb reads a setting.
+    // The cutter is the seam's, the one every program that reads a rows
+    // file cuts with.
+    let (args, rows) = match port_site::sites::adapter_rows(std::env::args().skip(1)) {
+        Ok(got) => got,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    millwright::set_adapter_rows(rows);
     // The whole environment through the one reader before any verb runs: a
     // millwright setting that is not UTF-8 stops every verb here with 78,
     // naming it and never printing its value, before a parse or a read
@@ -395,9 +466,9 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
     // operator's API root among them, goes through it.
     let get = |k: &str| env.get(k).cloned();
     // The hold `held` prints, for `reserved` and the sweep: read as the
-    // operator, on the API root the map names when set.
+    // operator, on the row's site.
     let held_line = |repo: &str, issue: u64| {
-        let found = millwright::read_hold(get(millwright::API_SETTING), repo, issue)?;
+        let found = millwright::read_hold(repo, issue)?;
         Ok(found.map(|h| hold_line(issue, &h)))
     };
     // Their own usage and exit codes, the scripts': their settings come from
@@ -418,16 +489,23 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
             let places = PseudonymPlaces::read(get);
             return ExitCode::from(pseudonym_run(rest, &places));
         }
+        Some((
+            v @ ("change" | "changes" | "issue" | "branch" | "epics" | "list" | "search" | "edit"
+            | "comment" | "mark" | "open" | "close"),
+            rest,
+        )) => {
+            return item_verb(v, rest, &get);
+        }
         _ => {}
     }
     match parse(args) {
-        Ok(Verb::Overlap(o)) => overlap_verb(&o, &get),
-        Ok(Verb::Held(o)) => held_verb(&o, &get),
-        Ok(Verb::Stuck(f)) => stuck_verb(&f, &get),
-        Ok(Verb::Titles(f)) => titles_verb(&f, stdin, &get),
-        Ok(Verb::Stale(s)) => stale_verb(&s, stdin, &get),
-        Ok(Verb::Approvals(a)) => approvals_verb(&a, &get),
-        Ok(Verb::Release(r)) => release_verb(&r, &get),
+        Ok(Verb::Overlap(o)) => overlap_verb(&o),
+        Ok(Verb::Held(o)) => held_verb(&o),
+        Ok(Verb::Stuck(f)) => stuck_verb(&f),
+        Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
+        Ok(Verb::Stale(s)) => stale_verb(&s, stdin),
+        Ok(Verb::Approvals(a)) => approvals_verb(&a),
+        Ok(Verb::Release(r)) => release_verb(&r),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -435,17 +513,17 @@ fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>
     }
 }
 
-/// The operator's sites, on the API root the scan's pairs name when set:
-/// the read is the map's, never the environment's again.
-fn operator(get: &impl Fn(&str) -> Option<String>) -> millwright::Operator {
-    millwright::Operator::new(GhLogin::new(), get(millwright::API_SETTING))
+/// The operator's sites: the rows file's, opened when a verb first
+/// reaches the code host.
+fn operator() -> millwright::Operator {
+    millwright::Operator::default()
 }
 
 /// Settings first, so a missing or malformed one stops the verb before the
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode {
-    let operator = operator(get);
+    let operator = operator();
     let subjects = mem::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
         operator.site(repo)
     });
@@ -494,17 +572,78 @@ fn file_issue_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> Ex
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("millwright: {e}");
-            return ExitCode::from(GH_FAILED);
+            return ExitCode::from(ADAPTER_FAILED);
         }
     };
     let code = rt.block_on(file_issue_run(
         &verb,
         &settings,
-        &operator(get),
+        &operator(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     ));
     ExitCode::from(code)
+}
+
+/// The settings come first, so a missing or malformed one stops even a
+/// malformed call before anything is read (rule 2); then the verb's own
+/// arguments; then the audit's refusal, before a site is opened; then the
+/// repository: a name the settings do not give is a malformed setting,
+/// answered 78 like the rest of them. A site that cannot be opened fails
+/// a write as a failed write and a read as a failed read.
+fn item_verb(verb: &str, args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let settings = match ItemSettings::read(get) {
+        Ok(s) => s,
+        Err(why) => {
+            eprintln!("millwright: {why}");
+            return ExitCode::from(SETTINGS);
+        }
+    };
+    let call = match item_parse(verb, args) {
+        Ok(call) => call,
+        Err(why) => {
+            eprintln!("industry-millwright: {why}");
+            return ExitCode::from(BAD_USAGE);
+        }
+    };
+    if let Some(why) = item_refused_in_audit(&call.verb, get) {
+        eprintln!("{why}");
+        return ExitCode::from(IN_AUDIT);
+    }
+    // `search` acts on the backlog its own arguments name, which the
+    // settings need not; every other verb is held to the three.
+    let (repo, held_to_settings) = call.target(&settings.repo);
+    if held_to_settings && !settings.allows(&repo) {
+        eprintln!(
+            "millwright: {repo}: not MW_REPO, MW_BACKLOG or one of MW_COMPONENTS: the verbs act only on the millwright's own repositories"
+        );
+        return ExitCode::from(SETTINGS);
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("millwright: {e}");
+            return ExitCode::from(WRITE_FAILED);
+        }
+    };
+    let site = match operator().site(&repo) {
+        Ok(site) => site,
+        Err(why) => {
+            eprintln!("industry-millwright: {repo}: {why}");
+            // A write that never reached the code host is a failed write;
+            // a read that was not answered is 2, as the read verbs say it.
+            return ExitCode::from(if call.verb.writes() {
+                WRITE_FAILED
+            } else {
+                NOT_READ
+            });
+        }
+    };
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    ExitCode::from(rt.block_on(item_run(&call.verb, &repo, &site, &mut out, &mut err)))
 }
 
 /// A malformed setting stops a verb before it reads anything (rule 2).
@@ -523,15 +662,15 @@ fn login_ok(f: &Factory) -> Result<(), ExitCode> {
 /// repository, the verb and why, and exit 2. Each of these verbs prints
 /// nothing when it finds nothing, so a caller must never take this for that.
 fn not_read(repo: &str, verb: &str, why: &str) -> ExitCode {
-    eprintln!("industry-millwright: {repo}: {verb}: GitHub not read: {why}");
+    eprintln!("industry-millwright: {repo}: {verb}: the adapter was not read: {why}");
     ExitCode::from(2)
 }
 
-fn stuck_verb(f: &Factory, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+fn stuck_verb(f: &Factory) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    on_operator(&f.repo, "stuck", get, |site, said| async move {
+    on_operator(&f.repo, "stuck", |site, said| async move {
         stuck_of(&site, &said, &f.login, now()).await
     })
 }
@@ -539,12 +678,7 @@ fn stuck_verb(f: &Factory, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
 /// One verb's passes over the operator's site of `repo`, on a runtime of
 /// its own: its lines printed, or why it read nothing and exit 2. What its
 /// handles met is said once on stderr either way.
-fn on_operator<F, Fut>(
-    repo: &str,
-    verb: &str,
-    get: &impl Fn(&str) -> Option<String>,
-    run: F,
-) -> ExitCode
+fn on_operator<F, Fut>(repo: &str, verb: &str, run: F) -> ExitCode
 where
     F: FnOnce(std::sync::Arc<dyn tehas_ports::Site>, std::rc::Rc<millwright::Said>) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<String>, String>>,
@@ -555,7 +689,7 @@ where
     };
     let said = std::rc::Rc::new(millwright::Said::default());
     let done = rt.block_on(async {
-        let site = operator(get).site(repo)?;
+        let site = operator().site(repo)?;
         run(site, std::rc::Rc::clone(&said)).await
     });
     millwright::say_once(repo, &said);
@@ -597,11 +731,11 @@ impl Memory for MwMem {
     }
 }
 
-/// The release tracker reads and writes as the operator's own `gh` login,
-/// on the repository's site (I4 slice 15), made when the verb first reaches
-/// GitHub.
-fn release_verb(r: &Release, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
-    let operator = operator(get);
+/// The release tracker reads and writes as the operator, on the
+/// repository's row site (I4 slice 15), made when the verb first reaches
+/// the code host.
+fn release_verb(r: &Release) -> ExitCode {
+    let operator = operator();
     let repo = r.repo.clone();
     let gh = Tracker::new(tehas_ports::Actor::Operator, move || operator.site(&repo));
     let now = now();
@@ -618,7 +752,7 @@ fn release_verb(r: &Release, get: &impl Fn(&str) -> Option<String>) -> ExitCode 
     ExitCode::from(release_run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
 
-fn stale_verb(s: &Stale, stdin: Option<String>, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
     // A malformed setting stops the verb before it reads anything (rule 2).
     let hours = match hours(&s.hours) {
         Ok(h) => h,
@@ -652,13 +786,13 @@ fn stale_verb(s: &Stale, stdin: Option<String>, get: &impl Fn(&str) -> Option<St
         );
         Vec::new()
     });
-    on_operator(&s.repo, "stale", get, |site, said| async move {
+    on_operator(&s.repo, "stale", |site, said| async move {
         let (items, ignore) = stale_read(&site, &said, &s.login, &s.ignore).await?;
         Ok(stale(&items, &asks, &ignore, hours, now()))
     })
 }
 
-fn approvals_verb(a: &Approvals, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+fn approvals_verb(a: &Approvals) -> ExitCode {
     let shown = a.record.display();
     let record_failed = |why: &str| {
         eprintln!("industry-millwright: approvals: {shown}: {why}");
@@ -675,11 +809,7 @@ fn approvals_verb(a: &Approvals, get: &impl Fn(&str) -> Option<String>) -> ExitC
     let got = std::io::stdin()
         .read_to_string(&mut queue)
         .map_err(|e| Stop::Queue(e.to_string()))
-        .and_then(|_| {
-            verb(&record, &queue, |numbers| {
-                read_waiting(&a.repo, numbers, get)
-            })
-        });
+        .and_then(|_| verb(&record, &queue, |numbers| read_waiting(&a.repo, numbers)));
     match got {
         Ok(done) => {
             if let Err(why) = write_record(&a.record, &done.record) {
@@ -701,15 +831,11 @@ fn approvals_verb(a: &Approvals, get: &impl Fn(&str) -> Option<String>) -> ExitC
 
 /// The waiting issues `numbers` of `repo`, read as the operator; what the
 /// read met is said once.
-fn read_waiting(
-    repo: &str,
-    numbers: &[u64],
-    get: &impl Fn(&str) -> Option<String>,
-) -> Result<Vec<Waiting>, String> {
+fn read_waiting(repo: &str, numbers: &[u64]) -> Result<Vec<Waiting>, String> {
     let rt = millwright::site_runtime()?;
     let said = millwright::Said::default();
     let got = rt.block_on(async {
-        let site = operator(get).site(repo)?;
+        let site = operator().site(repo)?;
         approvals_read(&site, &said, numbers).await
     });
     millwright::say_once(repo, &said);
@@ -725,11 +851,7 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
     settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
 }
 
-fn titles_verb(
-    f: &Factory,
-    stdin: Option<String>,
-    get: &impl Fn(&str) -> Option<String>,
-) -> ExitCode {
+fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
@@ -748,14 +870,14 @@ fn titles_verb(
         eprintln!("industry-millwright: no title written: {why}");
         return ExitCode::from(3);
     }
-    on_operator(&f.repo, "titles", get, |site, said| async move {
+    on_operator(&f.repo, "titles", |site, said| async move {
         let found = factorys(&site, &said, &f.login).await?;
         Ok(keep(&site, &said, &found).await)
     })
 }
 
-fn held_verb(o: &OneIssue, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
-    let found = millwright::read_hold(get(millwright::API_SETTING), &o.repo, o.issue);
+fn held_verb(o: &OneIssue) -> ExitCode {
+    let found = millwright::read_hold(&o.repo, o.issue);
     match found {
         Ok(Some(h)) => {
             println!("{}", hold_line(o.issue, &h));
@@ -771,23 +893,19 @@ fn held_verb(o: &OneIssue, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
 
 /// The line of issue `issue` of `repo`, read as the operator; what the
 /// read met is said once.
-fn read_line(
-    repo: &str,
-    issue: u64,
-    get: &impl Fn(&str) -> Option<String>,
-) -> Result<Line, String> {
+fn read_line(repo: &str, issue: u64) -> Result<Line, String> {
     let rt = millwright::site_runtime()?;
     let said = millwright::Said::default();
     let got = rt.block_on(async {
-        let site = operator(get).site(repo)?;
+        let site = operator().site(repo)?;
         overlap_line(&site, &said, issue).await
     });
     millwright::say_once(repo, &said);
     got
 }
 
-fn overlap_verb(o: &OneIssue, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
-    let line = match read_line(&o.repo, o.issue, get) {
+fn overlap_verb(o: &OneIssue) -> ExitCode {
+    let line = match read_line(&o.repo, o.issue) {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };

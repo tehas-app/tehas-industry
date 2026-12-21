@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "v": 1,
+  "code": "too-many",
+  "text": "Too many messages: at most 20 a second and 2000 a load."
+}

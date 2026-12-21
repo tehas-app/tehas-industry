@@ -1,0 +1,96 @@
+{{ marker }}
+//! std5 C10 for {{ program }}: the checks the standard names, run on the
+//! built program. The program's spec says what is checked.
+
+use std::process::{Command, Output};
+
+const PROGRAM: &str = {{ program | rust_str }};
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!({{ ("CARGO_BIN_EXE_" ~ bin) | rust_str }}))
+        .args(args)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("the program runs")
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8(b.to_vec()).expect("UTF-8 output")
+}
+
+fn plain(o: &Output, what: &str) {
+    for (stream, b) in [("stdout", &o.stdout), ("stderr", &o.stderr)] {
+        assert!(
+            !b.contains(&0x1b),
+            "{what}: an escape sequence on {stream} with NO_COLOR set and no terminal"
+        );
+    }
+}
+
+#[test]
+fn c10_help_is_the_same_three_ways() {
+    let help = run(&["--help"]);
+    assert_eq!(help.status.code(), Some(0), "--help exits 0");
+    let usage = format!("usage: {PROGRAM}");
+    assert!(
+        text(&help.stdout).starts_with(&usage),
+        "--help starts with `{usage}`:\n{}",
+        text(&help.stdout)
+    );
+    plain(&help, "--help");
+    for other in ["-h", "help"] {
+        let o = run(&[other]);
+        assert_eq!(o.status.code(), Some(0), "{other} exits 0");
+        assert_eq!(
+            text(&o.stdout),
+            text(&help.stdout),
+            "{other} prints what --help prints"
+        );
+    }
+}
+
+#[test]
+fn c10_version_is_one_line() {
+    let o = run(&["--version"]);
+    assert_eq!(o.status.code(), Some(0), "--version exits 0");
+    let out = text(&o.stdout);
+{% if version_is_package %}
+    assert_eq!(out, format!("{PROGRAM} {}\n", env!("CARGO_PKG_VERSION")));
+{% else %}
+    let line = out
+        .strip_suffix('\n')
+        .expect("one line, ending in a newline");
+    assert!(!line.contains('\n'), "--version prints one line: {out:?}");
+    assert!(
+        line.starts_with(&format!("{PROGRAM} ")),
+        "`{PROGRAM} <version>`: {out:?}"
+    );
+{% endif %}
+    plain(&o, "--version");
+    for flag in ["-v", "-V"] {
+        let o = run(&[flag]);
+        assert_ne!(text(&o.stdout), out, "{flag} never prints the version");
+    }
+}
+
+#[test]
+fn c10_wrong_usage_exits_2_and_says_why_first() {
+    let o = run(&[{{ unknown | rust_str }}]);
+    assert_eq!(o.status.code(), Some(2), "an unknown command exits 2");
+    let err = text(&o.stderr);
+    let mut lines = err.lines();
+    let first = lines.next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("{PROGRAM}: ")),
+        "the first line on stderr is `{PROGRAM}: <what was wrong>`: {err:?}"
+    );
+    assert!(
+        lines
+            .next()
+            .unwrap_or_default()
+            .starts_with(&format!("usage: {PROGRAM}")),
+        "the usage line follows: {err:?}"
+    );
+    assert!(o.stdout.is_empty(), "wrong usage writes nothing to stdout");
+    plain(&o, "wrong usage");
+}

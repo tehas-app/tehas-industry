@@ -1,0 +1,6 @@
+{
+  "trigger": "clock",
+  "clock": {"word": "clock:mon-fri@06:00", "due": "2026-12-07T05:00:00Z", "local": "2026-12-07T07:00", "zone": "Europe/Helsinki", "missed": 1},
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "head": "89abcdef0123456789abcdef0123456789abcdef"
+}

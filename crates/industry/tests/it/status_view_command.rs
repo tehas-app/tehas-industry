@@ -31,6 +31,7 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
+    o.remove("apis");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
     o.remove("view_lists");
     o.remove("annexes");
@@ -40,7 +41,19 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
 /// The example settings, which name no workshop: the command asks nothing
 /// of any container with them, as on a machine that is no host.
 fn example_repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
+    // A copy, not the example itself: it names the gateway's listener
+    // certificate at a host path no test host has, and the command whose
+    // `--repo` this is loads the settings. The copy carries a certificate
+    // that reads beside it.
+    let d = testing::TestDir::new("industry-status-view-example");
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &d,
+        settings::adapter_cert_set,
+    );
+    let repo = PathBuf::from(d.path());
+    std::mem::forget(d);
+    repo
 }
 
 fn run(args: &[&Path]) -> (i32, String, String) {
@@ -93,6 +106,13 @@ fn the_command_prints_the_sample() {
         serde_json::json!([]),
         "settings with no annex listed one"
     );
+    // The served APIs are industry's one table (#2226), which the sample
+    // shows as it stands.
+    let served: serde_json::Map<String, Value> = industry::SERVED_APIS
+        .iter()
+        .map(|(api, v)| ((*api).to_owned(), Value::from(*v)))
+        .collect();
+    assert_eq!(printed["apis"], Value::Object(served));
     for field in ["skill_repos", "view_lists", "annexes"] {
         printed.as_object_mut().unwrap().remove(field);
         sample.as_object_mut().unwrap().remove(field);
@@ -124,6 +144,62 @@ fn the_command_prints_the_sample() {
     assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
 }
 
+/// `industry status --json` carries each factory's adapter row (#2506):
+/// the row the factory named, its absence said as none, and a read that
+/// did not answer said with its reason. A factory the loop never asked
+/// carries the not_asked word, and the document stays valid under the
+/// schema through all of it.
+#[test]
+fn the_json_status_carries_each_factory_s_adapter_row() {
+    let d = TestDir::new("industry-status-adapter");
+    let (snapshot, _) = snapshot_of_sample();
+    let mut v = serde_json::to_value(&snapshot).unwrap();
+    let rows = [
+        serde_json::json!({
+            "read": "row",
+            "tag": "v0.9.0",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "asset_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "component_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "state": "ready",
+            "why": null,
+        }),
+        serde_json::json!({
+            "read": "unreadable",
+            "tag": null,
+            "commit": null,
+            "asset_sha256": null,
+            "component_sha256": null,
+            "state": null,
+            "why": "tehas plugin: exit 78",
+        }),
+    ];
+    {
+        let factories = v["pools"][0]["factories"].as_array_mut().unwrap();
+        for (f, row) in factories.iter_mut().zip(rows.iter()) {
+            f["adapter"] = row.clone();
+        }
+    }
+    let snapshot: Snapshot = serde_json::from_value(v).expect("the snapshot reads");
+    industry_loop::save_status(&d, &snapshot).unwrap();
+    let state = d.to_path_buf();
+    let repo = example_repo();
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &state,
+        Path::new("--repo"),
+        &repo,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let printed = json(&out);
+    valid(&printed);
+    let factories = printed["pools"][0]["factories"].as_array().unwrap();
+    assert_eq!(factories[0]["adapter"], rows[0]);
+    assert_eq!(factories[1]["adapter"], rows[1]);
+}
+
 /// A snapshot whose events hold one that does not read and one of an event
 /// this copy does not know still prints, with neither: one bad envelope
 /// never stops the view.
@@ -133,6 +209,7 @@ fn a_snapshot_with_a_bad_event_prints_without_it() {
     let mut snap = json(SAMPLE);
     let o = snap.as_object_mut().unwrap();
     o.remove("api");
+    o.remove("apis");
     o.remove("skill_repos");
     let good = snap["events"][0].clone();
     snap["events"] = serde_json::json!([
@@ -266,6 +343,7 @@ fn the_records_sample_prints_through_the_command() {
     let o = v.as_object_mut().unwrap();
     o.remove("usage");
     o.remove("api");
+    o.remove("apis");
     o.remove("skill_repos");
     o.remove("view_lists");
     let snapshot: Snapshot = serde_json::from_value(v).expect("the records sample's snapshot");

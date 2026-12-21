@@ -1,11 +1,10 @@
 # Architecture review
 
-The questions every pull request is reviewed against, once the
-repository's `.tehas/tehas.toml` says `[standard] version = "v3"`, one per rule
-of the architecture method (tehas-docs,
-wiki/decisions/architecture-method.md, section 9.1). The same in every
-repository; this repository's own departures are in
-`docs/architecture.md` once it has one.
+The questions every pull request is reviewed against, copied from the
+standard at the tag it follows, section 5 of
+[std4/repository.md](https://github.com/tehas-app/tehas-standard/tree/std4/std4/repository.md).
+The same in every repository; this repository's own departures are in
+`docs/architecture.md`.
 
 The architecture test (`scripts/architecture.py`, CI job `architecture`)
 answers what is mechanical, and its summary on the pull request shows
@@ -18,24 +17,27 @@ it with a reason. A reason that holds becomes a raised `max` with its
 
 | Rule | The question |
 | --- | --- |
-| R1 One owner | Does a piece of knowledge this change touches now live in more than one module? |
-| R2 Ports in our terms | Does code outside an adapter now name a supplier's path, field, header or command? |
-| R3 Pure core | Does a decision now read the clock, the network, a file or the environment? |
-| R4 Typed seams | Does untyped data (`Value`, an object of unknown shape, argv) now cross a seam? |
-| R5 Deep modules | Did a module's public surface grow more than what it hides? Is there a new pass-through? |
-| R6 Failures in the adapter | Does a supplier's failure now reach a caller as a raw status, or an error the caller must interpret? |
-| R7 Tests at the interface | Does a new test pin a supplier's call shape outside the adapter's own tests? Does a move come with its tests first? |
-| R8 Inward dependencies | Does the core now depend on the shell or an adapter? |
-| R9 Expand, then contract | Does a contract term change or go without its parallel step and the release that allows it? |
-| R10 Small steps | Does the change keep behaviour where it says it does, and is it small enough to review on its own? |
-| R11 The kit | Does a page or view now draw without the kit, or load a library that is not a verified vendor library? |
-| R12 Typed sources | Does new code skip the checker, or add an escape hatch? |
-| R13 Pure models | Does a model now read the DOM, the clock, the network or storage? |
-| R14 Host surfaces | Does a plugin now make its own copy of a surface the host offers? |
-| R15 The oracle | Where the repository keeps the oracle: does the interface change here without the prototype and its scenario changing first, or do the prototype and the build disagree at merge? |
-| R16 Front ends | Does a page or a view add code the repository or the kit already has, use a script, an older pattern or a library where the browser has a native feature, or change without the Modern Web Guidance 1.x guides for the features it touches being read? |
-| A7 Pages | Does a part other than the industry now serve a new page, or add a feature that only a page reaches? |
-| A8 One program, one task | Does a program now take a command for a second task, copy or vendor another program's code, depend on another repository by path or unpinned reference, or read another program's files? |
-| C10 The command line | Does a command now print its help, version, wrong usage, errors, prompts or files other than the common way, or use an exit status outside the table? |
+| R1 | Does a piece of knowledge this change touches now live in more than one module? |
+| R2 | Does code outside an adapter now name a supplier's path, field, header or command? |
+| R3 | Does a decision now read the clock, the network, a file or the environment? |
+| R4 | Does untyped data now cross a seam? |
+| R5 | Did a module's public surface grow more than what it hides? Is there a new pass-through? |
+| R6 | Does a supplier's failure now reach a caller as a raw status? |
+| R7 | Does a new test pin a supplier's call shape outside the adapter's own tests? Does a move come with its tests first? |
+| R8 | Does the core now depend on the shell or an adapter? |
+| R9 | Does a contract term change or go without its parallel step and the release that allows it? |
+| R10 | Does the change keep behaviour where it says it does, and is it small enough to review alone? |
+| R11 | Does a page or view now draw without the kit, or load a library that is not verified? |
+| R12 | Does new code skip the checker, or add an escape hatch? |
+| R13 | Does a model or a plugin's core now read the DOM, clock, network or the host API? Does a new or changed model or pure driver module go without its property test? |
+| R14 | Does a plugin now make its own copy of a surface the host offers? |
+| R15 | Where the repository keeps the oracle: does the interface change here without the prototype and its scenario changing first, or do the prototype and the build disagree at merge? |
+| R16 | Does a page or a view add code the repository or the kit already has, use a script, an older pattern or a library where the browser has a native feature, or change without the Modern Web Guidance 1.x guides for the features it touches being read? |
+| §7 proofs | Does the change add or change a decision with weight (a permission, a record's state transition, money-like arithmetic, a limit) in JavaScript or TypeScript, where Rust with proofs, in the serving program or a plugin's WebAssembly module, would hold it? Does it move code into WebAssembly whose boundary costs more than the proof buys? Does Rust that makes such a decision change without its proofs? |
+| C1-C9 | Does an external API change without its document, schema, surface line or "Changed in" entry? Does a private one change without its readers' version pins and the manifest's new set? |
+| A7 | Does a part other than the industry now serve a new page, or add a feature that only a page reaches? |
+| A8 | Does a program now take a command for a second task, copy or vendor another program's code, depend on another repository by path or unpinned reference, or read another program's files? |
+| C10 | Does a command now print its help, version, wrong usage, errors, prompts or files other than the common way, or use an exit status outside the table? |
+| C11 | Does a feature now turn on or off other than by its flag in the record, is a flag read outside the shell or tested at more than one place, does a building feature pass its `retire-by` without a reason, or does a retired flag's branch stay in the code? |
 
 The code style is not reviewed here; it stays as `AGENTS.md` says.

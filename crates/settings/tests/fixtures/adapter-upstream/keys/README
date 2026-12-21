@@ -1,0 +1,14 @@
+Test only: one self-signed certificate for gw.example.org per key type, with its key, made with openssl by `sh make.sh` run from this directory, which says which of them the load takes by what each certificate shows and the adapter listener serves; the load does not see how an RSA key was made (#1773).
+
+The rsa2047, rsa2560, rsa3072, rsa3584, rsa-e3 and p256-compressed
+fixtures were made from this directory with the commands below, each
+certificate then by
+`openssl req -x509 -key NAME.key -out NAME.pem -days 36500 -subj /CN=gw.example.org -addext subjectAltName=DNS:gw.example.org`:
+
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2047 -out rsa2047.key
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2560 -out rsa2560.key
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out rsa3072.key
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3584 -out rsa3584.key
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:3 -out rsa-e3.key
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 | openssl pkey -ec_conv_form compressed -out p256-compressed.key
+    openssl x509 -in rsa3072.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 >rsa3072.spki

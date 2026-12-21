@@ -2,11 +2,10 @@
 //! GitHub is an address nothing listens on, as provision's tests/it/common
 //! has it. `Runner` is provision's trait, which testing cannot name.
 //!
-//! And the fixture the wizard's and Obeya's suites share: the settings
-//! tree, the secrets file, and the fake host's answers their creates ask
-//! for. What differs between them is in each suite's [`Suite`], in the
-//! `prepare` it passes to [`world`] and in the address it passes to
-//! [`well_host`].
+//! And the fixture of the service suites: the settings tree, the secrets
+//! file, and the fake host's answers their creates ask for. What differs
+//! between them is in each suite's [`Suite`], in the `prepare` it passes to
+//! [`world`] and in the address it passes to [`well_host`].
 
 #![allow(dead_code)]
 
@@ -94,14 +93,10 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
-
-    fn github_api(&self) -> String {
-        "http://127.0.0.1:9".to_owned()
-    }
 }
 
 /// The App key each suite's host keeps in its secrets.
-pub const APP_KEY: &str = include_str!("../../../../github-client/tests/fixtures/test-app-key.pem");
+pub const APP_KEY: &str = include_str!("../../../fixtures/test-app-key.pem");
 
 /// The millwright gateway key each suite's host keeps in its secrets.
 pub const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
@@ -211,6 +206,9 @@ pub fn world(s: &Suite, prepare: impl FnOnce(&Layout, &Path)) -> World {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "\nservers = []\n",

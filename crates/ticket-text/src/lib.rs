@@ -1,7 +1,7 @@
 //! The text of a ticket: what a stranger or a model shaped, to be public
 //! under the project's name and read by agents. So it is made neutral before
-//! it is stored, and the person sees exactly what would be sent. The ticket
-//! wizard proposes tickets this way.
+//! it is stored, and the person sees exactly what would be sent. industry's
+//! om intake files field reports this way.
 //!
 //! Pure, and no Markdown parser. Code is kept as it was written, so `Vec<a>`
 //! stays that, and this pass decides what is code. It must never call code what
@@ -33,16 +33,25 @@ pub const TITLE_CHARS: usize = 120;
 pub const BODY_CHARS: usize = 2000;
 
 const TICK: u8 = b'`';
-/// A link to a repository's page under one of these leaves a back-link there.
-const LINKED: [&str; 5] = ["issues", "pull", "discussions", "commit", "commits"];
 
 /// The longest name a fence's language may have.
 const LANGUAGE_BYTES: usize = 20;
 /// Languages GitHub draws in place of showing a fence.
 const DRAWN: [&str; 5] = ["math", "mermaid", "geojson", "topojson", "stl"];
 
-/// `text` as it may be filed on `repo`.
-pub fn neutral(text: &str, repo: &str) -> String {
+/// Where a text is filed: the project whose references and pages may stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Home<'a> {
+    /// The project, `owner/name`.
+    pub repo: &'a str,
+    /// The host of the project's page.
+    pub host: &'a str,
+    /// The path of that page, without the `/` before it.
+    pub path: &'a str,
+}
+
+/// `text` as it may be filed at `home`.
+pub fn neutral(text: &str, home: &Home) -> String {
     // First. What is dropped must be gone before the rest looks, or `<`, a
     // zero-width space and `img` would pass and then close up.
     let clean = visible(text);
@@ -67,12 +76,12 @@ pub fn neutral(text: &str, repo: &str) -> String {
         }
         // Nothing pairs across a blank line or a fence, so each block stands
         // alone.
-        block(&lines, repo, &mut out);
+        block(&lines, home, &mut out);
         lines.clear();
         out.push_str(&fence_line(line));
         fence = opens;
     }
-    block(&lines, repo, &mut out);
+    block(&lines, home, &mut out);
     out
 }
 
@@ -168,7 +177,7 @@ fn spans(text: &str) -> Option<Vec<Range<usize>>> {
 }
 
 /// One block: its spans as they are, and all the rest made neutral.
-fn block(text: &str, repo: &str, out: &mut String) {
+fn block(text: &str, home: &Home, out: &mut String) {
     let text = &no_tables(&no_drawing(text));
     // Math is what can hide text past any list: `\phantom`, `\color` and
     // whatever comes next. GitHub finds it in the text after Markdown is done,
@@ -176,7 +185,7 @@ fn block(text: &str, repo: &str, out: &mut String) {
     let math = text.matches('$').count() >= 2;
     let mut at = 0;
     for span in spans(text).unwrap_or_default() {
-        prose(&text[at..span.start], repo, math, out);
+        prose(&text[at..span.start], home, math, out);
         let b = out.as_bytes();
         if b.last() == Some(&TICK) && !escaping(b, b.len() - 1) {
             // A word's closing backtick must not join this opening one.
@@ -185,7 +194,7 @@ fn block(text: &str, repo: &str, out: &mut String) {
         at = span.end;
         out.push_str(&text[span]);
     }
-    prose(&text[at..], repo, math, out);
+    prose(&text[at..], home, math, out);
 }
 
 /// What a person cannot see and an agent reads: the controls, Unicode's
@@ -364,9 +373,9 @@ struct Hit {
 
 /// Text outside code, neutral. A rewrite leaves its backticks escaped: what
 /// is left of a span here would show `&lt;` and not `<`.
-fn prose(text: &str, repo: &str, math: bool, out: &mut String) {
+fn prose(text: &str, home: &Home, math: bool, out: &mut String) {
     let plain = no_images(&no_html(&no_entities(text)));
-    let hits = hits(&plain, repo, math);
+    let hits = hits(&plain, home, math);
     if hits.is_empty() && no_hiding(&plain) == text {
         out.push_str(text);
         return;
@@ -416,7 +425,7 @@ fn live_tick(b: &[u8], i: usize) -> bool {
 /// The words of `text` to keep in code, in order, with `$` among them when
 /// `math` says so. Each backtick serves one
 /// word: in `` `@a`@b` `` the middle one has closed `@a` and opens nothing.
-fn hits(text: &str, repo: &str, math: bool) -> Vec<Hit> {
+fn hits(text: &str, home: &Home, math: bool) -> Vec<Hit> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut taken = 0;
@@ -428,7 +437,7 @@ fn hits(text: &str, repo: &str, math: bool) -> Vec<Hit> {
         let after_word = i > 0 && i == last;
         let starts = in_word(b, i) && (i == 0 || after_word || !in_word(b, i - 1));
         let word = if starts {
-            foreign_ref(&text[i..word_end(b, i)], repo).map(|len| i + len)
+            foreign_ref(&text[i..word_end(b, i)], home).map(|len| i + len)
         } else {
             None
         };
@@ -478,31 +487,53 @@ fn same_repo(a: &str, b: &str) -> bool {
 }
 
 /// How much of `word` to keep in code, when it refers to another repository
-/// anywhere. Every `#` and `github.com/` of it counts: what a reader takes for
-/// a reference need not be the first one. It is read as on the page, without
-/// its backslashes, and a backslash also keeps a word from being a plain link.
-fn foreign_ref(word: &str, repo: &str) -> Option<usize> {
+/// anywhere. Every `#` and every name of the page's host counts: what a reader
+/// takes for a reference need not be the first one. It is read as on the page,
+/// without its backslashes, and a backslash also keeps a word from being a
+/// plain link.
+fn foreign_ref(word: &str, home: &Home) -> Option<usize> {
     let read = word.replace('\\', "");
     let lower = read.to_ascii_lowercase();
+    let host = format!("{}/", home.host.to_ascii_lowercase());
     let linked = lower
-        .match_indices("github.com/")
-        .any(|(at, found)| foreign_link(&read[at + found.len()..], repo));
+        .match_indices(&host)
+        .any(|(at, found)| foreign_link(&read[at + found.len()..], home.path));
     let named = (read.len() < word.len() || !plain_url(&lower))
         && read
             .match_indices('#')
-            .any(|(at, _)| foreign_number(&read[..at], &read[at + 1..], repo));
+            .any(|(at, _)| foreign_number(&read[..at], &read[at + 1..], home.repo));
     (linked || named).then(|| word.trim_end_matches(['.', ':', '!', '?', '\\']).len())
 }
 
-/// Whether `path`, what follows `github.com/`, is a page that leaves a
-/// back-link on another repository.
-fn foreign_link(path: &str, repo: &str) -> bool {
-    let mut parts = path.split(['/', '?', '#']).filter(|p| !p.is_empty());
-    let (Some(owner), Some(name), Some(kind)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
+/// Whether `path`, what follows the host of an address, is a page of another
+/// project than the one whose own page has the path `own`. Any such page
+/// counts: which kinds leave a back-link is the host's to say. No path at all
+/// names no project.
+fn foreign_link(path: &str, own: &str) -> bool {
+    let parts = |s: &str| -> Vec<String> {
+        s.split(['/', '?', '#'])
+            .filter(|p| !p.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect()
     };
-    LINKED.iter().any(|k| k.eq_ignore_ascii_case(kind))
-        && !same_repo(&format!("{owner}/{name}"), repo)
+    let (mut named, own) = (parts(path), parts(own));
+    // The marks after the last part end a sentence or close emphasis: no name
+    // ends in one. Only there: a `.` inside the address is part of a name.
+    if let Some(last) = named.pop() {
+        let name =
+            last.trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)));
+        if !name.is_empty() {
+            named.push(name.to_owned());
+        }
+    }
+    if named.len() == own.len()
+        && let Some(last) = named.last_mut()
+        && let Some(name) = last.strip_suffix(".git")
+    {
+        // The address the project is cloned from.
+        *last = name.to_owned();
+    }
+    !named.is_empty() && (own.is_empty() || !named.starts_with(&own))
 }
 
 /// Whether the `#` between `before` and `after` numbers another repository's

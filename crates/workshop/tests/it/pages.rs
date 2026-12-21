@@ -402,8 +402,10 @@ async fn landing_opens_with_the_last_turn_and_the_pools() {
     assert!(turn < pools, "{html}");
     assert!(pools < tokens, "{html}");
     assert!(tokens < activity, "{html}");
+    // No sign-in is set up here, so no landing origin: the number stands
+    // alone, as a ticket's address on its own site is the ports' link.
     assert!(
-        html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
+        html.contains("<span class=\"act-ticket\">#42</span>"),
         "{html}"
     );
     assert!(
@@ -998,7 +1000,13 @@ async fn a_name_outside_the_settings_is_not_found_even_with_rows() {
     ] {
         let a = s.get(path, "industry.example.org").await;
         assert_eq!(a.status, 404, "{path}");
-        assert_eq!(a.text(), "Not found.\n", "{path}");
+        // A page's 404 is plain; a call path's is a problem (#2093).
+        if path.ends_with(".json") {
+            let v: Value = serde_json::from_str(&a.text()).unwrap();
+            assert_eq!(v["title"], "There is nothing here by that name.", "{path}");
+        } else {
+            assert_eq!(a.text(), "Not found.\n", "{path}");
+        }
     }
 }
 
@@ -1439,9 +1447,10 @@ async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints
     }
     assert!(html.contains("<h2>Achievements</h2>"), "{html}");
     assert!(html.contains("Rework the footer"), "{html}");
-    // The card's title links to its issue in its own repository.
+    // No sign-in is set up here, so no landing origin: the card's number
+    // stands alone.
     assert!(
-        html.contains("https://github.com/acme/acme-web/issues/31"),
+        html.contains("<span class=\"ach-issue\">#31</span>"),
         "{html}"
     );
 }
@@ -1819,6 +1828,77 @@ fn the_chat_page_hands_its_script_who_is_signed_in() {
     assert!(!html.contains("{{login}}"), "{html}");
 }
 
+/// The pages whose scripts say the adapter's name hand it to them on the
+/// body: it is the label of the entry the release carries.
+#[test]
+fn the_shell_gives_the_scripts_the_label() {
+    let body = format!("<body data-adapter=\"{}\">", port_site::entry::label());
+    let host = pages::TicketHome::Host;
+    for (page, html) in [
+        ("chat", pages::chat(None, None)),
+        ("ticket", pages::ticket(FACTORY, 7, None, None)),
+        ("ticket_at", pages::ticket_at(host, FACTORY, 7, None, None)),
+        ("milestones", pages::milestones(FACTORY, None, None)),
+        ("releases", pages::releases(FACTORY, None, None)),
+    ] {
+        assert!(html.contains(&body), "{page}: {html}");
+    }
+}
+
+/// The sign-in page's button names the adapter by the label of the entry
+/// the release carries, as the person signs in with it.
+#[test]
+fn the_sign_in_page_names_the_entrys_label() {
+    let html = pages::signin("/auth/signin?back=%2F", None);
+    let button = format!("Sign in with {}</a>", port_site::entry::label());
+    assert!(html.contains(&button), "{html}");
+}
+
+/// The texts that name the adapter take its label, and the rest a fixed
+/// word: no line but a comment writes a provider's name in the files that
+/// hold them.
+#[test]
+fn the_labelled_texts_name_no_provider() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        ("web.rs", include_str!("../../src/web.rs")),
+        (
+            "web/ticket_port.rs",
+            include_str!("../../src/web/ticket_port.rs"),
+        ),
+        (
+            "web/debug_output.rs",
+            include_str!("../../src/web/debug_output.rs"),
+        ),
+        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
+        ("signin.html", include_str!("../../assets/signin.html")),
+        (
+            "milestones.html",
+            include_str!("../../assets/milestones.html"),
+        ),
+        ("milestones.js", include_str!("../../assets/milestones.js")),
+        (
+            "industry-ticket.render.js",
+            include_str!("../../assets/industry-ticket.render.js"),
+        ),
+        (
+            "industry-chat-queue.model.js",
+            include_str!("../../assets/industry-chat-queue.model.js"),
+        ),
+        (
+            "industry-chat-talk.model.js",
+            include_str!("../../assets/industry-chat-talk.model.js"),
+        ),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
+                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
+}
+
 fn landing_of(s: &Value) -> String {
     landing_value(
         Some(s),
@@ -2108,7 +2188,6 @@ fn every_page_writes_what_it_is_given_as_text() {
         pages::signin(bad, None),
         pages::ticket(bad, 7, Some(bad), None),
         pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad), None),
-        pages::ticket_frame(bad, 7, bad),
         pages::factory(bad, "", "", true, None),
         pages::milestones(bad, Some(bad), None),
         landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
@@ -2118,23 +2197,15 @@ fn every_page_writes_what_it_is_given_as_text() {
         assert!(!html.contains(bad), "{html}");
         assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
         assert!(
-            html.contains(&format!("tehas industry v{}", pages::VERSION))
-                || html.contains("data-frame=\"1\""),
+            html.contains(&format!("tehas industry v{}", pages::VERSION)),
             "{html}"
         );
     }
 }
 
+/// The ticket page has its top bar and its foot, and no frame form.
 #[test]
-fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
-    let html = pages::ticket_frame(FACTORY, 7, "https://acme.example.org");
-    assert!(
-        html.contains(" data-frame=\"1\" data-parent=\"https://acme.example.org\">"),
-        "{html}"
-    );
-    assert!(!html.contains("class=\"topbar\""), "{html}");
-    assert!(!html.contains("class=\"foot"), "{html}");
-    assert!(html.contains("data-login=\"\""), "{html}");
+fn the_ticket_page_has_its_top_bar_and_its_foot() {
     let html = pages::ticket(FACTORY, 7, None, None);
     assert!(html.contains("class=\"topbar\""), "{html}");
     assert!(html.contains("<footer class=\"foot slim\">"), "{html}");

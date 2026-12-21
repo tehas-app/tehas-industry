@@ -14,6 +14,8 @@ import { Kit } from "./kit.js";
   const tickets = main.dataset.tickets || "";
   // In the dashboard's dock: read-only, and links leave the frame.
   const frame = main.dataset.frame === "1";
+  // The adapter's name as the server writes it on the page.
+  const adapter = document.body.dataset.adapter;
   const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
   const read = frame ? "/factory/" + encodeURIComponent(factory) + "/releases.json" : base + ".json";
   const note = document.getElementById("ms-note");
@@ -56,7 +58,7 @@ import { Kit } from "./kit.js";
         body: JSON.stringify(body),
       });
       const v = await r.json().catch(() => ({}));
-      say(r.ok ? v.said : v.error || "The press failed (" + r.status + ").", !r.ok);
+      say(r.ok ? v.said : v.title || "The press failed (" + r.status + ").", !r.ok);
     } catch (e) {
       say("The press did not reach the server.", true);
     }
@@ -193,7 +195,7 @@ import { Kit } from "./kit.js";
     const body = document.querySelector("#ms-later .pad");
     body.replaceChildren();
     if (view.hand) {
-      body.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on GitHub." }));
+      body.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on " + adapter + "." }));
     }
     if (!view.later.length && !view.backlog) {
       body.append(el("p", { class: "quiet", text: "No other milestone is open." }));
@@ -211,7 +213,7 @@ import { Kit } from "./kit.js";
         const btn = el("button", { class: "btn", text: "Drop it" });
         btn.type = "button";
         btn.addEventListener("click", () => {
-          if (confirm("Drop " + m.title + "? It is closed on GitHub.")) {
+          if (confirm("Drop " + m.title + "? It is closed on " + adapter + ".")) {
             press({ action: "drop", milestone: m.number }, btn);
           }
         });
@@ -247,8 +249,11 @@ import { Kit } from "./kit.js";
     } catch (e) {
       return;
     }
-    if (v.error) {
-      say(v.error, true);
+    // A failed answer says why in one of two shapes: a refusal in the one
+    // problem shape (#2093), whose reason is its `title`, or the older
+    // `error` field. The page always says why it is empty.
+    if (v.error || v.title || typeof v.status === "number") {
+      say(v.title || v.error || "The server answered " + v.status + ".", true);
       return;
     }
     const view = v.view;

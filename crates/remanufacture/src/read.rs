@@ -4,12 +4,14 @@
 //! or cannot be read whole, stops the count.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bounded::{Kill, Out};
+use port_site::entry::{project_of_remote, web_host};
 
 use crate::{At, Module, Seconds};
 
@@ -62,7 +64,7 @@ impl Product {
     /// GitHub's `repo`, at its newest release tag or, with none, at the
     /// branch `origin/HEAD` names.
     pub fn open(dir: &Path, repo: &str) -> Result<Self, Stop> {
-        Self::open_with(dir, repo, "git", GIT_BOUND)
+        Self::open_with(dir, repo, argv_owners::GIT_PROGRAM, GIT_BOUND)
     }
 
     /// [`Product::open`] with another git program, each of whose reads may
@@ -104,19 +106,20 @@ impl Product {
         let url = p
             .text(&["remote", "get-url", "origin"])
             .map_err(|g| stop(g, &|e| format!("no origin: {e}")))?;
-        match crate::repo_of_url(url.trim()) {
-            Some(r) if r.eq_ignore_ascii_case(repo) => {}
+        match project_of_remote(&url) {
+            Some(r) if r.as_str().eq_ignore_ascii_case(repo) => {}
             _ => {
                 return Err(refused(format!(
-                    "origin {:?} is not github.com/{repo}",
-                    url.trim()
+                    "origin {:?} is not {}/{repo}",
+                    url.trim(),
+                    web_host()
                 )));
             }
         }
         let tags = p
             .text(&["tag", "--list", "v*"])
             .map_err(|g| stop(g, &|e| e))?;
-        let (kind, name, rev) = match crate::newest_tag(tags.lines()) {
+        let (kind, name, rev) = match queue::milestone::newest_final(tags.lines()) {
             Some(tag) => ("tag", tag.to_owned(), format!("refs/tags/{tag}^{{commit}}")),
             None => {
                 let head = p
@@ -314,8 +317,11 @@ impl Product {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(&self.git);
-        c.arg("-C").arg(&self.dir).args(args);
+        let mut rest = vec![OsStr::new("-C"), self.dir.as_os_str()];
+        rest.extend(args.iter().map(OsStr::new));
+        let words = argv_owners::git_with_program(OsStr::new(&self.git), &rest);
+        let mut c = Command::new(words[0]);
+        c.args(&words[1..]);
         // Reading takes no lock and writes no index.
         c.env("GIT_OPTIONAL_LOCKS", "0");
         c.env("GIT_TERMINAL_PROMPT", "0");

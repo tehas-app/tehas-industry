@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! # industry.toml
-//! [github]
+//! [adapter]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
 //!                        # factory, the workshop and millwright.
 //!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
@@ -163,9 +163,6 @@
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
 //!                                # "managed"; a factory's own wins
-//! wizard = true                  # optional, false by default: the ticket
-//!                                # wizard on each factory's dashboard; a
-//!                                # factory's own wins
 //! annexes = ["obeya"]           # optional, none by default: the annexes
 //!                                # every factory is on, Obeya, the factory's
 //!                                # big room, among them; a factory's own wins
@@ -178,10 +175,10 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
+//! A factory's `factory.toml` may hold `[workshop]` with `tickets`,
 //! `annexes` and `milestones` only, to set them for that
-//! factory (specs `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md`
-//! and `2026-11-12-release-target.md`). `milestones` says who keeps the
+//! factory (specs `2026-11-05-ticket-state.md` and
+//! `2026-11-12-release-target.md`). `milestones` says who keeps the
 //! milestones ("Who keeps the milestones": `"industry"`, `"hand"` or
 //! `"none"`, by default industry's when the tickets are managed and none when
 //! they are kept by labels; see [`Milestones`]). It may also hold
@@ -190,37 +187,16 @@
 //! whether industry opens the version bump of a finished release on its own
 //! (see [`Roll`]). Without `[release]` the workshop shows no release buttons.
 //!
-//! The ticket wizard's part is optional, and needed once the wizard is on for
-//! any factory. It needs `[workshop]`, which holds the sign-ins it uses, and
-//! the workshop then needs `INDUSTRY_WIZARD_KEY` in industry's secrets.
-//!
-//! ```toml
-//! [wizard]
-//! listen = "0.0.0.0:8492"
-//! url = "http://wizard.tehas"    # an origin, not on any dashboard's host
-//! model = "qwen3.8-flash-next"   # a model of industry's models.json
-//! pool = "main"                  # the gateway pool of its model calls
-//!
-//! [wizard.limits]                # optional, each one; these are the defaults
-//! messages_per_10_minutes = 20   # per person
-//! drafts_per_person = 10
-//! filed_per_person_per_day = 5
-//! tokens_per_factory_per_day = 2000000
-//! messages_per_draft = 80
-//! tokens_per_draft = 200000
-//! ```
-//!
 //! The annexes are optional too: plants of ours that industry includes,
 //! each an `[annex.<name>]` entry (epic #2155, [`view::annex`]). Obeya is
 //! the one industry knows, and the one it runs (tehas-obeya's spec
 //! `2026-11-18-obeya.md`). Its entry is needed once Obeya is on for any
-//! factory, and is checked as the wizard's part is: it needs `[workshop]`
-//! and `[gateway]`, shares millwright's pool, and the workshop then needs
-//! its key in industry's secrets.
+//! factory: it needs `[workshop]` and `[gateway]`, shares millwright's pool,
+//! and the workshop then needs its key in industry's secrets.
 //!
 //! ```toml
 //! [annex.obeya]
-//! url = "http://obeya.tehas"     # an origin, not the wizard's
+//! url = "http://obeya.tehas"     # an origin, not on any dashboard's host
 //! listen = "0.0.0.0:8493"        # where it listens in the container industry runs
 //! grants = ["person", "tickets.read", "tickets.write", "releases.read",
 //!           "releases.write", "events"]
@@ -231,14 +207,15 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [annex.obeya.release]          # needed by industry annex apply
-//! tag = "v1.1.0-beta.2"          # the release of tehas-obeya industry runs
+//! tag = "v2.0.0"                 # the release of tehas-obeya to run: one whose
+//!                                # declaration fits this industry
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
 //! [annex.obeya.plant]            # Obeya's own settings, written into its config.json
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool of its model calls
 //! attachments = false            # optional, this is the default
-//! memory = "local"               # optional, "local" (the default) or "vipune"
+//! memory = "local"               # optional, "local" (the default); "vipune" is refused until an Obeya builds it
 //! ```
 //!
 //! Obeya is released from its own repository, signed with its own key.
@@ -271,12 +248,12 @@
 //! enabled = false                # optional; true unless written
 //! ```
 //!
-//! No factory may be named `chat`, `industry`, `gateway`, `wizard`,
-//! `obeya` or `sandbox`: those are the chat's, the landing page's, the
-//! gateway's, the ticket wizard's, Obeya's and the sandbox's front door's
-//! names under the domain, `sandbox` whether or not `[sandbox]` is there.
-//! Nor `concierge`: the 1.x concierge's container and site may still hold
-//! that name.
+//! No factory may be named `chat`, `industry`, `gateway`, `obeya` or
+//! `sandbox`: those are the chat's, the landing page's, the gateway's,
+//! Obeya's and the sandbox's front door's names under the domain, `sandbox`
+//! whether or not `[sandbox]` is there. Nor `concierge`: the 1.x
+//! concierge's container and site may still hold that name. Nor `wizard`:
+//! the 2.0 ticket wizard's container may still hold it.
 //!
 //! The archive's part is optional too, and read by nothing yet. `dir` is where
 //! industry writes the export of `tehas export`: the directory a factory's
@@ -343,6 +320,36 @@
 //! outbox = "/var/lib/tehas-om/shop/outbox"
 //! ```
 //!
+//! The plugins industry offers are its list, `[[plugin]]`, building
+//! (spec `2026-12-07-plugin-page.md`, #1758): each names the plugin, its
+//! repository, its pin and its ceiling, the most it may be granted. A
+//! listed plugin reaches every factory off and ungranted. The load reads
+//! only the file and fetches nothing; a malformed entry is refused with its
+//! place in the list and the key, never a value. Each entry holds the
+//! address and the name the factory's own `plugins` rule takes at its load,
+//! and none of the secret word names that rule refuses, so the check says
+//! what the factory's load would say before anything is pushed. That rule,
+//! like the `TEHAS_PLUGINS_MAX` one below at `plugins_max_value`, is held
+//! here in words, cited to the factory's own: the rows of the vendored
+//! kit's `api/settings-rules.json` carry a rule's name, its default and its
+//! reason only, with no address shape, no secret word list and no count
+//! grammar, so the shapes, the word list and the count rule stay in the
+//! library, and its tests read the vendored rows for the rule names and
+//! the default (#1760). A factory's
+//! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
+//! industry's to write from the list and its record (#1760). A ceiling's
+//! words have a grant word's shape, so none can run or quote anything in
+//! the sourced `instance.env` they are to go into.
+//!
+//! ```toml
+//! [[plugin]]
+//! name = "review"                # a letter, then up to 11 letters or digits
+//! repo = "https://github.com/tehas-app/tehas-plugin-review"
+//! commit = "0123456789abcdef0123456789abcdef01234567" # the full commit
+//! ceiling = "view menu history record keep model:2000000"
+//! ```
+//!
 //! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). The values of a factory's
@@ -354,9 +361,21 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
+/// Old public names kept for one release, written by the rename codemod
+/// from its reviewed map: a reader meets an old name, answers with the new
+/// one and says so until the release that stops reading it.
+pub mod carry;
 mod checkout;
 mod edit;
 pub mod envfile;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the plugin page writes it and the push reads it, both later (#1759, #1760)"
+    )
+)]
+mod plugin_record;
 mod rewrite;
 pub mod secrets;
 pub mod view;
@@ -364,11 +383,11 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use edit::{FactoryChange, Retag, add, pool_set, retag, set};
+pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, copy, is_instance, rewrite, unused_secrets};
+pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -606,8 +625,6 @@ pub struct Settings {
     pub millwright: Option<Millwright>,
     /// The workshop, when industry runs it.
     pub workshop: Option<Workshop>,
-    /// The ticket wizard, when industry runs it.
-    pub wizard: Option<Wizard>,
     /// Obeya, when industry runs it: built by the load from its
     /// `[annex.obeya]` entry and the entry's plant table. Its two
     /// consumers, Obeya's container and the workshop, read it through
@@ -629,6 +646,11 @@ pub struct Settings {
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
+    /// The plugins industry offers, in the order `[[plugin]]` names them;
+    /// [`plugin_list`] checked each at the load, and the push writes them
+    /// into each factory's `instance.env` from here and the record
+    /// ([`Settings::plugin_lines`]).
+    plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
@@ -643,8 +665,8 @@ pub struct Settings {
     /// `[models]`: the model of each role for every factory on industry's
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
-    /// The GitHub App industry acts as, when `[github]` is there.
-    pub github: Option<Github>,
+    /// The GitHub App industry acts as, when `[adapter]` is there.
+    pub github: Option<AdapterApp>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -660,12 +682,12 @@ pub type Refused = BTreeMap<String, Vec<String>>;
 
 impl Settings {
     /// The login factory `name` posts as: its own app's when its
-    /// `factory.toml` has `[github]`, else `industry`, industry's app's.
+    /// `factory.toml` has `[adapter]`, else `industry`, industry's app's.
     pub fn bot_of(&self, name: &str, industry: &str) -> String {
         self.factories
             .get(name)
             .and_then(|f| f.app.as_ref())
-            .map_or_else(|| industry.to_owned(), FactoryGithub::login)
+            .map_or_else(|| industry.to_owned(), FactoryAdapter::login)
     }
 
     /// How `factory`'s tickets are kept: its own `[workshop] tickets`, else
@@ -683,12 +705,6 @@ impl Settings {
     /// had before the key, else none.
     pub fn milestones(&self, factory: &str) -> Milestones {
         milestones_on(self.factories.get(factory), self.tickets(factory))
-    }
-
-    /// Whether `factory`'s dashboard shows the ticket wizard: its own
-    /// `[workshop] wizard`, else industry's, else not.
-    pub fn wizard(&self, factory: &str) -> bool {
-        wizard_on(self.factories.get(factory), self.workshop.as_ref())
     }
 
     /// Whether `factory` may have a sandbox: industry.toml has
@@ -728,7 +744,6 @@ impl Settings {
             ("gateway", self.gateway.is_some()),
             ("millwright", self.millwright.is_some()),
             ("workshop", self.workshop.is_some()),
-            ("wizard", self.wizard.is_some()),
             (crate::view::annex::NAME, self.obeya_on()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
@@ -745,13 +760,6 @@ fn milestones_on(factory: Option<&Factory>, tickets: Tickets) -> Milestones {
         Tickets::Managed => Milestones::Industry,
         Tickets::Labels => Milestones::None,
     })
-}
-
-fn wizard_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
-    factory
-        .and_then(|f| f.wizard)
-        .or_else(|| workshop.map(|f| f.wizard))
-        .unwrap_or(false)
 }
 
 /// A person who calls industry's models from their own machine (spec
@@ -930,8 +938,6 @@ pub struct Workshop {
     pub url: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
-    /// Whether every factory shows the ticket wizard unless it sets its own.
-    pub wizard: bool,
     /// Which annexes every factory is on unless it sets its own
     /// (epic #2155 item 2). Empty unless written.
     pub annexes: Vec<String>,
@@ -948,7 +954,7 @@ pub struct Sender {
 }
 
 /// The variable in the workshop's secrets that holds a sender's key.
-pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
+pub(crate) const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 
 /// The variable that holds the key of the sender `name`. A sender's name
 /// has no `_`, so two names never share a variable.
@@ -1175,51 +1181,13 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 /// machine is a container of its name.
 pub const WORKSHOP_CONTAINER: &str = "workshop";
 
-/// The ticket wizard's settings (spec `2026-11-06-ticket-wizard.md`):
-/// `[wizard]` in industry.toml.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Wizard {
-    pub listen: std::net::SocketAddr,
-    /// How people's browsers reach it: an origin, see [`is_origin`].
-    pub url: String,
-    pub model: String,
-    pub pool: String,
-    pub limits: WizardLimits,
-}
-
-/// What the wizard lets one person, one draft and one factory use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WizardLimits {
-    pub messages_per_10_minutes: u32,
-    pub drafts_per_person: u32,
-    pub filed_per_person_per_day: u32,
-    pub tokens_per_factory_per_day: u64,
-    pub messages_per_draft: u32,
-    pub tokens_per_draft: u64,
-}
-
-impl Default for WizardLimits {
-    fn default() -> WizardLimits {
-        WizardLimits {
-            messages_per_10_minutes: 20,
-            drafts_per_person: 10,
-            filed_per_person_per_day: 5,
-            tokens_per_factory_per_day: 2_000_000,
-            messages_per_draft: 80,
-            tokens_per_draft: 200_000,
-        }
-    }
-}
-
-/// The variable in industry's secrets that holds the key the wizard sends
-/// the workshop with each request.
-pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
-
 /// The 1.x concierge's name, under the domain and of its container. No
 /// project or developer may take it while a 1.x host may still hold it.
 const CONCIERGE: &str = "concierge";
+
+/// The 2.0 ticket wizard's name, of its container (#2745). No project may
+/// take it while a host upgraded from 2.0 may still hold the container. Deprecated: this upgrade tolerance is for removal in v3.0.
+const WIZARD: &str = "wizard";
 
 /// Millwright's settings (spec, "Millwright"): `[millwright]` in industry.toml,
 /// and from each factory it decides for, the repository and the allowed
@@ -1233,7 +1201,7 @@ const CONCIERGE: &str = "concierge";
 /// factories = ["acme-web"]        # the factories it decides for
 /// ```
 ///
-/// It acts as the app in `[github]`, and its key for the gateway is
+/// It acts as the app in `[adapter]`, and its key for the gateway is
 /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Millwright {
@@ -1253,16 +1221,16 @@ pub struct Decides {
 /// Millwright's name as the gateway's caller.
 pub const MILLWRIGHT: &str = "millwright";
 
-/// `[github]`: the one GitHub App industry acts as. Its private key is a
+/// `[adapter]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Github {
+pub struct AdapterApp {
     pub app_id: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GithubFile {
+struct AdapterFile {
     app_id: u64,
 }
 
@@ -1274,10 +1242,170 @@ pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
 pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// The variable in a factory's own secrets layer, `<factory>.env`, that
-/// holds the private key of the factory's own app (`[github] app_id` in its
+/// holds the private key of the factory's own app (`[adapter] app_id` in its
 /// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
+
+/// The new spellings of the App's secret names. The old ones stand beside
+/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
+/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
+/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
+pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
+pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
+pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
+
+/// The owner-held App secrets: the old spelling of each name and its new
+/// one, the five pairs in one place. The renaming is the owner's own hand,
+/// not the codemod's: until that word and for one release after it, industry
+/// reads both spellings and the new name wins. A different word of the owner
+/// moves this table and nothing else. A pair nothing reads today still stands
+/// here: a reader of it will find the pair, the notice and the removal date.
+pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
+    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+    (GITHUB_APP_KEY, ADAPTER_APP_KEY),
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+    (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
+    (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
+];
+
+/// Names that go without a new one, read with a notice until 2.3: (kind,
+/// old). Beside [`APP_SECRET_PAIRS`] and the carry module's table: a name in
+/// any of the three is read with a notice in 2.2 and read no more in 2.3.
+/// A reader that meets one of these says the line of [`gone_notice`].
+#[rustfmt::skip]
+pub const GONE: &[(&str, &str)] = &[
+    ("flag", "--github-api"),
+    ("flag", "--github-web"),
+];
+
+/// The notice for a name that goes without a new one, if it stands in
+/// [`GONE`]: the one line a reader prints or logs when it meets it. The
+/// line names the old name, the release that reads it and the one that
+/// stops, and never any value given with it.
+pub fn gone_notice(kind: &str, old: &str) -> Option<String> {
+    GONE.iter()
+        .any(|(k, o)| *k == kind && *o == old)
+        .then(|| {
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: the name goes without a new one",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+}
+
+/// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppSecret {
+    /// The app's ID.
+    Id,
+    /// The app's private key.
+    Key,
+    /// The installation to mint under.
+    Installation,
+    /// The sign-in client's id.
+    ClientId,
+    /// The sign-in client's secret.
+    ClientSecret,
+}
+
+impl AppSecret {
+    /// Both spellings of the name, the new one first: a reader takes
+    /// whichever is set, and the new name wins.
+    pub fn names(self) -> [&'static str; 2] {
+        let i = match self {
+            AppSecret::Id => 0,
+            AppSecret::Key => 1,
+            AppSecret::Installation => 2,
+            AppSecret::ClientId => 3,
+            AppSecret::ClientSecret => 4,
+        };
+        let (old, new) = APP_SECRET_PAIRS[i];
+        [new, old]
+    }
+
+    /// The one line the run says when a loader reads the pair's old
+    /// spelling: the carry module's notice when it carries the name, and
+    /// the carry's own words when it does not. The line names the
+    /// variable, the name it became, the release that reads it and the
+    /// one that stops, and never any value it holds.
+    pub(crate) fn notice(self) -> String {
+        let [new, old] = self.names();
+        carry::notice("variable", old).unwrap_or_else(|| {
+            format!(
+                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+    }
+}
+
+/// The old spellings whose notice this run has said: a loader that reads
+/// an old name says the carry's notice once, whatever the number of reads,
+/// so a person sees one notice per old name per run. True when this read
+/// said it. The line names the variable, never a value.
+pub(crate) fn secret_notice(which: AppSecret) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static SAID: LazyLock<Mutex<HashSet<&'static str>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let [_, old] = which.names();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.insert(old) {
+        return false;
+    }
+    eprintln!("{}", which.notice());
+    true
+}
+
+/// The value of an App secret read through `secret`, a reader closure over
+/// a name: the new spelling's when it is set, else the old one's, a value
+/// of spaces only being unset. Both names are read, the new first; when
+/// the old spelling answers, the run says the carry's notice once per name.
+pub fn app_secret_of(which: AppSecret, secret: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let [new, old] = which.names();
+    let filled = |n: &str| secret(n).filter(|v| !v.trim().is_empty());
+    let (got_new, got_old) = (filled(new), filled(old));
+    if got_new.is_some() {
+        return got_new;
+    }
+    let v = got_old?;
+    // The old spelling answered: the run says the carry's notice for it,
+    // once per name, naming the variable and never its value.
+    secret_notice(which);
+    Some(v)
+}
+
+/// The value of an App secret from the secrets text, through [`app_secret_of`].
+pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
+    app_secret_of(which, |n| envfile::value_of(secrets, n))
+}
+
+/// The value of an App secret kept as its own file under `dir`: the file of
+/// the new name when it is there, else the old one's. A folder with neither
+/// is a fresh host's: the error names the new file, the one 2.3 keeps.
+pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
+    let [new, old] = which.names();
+    // The new name's file, when it stands, answers; a broken one there is a
+    // failure, not a cue to take the old one. The old file answers while it
+    // stands, as it has until the owner's hand renames it. A folder with
+    // neither is a fresh host's: the refusal names the new spelling alone,
+    // the one 2.3 keeps reading.
+    if dir.join(new).exists() {
+        secrets::secret(&dir.join(new))
+    } else if dir.join(old).exists() {
+        // The old name's file stands alone: the run says the carry's
+        // notice for it, once per name, naming the variable.
+        secret_notice(which);
+        secrets::secret(&dir.join(old))
+    } else {
+        secrets::secret(&dir.join(new))
+    }
+}
 
 /// The token a factory's cycles used before tehas v0.27.0, which refuses it.
 /// `factory create` leaves it out of the factory's tokens, and
@@ -1303,36 +1431,60 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
         .iter()
         .filter(|(name, _)| name == "GH_TOKEN")
         .map(|_| {
-            "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
+            "GH_TOKEN is refused: industry acts as the app in [adapter], never as a user; take it out"
                 .to_owned()
         })
         .collect()
 }
 
-/// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+/// What load says of settings that need the app and have no `[adapter]`.
+const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
-/// The ID of the app industry acts as: `[github] app_id`, else
-/// [`NO_GITHUB`]. The one place every command and part gets the ID.
-pub fn app_id(s: &Settings) -> Result<u64, String> {
-    github_app_id(s.github)
+/// The settings file's table kept by the carry: read until 2.3 with the
+/// notice the carry table owns. The load takes the new name; when a file
+/// holds both tables the new name wins, and the notice still says the old
+/// one should come out. The pair of fields stands beside each table the map
+/// carries, and the notice's old name comes from the table itself.
+fn carried_adapter<T>(file: &str, now: Option<T>, old: Option<T>) -> (Option<T>, Vec<String>) {
+    let notes = old
+        .is_some()
+        .then(|| {
+            carry::CARRY
+                .iter()
+                .find(|(kind, _, _)| *kind == "setting")
+                .and_then(|(_, old_name, _)| carry::notice("setting", old_name))
+                .map(|n| format!("{file}: {n}"))
+        })
+        .flatten()
+        .into_iter()
+        .collect();
+    (now.or(old), notes)
 }
 
-/// [`app_id`] of `github`, the settings' `[github]`, for a view that keeps
+/// The ID of the app industry acts as: `[adapter] app_id`, else
+/// [`NO_ADAPTER`]. The one place every command and part gets the ID.
+pub fn app_id(s: &Settings) -> Result<u64, String> {
+    adapter_app_id(s.github)
+}
+
+/// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
-fn github_app_id(github: Option<Github>) -> Result<u64, String> {
-    github.map(|g| g.app_id).ok_or_else(|| NO_GITHUB.to_owned())
+fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
+    github
+        .map(|g| g.app_id)
+        .ok_or_else(|| NO_ADAPTER.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`GITHUB_APP_KEY`].
+/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
+/// is a fresh one: the refusal names the new spelling alone, the one 2.3
+/// keeps reading.
 pub fn app_key(secrets: &str) -> Result<String, String> {
-    envfile::value_of(secrets, GITHUB_APP_KEY)
-        .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+    app_secret(secrets, AppSecret::Key)
+        .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
 }
 
 /// The private key of a factory's own app from `secrets` (the factory's
@@ -1342,7 +1494,7 @@ pub fn factory_app_key(secrets: &str, factory: &str) -> Result<String, String> {
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             format!(
-                "{factory} has [github] app_id and {FACTORY_APP_KEY} is not in its secrets: \
+                "{factory} has [adapter] app_id and {FACTORY_APP_KEY} is not in its secrets: \
                  sudo industry secrets set {FACTORY_APP_KEY} --factory {factory}"
             )
         })
@@ -1368,6 +1520,41 @@ pub struct Gateway {
     /// read or is not that shape. Its own problem then says why, so the
     /// checks of a model in it add nothing.
     pub catalog: Option<Models>,
+    /// `adapter_listen`: where the adapter listener takes the factories'
+    /// mutual TLS (issue #1773, building). Every industry has the listener:
+    /// None does not take it away, it stands on the gateway's own listen
+    /// address at port 8481 with the name and the certificate industry
+    /// makes. Set, [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`]
+    /// are too, which the load checks; a name without an address is refused
+    /// as well.
+    pub adapter_listen: Option<std::net::SocketAddr>,
+    /// `adapter_cert`: the adapter listener's certificate chain, PEM, as
+    /// this reader reads it: the named absolute path, or the named path
+    /// inside the settings checkout joined to the checkout the load read.
+    /// A name inside the checkout is the shape a certificate tracked in
+    /// the settings repository is named by, so each reader finds it in
+    /// its own clone.
+    pub adapter_cert: Option<PathBuf>,
+    /// `adapter_cert_key`: the absolute path of that certificate's private
+    /// key, PEM. A path only: the key is never in the settings, and a
+    /// relative name is refused, so no settings checkout can hold one.
+    pub adapter_cert_key: Option<PathBuf>,
+    /// `adapter_name`: the host name factories reach the adapter listener
+    /// by, which [`Gateway::adapter_cert`] names; a factory refuses an
+    /// address. Optional: the listener still stands, answering the name
+    /// industry's own certificate is made for; without it no factory is
+    /// given the listener ([`view::adapter_upstream`]).
+    pub adapter_name: Option<String>,
+    /// `adapter_cert_next`: the path of the certificate the listener moves
+    /// to at its next rotation, PEM, of another key, named absolutely or
+    /// inside the settings checkout and read as [`Gateway::adapter_cert`]
+    /// is. It is read at load for its name, its key type and its pin, as
+    /// `adapter_cert` is; the listener serves `adapter_cert`.
+    pub adapter_cert_next: Option<PathBuf>,
+    /// The sha256 of the listener's server keys, read at load from
+    /// `adapter_cert` and then `adapter_cert_next`, the pins a factory
+    /// holds. Empty without `adapter_name`.
+    pub adapter_server_spki: Vec<[u8; 32]>,
 }
 
 /// The part of a `models.json` that names its models: providers, each with
@@ -1609,7 +1796,7 @@ pub fn developer_key_env(name: &str) -> String {
 
 /// What every key that reads a factory through industry's MCP is named with:
 /// see [`mcp_key_env`].
-pub const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
+const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
 pub fn mcp_key_env(project: &str) -> String {
@@ -1634,17 +1821,20 @@ fn own_gateway_keys() -> [(String, &'static str); 1] {
 /// would be one of industry's own, or a name `industry upgrade` unsets
 /// (`mcp-caller`): the upgrade would delete that factory's key. A developer
 /// `alice` beside a factory `dev-alice` is refused with the developer, in
-/// `load`.
+/// `load`. Each annex of the registry's view site, `<annex>-view`
+/// ([`view::annex::VIEW_LABEL`]), is one of industry's own names (#2528).
 pub fn reserved_factory_name(name: &str) -> Option<String> {
     if [
         CHAT_NAME,
         INDUSTRY_NAME,
         GATEWAY_NAME,
-        WIZARD_NAME,
         view::annex::NAME,
         SANDBOX_NAME,
     ]
     .contains(&name)
+        || view::annex::REGISTRY
+            .iter()
+            .any(|a| name.strip_prefix(a.name) == Some(view::annex::VIEW_LABEL))
     {
         return Some(format!(
             "{name}.<domain> is industry's own name; pick another project name"
@@ -1654,6 +1844,12 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         return Some(format!(
             "{CONCIERGE} was the 1.x concierge's name, and its container and site may still hold \
              it; pick another project name"
+        ));
+    }
+    if name == WIZARD {
+        return Some(format!(
+            "{WIZARD} was the 2.0 ticket wizard's name, and its container may still hold it; \
+             pick another project name"
         ));
     }
     if name == MILLWRIGHT {
@@ -1718,8 +1914,8 @@ fn secret_owners(
     owners
 }
 
-/// A gateway key is at least this long, so it cannot be guessed. The keys
-/// the workshop takes from the wizard and Obeya are held to it too.
+/// A gateway key is at least this long, so it cannot be guessed. The key
+/// the workshop takes from Obeya is held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
 
 /// The settings of a factory's MCP server, which industry sets for a
@@ -1891,8 +2087,6 @@ pub struct Factory {
     pub budget: Budget,
     /// Its own `[workshop] tickets`, which wins over industry's.
     pub tickets: Option<Tickets>,
-    /// Its own `[workshop] wizard`, which wins over industry's.
-    pub wizard: Option<bool>,
     /// Its own `[workshop] annexes`, which win over industry's.
     pub annexes: Option<Vec<String>>,
     /// Its own `[workshop] milestones`. None: the default of
@@ -1913,11 +2107,11 @@ pub struct Factory {
     pub remanufacture: Remanufacture,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
-    /// Its own `[github]`: the GitHub App it acts as in place of
+    /// Its own `[adapter]`: the GitHub App it acts as in place of
     /// industry's, with its own installation and rate budget. Its key is
     /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
     /// industry's app.
-    pub app: Option<FactoryGithub>,
+    pub app: Option<FactoryAdapter>,
     /// Its `[om] outbox`: the absolute path of the tehas-om outbox whose
     /// drafts `industry om intake` files on its repository. None: it takes
     /// no field reports.
@@ -1928,19 +2122,43 @@ pub struct Factory {
     /// [`view::Sandbox`], which reads this flag with the section, never
     /// this field alone.
     pub sandbox: Option<bool>,
+    /// Its `adapter_spki`: the sha256 of its client certificate's subject
+    /// public key, the current one and during a rotation the next, which
+    /// the gateway's adapter listener takes as this factory and its one
+    /// [`Factory::repo`] (issue #1773, building). Empty: it has none, and
+    /// the listener refuses every certificate as its.
+    pub adapter_spki: Vec<[u8; 32]>,
+    /// Its `adapter_client_cert`: the absolute path, on industry's host,
+    /// of its client certificate for the adapter upstream, which the push
+    /// puts on its machine (issue #2634, building). Its key's sha256 must
+    /// be one of [`Factory::adapter_spki`]; the push checks the file
+    /// ([`view::adapter_upstream`]). None: it has none to give.
+    pub adapter_client_cert: Option<PathBuf>,
+    /// Its `adapter_client_key`: the absolute path, on industry's host, of
+    /// the private key of [`Factory::adapter_client_cert`], a file only its
+    /// owner can read. Never decoded, and never quoted.
+    pub adapter_client_key: Option<PathBuf>,
+    /// Its `adapter_origins`, the interim list of the origins the adapter
+    /// listener forwards its requests to (issue #1773, building), by host:
+    /// each `https://<host>` and its `credential` flag. `person` reaches
+    /// only a host whose flag is true, `none` only one whose flag is
+    /// false. `None`, left out: the origins of the vetted entry. A list
+    /// that is written is held to as it stands: an empty one refuses every
+    /// request.
+    pub adapter_origins: Option<BTreeMap<String, bool>>,
 }
 
-/// A factory's own `[github]`: its app's ID and slug. The slug is written
+/// A factory's own `[adapter]`: its app's ID and slug. The slug is written
 /// down, not looked up, because the hosts that need the factory's login
 /// (the workshop's chat) hold no key of the factory's; `factory create`
 /// checks it against GitHub's answer for the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FactoryGithub {
+pub struct FactoryAdapter {
     pub app_id: u64,
     pub slug: String,
 }
 
-impl FactoryGithub {
+impl FactoryAdapter {
     /// The app's login as REST gives it, `<slug>[bot]`.
     pub fn login(&self) -> String {
         queue::login::bot_login(&self.slug)
@@ -2116,17 +2334,28 @@ impl std::error::Error for Problems {}
 /// test holds each table to its struct's `Gone` fields.
 type Gone = Option<serde::de::IgnoredAny>;
 
-/// An ignored key and why, the end of its note after "since". A key at the
-/// top of a file is a table, so it is written as 1.0 wrote its header.
-type Ignored = (&'static str, &'static str);
+/// An ignored key, why, the end of its note after "since", and the tail
+/// that says which older release may still read it. A key at the top of a
+/// file is a table, so it is written as its release wrote its header.
+type Ignored = (&'static str, &'static str, &'static str);
 
 /// A file's tables of ignored keys, each by the section it is under.
 type IgnoredIn = [(&'static str, &'static [Ignored])];
 
-/// The end of each ignored key's note: a 1.0.x host that shares the
-/// settings repository may still read the key.
+/// The end of the note of each key 2.0 removed: a 1.0.x host that shares
+/// the settings repository may still read the key.
 const IGNORED_TAIL: &str =
     "take it out of the settings repository once no host that shares it runs industry 1.0.x";
+
+/// The end of the note of each key 2.1 removed: a 2.0.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_0: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.0.x";
+
+/// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
+/// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
+/// when the keys are refused as unknown.
+const WIZARD_WHY: &str = "2.1 has no ticket wizard";
 
 /// industry.toml's tables of ignored keys, by the section each is under, in
 /// the order of the file structs.
@@ -2157,7 +2386,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
             at = at.and_then(|t| t.get(part)).and_then(|v| v.as_table());
         }
         let Some(at) = at else { continue };
-        for (key, why) in keys.iter() {
+        for (key, why, tail) in keys.iter() {
             let name = key.trim_matches(['[', ']']);
             if !at.contains_key(name) {
                 continue;
@@ -2167,25 +2396,25 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
             } else {
                 format!("[{section}] {key}")
             };
-            notes.push(format!(
-                "{file}: {label} is ignored, since {why}; {IGNORED_TAIL}"
-            ));
+            notes.push(format!("{file}: {label} is ignored, since {why}; {tail}"));
         }
     }
     notes
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 5] = [
-    ("[concierge]", "2.0 has no concierge"),
+const INDUSTRY_FILE_GONE: [Ignored; 6] = [
+    ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",
         "2.0 has no MCP server of industry's own; a secret its key_env named other than \
          INDUSTRY_GATEWAY_KEY_MCP_CALLER is unset by hand",
+        IGNORED_TAIL,
     ),
-    ("[[app]]", "industry deploys no apps"),
-    ("[engineer]", "2.0 scores no cycles"),
-    ("[patrol]", PATROL_WHY),
+    ("[[app]]", "industry deploys no apps", IGNORED_TAIL),
+    ("[engineer]", "2.0 scores no cycles", IGNORED_TAIL),
+    ("[patrol]", PATROL_WHY, IGNORED_TAIL),
+    ("[wizard]", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
 
 /// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
@@ -2203,12 +2432,21 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    github: Option<GithubFile>,
+    adapter: Option<AdapterFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<AdapterFile>,
     /// The concierge's table, with its limits and factories.
     #[serde(rename = "concierge")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_concierge: Gone,
-    wizard: Option<WizardFile>,
+    /// The 2.0 ticket wizard's table, with its limits (#2745). Deprecated:
+    /// ignored through 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// The annex registry, `[annex.<name>]` (epic #2155 item 2), keyed by
     /// the written name; `annex_registry` reads and checks it.
     #[serde(default)]
@@ -2224,6 +2462,10 @@ struct IndustryFile {
     models: Option<BTreeMap<String, String>>,
     #[serde(rename = "skills", default)]
     skills: Vec<SkillsFile>,
+    /// The plugins industry offers, `[[plugin]]` (#1758); [`plugin_list`]
+    /// checks them.
+    #[serde(rename = "plugin", default)]
+    plugins: Vec<PluginFile>,
     /// Industry's own MCP server's table (#1605).
     #[serde(rename = "mcp")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2241,6 +2483,17 @@ struct IndustryFile {
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
+}
+
+/// One plugin industry offers, `[[plugin]]` as written (spec
+/// `2026-12-07-plugin-page.md`, "The available list").
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginFile {
+    name: String,
+    repo: String,
+    commit: String,
+    ceiling: String,
 }
 
 #[derive(Deserialize)]
@@ -2313,9 +2566,9 @@ const PAUSE_WHY: &str = "2.0 has no pause step and on a low disk the factory's o
 
 /// `DiskFile`'s ignored keys.
 const DISK_FILE_GONE: [Ignored; 3] = [
-    ("pause_above", PAUSE_WHY),
-    ("pause_undo", PAUSE_WHY),
-    ("pause_free_bytes", PAUSE_WHY),
+    ("pause_above", PAUSE_WHY, IGNORED_TAIL),
+    ("pause_undo", PAUSE_WHY, IGNORED_TAIL),
+    ("pause_free_bytes", PAUSE_WHY, IGNORED_TAIL),
 ];
 
 /// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
@@ -2346,7 +2599,11 @@ struct WorkshopFile {
     vision_model: Option<String>,
     url: Option<String>,
     tickets: Option<String>,
-    wizard: Option<bool>,
+    /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
+    /// 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// Which annexes every factory is on, unless it writes its own
     /// (epic #2155 item 2). Empty unless written.
     #[serde(default)]
@@ -2364,27 +2621,20 @@ struct WorkshopFile {
 }
 
 /// `WorkshopFile`'s ignored keys.
-const WORKSHOP_FILE_GONE: [Ignored; 2] = [
+const WORKSHOP_FILE_GONE: [Ignored; 3] = [
     (
         "host_label",
         "every factory's host site is <factory>-host.<suffix>",
+        IGNORED_TAIL,
     ),
     (
         "terminal_chat",
         "2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site \
          any more",
+        IGNORED_TAIL,
     ),
+    ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WizardFile {
-    listen: String,
-    url: String,
-    model: String,
-    pool: String,
-    limits: Option<WizardLimitsFile>,
-}
 
 /// The file shape of a limits table: every `[annex.<name>.limits]`
 /// writes these fields.
@@ -2434,17 +2684,6 @@ struct AnnexReleaseFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WizardLimitsFile {
-    messages_per_10_minutes: Option<u32>,
-    drafts_per_person: Option<u32>,
-    filed_per_person_per_day: Option<u32>,
-    tokens_per_factory_per_day: Option<u64>,
-    messages_per_draft: Option<u32>,
-    tokens_per_draft: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SenderFile {
     factories: Vec<String>,
 }
@@ -2464,6 +2703,11 @@ struct GatewayFile {
     listen: String,
     url: String,
     records: Option<PathBuf>,
+    adapter_listen: Option<String>,
+    adapter_cert: Option<PathBuf>,
+    adapter_cert_key: Option<PathBuf>,
+    adapter_name: Option<String>,
+    adapter_cert_next: Option<PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -2521,13 +2765,30 @@ struct FactoryFile {
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
-    github: Option<FactoryGithubFile>,
+    adapter: Option<FactoryAdapterFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<FactoryAdapterFile>,
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
+    adapter_spki: Option<Vec<String>>,
+    adapter_client_cert: Option<PathBuf>,
+    adapter_client_key: Option<PathBuf>,
+    adapter_origins: Option<Vec<AdapterOriginFile>>,
+}
+
+/// One entry of a factory's `adapter_origins` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdapterOriginFile {
+    origin: String,
+    credential: Option<bool>,
 }
 
 /// `FactoryFile`'s ignored keys.
-const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY)];
+const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY, IGNORED_TAIL)];
 
 /// A factory's `[om]` as written: the tehas-om outbox its field reports
 /// come from (spec `2026-11-21-om-intake.md`).
@@ -2545,10 +2806,10 @@ struct FactorySandboxFile {
     enabled: Option<bool>,
 }
 
-/// A factory's `[github]` as written.
+/// A factory's `[adapter]` as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FactoryGithubFile {
+struct FactoryAdapterFile {
     app_id: u64,
     slug: String,
 }
@@ -2574,7 +2835,11 @@ struct ReleaseFile {
 #[serde(deny_unknown_fields)]
 struct FactoryWorkshopFile {
     tickets: Option<String>,
-    wizard: Option<bool>,
+    /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
+    /// 2.x, for removal in v3.0.
+    #[serde(rename = "wizard")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_wizard: Gone,
     /// Which annexes this factory is on, winning over industry's list
     /// (epic #2155 item 2).
     annexes: Option<Vec<String>>,
@@ -2586,11 +2851,15 @@ struct FactoryWorkshopFile {
 }
 
 /// `FactoryWorkshopFile`'s ignored keys.
-const FACTORY_WORKSHOP_FILE_GONE: [Ignored; 1] = [(
-    "retract_links",
-    "the workshop always retracts a \"blocked by\" link its app wrote that no blocked marker \
-     names; where it was false, those links are now retracted",
-)];
+const FACTORY_WORKSHOP_FILE_GONE: [Ignored; 2] = [
+    (
+        "retract_links",
+        "the workshop always retracts a \"blocked by\" link its app wrote that no blocked marker \
+         names; where it was false, those links are now retracted",
+        IGNORED_TAIL,
+    ),
+    ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
+];
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
 /// that a good table can say what it is malformed about; the pair is
@@ -3882,9 +4151,18 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
 }
 
 /// A parser's error about `file`, with what looks secret in it hidden: the
-/// error quotes the line it stopped at.
+/// error quotes the line it stopped at. Only the error is masked, so the
+/// file is named by its whole path even where a folder's name looks
+/// secret. Every reader of a settings file says its parser's error
+/// through this or [`masked`].
 fn parse_error(file: &str, e: impl std::fmt::Display) -> String {
-    redact::mask(&format!("{file}: {e}"))
+    format!("{file}: {}", masked(e))
+}
+
+/// A parser's error with what looks secret in it hidden, for a caller that
+/// names the file itself.
+fn masked(e: impl std::fmt::Display) -> String {
+    redact::mask(&e.to_string())
 }
 
 /// The factories of the tree under `root`, by name and directory, in name
@@ -3979,9 +4257,23 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
     // 2.0's names for Obeya's settings stop the load before anything is
     // read, each with what to write in its place (#2263): none of them is
-    // read, not even as a fallback.
-    let retired = view::annex::retired("industry.toml", &text, true);
+    // read, not even as a fallback. The factories are read for their own
+    // sentences first, so one run names every 2.0 Obeya line of the tree
+    // and an operator takes them all out before running the check again
+    // (#2443). Only their sentences are taken from a factory: the rest of
+    // its files are checked once industry.toml loads.
+    let mut retired = view::annex::retired("industry.toml", &text, true);
     if !retired.is_empty() {
+        let (dirs, _) = factory_dirs(root);
+        for (name, dir) in dirs {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("factory.toml")) {
+                retired.extend(view::annex::retired(
+                    &format!("factories/{name}/factory.toml"),
+                    &raw,
+                    false,
+                ));
+            }
+        }
         return Err(Problems(retired));
     }
     let file: IndustryFile = match toml::from_str(&text) {
@@ -4140,11 +4432,13 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = ignored;
     let workshop_file = file.workshop;
-    let github = file.github.map(|g| {
+    let (adapter, carried) = carried_adapter("industry.toml", file.adapter, file.github_carried);
+    notes.extend(carried);
+    let github = adapter.map(|g| {
         if g.app_id == 0 {
-            problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
+            problems.push("industry.toml: [adapter] app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: g.app_id }
+        AdapterApp { app_id: g.app_id }
     });
     let alerts = alerts_of(
         "industry.toml",
@@ -4189,6 +4483,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             models: &models,
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
+            plugins: file.plugins.len(),
         };
         match factory(&name, &at, &path, &given) {
             Ok((f, ignored)) => {
@@ -4224,14 +4519,15 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
+    adapter_pins_shared(&factories, &mut problems);
     if github.is_none()
         && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
-        // made with `industry github setup` waits for the pull request that
-        // adds `[github]`, and each command that acts as the app asks for
+        // without an app waits for the pull request that
+        // adds `[adapter]`, and each command that acts as the app asks for
         // it by [`app_id`].
-        notes.push(NO_GITHUB_NOTE.to_owned());
+        notes.push(NO_ADAPTER_NOTE.to_owned());
     }
     let millwright = file
         .millwright
@@ -4262,28 +4558,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    let wizard = match file.wizard {
-        Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
-        None => {
-            for name in factories.keys() {
-                if wizard_on(factories.get(name), workshop.as_ref()) {
-                    problems.push(format!(
-                        "factories/{name}: workshop wizard is on for {name}, and industry.toml has no [wizard]"
-                    ));
-                }
-            }
-            None
-        }
-    };
-    // The wizard uses millwright's gateway key, as the workshop does.
-    if let (Some(w), Some(m)) = (&wizard, &millwright)
-        && w.pool != m.pool
-    {
-        problems.push(format!(
-            "industry.toml: wizard pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
-            w.pool, m.pool
-        ));
-    }
     let (annexes, obeya) = annex_registry(
         file.annex,
         root,
@@ -4304,7 +4578,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    // Obeya uses millwright's gateway key, as the wizard does.
+    // Obeya uses millwright's gateway key, as the workshop does.
     if let (Some(o), Some(m)) = (&obeya, &millwright)
         && o.pool != m.pool
     {
@@ -4315,18 +4589,8 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             m.pool
         ));
     }
-    // The sign-in hands a code to one origin, and each origin is one program's.
-    if let (Some(o), Some(w)) = (&obeya, &wizard)
-        && o.url == w.url
-    {
-        problems.push(format!(
-            "industry.toml: annex {:?} url {:?} is the wizard's; each needs its own",
-            view::annex::NAME,
-            o.url
-        ));
-    }
     // Cookies go by host, whatever the port: on the landing site's host, a
-    // dashboard's or the wizard's, Obeya's would mix with theirs, and Obeya
+    // or a dashboard's, Obeya's would mix with theirs, and Obeya
     // refuses a dashboard on its own host.
     if let Some(o) = &obeya {
         let landing = workshop.as_ref().and_then(|w| w.url.as_deref());
@@ -4339,7 +4603,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     .keys()
                     .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
             )
-            .chain(wizard.as_ref().map(|w| w.url.clone()))
             .find(|other| origin_host(other) == host);
         if let Some(other) = taken {
             problems.push(format!(
@@ -4383,9 +4646,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if let Some(m) = &millwright {
             uses.push(("millwright model", &m.pool, &m.model));
         }
-        if let Some(w) = &wizard {
-            uses.push(("wizard model", &w.pool, &w.model));
-        }
         if let Some(o) = &obeya {
             uses.push((&obeya_model, &o.pool, &o.model));
         }
@@ -4410,6 +4670,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
+    plugin_list(&file.plugins, &mut problems);
     notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
@@ -4421,7 +4682,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             gateway,
             millwright,
             workshop,
-            wizard,
             obeya,
             annexes,
             archive,
@@ -4429,6 +4689,16 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             skills,
+            plugins: file
+                .plugins
+                .iter()
+                .map(|p| Plugin {
+                    name: p.name.clone(),
+                    repo: p.repo.clone(),
+                    commit: p.commit.clone(),
+                    ceiling: p.ceiling.clone(),
+                })
+                .collect(),
             disk,
             sandbox,
             front: file.front.map(|f| FrontSection {
@@ -4502,7 +4772,7 @@ fn renamed_notes(
         .map(|(at, value)| {
             format!(
                 "{at} {value:?} names tehas's old repository; it is {RELEASE_REPO_DEFAULT:?} \
-                 now, and GitHub redirects the old name only until it is used again"
+                 now, and github.com redirects the old name only until it is used again"
             )
         })
         .collect()
@@ -4558,7 +4828,7 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
         let at = format!("industry.toml: skills {:?}", f.repo);
         let mut ok = true;
         if !is_repo(&f.repo) {
-            problems.push(format!("{at}: repo is not owner/name on GitHub"));
+            problems.push(format!("{at}: repo is not owner/name"));
             ok = false;
         } else if out.iter().any(|r| r.repo.eq_ignore_ascii_case(&f.repo)) {
             problems.push(format!("{at}: twice; one [[skills]] per repository"));
@@ -4585,6 +4855,216 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
         }
     }
     out
+}
+
+/// What is wrong with the plugins of `[[plugin]]`, each said with its
+/// entry's place in the file and the key, never a value (spec
+/// `2026-12-07-plugin-page.md`, "The available list"). The load reads only
+/// the file: what the manifest at the pin asks is the check's before a
+/// push, not the load's.
+fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
+    for (i, f) in files.iter().enumerate() {
+        let at = format!("industry.toml: [[plugin]] entry {}", i + 1);
+        if !is_plugin_name(&f.name) {
+            problems.push(format!(
+                "{at}: name is not a plugin name: a lower-case letter, then up to 11 lower-case letters or digits"
+            ));
+        } else if PLUGIN_SECRET_WORDS.contains(&f.name.as_str()) {
+            problems.push(format!(
+                "{at}: name is one of the words tehas-industry reads as a credential in a setting's name, so the factory would refuse the plugin's grants line; choose another name"
+            ));
+        } else if files[..i].iter().any(|g| g.name == f.name) {
+            problems.push(format!(
+                "{at}: name is an earlier entry's too; list each plugin once"
+            ));
+        }
+        if !is_plugin_repo(&f.repo) {
+            problems.push(format!(
+                "{at}: repo is not an https:// address with no user, password, query or fragment"
+            ));
+        }
+        if !is_commit(&f.commit) {
+            problems.push(format!(
+                "{at}: commit is not a full commit, 40 lower-case hex digits; a plugin is pinned to a commit, never a tag"
+            ));
+        }
+        if !is_ceiling(&f.ceiling) {
+            problems.push(format!(
+                "{at}: ceiling is not grant words separated by single spaces, each once"
+            ));
+        }
+    }
+}
+
+/// One plugin industry offers, `[[plugin]]` as the load checked it (spec
+/// `2026-12-07-plugin-page.md`, "The available list"): the plugin's name,
+/// its repository, the commit it is pinned to, and its ceiling, the grant
+/// words it may never be given more of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plugin {
+    /// A lower-case letter, then up to 11 lower-case letters or digits.
+    pub name: String,
+    /// `https://`, a host, and no user, password, query or fragment.
+    pub repo: String,
+    /// The full commit, 40 lower-case hex digits: a plugin is pinned to a
+    /// commit, never a tag.
+    pub commit: String,
+    /// Grant words parted by single spaces, none twice.
+    pub ceiling: String,
+}
+
+/// What one factory's plugins do, as the record hands it to the push:
+/// which plugins the factory turns on, and the grant words and the
+/// origins in force at each plugin's pin. `Records::plugin_state` builds
+/// it; the read of the record's store is the page's edge (#1759), and
+/// until it writes records the push gets the default: every listed plugin
+/// off, nothing granted (spec `2026-12-07-plugin-page.md`, "What each
+/// factory runs").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginState {
+    /// The plugins the factory turns on, by name.
+    pub on: std::collections::BTreeSet<String>,
+    /// The words of the grant record in force at each plugin's pin, by
+    /// name. A plugin with no grant record has no entry.
+    pub grants: std::collections::BTreeMap<String, Vec<String>>,
+    /// The origins of the origin record in force at each plugin's pin, by
+    /// name. A plugin with no origin record has no entry, and its line is
+    /// not written: the factory's own rule holds (plugin spec v2, 5.1).
+    pub origins: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Whether `name`, set in a factory's `instance.env`, is one of the plugin
+/// lines that are industry's to write from its list and the plugin record
+/// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
+/// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
+/// push writes them (`Settings::plugin_lines`); a line written by hand has
+/// no record, so it is refused.
+fn is_plugin_line(name: &str) -> bool {
+    ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
+        || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
+            .iter()
+            .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
+}
+
+/// Whether `s` is a plugin's name by the manifest's rule: a lower-case
+/// letter, then up to 11 lower-case letters or digits
+/// (`vendor/tehas/api/plugin-manifest.schema.json`).
+fn is_plugin_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=12).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The words a plugin may not be named after, the twelve the factory's
+/// `plugins` rule refuses at its load: the factory takes each for a secret
+/// in a setting's name, and a plugin's name is one part of its grants
+/// setting's name, which the push writes. This is the factory's list, not
+/// [`SECRET_WORDS`], which is industry's own uppercase one. Held here in
+/// words as [`plugins_max_value`] holds the `count` rule: the vendored
+/// kit's `plugins` row names the rule and gives its reason, and carries no
+/// word list (#1760, the factory's own list at tehas-app/tehas-factory
+/// f786af8f).
+const PLUGIN_SECRET_WORDS: [&str; 12] = [
+    "key",
+    "keys",
+    "token",
+    "tokens",
+    "secret",
+    "secrets",
+    "private",
+    "privates",
+    "password",
+    "passwords",
+    "passwd",
+    "passwds",
+];
+
+/// Whether `s` is a plugin's repository as the factory's `plugins` rule
+/// takes the address of an entry: `https://`, a host of letters, digits,
+/// `.` and `-` with an optional numeric port, then a path of letters,
+/// digits and `._~/-` and nothing else. No user, password, query or
+/// fragment. Held here in words as [`plugins_max_value`] holds the `count`
+/// rule: the vendored kit's `plugins` row names the rule and gives its
+/// reason, and carries no address shape (#1760, the factory's `is_url` at
+/// tehas-app/tehas-factory f786af8f).
+fn is_plugin_repo(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, ""));
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (port.is_empty() == !host.contains(':'))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
+}
+
+/// Whether `s` is a ceiling as written: grant words parted by single
+/// spaces, none twice. Which words the manifest at the pin asks is not the
+/// load's to know, since the load fetches nothing.
+fn is_ceiling(s: &str) -> bool {
+    let words: Vec<&str> = s.split(' ').collect();
+    !s.is_empty()
+        && words.iter().all(|w| is_grant_word(w))
+        && words
+            .iter()
+            .enumerate()
+            .all(|(i, w)| !words[..i].contains(w))
+}
+
+/// Whether `w` has a grant word's shape, as `tehas plugin review` prints
+/// one: a lower-case letter, then lower-case letters, digits and `:`, `.`,
+/// `,`, `@` or `-` (`view`, `model:2000000`, `hook:after:change.offered`,
+/// `clock:mon-fri@06:00,07:30`). The words go into a sourced
+/// `instance.env`, so no quote, `$`, `;` or other character the shell reads
+/// may pass. Whether the word is one tehas knows is the review's to say.
+fn is_grant_word(w: &str) -> bool {
+    w.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && w.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b":.,@-".contains(&b))
+}
+
+/// The bound `TEHAS_PLUGINS_MAX` gives, read as tehas's load reads it: the
+/// rule `count` takes digits and nothing else, no padding and no leading
+/// zero, at most nine (tehas-factory#4436), and a value that does not parse
+/// falls back to the row's default of 42. The reasons are the factory's
+/// own, so `settings check` says of the setting what the factory's load
+/// would say; the push path still asks the factory's console about the
+/// value itself.
+fn plugins_max_value(given: &str) -> Result<usize, String> {
+    // tehas's load parses the value and falls back to the default, so an
+    // empty line behaves as if the setting were not there.
+    if given.is_empty() {
+        return Ok(42);
+    }
+    if !given.bytes().all(|b| b.is_ascii_digit()) || given.starts_with('0') {
+        return Err("expected a positive whole number".to_owned());
+    }
+    if given.len() > 9 {
+        return Err("expected at most 9 digits".to_owned());
+    }
+    given
+        .parse()
+        .map_err(|_| "expected a positive whole number".to_owned())
+}
+
+/// Whether `s` is one word of the shape the shell takes inside a quoted
+/// value: printable, with no space, quote, backtick, `$` or backslash.
+/// The words of a plugin line go into a sourced `instance.env`, and
+/// tehas refuses each of those characters in its own checks
+/// (`vendor/tehas/api/settings-rules.json`, the token reason).
+fn is_env_word(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\"`$\\".contains(&b))
 }
 
 /// The people of `[[developer]]`, each checked. A name says one thing in a
@@ -4668,8 +5148,11 @@ struct Given<'a> {
     models: &'a RoleModels,
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
-    /// Industry's `[github]`.
-    github: Option<Github>,
+    /// Industry's `[adapter]`.
+    github: Option<AdapterApp>,
+    /// How many plugins `[[plugin]]` offers: the factory's
+    /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
+    plugins: usize,
 }
 
 /// Factory `name`'s settings, with the notes of the keys its factory.toml
@@ -4752,6 +5235,45 @@ fn factory(
                 )
             });
         }
+        // Read by the shell grammar's reader, as every instance.env read
+        // is (#2029), each name said once however often it is set.
+        let plugin_lines: BTreeSet<String> = env_assignments(env)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| is_plugin_line(name))
+            .collect();
+        for name in plugin_lines {
+            problems.push(format!(
+                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+            ));
+        }
+        // The list is industry's, its size the factory's bound: tehas
+        // loads `TEHAS_PLUGINS` only up to its own `TEHAS_PLUGINS_MAX`,
+        // so the check refuses a longer list before anything is pushed
+        // and the cap comes as no surprise at the factory's load (spec
+        // `2026-12-07-plugin-page.md`, "What each factory runs"). The
+        // setting's shape is the factory's rule `count` as tehas's load
+        // checks it (tehas-factory#4436), and its default the row's own
+        // 42; a value the factory's load would refuse is refused here
+        // too, so a push never starts a factory that cannot load.
+        let bound = match env_value(env, "TEHAS_PLUGINS_MAX").as_deref() {
+            None => Some((42, ", its default")),
+            Some(given) => match plugins_max_value(given) {
+                Ok(n) => Some((n, "")),
+                Err(why) => {
+                    problems.push(format!("{at}/instance.env: TEHAS_PLUGINS_MAX: {why}"));
+                    None
+                }
+            },
+        };
+        if let Some((max, said)) = bound
+            && given.plugins > max
+        {
+            problems.push(format!(
+                "{at}/instance.env: industry's [[plugin]] list holds {} plugins, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take some out of the list or raise the setting",
+                given.plugins
+            ));
+        }
     }
     // millwright.env is read by the skill, not copied to the factory, but it
     // is still in the repository, so the same rule holds.
@@ -4778,7 +5300,7 @@ fn factory(
                     ));
                 }
             }
-            Err(e) => problems.push(format!("{at}/models.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/{MODELS}"), e)),
         }
         if let Ok(found) = credentials_in_models(models) {
             problems.extend(
@@ -4797,7 +5319,7 @@ fn factory(
                     .iter()
                     .map(|k| credential(&format!("{at}/settings.json"), k)),
             ),
-            Err(e) => problems.push(format!("{at}/settings.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/settings.json"), e)),
         }
     }
 
@@ -4816,7 +5338,7 @@ fn factory(
     let Some(file) = file else {
         return Err(problems);
     };
-    let ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
+    let mut ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
     if !is_tag(&file.tag) {
         problems.push(format!(
             "{at}/factory.toml: tag {:?} is not a release tag (vX.Y.Z)",
@@ -4869,6 +5391,12 @@ fn factory(
             }
         }
     };
+    for why in view::apps_in_env(env.as_deref().unwrap_or("")) {
+        problems.push(format!("{at}/instance.env: {why}"));
+    }
+    for why in view::own_refused(env.as_deref().unwrap_or("")) {
+        problems.push(format!("{at}/instance.env: {why}"));
+    }
     if let Some(size) = &limits {
         let env = env.as_deref().unwrap_or("");
         for why in concurrency_in_env(env, size.concurrency) {
@@ -4967,22 +5495,30 @@ fn factory(
             Remanufacture::default()
         }
     };
-    let app = file.github.map(|g| FactoryGithub {
+    let (app_file, carried) = carried_adapter(
+        &format!("{at}/factory.toml"),
+        file.adapter,
+        file.github_carried,
+    );
+    ignored.extend(carried);
+    let app = app_file.map(|g| FactoryAdapter {
         app_id: g.app_id,
         slug: g.slug,
     });
     if let Some(g) = &app {
         let id = g.app_id;
         if id == 0 {
-            problems.push(format!("{at}/factory.toml: github app_id 0 is not an ID"));
+            problems.push(format!(
+                "{at}/factory.toml: [adapter] app_id 0 is not an ID"
+            ));
         } else if given.github.is_some_and(|i| i.app_id == id) {
             problems.push(format!(
-                "{at}/factory.toml: github app_id {id} is industry's own app; take [github] out to act as it"
+                "{at}/factory.toml: [adapter] app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
         if !is_login(&g.slug) {
             problems.push(format!(
-                "{at}/factory.toml: github slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
+                "{at}/factory.toml: [adapter] slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
                 g.slug
             ));
         }
@@ -4994,6 +5530,19 @@ fn factory(
             o
         ));
     }
+    let adapter_spki = adapter_pins(at, file.adapter_spki, &mut problems);
+    for (key, path) in [
+        ("adapter_client_cert", &file.adapter_client_cert),
+        ("adapter_client_key", &file.adapter_client_key),
+    ] {
+        if let Some(p) = path.as_ref().filter(|p| !p.is_absolute()) {
+            problems.push(format!(
+                "{at}/factory.toml: {key} {:?} is not an absolute path",
+                p
+            ));
+        }
+    }
+    let adapter_origins = adapter_origins(at, file.adapter_origins, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -5015,7 +5564,6 @@ fn factory(
         machine: file.machine,
         budget,
         tickets,
-        wizard: own.as_ref().and_then(|f| f.wizard),
         annexes: own.as_ref().and_then(|f| f.annexes.clone()),
         milestones,
         release,
@@ -5027,8 +5575,147 @@ fn factory(
         app,
         om_outbox,
         sandbox: file.sandbox.and_then(|s| s.enabled),
+        adapter_spki,
+        adapter_client_cert: file.adapter_client_cert,
+        adapter_client_key: file.adapter_client_key,
+        adapter_origins,
     };
     Ok((factory, ignored))
+}
+
+/// The most pins a factory's `adapter_spki` holds: the current key and,
+/// during a rotation, the next.
+const ADAPTER_PINS_MAX: usize = 2;
+
+/// A factory's `adapter_spki` as written, checked: each a sha256 in 64
+/// lower-case hex digits, at most [`ADAPTER_PINS_MAX`], none twice. Left
+/// out, none.
+fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>) -> Vec<[u8; 32]> {
+    let Some(pins) = pins else {
+        return Vec::new();
+    };
+    let file = format!("{at}/factory.toml");
+    if pins.is_empty() {
+        problems.push(format!(
+            "{file}: adapter_spki is empty; leave it out for a factory with no client certificate"
+        ));
+    }
+    if pins.len() > ADAPTER_PINS_MAX {
+        problems.push(format!(
+            "{file}: adapter_spki holds {} pins; at most {ADAPTER_PINS_MAX}, the current and the next",
+            pins.len()
+        ));
+    }
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    for pin in &pins {
+        match sha256_hex(pin) {
+            Some(d) if out.contains(&d) => {
+                problems.push(format!("{file}: adapter_spki {pin:?} twice"));
+            }
+            Some(d) => out.push(d),
+            None => problems.push(format!(
+                "{file}: adapter_spki {pin:?} is not a sha256 in 64 lower-case hex digits"
+            )),
+        }
+    }
+    out
+}
+
+/// A factory's `adapter_origins` as written, checked, by host: each
+/// origin `https://<host>` alone, with no path, query, user info or port,
+/// its host a lower-case DNS name, none twice, each with its `credential`
+/// flag written. Left out: `None`, and the listener takes the origins of
+/// the vetted entry. Written and empty: the empty list, which closes the
+/// factory.
+fn adapter_origins(
+    at: &str,
+    origins: Option<Vec<AdapterOriginFile>>,
+    problems: &mut Vec<String>,
+) -> Option<BTreeMap<String, bool>> {
+    let file = format!("{at}/factory.toml");
+    let mut out = BTreeMap::new();
+    for o in origins? {
+        let origin = &o.origin;
+        let Some(host) = origin.strip_prefix("https://") else {
+            problems.push(format!("{file}: adapter_origins {origin:?} is not https"));
+            continue;
+        };
+        if host.contains(['/', '?', '#', '@']) {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} holds a path, a query or user info; write https://<host> alone"
+            ));
+            continue;
+        }
+        if !is_origin_host(host) {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} is not a host name: a lower-case DNS name, no address and no port"
+            ));
+            continue;
+        }
+        let Some(credential) = o.credential else {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} has no credential flag; write credential = true or false"
+            ));
+            continue;
+        };
+        if out.insert(host.to_owned(), credential).is_some() {
+            problems.push(format!("{file}: adapter_origins {origin:?} twice"));
+        }
+    }
+    Some(out)
+}
+
+/// A host the adapter listener takes in a request: a DNS name in lower
+/// case, of two labels or more of letters, digits and inner hyphens, the
+/// last not all digits. So no port, no user and no address literal.
+fn is_origin_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A sha256 written as 64 lower-case hex digits.
+fn sha256_hex(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 || !b.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Each pin names one factory: a certificate maps to one factory and its
+/// one repository, so a pin two factories share is refused, said at the
+/// later of the two by name.
+fn adapter_pins_shared(factories: &BTreeMap<String, Factory>, problems: &mut Vec<String>) {
+    let mut owner: BTreeMap<[u8; 32], &str> = BTreeMap::new();
+    for (name, f) in factories {
+        for pin in &f.adapter_spki {
+            match owner.get(pin) {
+                Some(first) => problems.push(format!(
+                    "factories/{name}/factory.toml: adapter_spki {:?} is also factory {first}'s",
+                    pin.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                )),
+                None => {
+                    owner.insert(*pin, name);
+                }
+            }
+        }
+    }
 }
 
 /// The roles of factory `f` on industry's models: its own `[models]` over
@@ -5052,7 +5739,8 @@ fn factory_models_in(f: &Factory, industry: &RoleModels) -> Vec<(String, String)
         .map(|(r, m)| (role_vars(r)[0].clone(), m.clone()))
         .collect();
     let env = std::fs::read_to_string(f.dir.join("instance.env")).unwrap_or_default();
-    for (name, value) in envfile::parse(&env) {
+    let set: BTreeMap<String, String> = env_assignments(&env).into_iter().collect();
+    for (name, value) in set {
         let model_var = name == "PI_ENSEMBLE_SUBAGENT_MODEL"
             || name
                 .strip_prefix("PI_ENSEMBLE_MODEL_")
@@ -5075,7 +5763,8 @@ impl Settings {
         let catalog = if f.has_own_models() {
             let p = f.dir.join(MODELS);
             let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            serde_json::from_str::<Models>(&t).map_err(|e| format!("{}: {e}", p.display()))?
+            serde_json::from_str::<Models>(&t)
+                .map_err(|e| parse_error(&p.display().to_string(), e))?
         } else {
             self.gateway
                 .as_ref()
@@ -5083,6 +5772,88 @@ impl Settings {
                 .ok_or_else(|| format!("{}: no models.json to find [models] in", f.name))?
         };
         roles.env(&catalog).map_err(|p| p.join("; "))
+    }
+
+    /// The `instance.env` lines industry adds for factory `f` from its
+    /// `[[plugin]]` list and the record ([`PluginState`]), as the push
+    /// writes them (spec `2026-12-07-plugin-page.md`, "What each factory
+    /// runs"): `TEHAS_PLUGINS` is the whole available list, each entry
+    /// `<name>=<url>@<commit>` one space apart (tehas's `plugins` rule);
+    /// `TEHAS_PLUGINS_OFF` names the list minus what this factory turns
+    /// on; then, for each plugin whose grants or origins the record holds
+    /// at its pin, the commit and the words, and the origins. With no
+    /// origin record the line is not written and the factory's own rule
+    /// holds (plugin spec v2, 5.1). The values reach a file the shell
+    /// sources, so a word that could run or quote something there is
+    /// refused here, before anything is written, as the ceiling's words
+    /// are at the load (#1760's build note).
+    pub fn plugin_lines(
+        &self,
+        f: &Factory,
+        state: &PluginState,
+    ) -> Result<Vec<(String, String)>, String> {
+        if self.plugins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = format!("factory {}", f.name);
+        let mut entries = Vec::new();
+        let mut off = Vec::new();
+        let mut lines = Vec::new();
+        for p in &self.plugins {
+            for (what, v) in [("name", &p.name), ("repo", &p.repo), ("commit", &p.commit)] {
+                if !is_env_word(v) {
+                    return Err(format!(
+                        "{at}: plugin {}: its {what} cannot be written to the sourced instance.env",
+                        p.name
+                    ));
+                }
+            }
+            entries.push(format!("{}={}@{}", p.name, p.repo, p.commit));
+            if !state.on.contains(&p.name) {
+                off.push(p.name.clone());
+            }
+            if let Some(words) = state.grants.get(&p.name) {
+                for w in words {
+                    if !is_grant_word(w) {
+                        return Err(format!(
+                            "{at}: plugin {}: a granted word is not a grant word, so it cannot be written to the sourced instance.env",
+                            p.name
+                        ));
+                    }
+                }
+                let value = if words.is_empty() {
+                    p.commit.clone()
+                } else {
+                    format!("{} {}", p.commit, words.join(" "))
+                };
+                lines.push((
+                    format!("TEHAS_PLUGIN_GRANTS_{}", p.name.to_ascii_uppercase()),
+                    value,
+                ));
+            }
+            if let Some(origins) = state.origins.get(&p.name)
+                && !origins.is_empty()
+            {
+                for o in origins {
+                    if !is_env_word(o) {
+                        return Err(format!(
+                            "{at}: plugin {}: an origin is not one word of the shape the shell takes, so it cannot be written to the sourced instance.env",
+                            p.name
+                        ));
+                    }
+                }
+                lines.push((
+                    format!("TEHAS_PLUGIN_ORIGINS_{}", p.name.to_ascii_uppercase()),
+                    origins.join(" "),
+                ));
+            }
+        }
+        let mut out = vec![("TEHAS_PLUGINS".to_owned(), entries.join(" "))];
+        if !off.is_empty() {
+            out.push(("TEHAS_PLUGINS_OFF".to_owned(), off.join(" ")));
+        }
+        out.extend(lines);
+        Ok(out)
     }
 }
 
@@ -5230,7 +6001,7 @@ fn gateway(
                         ));
                     }
                 }
-                Err(e) => problems.push(format!("{MODELS}: {e}")),
+                Err(e) => problems.push(parse_error(MODELS, e)),
             }
             if let Ok(found) = credentials_in_models(&text) {
                 problems.extend(found.iter().map(|k| credential(MODELS, k)));
@@ -5239,7 +6010,7 @@ fn gateway(
             let catalog = match serde_json::from_str::<Models>(&text) {
                 Ok(m) => Some(m),
                 Err(e) if e.is_data() => {
-                    problems.push(format!("{MODELS}: {e}"));
+                    problems.push(parse_error(MODELS, e));
                     None
                 }
                 Err(_) => None,
@@ -5268,6 +6039,18 @@ fn gateway(
             (String::new(), None)
         }
     };
+    let adapter_listen = adapter_listener(&g, problems);
+    let adapter_server_spki = adapter_server(root, &g, adapter_listen, problems);
+    // Each reader reads the certificates from the checkout it loaded: an
+    // absolute path as it stands, a name inside the checkout beside
+    // `root`. One certificate tracked in the settings repository thus
+    // reads for the host and for a workshop's own clone alike, while the
+    // key keeps an absolute host path no clone ever holds.
+    let adapter_cert = g.adapter_cert.as_ref().and_then(|p| cert_read(root, p));
+    let adapter_cert_next = g
+        .adapter_cert_next
+        .as_ref()
+        .and_then(|p| cert_read(root, p));
     Some(Gateway {
         listen: listen.ok()?,
         url,
@@ -5275,7 +6058,173 @@ fn gateway(
         servers,
         models,
         catalog,
+        adapter_listen,
+        adapter_cert,
+        adapter_cert_key: g.adapter_cert_key,
+        adapter_name: g.adapter_name,
+        adapter_cert_next,
+        adapter_server_spki,
     })
+}
+
+/// Whether an adapter certificate path names a file inside the settings
+/// checkout: a relative path of one or more plain names, none of which
+/// leaves the checkout. Such a name is the shape a certificate tracked in
+/// the settings repository is named by, so every reader resolves it
+/// against its own checkout.
+fn in_checkout(p: &Path) -> bool {
+    p.is_relative()
+        && p.components().next().is_some()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// A configured adapter certificate path as `root`'s checkout reads it:
+/// an absolute path as it stands, a name inside the checkout joined to
+/// `root`, and nothing else. A path that leaves the checkout resolves to
+/// nothing; its own check has already refused it.
+fn cert_read(root: &Path, p: &Path) -> Option<PathBuf> {
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else if in_checkout(p) {
+        Some(root.join(p))
+    } else {
+        None
+    }
+}
+
+/// `[gateway]`'s name for the adapter listener and its next certificate,
+/// checked (#1773), and the pins a factory is given, read from the
+/// certificates: `adapter_name` a host name of the shape a factory takes
+/// (never an address), set only with `adapter_listen`, whose port a
+/// factory takes; `adapter_cert_next` an absolute path or a name inside
+/// the checkout, set only with `adapter_name`; each certificate read as
+/// this reader's checkout sees it, an absolute path as it stands and a
+/// name inside the checkout beside `root`, so one certificate tracked in
+/// the settings repository reads for the host and for a workshop's own
+/// clone alike; every CERTIFICATE section of each certificate file
+/// reading, with no other section decoded, so the load never decodes a key
+/// section; its first certificate of a key whose type, curve, RSA modulus
+/// size and exponent the load takes for the listener, and naming the host
+/// exactly in its subject alternative names, with no wildcard over it; and
+/// the next of another key. Each is said at load, never at a factory's
+/// first connection. How an RSA key was made the load cannot see, so a key
+/// the listener still refuses, such as one of more than two primes, is
+/// taken. For `adapter_cert` it is found when the gateway starts. The
+/// gateway does not load the key of `adapter_cert_next` until it is moved
+/// onto it as `adapter_cert`, so for the next certificate such a key is
+/// found only then, after factories already hold its pin.
+fn adapter_server(
+    root: &Path,
+    g: &GatewayFile,
+    listen: Option<std::net::SocketAddr>,
+    problems: &mut Vec<String>,
+) -> Vec<[u8; 32]> {
+    let next = g.adapter_cert_next.as_ref();
+    if let Some(p) = next.filter(|p| !(p.is_absolute() || in_checkout(p))) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path or a path inside the settings checkout"
+        ));
+    }
+    let Some(name) = &g.adapter_name else {
+        if next.is_some() {
+            problems.push(
+                "industry.toml: gateway adapter_cert_next is set without adapter_name".to_owned(),
+            );
+        }
+        return Vec::new();
+    };
+    if g.adapter_listen.is_none() {
+        problems
+            .push("industry.toml: gateway adapter_name is set without adapter_listen".to_owned());
+        return Vec::new();
+    }
+    if !view::is_host_name(name) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_name {name:?} is not a host name a factory takes: lower case labels of letters, digits and inner hyphens, never an address"
+        ));
+        return Vec::new();
+    }
+    if let Some(a) = listen.filter(|a| a.port() == 0) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_listen \"{a}\" has port 0, which a factory refuses"
+        ));
+    }
+    let mut pins = Vec::new();
+    let certs = [
+        ("adapter_cert", g.adapter_cert.as_ref()),
+        ("adapter_cert_next", next),
+    ];
+    for (key, path) in certs {
+        let Some(path) = path else {
+            continue;
+        };
+        let Some(read) = cert_read(root, path) else {
+            continue;
+        };
+        match view::server_cert(&read, name) {
+            Ok((_, view::ServerNames::Wildcard)) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} holds a wildcard over {name}; a factory pins the listener by its exact name"
+            )),
+            Ok((_, view::ServerNames::None)) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} does not name {name} in its subject alternative names"
+            )),
+            Ok((pin, view::ServerNames::Exact)) if pins.contains(&pin) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} has the key of adapter_cert; the next certificate needs a key of its own"
+            )),
+            Ok((pin, view::ServerNames::Exact)) => pins.push(pin),
+            Err(e) => problems.push(format!("industry.toml: gateway {key} {path:?}: {e}")),
+        }
+    }
+    pins
+}
+
+/// `[gateway]`'s adapter listener keys, checked (issue #1773, building): an
+/// address and port, with its certificate an absolute path or a name inside
+/// the checkout and its key an absolute path, or none of the three. The
+/// key's rule is stricter on purpose: the key is read by the host's
+/// gateway alone, and never a name a clone could resolve, so no settings
+/// checkout ever holds a private key.
+fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::net::SocketAddr> {
+    if let Some(p) = g
+        .adapter_cert
+        .as_ref()
+        .filter(|p| !(p.is_absolute() || in_checkout(p)))
+    {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert {p:?} is not an absolute path or a path inside the settings checkout"
+        ));
+    }
+    if let Some(p) = g.adapter_cert_key.as_ref().filter(|p| !p.is_absolute()) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert_key {p:?} is not an absolute path"
+        ));
+    }
+    let both = g.adapter_cert.is_some() && g.adapter_cert_key.is_some();
+    let Some(listen) = &g.adapter_listen else {
+        if g.adapter_cert.is_some() || g.adapter_cert_key.is_some() {
+            problems.push(
+                "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen"
+                    .to_owned(),
+            );
+        }
+        return None;
+    };
+    if !both {
+        problems.push(
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key"
+                .to_owned(),
+        );
+    }
+    match listen.parse() {
+        Ok(a) => Some(a),
+        Err(_) => {
+            problems.push(format!(
+                "industry.toml: gateway adapter_listen {listen:?} is not an address and port"
+            ));
+            None
+        }
+    }
 }
 
 /// A model id, as industry's own settings name one.
@@ -5514,7 +6463,6 @@ fn workshop(
         vision_model: c.vision_model,
         url: c.url,
         tickets,
-        wizard: c.wizard.unwrap_or(false),
         annexes: c.annexes,
         senders,
     })
@@ -5958,75 +6906,6 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with(['.', ':'])).then(|| format!("{scheme}://{factory}{rest}"))
 }
 
-fn wizard(
-    w: WizardFile,
-    gateway: Option<&Gateway>,
-    workshop: bool,
-    problems: &mut Vec<String>,
-) -> Option<Wizard> {
-    let start = problems.len();
-    if !workshop {
-        problems.push(
-            "industry.toml: [wizard] needs a [workshop]: the workshop holds the sign-ins it uses"
-                .to_owned(),
-        );
-    }
-    let listen = w
-        .listen
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .filter(|a| a.port() != 0);
-    if listen.is_none() {
-        problems.push(format!(
-            "industry.toml: wizard listen {:?} is not an address and port",
-            w.listen
-        ));
-    }
-    if !is_origin(&w.url) {
-        problems.push(format!(
-            "industry.toml: wizard url {:?} is not an origin: http(s), a host, a port if any, nothing after",
-            w.url
-        ));
-    } else if has_default_port(&w.url) {
-        // The browser leaves a default port out of `location.origin`, so
-        // the page's origin would not be the one written here.
-        problems.push(format!(
-            "industry.toml: wizard url {:?} names its scheme's default port: leave the port out",
-            w.url
-        ));
-    }
-    match gateway {
-        None => problems.push(
-            "industry.toml: [wizard] needs a [gateway]: its model calls go through it".to_owned(),
-        ),
-        Some(g) => {
-            if !g.has_servers(&w.pool) {
-                problems.push(format!(
-                    "industry.toml: wizard pool {:?} is not a pool with model servers",
-                    w.pool
-                ));
-            }
-            if g.catalog.as_ref().is_some_and(|m| !m.has(&w.model)) {
-                problems.push(format!(
-                    "industry.toml: wizard model {:?} is not a model in {MODELS}",
-                    w.model
-                ));
-            }
-        }
-    }
-    let limits = wizard_limits(w.limits, problems);
-    if problems.len() != start {
-        return None;
-    }
-    Some(Wizard {
-        listen: listen?,
-        url: w.url,
-        model: w.model,
-        pool: w.pool,
-        limits,
-    })
-}
-
 /// The annex registry (epic #2155 item 2): every `[annex.<name>]` entry,
 /// checked as it is read. The name goes through the annex module's word;
 /// the url must be an origin and the listen address an address and port;
@@ -6117,18 +6996,24 @@ fn annex_registry(
             release,
             limits,
         };
-        // One checker per known annex reads its plant's table; an annex
-        // with none refuses it.
-        if name == view::annex::NAME {
-            let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
-            if problems.len() == start {
-                obeya_section = section;
+        // One checker per plant's own settings: the registry entry says
+        // whose plant this annex is, and an annex whose entry reads no
+        // plant table refuses one (#2527 A2).
+        match view::annex::spec(&name).map(|s| s.plant) {
+            Some(view::annex::Plant::Obeya) => {
+                let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
+                if problems.len() == start {
+                    obeya_section = section;
+                }
             }
-        } else if a.plant.is_some() {
-            problems.push(format!(
-                "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
-                view::annex::section(&name, Some(view::annex::PLANT))
-            ));
+            _ => {
+                if a.plant.is_some() {
+                    problems.push(format!(
+                        "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
+                        view::annex::section(&name, Some(view::annex::PLANT))
+                    ));
+                }
+            }
         }
         out.insert(name, entry);
     }
@@ -6173,7 +7058,7 @@ fn annex_limits(
 
 /// Obeya's checker of the registry: its entry `a`, read already (a listen
 /// address that does not parse is said there, `listen_written` is whether
-/// one is written at all), and its plant table, checked as [`wizard`] checks `[wizard]`. Obeya runs in a
+/// one is written at all), and its plant table, checked here. Obeya runs in a
 /// container industry makes, so its entry needs `listen` and its plant
 /// table, a `[workshop]` that holds the sign-ins it uses and a
 /// `[gateway]` its model calls go through; its url names no default
@@ -6274,49 +7159,6 @@ fn obeya_floor(tag: &str, problems: &mut Vec<String>) {
     }
 }
 
-fn wizard_limits(l: Option<WizardLimitsFile>, problems: &mut Vec<String>) -> WizardLimits {
-    let d = WizardLimits::default();
-    let Some(l) = l else { return d };
-    let limits = WizardLimits {
-        messages_per_10_minutes: l
-            .messages_per_10_minutes
-            .unwrap_or(d.messages_per_10_minutes),
-        drafts_per_person: l.drafts_per_person.unwrap_or(d.drafts_per_person),
-        filed_per_person_per_day: l
-            .filed_per_person_per_day
-            .unwrap_or(d.filed_per_person_per_day),
-        tokens_per_factory_per_day: l
-            .tokens_per_factory_per_day
-            .unwrap_or(d.tokens_per_factory_per_day),
-        messages_per_draft: l.messages_per_draft.unwrap_or(d.messages_per_draft),
-        tokens_per_draft: l.tokens_per_draft.unwrap_or(d.tokens_per_draft),
-    };
-    for (name, zero) in [
-        (
-            "messages_per_10_minutes",
-            limits.messages_per_10_minutes == 0,
-        ),
-        ("drafts_per_person", limits.drafts_per_person == 0),
-        (
-            "filed_per_person_per_day",
-            limits.filed_per_person_per_day == 0,
-        ),
-        (
-            "tokens_per_factory_per_day",
-            limits.tokens_per_factory_per_day == 0,
-        ),
-        ("messages_per_draft", limits.messages_per_draft == 0),
-        ("tokens_per_draft", limits.tokens_per_draft == 0),
-    ] {
-        if zero {
-            problems.push(format!(
-                "industry.toml: wizard limit {name} 0 lets no one in; turn the wizard off instead"
-            ));
-        }
-    }
-    limits
-}
-
 /// The name the sign-in service answers at, `login.<domain>`. No project
 /// may take it.
 pub(crate) const LOGIN_NAME: &str = "login";
@@ -6324,9 +7166,6 @@ pub(crate) const LOGIN_NAME: &str = "login";
 pub const CHAT_NAME: &str = "chat";
 /// The landing page's name, `industry.<domain>`. No project may take it.
 pub const INDUSTRY_NAME: &str = "industry";
-/// The ticket wizard's name, `wizard.<domain>`, and its container's. No
-/// project may take it.
-pub const WIZARD_NAME: &str = "wizard";
 /// The sandbox's front door, `sandbox.<domain>` (epic #1843). No project
 /// may take it, whether or not `[sandbox]` is there.
 pub(crate) const SANDBOX_NAME: &str = "sandbox";
@@ -6411,11 +7250,78 @@ pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
 }
 
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.
+/// The one reader of the files tehas sources as shell, `instance.env` and
+/// `millwright.env`; the secrets grammar is [`envfile`]'s.
 pub fn env_value(text: &str, name: &str) -> Option<String> {
-    assignments(text)
+    env_assignments(text)
         .into_iter()
         .rfind(|(n, _)| n == name)
-        .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
+        .map(|(_, v)| v)
+}
+
+/// Every assignment an `instance.env` makes, in order, each value without
+/// quotes as [`env_value`] gives it: the reader for a caller that needs all
+/// of them. Read as the shell reads it, so a line of a here document sets
+/// nothing, and a line can set two names.
+pub fn env_assignments(text: &str) -> Vec<(String, String)> {
+    assignments(text)
+        .into_iter()
+        .map(|(n, v)| {
+            let v = v.trim_matches(['"', '\'']).to_owned();
+            (n, v)
+        })
+        .collect()
+}
+
+/// Each line of `text`, a file the shell sources, with the names it sets
+/// when it is a command of its own made of assignments alone, `export`
+/// before them or not. A line inside a here document or a quote, one that
+/// runs anything, and one that goes on to the next line set nothing here,
+/// so a caller that drops the lines setting a name keeps the file whole.
+pub(crate) fn env_lines(text: &str) -> Vec<(&str, Vec<String>)> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let names = assignment_line(line)
+                .filter(|_| command_starts(&text[..start]))
+                .unwrap_or_default();
+            start += line.len();
+            (line, names)
+        })
+        .collect()
+}
+
+/// The names `line` sets when, read alone, it is assignments and nothing
+/// else.
+fn assignment_line(line: &str) -> Option<Vec<String>> {
+    let body = line.strip_suffix('\n').unwrap_or(line);
+    if body.ends_with('\\') {
+        return None;
+    }
+    let (tokens, whole) = shell_tokens(line);
+    if !whole {
+        return None;
+    }
+    let mut names = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::End => {}
+            Token::Document(_) => return None,
+            Token::Word(w) if i == 0 && w == "export" => {}
+            Token::Word(w) => names.push(assignment(w)?.0.to_owned()),
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Whether a command starts after `before`: every quote and here document in
+/// it ended, and its last line does not go on.
+fn command_starts(before: &str) -> bool {
+    if before.ends_with("\\\n") {
+        return false;
+    }
+    let (tokens, whole) = shell_tokens(before);
+    whole && !matches!(tokens.last(), Some(Token::Word(_)))
 }
 
 /// Why a factory's `instance.env` cannot be served by the front proxy at
@@ -6436,16 +7342,14 @@ pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec
         )),
     }
     // The machine's address is Incus's to give, and may change; only a
-    // dashboard on every address of the machine is sure to be reached.
-    match env_value(text, "TEHAS_HOST_ADDR") {
-        Some(a) if a == "0.0.0.0" => {}
-        Some(a) => problems.push(format!(
-            "TEHAS_HOST_ADDR is {a:?}; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-        )),
-        None => problems.push(
-            "TEHAS_HOST_ADDR is not set; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-                .into(),
-        ),
+    // dashboard on every address of the machine is sure to be reached. A
+    // file that does not set it gets that value from industry's push
+    // (`view::instance_env`), so only a value of the factory's own can miss.
+    use view::{HOST_ADDR, HOST_ADDR_ANY};
+    if let Some(a) = env_value(text, HOST_ADDR).filter(|a| a != HOST_ADDR_ANY) {
+        problems.push(format!(
+            "{HOST_ADDR} is {a:?}; set it to {HOST_ADDR_ANY} so the front proxy reaches the dashboard and the edge router"
+        ));
     }
     problems
 }

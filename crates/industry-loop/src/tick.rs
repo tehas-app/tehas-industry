@@ -26,9 +26,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{
-    Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe, reason,
-};
+use crate::control::{Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -133,6 +131,13 @@ pub struct Memory {
     /// the snapshot. None for one that did not answer, answered stale or
     /// runs a tehas that does not say: unknown, never a guess.
     pub versions: BTreeMap<String, factory_api::Versions>,
+    /// What each factory last said of its adapter row, from
+    /// `tehas plugin --json`, asked beside the api question on the same
+    /// cadence (#2506). Absent for a factory never asked, which the
+    /// snapshot says as not asked. A factory that refuses the read or
+    /// prints no row keeps what it said: the read changes nothing on the
+    /// factory and its failure is no fault of the loop.
+    pub adapter: BTreeMap<String, wire::AdapterRow>,
     /// Whether the disk guard holds every factory, as this turn read its
     /// finding. None when the loop has no `--state` to find it beside.
     pub disk: Option<Hold>,
@@ -373,7 +378,20 @@ pub async fn tick<B: Backend + Sync>(
                     .is_none_or(|at| now - at >= API_EVERY)
         })
         .collect();
-    let api = join_all(due_api.iter().map(|n| ask_api(backend, n))).await;
+    // The adapter row each factory runs is asked beside the api question,
+    // on the same cadence and in the same step (#2506), so a factory that
+    // hangs holds the turn for one run timeout, not one per read. The ask
+    // reads nothing and writes nothing on the factory, and a factory that
+    // refuses it says so until the tehas release that answers it: not the
+    // loop's fault, and no problem to say.
+    let (api, adapter) = futures_util::future::join(
+        join_all(due_api.iter().map(|n| ask_api(backend, n))),
+        join_all(due_api.iter().map(|n| ask_adapter(backend, n))),
+    )
+    .await;
+    for (name, row) in due_api.iter().zip(adapter) {
+        memory.adapter.insert((*name).to_owned(), row);
+    }
     // A factory this turn could not be read is not answering again yet.
     let mut unreadable = BTreeSet::new();
     for (name, answer) in due_api.iter().zip(api) {
@@ -727,6 +745,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.saved.alerts.retain(|n, _| known(n));
     memory.unwritten.retain(|n, _| known(n));
     memory.managed.retain(|n, _| known(n));
+    memory.adapter.retain(|n, _| known(n));
     memory.sent.retain(|n, _| known(n));
     memory.may_last.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));
@@ -969,7 +988,7 @@ fn fit_limits(
                 continue;
             };
             limit.cycles = cycles;
-            limit.reason = Some(reason(Why::PoolFull).to_owned());
+            limit.reason = Some(Why::PoolFull.reason().to_owned());
             log.push(format!(
                 "{}: limit held at {cycles}: {}",
                 f.name,
@@ -1520,10 +1539,11 @@ fn usable_versions(v: &factory_api::Versions) -> factory_api::Versions {
 }
 
 /// Whether `tag` is fit to keep: one line, no longer than `REPORTED_MAX`
-/// characters, and with no control character in it. Holding no control
-/// character is what makes it one line.
+/// characters, and with no character `wire::view_list::hides` refuses (a
+/// control or format character, a line or paragraph separator). Holding
+/// none is what makes it one line that shows what it holds.
 fn usable_tag(tag: &str) -> bool {
-    tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
+    tag.chars().count() <= REPORTED_MAX && !wire::view_list::hides(tag)
 }
 
 /// Run `tehas api --json` and say what the factory reports it runs.
@@ -1544,6 +1564,37 @@ async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed>
     api.check_manageable()
         .map_err(|e| AskFailed::Lacks(e.to_string()))?;
     Ok(runs)
+}
+
+/// Run `tehas plugin --json` and say what the factory reports of its
+/// adapter row (#2506). The reader names the command and the way it
+/// failed; a report whose tag is not fit to keep is kept out here, as the
+/// api tag is, and every reason is made one short line where the row
+/// keeps it (`wire::AdapterRow::unreadable`), so nothing unusable reaches
+/// `status.json`, `industry status` or a page.
+async fn ask_adapter<B: Backend>(backend: &B, name: &str) -> wire::AdapterRow {
+    match Factory::new(backend, name).plugin_read().await {
+        Ok(Some(row)) => {
+            if !usable_tag(&row.tag) {
+                return wire::AdapterRow::unreadable(
+                    "tehas plugin: the adapter reports a tag industry cannot use".to_owned(),
+                );
+            }
+            wire::AdapterRow::row(
+                row.tag,
+                row.commit,
+                row.asset_sha256,
+                row.component_sha256,
+                row.state.into(),
+            )
+        }
+        // The factory answered, and said it has no adapter row.
+        Ok(None) => wire::AdapterRow::no_row(),
+        // It refused the command, printed no answer this reads, or did
+        // not run: the true answer until the tehas release that ships the
+        // row, with its reason.
+        Err(e) => wire::AdapterRow::unreadable(e.to_string()),
+    }
 }
 
 /// Whether the factory last reported running something other than the tag
@@ -1686,30 +1737,13 @@ fn budget_said(
     }
 }
 
-/// Why a factory got its allowance, in a few words.
-pub fn why_text(why: Why) -> &'static str {
-    match why {
-        Why::Down => "down",
-        Why::Paused => "paused",
-        Why::NothingWaiting => "nothing waiting",
-        Why::AtOwnLimit => "at its own limits",
-        Why::WipFull => "wip full",
-        Why::Given => "given",
-        Why::WaitingLimit => "given after the waiting limit",
-        Why::Priority => "held for priority",
-        Why::PoolFull => "the pool is full",
-        Why::BudgetSpent => "token budget spent",
-        Why::DiskHeld => "held by the disk guard",
-    }
-}
-
 /// An allowance in a few words, for the log.
 pub fn allowance_text(a: &Allowance) -> String {
     format!(
         "{} cycles, plan {}, {}",
         a.cycles,
         if a.plan { "on" } else { "off" },
-        why_text(a.why)
+        a.why.word()
     )
 }
 

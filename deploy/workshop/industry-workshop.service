@@ -1,19 +1,27 @@
 # Workshop, in its container: a millwright per factory of [workshop], the
 # queue's sync and the web server of the chat and the landing page. Its
 # secrets are files of mode 600 in its own state, which industry workshop
-# create writes. It stops with 78
+# create writes, save the App's sign-in: its key and client id are root's
+# files of mode 600 in @KEYS@, which serve reads as root before it becomes
+# millwright. The workshop asks no client secret and holds none: the
+# exchange is the gateway's. For that it starts as root and drops
+# itself, carrying the user's name in an Environment= line. It stops with 78
 # on a missing or malformed setting and is started again, so a fix that
 # arrives with the settings pull is picked up. pi reaches the models through
 # the relay, which holds the gateway key, and so does the assistant in the
-# ticket chat.
+# ticket chat. pi does not run as millwright: each session is asked of the
+# agent's socket and runs in a unit of its own, as the agent's user.
 [Unit]
 Description=industry-workshop: a millwright per factory, the chat and the landing page
-After=network-online.target industry-workshop-relay.service
-Wants=network-online.target industry-workshop-relay.service
+After=network-online.target industry-workshop-relay.service industry-agent.socket
+Wants=network-online.target industry-workshop-relay.service industry-agent.socket
 
 [Service]
-User=millwright
-ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@
+# serve starts as root, reads the sign-in from @KEYS@, and becomes
+# millwright before anything else runs: it sets these itself, as systemd
+# would for a unit naming its user.
+Environment=HOME=/home/millwright USER=millwright LOGNAME=millwright
+ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@ --agent @AGENT_SOCKET@ --memory @AGENT_MEMORY@
 Restart=always
 RestartSec=30
 # SIGTERM goes to industry-workshop alone, which stops each pi in order and

@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "event": "change.offered",
+  "data": {
+    "change": 21,
+    "blueprint": 12,
+    "cycle": "12-4",
+    "end": "offered",
+    "at": "2026-11-22T14:20:00Z",
+    "workOrder": "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"
+  },
+  "when": "after",
+  "key": "12-4",
+  "at": "2026-11-22T14:20:00Z"
+}

@@ -1,6 +1,6 @@
 //! The pages' islands keep the kit's contract (tehas's `host/docs/frontend.md`,
 //! "The island contract" and "Solid 2 in tehas"), checked over the scripts of
-//! the workshop and the wizard as tehas's ratchet checks its own:
+//! the workshop as tehas's ratchet checks its own:
 //!
 //! - Only a `.render.js` file imports Solid, by a relative path to the
 //!   vendored kit, by the names the kit's Solid exports, and never as
@@ -21,22 +21,16 @@
 //! - No script of the chat's or the ticket's page reads with `EventSource`
 //!   or a stream reader of its own, and a wire module sends through the
 //!   kit's press.
-//! - No script of the wizard calls `fetch` or reads a stream itself: it
-//!   reads through the kit's feed (`industry-ask.render.js`), follows its
-//!   draft with the kit's stream, and presses with the kit's press from its
-//!   wire module.
 //!
-//! The islands' models are pure, and their tests run in Node here, the
-//! wizard's beside them in its own crate.
+//! The islands' models are pure, and their tests run in Node here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const KIT: &str = "vendor/tehas/host/fun/kit/";
 const SOLID: &str = "vendor/tehas/host/fun/kit/vendor/solid.js";
-/// The one file that imports Solid and draws nothing: the reads through the
-/// kit's feed, a render module with no element.
-const NO_DRAWING: [&str; 1] = ["crates/workshop/assets/industry-ask.render.js"];
+/// The files that import Solid and draw nothing: none now.
+const NO_DRAWING: [&str; 0] = [];
 const DRAWING: [&str; 4] = ["feed.js", "parts.js", "state.js", "stream.js"];
 
 /// What the kit's Solid exports (tehas's `host/docs/frontend.md`).
@@ -94,20 +88,18 @@ fn root() -> PathBuf {
         .unwrap()
 }
 
-/// Every page script of the two sites, by its path from the root.
+/// Every page script of the workshop, by its path from the root.
 fn scripts() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for site in ["workshop", "wizard"] {
-        let dir = format!("crates/{site}/assets");
-        for entry in std::fs::read_dir(root().join(&dir)).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name.ends_with(".js") && !name.contains(".test.") {
-                out.insert(
-                    format!("{dir}/{name}"),
-                    std::fs::read_to_string(&path).unwrap(),
-                );
-            }
+    let dir = "crates/workshop/assets";
+    for entry in std::fs::read_dir(root().join(dir)).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.ends_with(".js") && !name.contains(".test.") {
+            out.insert(
+                format!("{dir}/{name}"),
+                std::fs::read_to_string(&path).unwrap(),
+            );
         }
     }
     out
@@ -577,19 +569,6 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
     );
 }
 
-/// industry-ask.render.js keys its reads by the options the kit keys a feed by.
-#[test]
-fn the_reads_are_keyed_as_the_kits_feeds() {
-    let line = |path: &str| {
-        let text = std::fs::read_to_string(root().join(path)).unwrap();
-        text.lines()
-            .find(|l| l.starts_with("const KEYED = "))
-            .unwrap_or_else(|| panic!("{path}: no KEYED"))
-            .to_owned()
-    };
-    assert_eq!(line(NO_DRAWING[0]), line(&format!("{KIT}feed.js")));
-}
-
 #[test]
 fn the_template_checks_see_what_they_refuse() {
     let t = templates(
@@ -645,22 +624,17 @@ fn no_script_names_solid_1x() {
 }
 
 /// The islands' models in Node, with no document ([`testing::node`]: under
-/// CI a missing Node fails, elsewhere it is a skip that says so): the
-/// workshop's and the wizard's.
+/// CI a missing Node fails, elsewhere it is a skip that says so).
 #[test]
 fn the_island_models_pass_their_node_tests() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut files: Vec<PathBuf> = Vec::new();
-    for site in ["workshop", "wizard"] {
-        let tests = root().join(format!("crates/{site}/tests"));
-        let found: Vec<PathBuf> = std::fs::read_dir(&tests)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.to_string_lossy().ends_with(".test.mjs"))
-            .collect();
-        assert!(!found.is_empty(), "no model tests in {}", tests.display());
-        files.extend(found);
-    }
+    let tests = root().join("crates/workshop/tests");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&tests)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().ends_with(".test.mjs"))
+        .collect();
+    assert!(!files.is_empty(), "no model tests in {}", tests.display());
     files.sort();
     let mut args = vec![std::ffi::OsStr::new("--test")];
     args.extend(files.iter().map(|f| f.as_os_str()));
@@ -673,6 +647,83 @@ fn the_island_models_pass_their_node_tests() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// The name the property files of the models end with. The test below
+/// holds the one list of those files.
+const PROPS_SUFFIX: &str = "_props.test.mjs";
+
+/// The one list of the property files, held here: the pull request's run
+/// and the release gate's run of them (the test below, and the step of
+/// `scripts/verify.sh` that names this one) both read it.
+const PROPERTY_FILES: [&str; 4] = [
+    "crates/workshop/tests/chat_bar_props.test.mjs",
+    "crates/workshop/tests/chat_queue_props.test.mjs",
+    "crates/workshop/tests/chat_talk_props.test.mjs",
+    "crates/workshop/tests/ticket_props.test.mjs",
+];
+
+/// The release gate's run of the property files (std4's R13, the written
+/// departure of #2438 that the gate step ends): with
+/// `INDUSTRY_PROPERTY_RUNS=release` the runner of each file runs every
+/// property at the larger number it names beside its call. Outside that
+/// setting the test is a skip that says nothing: the pull request's run of
+/// a hundred cases of each property is
+/// [`the_island_models_pass_their_node_tests`], and the runner refuses any
+/// other value of the setting, so the release numbers run exactly once, in
+/// the gate's own step.
+#[test]
+fn the_property_files_run_at_their_larger_numbers() {
+    if std::env::var_os("INDUSTRY_PROPERTY_RUNS").as_deref()
+        != Some(std::ffi::OsStr::new("release"))
+    {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let files: Vec<PathBuf> = PROPERTY_FILES.iter().map(|f| root().join(f)).collect();
+    let mut args = vec![std::ffi::OsStr::new("--test")];
+    args.extend(files.iter().map(|f| f.as_os_str()));
+    let Some(out) = testing::node::run(&dir, &args, "the property tests at the release numbers")
+    else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The property files beside the models are named in full, and every one
+/// of them is a Node test file, so
+/// [`the_island_models_pass_their_node_tests`] runs them on every pull request.
+#[test]
+fn the_property_files_are_named_and_are_node_tests() {
+    let expected = PROPERTY_FILES;
+    let mut found: Vec<String> = Vec::new();
+    let tests = root().join("crates/workshop/tests");
+    for entry in std::fs::read_dir(&tests).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.to_string_lossy().into_owned();
+        if name.ends_with(PROPS_SUFFIX) {
+            found.push(
+                path.strip_prefix(root())
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    found.sort();
+    assert_eq!(found, expected, "the property files beside the models");
+    for name in &found {
+        let text = std::fs::read_to_string(root().join(name)).unwrap();
+        assert!(
+            text.contains("import { test } from \"node:test\""),
+            "{name} is no Node test file: it does not name the runner"
+        );
+    }
 }
 
 #[test]
@@ -710,50 +761,4 @@ fn the_workshops_streams_and_presses_are_the_kits() {
             "{path} posts with a fetch of its own"
         );
     }
-}
-
-#[test]
-fn the_wizard_reads_streams_and_presses_with_the_kit() {
-    let all = scripts();
-    const ASK: &str = "crates/workshop/assets/industry-ask.render.js";
-    let ask = &all[ASK];
-    assert!(
-        imports(ask)
-            .iter()
-            .any(|i| resolve(dir_of(ASK), &i.from) == format!("{KIT}feed.js")),
-        "{ASK} does not read with the kit's feed"
-    );
-    let site = "wizard";
-    let dir = format!("crates/{site}/assets/");
-    let own: Vec<(&String, &String)> = all.iter().filter(|(p, _)| p.starts_with(&dir)).collect();
-    assert!(own.len() >= 5, "{site}: {} scripts", own.len());
-    for (path, text) in &own {
-        let code = code_only(text);
-        for read in ["fetch(", "EventSource", "getReader(", "XMLHttpRequest"] {
-            assert!(!code.contains(read), "{path} reads with {read}");
-        }
-    }
-    let uses = |file: &str, to: &str| {
-        let path = format!("{dir}{file}");
-        imports(&all[&path])
-            .iter()
-            .any(|i| resolve(dir_of(&path), &i.from) == to)
-    };
-    let render = format!("industry-{site}.render.js");
-    let wire = format!("industry-{site}.wire.js");
-    assert!(uses(&render, ASK), "{render} does not read through {ASK}");
-    assert!(
-        uses(&wire, &format!("{KIT}press.js")),
-        "{wire} does not press with the kit"
-    );
-    assert!(
-        uses(&render, &format!("crates/{site}/assets/{wire}")),
-        "{render} does not send through {wire}"
-    );
-    assert!(
-        imports(&all["crates/wizard/assets/industry-wizard.render.js"])
-            .iter()
-            .any(|i| i.from.ends_with("/kit/stream.js")),
-        "the wizard does not follow its draft with the kit's stream"
-    );
 }

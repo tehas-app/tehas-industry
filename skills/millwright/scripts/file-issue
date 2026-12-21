@@ -14,7 +14,7 @@
 #   comment <backlog-issue> <body-file>  comments on one backlog issue; it
 #                                        never writes anywhere else
 #   visibility <component>               prints private or public: private
-#                                        only when GitHub answers a plain
+#                                        only when the adapter answers a plain
 #                                        "private": true for its repository
 # Severity: critical, high, medium or low.
 #
@@ -25,7 +25,7 @@
 #                                repository is only searched and its
 #                                visibility read, never written.
 #                                "name=-" for one with no repository.
-# Exit: 0 done; 1 gh failed; 3 an open backlog issue has this title;
+# Exit: 0 done; 1 the code host failed; 3 an open backlog issue has this title;
 #   64 bad usage; 65 the title, the body or the search words look like they
 #   hold a token or key; 77 new or comment
 #   from an audit's agent (MW_AUDIT set), which files nothing; 78 settings missing

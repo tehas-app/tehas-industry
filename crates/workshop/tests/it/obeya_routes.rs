@@ -5,14 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
-use github_client::fake;
-use github_client::ports::{label_of, mark_of};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -20,6 +18,7 @@ use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
 use queue::ticket;
+use queue::ticket::{label_of, mark_of};
 use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
@@ -31,7 +30,7 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop::web::{BODY_MAX, page_ask, person_key};
+use workshop::web::{BODY_MAX, page_ask};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::AnswerFault;
@@ -44,11 +43,12 @@ use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Mileston
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 
+use crate::ports_forward::PassWrites;
 use crate::samples;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const TOKEN: &str = fake::USER_TOKEN;
+const TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
 /// What the millwright's session heard.
 #[derive(Default)]
@@ -62,16 +62,26 @@ impl Sink for Heard {
     }
 }
 
+/// What a test does once while a request is under way.
+type Once = Box<dyn FnOnce() + Send>;
+
 /// GitHub as the ticket pages reach it: tehas's fake World, read through a
 /// counting site, the press of each person written there as them. While
 /// `refuse` holds an outcome, every press's handle is refused with it.
 struct Tracker {
     world: World,
     refuse: Arc<Mutex<Option<Outcome>>>,
+    /// While it is set, a person's handle marks nothing, as the adapter
+    /// host refuses a person a mark.
+    no_person_mark: Arc<AtomicBool>,
+    /// While it holds one, the App's handle answers `mark` with it.
+    app_mark_fail: Arc<Mutex<Option<Outcome>>>,
+    /// Runs once as a person's next write begins.
+    as_written: Arc<Mutex<Option<Once>>>,
     /// The site as GitHub answers a person's reads of the repository and
-    /// the wizard's filings and edits.
+    /// Obeya's filings and edits.
     person: crate::ports_fake::PersonSite,
-    shaped: crate::github_shaped::Shaped,
+    shaped: crate::site_shaped::Shaped,
 }
 
 /// One press as the World took it: its note, the labels it took off and
@@ -86,11 +96,10 @@ struct Written {
 
 impl Tracker {
     fn new() -> Tracker {
-        let world = World::new()
-            .private()
-            .with_account("jules", AccountKind::Person, Standing::Write)
-            .person(person_key("jules").as_str(), "jules")
-            .person(person_key("teammate").as_str(), "teammate");
+        let world =
+            World::new()
+                .private()
+                .with_account("jules", AccountKind::Person, Standing::Write);
         for (_, v) in issues() {
             crate::ports_fake::put(&world, &v);
         }
@@ -100,22 +109,47 @@ impl Tracker {
                 .clone()
                 .target(&n.to_string(), &shown(n, minor).title, None);
         }
-        // What the wizard's filing makes on GitHub, which the World holds
+        // What Obeya's filing makes on GitHub, which the World holds
         // too, so a filed ticket can be put in its release.
         for n in [42, 43, 44] {
             world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
         }
         let refuse: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let no_person_mark: Arc<AtomicBool> = Arc::default();
+        let app_mark_fail: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let as_written: Arc<Mutex<Option<Once>>> = Arc::default();
         // A site whose press handles are refused with the outcome `refuse`
         // holds, while it holds one; everything else is the counted
-        // site's.
+        // site's. While `no_person_mark` is set a person's handle marks
+        // nothing, as the adapter host refuses a person a mark; while
+        // `app_mark_fail` holds one the App's handle answers `mark` with
+        // it. What `as_written` holds runs as a person's handle is made.
         let r = Arc::clone(&refuse);
+        let m = Arc::clone(&no_person_mark);
+        let a = Arc::clone(&app_mark_fail);
+        let once = Arc::clone(&as_written);
         let hooks = crate::ports_forward::Hooks {
             ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
                 if let Some(o) = r.lock().unwrap().clone() {
                     return Err(o);
                 }
-                site.ticket_writes(by, c)
+                if matches!(by, Actor::Person(_)) {
+                    let begun = once.lock().unwrap().take();
+                    if let Some(f) = begun {
+                        f();
+                    }
+                }
+                let inner = site.ticket_writes(by, c)?;
+                if matches!(by, Actor::Person(_)) && m.load(Ordering::SeqCst) {
+                    let said = Outcome::Forbidden;
+                    return Ok(Box::new(PassWrites::marking(inner, said)));
+                }
+                if !matches!(by, Actor::Person(_))
+                    && let Some(o) = a.lock().unwrap().clone()
+                {
+                    return Ok(Box::new(PassWrites::marking(inner, o)));
+                }
+                Ok(inner)
             })),
             ..crate::ports_forward::Hooks::default()
         };
@@ -123,11 +157,14 @@ impl Tracker {
             crate::ports_fake::Counted::new(&world).site(),
             hooks,
         ));
-        let shaped = crate::github_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
+        let shaped = crate::site_shaped::Shaped::new(refusing, &world, REPO, &[42, 43, 44]);
         let person = crate::ports_fake::PersonSite::new(shaped.site());
         Tracker {
             world,
             refuse,
+            no_person_mark,
+            app_mark_fail,
+            as_written,
             person,
             shaped,
         }
@@ -138,8 +175,8 @@ impl Tracker {
         self.person.site()
     }
 
-    /// Issue 432 as a person reads it, filed by `author`: the wizard's
-    /// text and the `bug` label.
+    /// Issue 432 as a person reads it, filed by `author`: a filed text and
+    /// the `bug` label.
     fn track(&self, author: &str) {
         self.world.clone().ticket(432, |t| {
             t.title("Issue 432")
@@ -206,9 +243,13 @@ impl Tracker {
             .text
     }
 
-    /// `login` signed in to the World, as a reader who may comment.
-    fn sign_in(&self, login: &str) {
-        self.world.clone().person(person_key(login).as_str(), login);
+    /// `person` signed in to the World, as a reader who may comment:
+    /// registered under the key of their own session.
+    fn sign_in(&self, person: &Person) {
+        self.world
+            .clone()
+            .person(person.key(), person.login.as_str());
+        self.shaped.as_person(person.key(), &person.login);
     }
 
     /// Files `v` as the 1.x read gave it.
@@ -407,7 +448,7 @@ struct Host<T: ?Sized> {
 }
 
 impl<T: ?Sized + CodeHost> tehas_ports::Reports for Host<T> {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
@@ -427,13 +468,6 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
     }
     fn branch(&mut self, name: &tehas_ports::Branch) -> Got<Option<tehas_ports::CommitId>> {
         self.inner.branch(name)
-    }
-    fn compare(
-        &mut self,
-        base: &tehas_ports::CommitId,
-        head: &tehas_ports::CommitId,
-    ) -> Got<tehas_ports::Compared> {
-        self.inner.compare(base, head)
     }
     fn file(
         &mut self,
@@ -548,12 +582,6 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
     ) -> tehas_ports::Did {
         self.inner.archive(at, limit, into)
     }
-    fn changed(
-        &mut self,
-        since: Option<&tehas_ports::ChangeToken>,
-    ) -> Got<(bool, tehas_ports::ChangeToken)> {
-        self.inner.changed(since)
-    }
     fn delta(
         &mut self,
         from: Option<&tehas_ports::Cursor>,
@@ -630,31 +658,6 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
     }
     fn tag(&mut self, name: &tehas_ports::TagName, at: &tehas_ports::CommitId) -> tehas_ports::Did {
         self.inner.tag(name, at)
-    }
-    fn set_status(
-        &mut self,
-        at: &tehas_ports::CommitId,
-        status: &tehas_ports::Status,
-    ) -> tehas_ports::Did {
-        self.inner.set_status(at, status)
-    }
-    fn new_release(
-        &mut self,
-        new: &tehas_ports::NewRelease,
-    ) -> Got<tehas_ports::Posted<tehas_ports::ReleaseId>> {
-        self.inner.new_release(new)
-    }
-    fn upload(
-        &mut self,
-        release: &tehas_ports::ReleaseId,
-        name: &tehas_ports::FileName,
-        file: &tehas_ports::Sum,
-        files: &dyn tehas_ports::Blobs,
-    ) -> tehas_ports::Did {
-        self.inner.upload(release, name, file, files)
-    }
-    fn publish_release(&mut self, release: &tehas_ports::ReleaseId) -> tehas_ports::Did {
-        self.inner.publish_release(release)
     }
 }
 
@@ -1117,15 +1120,13 @@ impl workshop::Consoles for Runs {
 struct Report {
     world: World,
     person: crate::ports_fake::PersonSite,
-    shaped: crate::github_shaped::Shaped,
+    shaped: crate::site_shaped::Shaped,
 }
 
 impl Report {
     fn new() -> Report {
-        let world = World::new()
-            .named(workshop::report::REPO)
-            .person(person_key("jules").as_str(), "jules");
-        let shaped = crate::github_shaped::Shaped::new(
+        let world = World::new().named(workshop::report::REPO);
+        let shaped = crate::site_shaped::Shaped::new(
             Arc::new(FakeSite::new(&world)),
             &world,
             workshop::report::REPO,
@@ -1139,6 +1140,15 @@ impl Report {
         }
     }
 
+    /// `person` may file and read the report's repository, known to the
+    /// World by the key of their own session.
+    fn register(&self, person: &Person) {
+        self.world
+            .clone()
+            .person(person.key(), person.login.as_str());
+        self.shaped.as_person(person.key(), &person.login);
+    }
+
     /// The filings, (number, title, text, login).
     fn filed(&self) -> Vec<(u64, String, String, String)> {
         self.shaped.state.filed.lock().unwrap().clone()
@@ -1147,6 +1157,9 @@ impl Report {
 
 struct Rig {
     _dir: TestDir,
+    /// The person every rig session signs in as, with the key their
+    /// sessions are known to the Worlds by.
+    jules: Person,
     /// The bumps' pull requests, as GitHub numbers them.
     bumps: Arc<Bumps>,
     /// The factory's milestones and the sites they reach the World through.
@@ -1214,6 +1227,20 @@ async fn rig_keyed(
     mode: settings::Milestones,
     keys: AnnexKeys,
 ) -> Rig {
+    rig_reporting(read, release, roll, mode, keys, true).await
+}
+
+/// [`rig_keyed`], with Obeya's repository given to the workshop as the
+/// report site only when `report_site` is set: without it the workshop is
+/// one whose settings set up no Obeya annex, which keeps none.
+async fn rig_reporting(
+    read: bool,
+    release: bool,
+    roll: settings::Roll,
+    mode: settings::Milestones,
+    keys: AnnexKeys,
+    report_site: bool,
+) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -1240,7 +1267,11 @@ async fn rig_keyed(
         ]),
         endpoints: Vec::new(),
     });
+    // The person of the rig: the World knows them, and the report's
+    // World too, by the key their session holds.
+    let jules = Person::new("jules".into(), TOKEN.into());
     let tracker = Arc::new(Tracker::new());
+    tracker.sign_in(&jules);
     app.keep_tickets(
         vec![Setup {
             factory: FACTORY.into(),
@@ -1253,10 +1284,12 @@ async fn rig_keyed(
             },
         }],
         BTreeMap::from([(FACTORY.to_owned(), tracker.site())]),
-        None,
     );
     let report = Report::new();
-    app.keep_report_site(report.person.site());
+    report.register(&jules);
+    if report_site {
+        app.keep_report_site(report.person.site());
+    }
     let floor = Arc::new(Floors::default());
     app.keep_floor(Arc::clone(&floor) as Arc<dyn Floor>);
     // A tehas 2.0 factory, as the sync reads its features.
@@ -1269,7 +1302,7 @@ async fn rig_keyed(
     let bumps = Arc::new(Bumps::default());
     let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
     let milestone_sites = workshop_sync::milestones::Sites {
-        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        queue: workshop_sync::open_work::QueueSite::new(Arc::clone(&site)),
         person: Some(site),
     };
     let milestone_setup = MilestoneSetup {
@@ -1296,14 +1329,13 @@ async fn rig_keyed(
             BTreeMap::new(),
         );
     }
-    let id = auth
-        .session_for(Person::new("jules".into(), TOKEN.into()), now())
-        .unwrap();
+    let id = auth.session_for(jules.clone(), now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
+        jules,
         bumps,
         milestones: (milestone_setup, milestone_sites),
         floor,
@@ -1400,6 +1432,20 @@ impl Rig {
         self.session_of(&self.cookie).await
     }
 
+    /// A session of `login` beside the rig's own: opened, known to the
+    /// World by the key of their own session, and handed to a frame.
+    async fn signed_in(&self, login: &str, token: &str) -> String {
+        let p = Person::new(login.into(), token.into());
+        self.tracker.sign_in(&p);
+        let id = self.auth.session_for(p, now()).unwrap();
+        self.session_of(&format!("industry_session={id}")).await
+    }
+
+    /// The person's actor: the key their sessions are known by.
+    fn jules_actor(&self) -> Actor {
+        Actor::Person(tehas_ports::PersonKey::new(self.jules.key().to_owned()))
+    }
+
     /// A frame session for whoever signed in with `cookie` on the landing
     /// site.
     async fn session_of(&self, cookie: &str) -> String {
@@ -1468,7 +1514,7 @@ async fn every_route_wants_the_key_then_the_session() {
         .send("GET", &path, &[("x-industry-session", &session)], None)
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+    assert_eq!(body["title"], "Obeya's key is missing or wrong");
     let (status, body) = r
         .send(
             "GET",
@@ -1481,7 +1527,7 @@ async fn every_route_wants_the_key_then_the_session() {
         )
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
     assert_eq!(status, 401);
     // A landing cookie is no session here.
@@ -1498,6 +1544,83 @@ async fn every_route_wants_the_key_then_the_session() {
         )
         .await;
     assert_eq!(status, 401);
+}
+
+/// Each `/annex/obeya/*` answer says the served APIs and their versions in
+/// `x-industry-apis` (#2226): a refusal at the door, an answer and the
+/// stream alike, from the one table industry says them from.
+#[tokio::test]
+async fn every_answer_says_the_served_apis() {
+    let want = "obeya=2.1,view-list=2.0,a2ui=2.0,gateway=2.0";
+    assert_eq!(
+        wire::SERVED_APIS
+            .iter()
+            .map(|(api, v)| format!("{api}={v}"))
+            .collect::<Vec<_>>()
+            .join(","),
+        want,
+        "api/versions.toml names another set: change this test with it"
+    );
+    let r = rig().await;
+    let session = r.session().await;
+    let key = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
+    let with_session = [key[0], key[1], ("x-industry-session", session.as_str())];
+    for (path, headers, status) in [
+        ("/annex/obeya/who".to_owned(), &[][..], 401),
+        ("/annex/obeya/serves".to_owned(), &key[..], 200),
+        (
+            format!("/annex/obeya/f/{FACTORY}/tickets"),
+            &with_session[..],
+            200,
+        ),
+        (
+            format!("/annex/obeya/f/{FACTORY}/events"),
+            &with_session[..],
+            200,
+        ),
+    ] {
+        let resp = r.request("GET", &path, headers, None).await;
+        assert_eq!(resp.status(), status, "{path}");
+        assert_eq!(resp.headers()["x-industry-apis"], want, "{path}");
+    }
+}
+
+/// The dispatcher's 400 for a path that is not plain is an answer under
+/// the annex door too when the path is under `/annex/obeya/`, so it says
+/// the served APIs like every other (#2457); the same 400 elsewhere does
+/// not.
+#[tokio::test]
+async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
+    let want = "obeya=2.1,view-list=2.0,a2ui=2.0,gateway=2.0";
+    let r = rig().await;
+    let key = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
+    for path in [
+        "/annex/obeya/../who",
+        "/annex/obeya/./serves",
+        &format!("/annex/obeya/f/{FACTORY}%2ftickets"),
+        &format!("/annex/obeya/f/{FACTORY}%2Ftickets"),
+    ] {
+        for headers in [&[][..], &key[..]] {
+            let resp = r.request("GET", path, headers, None).await;
+            assert_eq!(resp.status(), 400, "{path}");
+            assert_eq!(resp.headers()["x-industry-apis"], want, "{path}");
+        }
+    }
+    for path in ["/a/../b", "/a/./b", "/a%2fb", "/annex/other/../who"] {
+        let resp = r.request("GET", path, &key, None).await;
+        assert_eq!(resp.status(), 400, "{path}");
+        assert!(
+            !resp.headers().contains_key("x-industry-apis"),
+            "{path}: {:?}",
+            resp.headers()
+        );
+    }
 }
 
 #[tokio::test]
@@ -1531,16 +1654,27 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
             )
             .await;
         assert_eq!(status, 404, "{rest}");
-        assert_eq!(body["error"], "Obeya is not on for that factory", "{rest}");
+        assert_eq!(body["title"], "Obeya is not on for that factory", "{rest}");
     }
     let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
     assert_eq!(status, 404);
-    assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+    assert!(body["title"].is_string(), "a sentence, not a page: {body}");
 }
 
 /// The one sentence a route the annex's grants do not hold is refused
 /// with, for every annex (#2271).
 const GRANT_REFUSED: &str = "The annex holds no grant for this route.";
+
+/// The refusal a route the grants do not hold answers, in the one error
+/// shape (#2093).
+fn grant_refused() -> Value {
+    json!(site::problem_body(
+        hyper::StatusCode::FORBIDDEN,
+        "grant-refused",
+        GRANT_REFUSED,
+        &(),
+    ))
+}
 
 impl Rig {
     /// `rest` under `/annex/obeya/` with Obeya's key and, when given,
@@ -1582,14 +1716,14 @@ async fn a_route_the_grants_do_not_hold_is_refused_with_the_one_sentence() {
             .annex(Some(&session), method, &format!("{f}/{rest}"))
             .await;
         assert_eq!(status, 403, "{method} {rest}: {body}");
-        assert_eq!(body, json!({"error": GRANT_REFUSED}), "{method} {rest}");
+        assert_eq!(body, grant_refused(), "{method} {rest}");
     }
     // The grant is asked before the factory is: a factory Obeya is not on
     // for answers the same refusal, so it says nothing of the factory.
     let (status, body) = r
         .annex(Some(&session), "GET", &format!("f/{OFF}/queue"))
         .await;
-    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+    assert_eq!((status, &body), (403, &grant_refused()));
 }
 
 #[tokio::test]
@@ -1645,7 +1779,7 @@ async fn each_route_asks_its_own_grant() {
             let (status, body) = r.annex(Some(&session), method, &path).await;
             assert_eq!(
                 (status, &body),
-                (403, &json!({"error": GRANT_REFUSED})),
+                (403, &grant_refused()),
                 "{method} {rest} without {}",
                 missing.word()
             );
@@ -1656,7 +1790,7 @@ async fn each_route_asks_its_own_grant() {
                 let path = format!("f/{FACTORY}/{rest}");
                 let (_, body) = r.annex(Some(&session), method, &path).await;
                 assert_ne!(
-                    body["error"],
+                    body["title"],
                     GRANT_REFUSED,
                     "{method} {rest} holds {} without {}",
                     other.word(),
@@ -1679,11 +1813,7 @@ async fn without_person_the_annex_acts_for_no_one() {
     let r = rig_granted(&held).await;
     for (method, rest) in [("POST", "take"), ("GET", "who"), ("POST", "signout")] {
         let (status, body) = r.annex(Some("any"), method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     let f = format!("f/{FACTORY}");
     for (method, rest) in [
@@ -1696,11 +1826,7 @@ async fn without_person_the_annex_acts_for_no_one() {
         ("GET", "tickets"),
     ] {
         let (status, body) = r.annex(Some("any"), method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // The key's own route needs no grant: the recipe asks it.
     let (status, body) = r.annex(None, "GET", "serves").await;
@@ -1720,11 +1846,7 @@ async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
         ("GET", "f/acme-web/events"),
     ] {
         let (status, body) = r.annex(None, method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A wrong key is still the key's refusal: the grants are asked after it.
     let (status, body) = r
@@ -1739,7 +1861,7 @@ async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
         )
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+    assert_eq!(body["title"], "Obeya's key is missing or wrong");
 }
 
 #[tokio::test]
@@ -1768,7 +1890,7 @@ async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
     // A factory it is not on for is not read.
     let (status, body) = r.annex(None, "GET", &format!("f/{OFF}/tickets")).await;
     assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"], "Obeya is not on for that factory");
+    assert_eq!(body["title"], "Obeya is not on for that factory");
     // What is one person's, and every write, is not the annex's to ask.
     for (method, rest) in [
         ("GET", "ticket/431"),
@@ -1778,15 +1900,11 @@ async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
         ("GET", "skills"),
     ] {
         let (status, body) = r.annex(None, method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A session header is a person's ask, which the annex may not make.
     let (status, body) = r.annex(Some("any"), "GET", &format!("{f}/tickets")).await;
-    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+    assert_eq!((status, &body), (403, &grant_refused()));
 }
 
 #[tokio::test]
@@ -1797,11 +1915,7 @@ async fn factory_read_asks_the_route_s_own_grant_too() {
     assert_eq!(status, 200);
     for rest in ["queue", "releases"] {
         let (status, body) = r.annex(None, "GET", &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
 }
 
@@ -1812,7 +1926,7 @@ async fn with_person_and_no_factory_read_a_read_still_wants_a_session() {
     let r = rig_granted(&[Grant::Person, Grant::TicketsRead]).await;
     let (status, body) = r.annex(None, "GET", &format!("f/{FACTORY}/tickets")).await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
 }
 
 #[tokio::test]
@@ -1876,12 +1990,9 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
     assert_eq!(by[&431]["place"], 1, "first in the start order");
     assert_eq!(by[&406]["place"], Value::Null, "running is not in line");
     // Nothing was read of the tickets as the person for the list.
-    let before = r.tracker.world.sent_by(&Actor::Person(person_key("jules")));
+    let before = r.tracker.world.sent_by(&r.jules_actor());
     r.obeya(&session, "GET", "tickets", None).await;
-    assert_eq!(
-        r.tracker.world.sent_by(&Actor::Person(person_key("jules"))),
-        before
-    );
+    assert_eq!(r.tracker.world.sent_by(&r.jules_actor()), before);
 }
 
 #[tokio::test]
@@ -1962,7 +2073,7 @@ async fn before_the_first_sync_the_tickets_are_unread_not_guessed() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     let (status, body) = r
         .obeya(
             &session,
@@ -1972,7 +2083,7 @@ async fn before_the_first_sync_the_tickets_are_unread_not_guessed() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -2048,7 +2159,7 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
 async fn rig_left_out() -> Rig {
     let r = rig().await;
     let says = |o: tehas_ports::Outcome| {
-        workshop_sync::github::outcome_clause(&o, workshop_sync::github::Speaker::Plain)
+        workshop_sync::open_work::outcome_clause(&o, workshop_sync::open_work::Speaker::Plain)
     };
     r.app.board().open_read(
         FACTORY,
@@ -2434,7 +2545,7 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
         .await;
     assert_eq!(status, 409);
     assert_eq!(
-        body["error"],
+        body["title"],
         "The releases changed since the plan was made. Look at the new plan."
     );
     assert!(r.milestone_writes().is_empty());
@@ -2533,7 +2644,7 @@ async fn a_move_on_a_board_that_changed_is_not_made() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The releases changed since you last looked. Look at them again, and move it once more."
     );
     assert!(r.milestone_writes().is_empty());
@@ -2642,7 +2753,7 @@ async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
     assert_eq!(v["millwright"]["ask"], Value::Null);
     let (status, body) = r.obeya(&session, "GET", "ticket/999", None).await;
     assert_eq!(status, 404);
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
     let (status, _) = r.obeya(&session, "GET", "ticket/0431", None).await;
     assert_eq!(status, 400);
     let (status, e) = r
@@ -2682,7 +2793,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
         .await;
     assert_eq!(status, 409);
     assert!(
-        body["error"]
+        body["title"]
             .as_str()
             .unwrap()
             .starts_with("A cycle runs on it"),
@@ -2697,7 +2808,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
         )
         .await;
     assert_eq!(status, 400);
-    assert_eq!(body["error"], "A comment is posted with its own press.");
+    assert_eq!(body["title"], "A comment is posted with its own press.");
     let (status, _) = r
         .obeya(
             &session,
@@ -2793,7 +2904,7 @@ async fn a_ticket_in_review_is_closed_as_not_planned_with_a_note() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "A note is at most 2000 characters.");
+    assert_eq!(body["title"], "A note is at most 2000 characters.");
     assert_eq!(r.tracker.writes().len(), 1);
 }
 
@@ -2824,7 +2935,7 @@ async fn a_duplicate_names_a_ticket_here() {
             .obeya(&session, "POST", "ticket/432/act", Some(asked.clone()))
             .await;
         assert_eq!(status, 409, "{asked}: {body}");
-        assert_eq!(body["error"], why, "{asked}");
+        assert_eq!(body["title"], why, "{asked}");
     }
     let (status, _) = r
         .obeya(
@@ -2870,7 +2981,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "#406 is being worked on. It can be closed once that ends."
     );
     let (status, body) = r
@@ -2883,7 +2994,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Epic #405 has 2 open tickets. Close them first."
     );
     // A closed ticket is closed already.
@@ -2897,7 +3008,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "It is closed already.");
+    assert_eq!(body["title"], "It is closed already.");
     assert!(r.tracker.writes().is_empty());
     // Before the queue is read, whether it is worked on cannot be told.
     let r = rig_with(false).await;
@@ -2911,7 +3022,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -2930,7 +3041,7 @@ async fn a_reader_without_access_closes_nothing() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
     assert!(r.tracker.writes().is_empty());
@@ -2973,11 +3084,7 @@ async fn the_ticket_view_offers_close_with_its_reasons() {
 async fn a_press_needs_an_account_the_factory_takes_work_from() {
     let r = rig().await;
     // A second person, not among the factory's markers.
-    let id = r
-        .auth
-        .session_for(Person::new("teammate".into(), TOKEN.into()), now())
-        .unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.signed_in("teammate", TOKEN).await;
     let (status, body) = r
         .obeya(
             &session,
@@ -2987,7 +3094,7 @@ async fn a_press_needs_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], workshop_sync::ticket_chat::NOT_ALLOWED);
+    assert_eq!(body["title"], workshop_sync::ticket_chat::NOT_ALLOWED);
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -3005,7 +3112,7 @@ async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer."
     );
     assert_eq!(
@@ -3080,12 +3187,7 @@ async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
 async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
     let r = rig().await;
     // A second person who may read the repository but not write to it.
-    let id = r
-        .auth
-        .session_for(Person::new("passer-by".into(), TOKEN.into()), now())
-        .unwrap();
-    r.tracker.sign_in("passer-by");
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.signed_in("passer-by", TOKEN).await;
     let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert_eq!(status, 200, "{view}");
     assert_eq!(view["millwright"]["ask"]["answers"], false, "{view}");
@@ -3158,7 +3260,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
     let r = rig().await;
     let session = r.session().await;
     // The first press: GitHub posted the note and its answer was lost.
-    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::github_shaped::Loss::Posted);
+    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::site_shaped::Loss::Posted);
     let (status, body) = r
         .obeya(
             &session,
@@ -3197,7 +3299,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
         )
         .await;
     assert_eq!(status, 409, "the repeat whose cut was taken: {body}");
-    assert_eq!(body["error"], workshop::web::CUT_TAKEN, "{body}");
+    assert_eq!(body["title"], workshop::web::CUT_TAKEN, "{body}");
     assert_eq!(
         note_posts(&r, "One word."),
         1,
@@ -3285,7 +3387,7 @@ async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_
         )
         .await;
     assert_eq!(status, 409, "the repeat: {body}");
-    assert_eq!(body["error"], workshop::web::KEY_ON_WAY);
+    assert_eq!(body["title"], workshop::web::KEY_ON_WAY);
     let writes = r.tracker.writes();
     assert_eq!(
         writes.len(),
@@ -3303,11 +3405,7 @@ async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim()
     // jules's access is read once with their token and kept; a sign-in
     // that holds no token of theirs then reaches the press.
     let _ = r.obeya(&r.session().await, "GET", "ticket/431", None).await;
-    let id = r
-        .auth
-        .session_for(Person::new("jules".into(), String::new()), now())
-        .unwrap();
-    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let notoken = r.signed_in("jules", "").await;
     let (status, body) = r
         .obeya(
             &notoken,
@@ -3317,7 +3415,7 @@ async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim()
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    assert_eq!(body["title"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
     // The refusal took no press and left no claim: the key presses now.
     let session = r.session().await;
     let (status, body) = r
@@ -3374,7 +3472,7 @@ async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer."
     );
     let (status, body) = r
@@ -3382,7 +3480,7 @@ async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
         .await;
     assert_eq!(status, 409, "the press after the held one: {body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer.",
         "the ask holds it again: no claim was ever taken"
     );
@@ -3455,11 +3553,7 @@ async fn a_comment_key_that_posted_answers_its_url_without_a_token() {
         .await;
     assert_eq!(status, 200, "{body}");
     let first = body["url"].as_str().unwrap().to_owned();
-    let id = r
-        .auth
-        .session_for(Person::new("jules".into(), String::new()), now())
-        .unwrap();
-    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let notoken = r.signed_in("jules", "").await;
     let (status, body) = r
         .obeya(
             &notoken,
@@ -3489,11 +3583,7 @@ async fn a_comment_key_from_another_person_is_a_different_entry() {
     let first = body["url"].as_str().unwrap().to_owned();
     // Another person with the same key on the same ticket: their own
     // press, not an answer from the first entry.
-    let id = r
-        .auth
-        .session_for(Person::new("teammate".into(), TOKEN.into()), now())
-        .unwrap();
-    let other = r.session_of(&format!("industry_session={id}")).await;
+    let other = r.signed_in("teammate", TOKEN).await;
     let (status, body) = r
         .obeya(
             &other,
@@ -3663,7 +3753,7 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(status, 403, "{method} {rest}: {body}");
         assert_eq!(
-            body["error"], "Your account cannot read this factory's repository.",
+            body["title"], "Your account cannot read this factory's repository.",
             "{method} {rest}"
         );
     }
@@ -3673,16 +3763,16 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
 #[tokio::test]
 async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
-    let id = r
-        .auth
-        .session_for(Person::new("jules".into(), "gho_revoked".into()), now())
-        .unwrap();
+    let revoked = Person::new("jules".into(), "gho_revoked".into());
+    let id = r.auth.session_for(revoked.clone(), now()).unwrap();
     let session = r.session_of(&format!("industry_session={id}")).await;
-    // GitHub no longer takes jules's token.
-    r.tracker.world.sign_out(&person_key("jules"));
+    // GitHub no longer takes this session's token.
+    r.tracker
+        .world
+        .sign_out(&tehas_ports::PersonKey::new(revoked.key().to_owned()));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
     let (status, _) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
 }
@@ -3691,7 +3781,7 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
 async fn what_github_said_of_a_reader_is_kept_a_while() {
     let r = rig().await;
     let session = r.session().await;
-    let jules = Actor::Person(person_key("jules"));
+    let jules = r.jules_actor();
     for _ in 0..3 {
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 200);
@@ -3707,7 +3797,7 @@ async fn what_github_said_of_a_reader_is_kept_a_while() {
     }));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 502, "{body}");
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
 }
 
 #[tokio::test]
@@ -3769,6 +3859,20 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .into_iter()
         .filter_map(|(n, w)| match w {
             Write::Mark { mark, .. } => Some((n, label_of(&mark))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The marks put on as the App, as (ticket, label).
+fn marked_by_app(r: &Rig) -> Vec<(u64, String)> {
+    r.tracker
+        .world
+        .wrote()
+        .into_iter()
+        .filter(|w| w.by.kind == AccountKind::Ours)
+        .filter_map(|w| match w.what {
+            Write::Mark { ticket, mark } => Some((ticket_no(&ticket), label_of(&mark))),
             _ => None,
         })
         .collect()
@@ -3901,9 +4005,216 @@ async fn a_filing_with_no_epic_goes_to_the_backlog() {
     assert_eq!(body["subs"], json!([]));
     assert_eq!(r.milestone_writes(), [(42, 4)]);
     assert!(sub_links(&r).is_empty());
-    // A problem carries the project's bug mark, put on as the person, so it
-    // is urgent: the label `bug`, as 1.x put it on.
-    assert_eq!(labelled(&r), [(42, "bug".to_owned())]);
+    // A problem carries the project's bug mark, put on as the App since
+    // the adapter host lets no person set a mark, so it is urgent: the
+    // label `bug`, as 1.x put it on (tehas-app/tehas-industry#3115).
+    assert_eq!(marked_by_app(&r), [(42, "bug".to_owned())]);
+    assert!(labelled(&r).is_empty());
+}
+
+/// The adapter host lets no person set a mark: the App puts the `bug`
+/// mark on, so the ticket is urgent and reaches its release all the same
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_problem_filed_where_a_person_may_not_mark_is_marked_by_the_app() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker.no_person_mark.store(true, Ordering::SeqCst);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // The mark is on the ticket, set by the App: nothing of the person's
+    // chose it.
+    assert_eq!(marked_by_app(&r), [(42, "bug".to_owned())]);
+    assert!(labelled(&r).is_empty());
+    // And it is in its release.
+    assert_eq!(r.milestone_writes(), [(42, 4)]);
+}
+
+/// Files a problem whose mark does not go on: it is refused with the words
+/// of a lost mark, nobody marked anything, and the ticket is in its release
+/// all the same.
+async fn refused_mark_yet_placed(r: &Rig, session: &str) {
+    let (status, body) = r
+        .obeya(
+            session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert!(marked_by_app(r).is_empty(), "{:?}", marked_by_app(r));
+    assert!(labelled(r).is_empty(), "{:?}", labelled(r));
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(
+        body["title"],
+        "#42 was filed, but could not be marked as a problem."
+    );
+    assert_eq!(r.milestone_writes(), [(42, 4)]);
+}
+
+/// The App marks for a person who may triage alone, as GitHub held the
+/// person's own write to it. One who may only read gets no release either,
+/// since it is set as them: the one answer says both, and the filed ticket
+/// shows on the next sync (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_person_who_may_not_triage_is_told_of_the_mark_and_the_release() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker.person.set_standing(Some(Standing::Read));
+    let wanted = quiet_sync(&r).await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert_eq!(posted(&r).len(), 1, "it is filed");
+    assert!(marked_by_app(&r).is_empty(), "{:?}", marked_by_app(&r));
+    assert!(labelled(&r).is_empty(), "{:?}", labelled(&r));
+    assert!(r.milestone_writes().is_empty());
+    let said = format!(
+        "#42 was filed, but could not be marked as a problem, and could not be put in {}.",
+        shown(4, 12).title
+    );
+    assert_eq!(
+        (status, body["title"].as_str()),
+        (502, Some(said.as_str())),
+        "{body}"
+    );
+    assert!(sync_woken(&wanted).await, "a sync is asked for");
+}
+
+/// The factory's wake, with no sync asked for yet.
+async fn quiet_sync(r: &Rig) -> Arc<tokio::sync::Notify> {
+    let wanted = r.app.board().sync_wanted(FACTORY).unwrap();
+    // A sync asked for before the filing is not the filing's.
+    let _ = tokio::time::timeout(Duration::from_millis(10), wanted.notified()).await;
+    wanted
+}
+
+/// Whether the next sync was asked for, so that what is filed shows at once.
+async fn sync_woken(wanted: &tokio::sync::Notify) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), wanted.notified())
+        .await
+        .is_ok()
+}
+
+/// Whatever fails after a ticket was filed, the sync is woken, so the ticket
+/// shows: a release that does not take it, a part that is not linked, and a
+/// later ticket of the filing that is not made
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_filing_that_fails_after_its_first_ticket_wakes_the_sync() {
+    let title = shown(4, 12).title;
+    let mut asleep = Vec::new();
+    for (what, epic, subs, says) in [
+        (
+            "the release",
+            json!(null),
+            json!([]),
+            Some(format!("#42 was filed, but could not be put in {title}.")),
+        ),
+        (
+            "the part",
+            json!(405),
+            json!([]),
+            Some("#42 was filed, but could not be made a part of #405.".to_owned()),
+        ),
+        (
+            "the second ticket",
+            json!(null),
+            json!([{"title": "CSV", "body": "As CSV."}]),
+            None,
+        ),
+    ] {
+        let r = rig().await;
+        let session = r.session().await;
+        let wanted = quiet_sync(&r).await;
+        // The first ticket is filed, and every later write is refused.
+        let refuse = Arc::clone(&r.tracker.refuse);
+        *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || {
+            *refuse.lock().unwrap() = Some(Outcome::Forbidden);
+        }));
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "file",
+                Some(
+                    json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "As CSV.",
+                    "epic": epic, "subs": subs}),
+                ),
+            )
+            .await;
+        assert_eq!(posted(&r).len(), 1, "{what}: {body}");
+        assert_ne!(status, 200, "{what}: {body}");
+        if let Some(says) = says {
+            assert_eq!(body["title"], says, "{what}");
+        }
+        if !sync_woken(&wanted).await {
+            asleep.push(what);
+        }
+    }
+    assert!(asleep.is_empty(), "no sync is asked for: {asleep:?}");
+}
+
+/// A standing that cannot be read is no triage: here the factory's
+/// repository leaves what the workshop knows while the ticket is filed
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn where_the_standing_does_not_read_the_app_marks_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    let app = Arc::clone(&r.app);
+    *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || app.set_known(Known::default())));
+    refused_mark_yet_placed(&r, &session).await;
+}
+
+/// A mark the App cannot put on is refused as before, but never keeps the
+/// ticket out of its release and never ends the person's sign-in
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_failing_app_mark_refuses_yet_places_the_ticket_and_keeps_the_sign_in() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The outcome that ends a sign-in where a person's own write meets it.
+    *r.tracker.app_mark_fail.lock().unwrap() = Some(Outcome::SignedOut);
+    let wanted = quiet_sync(&r).await;
+    refused_mark_yet_placed(&r, &session).await;
+    assert!(sync_woken(&wanted).await, "a sync is asked for");
+    // The App's failed write is no person's sign-in failure: the session
+    // still reads.
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "the person is still signed in");
+}
+
+/// Only the one fixed mark goes on, and only on a filing asked as a
+/// problem: a ticket that is no problem gets no mark
+/// (tehas-app/tehas-industry#3115).
+#[tokio::test]
+async fn a_ticket_that_is_no_problem_gets_no_mark() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "As CSV."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(labelled(&r).is_empty());
+    assert!(marked_by_app(&r).is_empty());
 }
 
 #[tokio::test]
@@ -3923,7 +4234,7 @@ async fn a_filing_that_cannot_be_placed_files_nothing() {
     ] {
         let (got, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
         assert_eq!(got, status, "{body}");
-        assert!(body["error"].is_string());
+        assert!(body["title"].is_string());
     }
     assert!(posted(&r).is_empty());
     let r = rig_with(false).await;
@@ -3952,9 +4263,9 @@ async fn a_filing_with_a_secret_in_any_ticket_files_nothing() {
         });
         let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
-        let why = body["error"].as_str().unwrap();
+        let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-        assert!(!why.contains(&s.value), "{why}");
+        assert!(!s.shows_in(why), "{why}");
     }
     assert!(posted(&r).is_empty());
     assert!(sub_links(&r).is_empty());
@@ -4171,7 +4482,7 @@ async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainl
     let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The last press may still be filing this ticket. Look for it before pressing File again."
     );
 }
@@ -4190,15 +4501,11 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
         )
         .await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "the frame session ended with the token");
     // Signed in again: any other failure of the tracker is not a sign-in.
-    let id = r
-        .auth
-        .session_for(Person::new("jules".into(), TOKEN.into()), now())
-        .unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.signed_in("jules", TOKEN).await;
     *r.tracker.refuse.lock().unwrap() = Some(Outcome::Unavailable {
         why: Passing::Server,
         sent: Sent::No,
@@ -4236,7 +4543,7 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
         )
         .await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     assert!(r.milestone_writes().is_empty());
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
@@ -4268,8 +4575,8 @@ fn edited(w: &Write) -> (Option<String>, Option<String>) {
 }
 
 #[tokio::test]
-async fn withdraw_is_the_wizards_own_with_obeyas_access() {
-    // The wizard is not on here: Obeya's access alone lets it through.
+async fn withdraw_is_the_person_acts_with_obeyas_access() {
+    // Obeya's access alone lets it through.
     let r = rig().await;
     r.tracker.track("jules");
     let session = r.session().await;
@@ -4470,7 +4777,7 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
             )
             .await;
         assert_eq!(status, 409, "{n}: {body}");
-        assert!(body["error"].as_str().unwrap().starts_with(says), "{body}");
+        assert!(body["title"].as_str().unwrap().starts_with(says), "{body}");
     }
     // The tracker's labels are read again: a cycle that began since the
     // sync refuses too.
@@ -4514,7 +4821,7 @@ async fn change_refused_as_text_is(r: &Rig, n: u64, says: &str) {
         .await;
     assert_eq!(change.0, 409, "{n}: {}", change.1);
     assert!(
-        change.1["error"].as_str().unwrap().starts_with(says),
+        change.1["title"].as_str().unwrap().starts_with(says),
         "{}",
         change.1
     );
@@ -4543,7 +4850,7 @@ async fn a_change_to_a_part_beside_one_underway_is_refused_as_a_point_is() {
 }
 
 #[tokio::test]
-async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_wizard() {
+async fn a_change_to_a_ticket_in_no_busy_epic_reaches_the_person_acts() {
     let r = rig().await;
     r.tracker.track("jules");
     let session = r.session().await;
@@ -4586,7 +4893,7 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
             .obeya(&session, "POST", "ticket/432/text", Some(asked))
             .await;
         assert_eq!(status, 400, "{body}");
-        assert_eq!(body["error"], says);
+        assert_eq!(body["title"], says);
     }
     let (status, body) = r
         .obeya(
@@ -4610,7 +4917,7 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
 }
 
 /// A point that holds what looks like a secret is refused before anything
@@ -4631,9 +4938,9 @@ async fn a_point_with_a_secret_adds_nothing() {
             )
             .await;
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
-        let why = body["error"].as_str().unwrap();
+        let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-        assert!(!why.contains(&s.value), "{why}");
+        assert!(!s.shows_in(why), "{why}");
     }
     assert!(person_writes(&r).is_empty());
     let line = &redact::plain_lines()[0];
@@ -4647,6 +4954,61 @@ async fn a_point_with_a_secret_adds_nothing() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(person_writes(&r).len(), 1);
+}
+
+/// The person acts' refusals that Obeya's file and its "Add to the
+/// ticket" pass on are the one error shape too (#2093): a problem, its
+/// title the sentence, its status the answer's and its kind its status's.
+#[tokio::test]
+async fn the_person_acts_refusals_on_obeya_s_routes_are_problems() {
+    let r = rig().await;
+    r.tracker.track("jules");
+    let session = r.session().await;
+    let secret = &redact::secret_samples()[0];
+    let headers = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    for (rest, asked, status, kind) in [
+        (
+            "file",
+            json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+                "subs": [{"title": "PDF", "body": secret.text}]}),
+            422,
+            "bad-request",
+        ),
+        (
+            "ticket/432/text",
+            json!({"append": secret.text}),
+            422,
+            "bad-request",
+        ),
+        (
+            "file",
+            json!({"draft": "p3", "kind": "idea", "title": "T", "body": "B", "epic": 431}),
+            409,
+            "conflict",
+        ),
+    ] {
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let resp = r.request("POST", &path, &headers, Some(asked)).await;
+        assert_eq!(resp.status().as_u16(), status, "{rest}");
+        assert_eq!(
+            resp.headers()[hyper::header::CONTENT_TYPE],
+            "application/problem+json",
+            "{rest}"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let (title, named) = said(&body);
+        assert!(!title.is_empty(), "{rest}: {body}");
+        assert_eq!(body.get("error"), None, "{rest}");
+        assert_eq!(body["status"], status, "{rest}");
+        assert_eq!(named, kind, "{rest}: {body}");
+    }
+    assert!(posted(&r).is_empty());
+    assert!(person_writes(&r).is_empty());
 }
 
 fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::Act {
@@ -4752,7 +5114,7 @@ async fn the_old_answer_press_is_no_press() {
             )
             .await;
         assert_eq!(status, 400, "{label}: {v}");
-        assert_eq!(v["error"], "the body is not a press", "{label}");
+        assert_eq!(v["title"], "the body is not a press", "{label}");
     }
     assert!(r.tracker.writes().is_empty());
     assert!(r.floor.answers().is_empty());
@@ -4841,7 +5203,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
             .await;
         assert_eq!(status, 503, "{press}: {v}");
-        assert_eq!(v["error"], tc::lacks("answer"), "{press}");
+        assert_eq!(v["title"], tc::lacks("answer"), "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
     assert!(r.tracker.writes().is_empty());
@@ -4897,7 +5259,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         .obeya(&session, "POST", "ticket/434/act", Some(again))
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop_sync::ticket_chat::SENT);
+    assert_eq!(v["title"], workshop_sync::ticket_chat::SENT);
     assert_eq!(
         r.floor.answers().len(),
         1,
@@ -5010,7 +5372,7 @@ async fn the_answer_press_says_why_not() {
         ),
     ] {
         let (got, v) = press(body.clone()).await;
-        assert_eq!((got, v["error"].as_str()), (status, Some(says)), "{body}");
+        assert_eq!((got, v["title"].as_str()), (status, Some(says)), "{body}");
     }
     assert!(
         r.floor.answers().is_empty(),
@@ -5032,7 +5394,7 @@ async fn the_answer_press_says_why_not() {
         r.floor.will_say(outcome.clone());
         let (got, v) = press(retry.clone()).await;
         assert_eq!(
-            (got, v["error"].as_str()),
+            (got, v["title"].as_str()),
             (status, Some(says)),
             "{outcome:?}"
         );
@@ -5081,7 +5443,7 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(v["error"], "No question of the planner waits for a reply.");
+    assert_eq!(v["title"], "No question of the planner waits for a reply.");
     let (_, v) = r.obeya(&session, "GET", "ticket/432", None).await;
     assert!(
         v["actions"]
@@ -5119,7 +5481,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         .await;
     assert_eq!(status, 409, "{v}");
     assert_eq!(
-        v["error"],
+        v["title"],
         "That is sent already. The factory acts on it at its next look."
     );
     assert_eq!(r.floor.answers().len(), 1);
@@ -5235,11 +5597,7 @@ async fn a_press_without_the_persons_own_sign_in_is_refused() {
     // jules's access is read once with their token and kept; a sign-in
     // that holds no token of theirs then reaches the press.
     let _ = r.obeya(&r.session().await, "GET", "ticket/434", None).await;
-    let id = r
-        .auth
-        .session_for(Person::new("jules".into(), String::new()), now())
-        .unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let session = r.signed_in("jules", "").await;
     let (status, v) = r
         .obeya(
             &session,
@@ -5249,7 +5607,7 @@ async fn a_press_without_the_persons_own_sign_in_is_refused() {
         )
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    assert_eq!(v["title"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -5859,7 +6217,7 @@ async fn without_release_settings_the_presses_are_shown_and_say_why_not() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("This factory has no release setting."))
     );
 }
@@ -5887,7 +6245,7 @@ async fn a_minor_with_open_tickets_cannot_be_prepared_and_says_how_many() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "3 tickets in 0.11 are still open.");
+    assert_eq!(body["title"], "3 tickets in 0.11 are still open.");
     assert!(r.proposed().is_empty());
 }
 
@@ -5963,7 +6321,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("A version bump waits to be released."))
     );
 
@@ -6004,7 +6362,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("Prepare the release first."))
     );
     let (status, _) = r
@@ -6025,7 +6383,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("Another version bump waits to be released."))
     );
 
@@ -6050,7 +6408,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The checks of the version bump have not passed yet."
     );
 
@@ -6073,7 +6431,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot merge in this repository."
     );
     *r.bumps.refuse_merge.lock().unwrap() = None;
@@ -6092,7 +6450,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The version bump has changed since it was prepared."
     );
 
@@ -6245,7 +6603,7 @@ async fn a_ticket_not_worked_on_has_no_session() {
     // A ticket that is not open here.
     let (status, body) = r.obeya(&session, "GET", "ticket/999/session", None).await;
     assert_eq!(status, 404);
-    assert_eq!(body["error"], "There is no such open ticket here.");
+    assert_eq!(body["title"], "There is no such open ticket here.");
 }
 
 #[tokio::test]
@@ -6256,7 +6614,7 @@ async fn a_reader_without_access_gets_no_session() {
     let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
 }
@@ -6301,7 +6659,7 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "0.11 gained a ticket since the bump was prepared. The bump is closed."
     );
     samples::check("release.gained.json", answer(status, body));
@@ -6526,7 +6884,7 @@ async fn a_tickets_debug_output_is_its_flow_in_order() {
     assert_eq!(body["unread"], json!([]));
     assert!(!body.to_string().contains(GHP), "a secret is never shown");
     // The history is read as the person.
-    assert!(r.tracker.world.sent_by(&Actor::Person(person_key("jules"))) > 0);
+    assert!(r.tracker.world.sent_by(&r.jules_actor()) > 0);
     samples::check("debug.json", answer(status, body));
 }
 
@@ -6556,7 +6914,7 @@ async fn a_reader_without_access_gets_no_debug_output() {
     let (status, body) = r.obeya(&session, "GET", "ticket/431/debug", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
 }
@@ -6567,7 +6925,7 @@ async fn an_unknown_ticket_has_no_debug_output() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/999/debug", None).await;
     assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"], "There is no such ticket here.");
+    assert_eq!(body["title"], "There is no such ticket here.");
 }
 
 #[tokio::test]
@@ -6684,7 +7042,7 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
     );
     // Access was asked again on filing, as the person, never as the App
     // (the test's site files with no request of its own).
-    let jules = Actor::Person(person_key("jules"));
+    let jules = r.jules_actor();
     assert_eq!(r.report.world.sent_by(&jules), 2);
     assert_eq!(r.report.world.sent(), 2);
     // The answer to whether one may file is kept a while.
@@ -6730,7 +7088,7 @@ async fn a_person_without_access_cannot_file() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     samples::check("report.refused.json", answer(status, body));
@@ -6744,7 +7102,7 @@ async fn a_person_without_access_cannot_file() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     assert!(r.report.filed().is_empty());
@@ -6758,6 +7116,35 @@ async fn a_person_without_access_cannot_file() {
         )
         .await;
     assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn with_no_obeya_set_up_a_debug_report_is_refused_and_files_nothing() {
+    // A workshop whose settings register no Obeya annex has no row for
+    // Obeya's repository and keeps no report site (main.rs). A filing
+    // pressed there says so, asks GitHub nothing and files nothing.
+    let r = rig_reporting(
+        true,
+        false,
+        settings::Roll::Off,
+        settings::Milestones::Industry,
+        crate::support::obeya_keys(),
+        false,
+    )
+    .await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["title"],
+        "Debug reports cannot be filed on this host: no Obeya is set up here."
+    );
+    assert_eq!(body["title"], workshop::report::NO_OBEYA);
+    assert!(r.report.filed().is_empty());
+    assert_eq!(r.report.world.sent(), 0, "GitHub was asked");
 }
 
 #[tokio::test]
@@ -6781,8 +7168,8 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
 /// Obeya's POST doors read their bodies through the size gate of
 /// `web.rs`, in the handlers behind `obeya_factory`: the route table
 /// names the dispatcher as their owner, so no text it reads reaches the
-/// answer, and the doors are proven here instead, in the running App, as
-/// the wizard's doors are in `wizard_api.rs` (#2197). The cap is read
+/// answer, and the doors are proven here instead, in the running App
+/// (#2197). The cap is read
 /// from its owner, `BODY_MAX`, not copied, and each body is padded to
 /// exactly its byte count: the cap passes, the cap and one is refused.
 /// The report door reads through the gate of its output, whose cap the
@@ -6815,7 +7202,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
             )
             .await;
         assert_eq!(status, 413, "POST {rest}: {v}");
-        assert_eq!(v["error"], "the request is too big", "POST {rest}");
+        assert_eq!(v["title"], "the request is too big", "POST {rest}");
         let (status, v) = r
             .obeya(&session, "POST", rest, Some(padded(base, BODY_MAX)))
             .await;
@@ -6842,7 +7229,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .obeya(&session, "POST", "report", Some(padded(filing(), gate + 1)))
         .await;
     assert_eq!(status, 413, "the report gate: {v}");
-    assert_eq!(v["error"], "the request is too big", "the report gate");
+    assert_eq!(v["title"], "the request is too big", "the report gate");
     // The frame code's door, asked with the key alone.
     let (status, v) = r
         .send(
@@ -6857,7 +7244,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .await;
     assert_eq!(status, 413, "POST /annex/obeya/take: {v}");
     assert_eq!(
-        v["error"], "the request is too big",
+        v["title"], "the request is too big",
         "POST /annex/obeya/take"
     );
     let (status, v) = r
@@ -6909,6 +7296,18 @@ const FACTORY_ROUTES: [(&str, &str); 24] = [
 /// The four sentences tehas-obeya matches in an answer's "error"
 /// (`workshop_sync::obeya::says`), on every route and status where it reads
 /// them: its industry adapter compares them as they are.
+/// A problem's title and the kind its type names, the word after the
+/// type's last colon (#2093): what Obeya reads of a refusal.
+#[track_caller]
+fn said(body: &Value) -> (&str, &str) {
+    let title = body["title"].as_str().unwrap_or_default();
+    let kind = body["type"]
+        .as_str()
+        .and_then(|t| t.rsplit(':').next())
+        .unwrap_or_default();
+    (title, kind)
+}
+
 #[tokio::test]
 async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
@@ -6937,8 +7336,8 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         ] {
             let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
             assert_eq!(
-                (status, &body["error"]),
-                (401, &json!(KEY_REFUSED)),
+                (status, &body["title"], said(&body)),
+                (401, &json!(KEY_REFUSED), (KEY_REFUSED, "key-refused")),
                 "{method} {path}"
             );
         }
@@ -6953,14 +7352,18 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let path = format!("/annex/obeya/f/{OFF}/{rest}");
         let (status, body) = r.send(method, &path, &person, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"]),
-            (404, &json!(NOT_ON)),
+            (status, &body["title"], said(&body)),
+            (404, &json!(NOT_ON), (NOT_ON, "not-on")),
             "{method} {path}"
         );
     }
     let path = format!("/annex/obeya/who?factory={OFF}");
     let (status, body) = r.send("GET", &path, &person, None).await;
-    assert_eq!((status, &body["error"]), (404, &json!(NOT_ON)), "{path}");
+    assert_eq!(
+        (status, &body["title"], said(&body)),
+        (404, &json!(NOT_ON), (NOT_ON, "not-on")),
+        "{path}"
+    );
     let (status, body) = r
         .send(
             "GET",
@@ -6975,8 +7378,8 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     for (method, rest) in FACTORY_ROUTES {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"]),
-            (403, &json!(NOT_A_READER)),
+            (status, &body["title"], said(&body)),
+            (403, &json!(NOT_A_READER), (NOT_A_READER, "not-a-reader")),
             "{method} {rest}"
         );
     }
@@ -6986,13 +7389,14 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let session = r.session().await;
         let (status, body) = r.obeya(&session, "GET", "releases", None).await;
         assert_eq!(
-            (status, &body["error"]),
-            (404, &json!(NO_RELEASES)),
+            (status, &body["title"], said(&body)),
+            (404, &json!(NO_RELEASES), (NO_RELEASES, "no-releases")),
             "{mode:?}"
         );
         // The words themselves, as Obeya matches them: the constant alone
         // would follow a change to them.
-        assert_eq!(body["error"], "This factory plans no releases.", "{mode:?}");
+        assert_eq!(body["title"], "This factory plans no releases.", "{mode:?}");
+        assert_eq!(body["title"], "This factory plans no releases.", "{mode:?}");
         if mode == settings::Milestones::None {
             samples::check("releases.unplanned.json", answer(status, body));
         }
@@ -7651,7 +8055,7 @@ async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (
             409,
             &json!("The checks of the version bump have not passed yet.")
@@ -7749,14 +8153,14 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
                 .await
             }
         };
-        // A filing is refused at its first write, the wizard's, which says
-        // so in the wizard's words; a release press says Obeya's.
+        // A filing is refused at its first write, the person acts', which
+        // says so in their words; a release press says Obeya's.
         let says = if what == "file" {
             "GitHub does not accept your sign-in. Sign in again."
         } else {
             "sign in first"
         };
-        assert_eq!((status, &body["error"]), (401, &json!(says)), "{what}");
+        assert_eq!((status, &body["title"]), (401, &json!(says)), "{what}");
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 401, "{what}: the sessions ended");
     }

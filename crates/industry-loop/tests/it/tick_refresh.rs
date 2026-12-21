@@ -141,6 +141,9 @@ impl Backend for Fake {
             ("status", _) => ok(status.to_string()),
             ("limit", Some("--json")) => ok(json!({"api": 1, "state": "none"}).to_string()),
             ("limit", _) => ok("{}".to_owned()),
+            // The adapter read (#2506): refused here, as every released
+            // factory refuses it under the plugins hold.
+            ("plugin", _) => exit(78, "TEHAS_PLUGINS names no plugin"),
             (other, _) => panic!("unexpected tehas {other}"),
         })
     }
@@ -173,7 +176,7 @@ fn settings() -> settings::Settings {
     };
     put(
         "industry.toml",
-        "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
+        "[adapter]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
          platform = \"git@github.com:acme/tehas.git\"\n\n[pool.main]\nceiling = 2\n\n\
          [size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n",
     );
@@ -250,6 +253,20 @@ async fn a_factory_without_the_refresh_features_is_never_asked() {
     assert!(fake.refreshes().is_empty());
     assert!(m.managed_names().is_empty());
     assert!(m.saved.refreshes.is_empty());
+}
+
+/// A factory whose `tehas api` lists exactly the words of the vendored
+/// kit's `api/features.txt`, and so neither plugin word, is managed: the
+/// plugin words gate the plugin push alone (#1760, spec
+/// `2026-12-07-plugin-page.md`, "What industry reads from a factory").
+#[tokio::test]
+async fn a_factory_of_the_kit_s_words_is_managed() {
+    let words = factory_api::kit_words();
+    assert!(!words.contains(&"plugin-fleet"));
+    let fake = Fake::new(&words);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(m.managed_names(), BTreeSet::from(["web".to_owned()]));
 }
 
 #[tokio::test]

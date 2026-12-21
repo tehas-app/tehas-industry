@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-end.schema.json",
+  "title": "The host's annex end",
+  "description": "The end of a stream an embedded UI plugin subscribed to on its own annex, or of a call that has no response to give, by `why`: refused (a refused read), lost (the annex's stream dropped), closed (the host closed it: a new load, off, sign out), down (the annex is not reachable), reload (the annex does not serve the framed version; the host element shows the person its own note with a reload press, outside the frame), no-relay (the host page set no relay) and failed (the relay failed, or answered past the host's limit or out of shape). Words may be added in a later release; a view reads a word it does not know as an end. For an embedded UI plugin only, a plugin read under an annex whose manifest names that annex in `requires.annex`: the host relayed the stream from that plugin's own annex alone, over the annex's bridge with the annex key; the view never holds the annex key or the person's credential, and the frame keeps `connect-src 'none'`. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. At most 1048576 bytes as JSON, the host's limit on every message it sends a view. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "id",
+    "why"
+  ],
+  "properties": {
+    "type": {
+      "const": "end"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,32}$",
+      "description": "The id of the subscribe whose stream ended (plugin-view-subscribe.schema.json), or of the request that has no response (plugin-view-request.schema.json)."
+    },
+    "why": {
+      "type": "string",
+      "pattern": "^[a-z][a-z-]{0,31}$",
+      "description": "Why the stream or the call ended, by code: refused, lost, closed, down, reload, no-relay or failed, or a word the release does not name yet, which a view reads as an end."
+    }
+  }
+}

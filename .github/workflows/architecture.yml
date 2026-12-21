@@ -1,11 +1,11 @@
-# The architecture test of tehas-standard std4: scripts/architecture.py
+# The architecture test of coding standard std4: scripts/architecture.py
 # checks what .tehas/architecture.toml lists, and scripts/architecture_test.py tests
 # the script. The script is one file, the same in every repository of the
 # tehas system; it changes in all of them together, never in one copy.
 #
 # The script enforces where .tehas/tehas.toml's [standard] version says v2 or above and skips
-# at v1. On pull requests into refactor/coding-standard-v2, the branch that
-# moved the code to v2, it runs with --force. On every pull request it also
+# at v1. On pull requests into v22_riphub, the working branch of this line,
+# it runs with --force. On every pull request it also
 # compares with the base, so a limit is not raised or a check narrowed without
 # its reason. On main the script enforces v2 (since a07fbaa6, 2.0.0-alpha.1);
 # where it is not in the tree, this job says so and passes. Pushes to the
@@ -44,7 +44,7 @@ jobs:
             exit 0
           fi
           python3 -I scripts/architecture_test.py
-          if [ "$BASE_REF" = "refactor/coding-standard-v2" ]; then
+          if [ "$BASE_REF" = "v22_riphub" ]; then
             python3 -I scripts/architecture.py --force --base "origin/$BASE_REF"
           elif [ -n "$BASE_REF" ]; then
             python3 -I scripts/architecture.py --base "origin/$BASE_REF"

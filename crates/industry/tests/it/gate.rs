@@ -29,7 +29,6 @@ fn chat() -> settings::Workshop {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         annexes: Vec::new(),
         senders: Default::default(),
     }
@@ -322,7 +321,74 @@ fn gate_refuses_an_issue_that_is_not_a_number() {
 /// A request for each arm of the gate's `parse`, and the form `industry
 /// millwright-gate`'s help gives it. Two arms can share a form, as `disk` and
 /// `disk --full` do. The arms' patterns are read from `gate.rs` by [`arms`].
-const FORMS: [(&str, &str); 21] = [
+const C_FULL: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The gate's one write word for the plugin page: a person's code approval
+/// for a commit goes to the factory as `factory plugin-approve <project>
+/// <name> <commit>` (spec `2026-12-07-plugin-page.md`, "What each factory
+/// runs"): the words name only the factory, the plugin and the commit, and
+/// the `dist/` hash and the account id of the code record come from the
+/// record, never from the request.
+#[test]
+fn gate_allows_the_plugin_approve_of_a_factory_of_workshop_only() {
+    let c = chat();
+    assert_eq!(
+        parse(
+            &format!("factory plugin-approve acme-web review {C_FULL}"),
+            &c
+        ),
+        Ok(Gated::PluginApprove {
+            name: "acme-web".to_owned(),
+            plugin: "review".to_owned(),
+            commit: C_FULL.to_owned(),
+        })
+    );
+    for bad in [
+        format!("factory plugin-approve other review {C_FULL}"),
+        format!("factory plugin-approve acme-web Review {C_FULL}"),
+        format!("factory plugin-approve acme-web pluginname123 {C_FULL}"),
+        format!("factory plugin-approve acme-web 9review {C_FULL}"),
+        "factory plugin-approve acme-web review 0123456789abcdef0123456789abcdef012345".to_owned(),
+        "factory plugin-approve acme-web review 0123456789ABCDEF0123456789abcdef01234567"
+            .to_owned(),
+        "factory plugin-approve acme-web review v1.0.0".to_owned(),
+        "factory plugin-approve acme-web review".to_owned(),
+        "factory plugin-approve acme-web".to_owned(),
+        format!("factory plugin-approve acme-web review {C_FULL} extra"),
+        format!("factory plugin-approve acme-web review {C_FULL} --by 42"),
+        format!("factory plugin-approve acme-web --chat obeya review {C_FULL}"),
+    ] {
+        assert!(parse(&bad, &c).is_err(), "{bad:?} was taken");
+    }
+}
+
+/// The approval word is gated by the factory's `plugin-fleet` word: a
+/// factory listing exactly the vendored kit's words is managed and is
+/// refused for lacking it, one that lists it is refused only because the
+/// factory's approval command is still being built (#1760).
+#[test]
+fn the_plugin_approval_needs_the_plugin_fleet_word() {
+    let mut words = factory_api::kit_words();
+    let api = |words: &[&str]| {
+        factory_api::Api::parse(
+            &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words}).to_string(),
+        )
+        .unwrap()
+    };
+    let kit = api(&words);
+    kit.check_manageable().unwrap();
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&kit),
+        "the factory lacks plugin-fleet, so it takes no plugin approval"
+    );
+    words.extend(factory_api::PLUGIN_WORDS);
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&api(&words)),
+        "the factory's plugin approval command is still being built (tehas-factory#3301)"
+    );
+}
+
+const FORMS: [(&str, &str); 22] = [
     ("status --json", "status --json"),
     ("usage --json acme-web", "usage --json <project>"),
     ("live --json", "live --json"),
@@ -348,6 +414,10 @@ const FORMS: [(&str, &str); 21] = [
         "plugin-skills --chat <obeya|wizard|assistant>",
     ),
     (
+        "factory plugin-approve acme-web review 0123456789abcdef0123456789abcdef01234567",
+        "plugin-approve <name> <commit>",
+    ),
+    (
         "factory answer acme-web 12 retry --by jules",
         "answer <n> <choice> --by <login>",
     ),
@@ -359,24 +429,41 @@ const FORMS: [(&str, &str); 21] = [
 ];
 
 /// The patterns of the arms of `parse`'s match, but its last, from its source:
-/// each from its `[` to the `] =>` after it, with its whitespace made even. An
-/// arm this does not know how to read fails the test, and so does a count of
-/// arms other than the source's. [`fits`] cannot read an arm that joins
-/// patterns with `|` or has an `if`, which fails the test too.
+/// each from its `[` to the `] =>` after it, with its whitespace made even,
+/// and each `_ if command == gate_client::<NAME> =>` as the words of that
+/// request line, quoted. An arm this does not know how to read fails the
+/// test, and so does a count of arms other than the source's. [`fits`] cannot
+/// read an arm that joins patterns with `|` or has another `if`, which fails
+/// the test too.
 fn arms() -> Vec<String> {
     let source = include_str!("../../src/gate.rs");
     let body = source.split_once("pub fn parse(").unwrap().1;
     let body = body.split_once("match words.as_slice() {\n").unwrap().1;
     let body = body.split_once("\n        _ =>").unwrap().0;
     // rustfmt, which the gate checks, puts each arm 8 spaces in.
+    let mut arms = Vec::new();
+    let mut lines = 0;
     for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("        ")
-            && !rest.starts_with([' ', '[', ']', '}'])
+        let Some(rest) = line.strip_prefix("        ") else {
+            continue;
+        };
+        if let Some(name) = rest
+            .strip_prefix("_ if command == gate_client::")
+            .and_then(|r| r.split_once(" =>"))
+            .map(|(name, _)| name)
         {
+            let request = match name {
+                "STATUS" => gate_client::STATUS,
+                "LIVE" => gate_client::LIVE,
+                other => panic!("a request line of gate-client this test does not know: {other}"),
+            };
+            let words: Vec<String> = request.split(' ').map(|w| format!("{w:?}")).collect();
+            arms.push(words.join(", "));
+            lines += 1;
+        } else if !rest.starts_with([' ', '[', ']', '}']) {
             panic!("an arm of parse this test cannot read: {line}");
         }
     }
-    let mut arms = Vec::new();
     let mut rest = format!("\n{body}");
     while let Some((_, after)) = rest.split_once("\n        [") {
         let (arm, next) = after.split_once("] =>").expect("an arm ends in `] =>`");
@@ -387,7 +474,7 @@ fn arms() -> Vec<String> {
     assert!(!arms.is_empty(), "no arm of parse was read");
     assert_eq!(
         arms.len(),
-        body.matches("] =>").count(),
+        body.matches("] =>").count() + lines,
         "an arm of parse was not read"
     );
     arms
@@ -762,6 +849,9 @@ fn settings_repo(d: &TestDir, with_chat: bool) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.path().join("repo");
     copy_tree(&example, &repo);
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     if with_chat {
         with_a_server(&repo.join("industry.toml"));
         append(
@@ -1055,6 +1145,41 @@ fn gate_status_prints_the_view() {
     assert_eq!(v["at"], 1763000000);
     assert_eq!(err.lines().count(), 1, "one line per request: {err}");
     assert!(err.contains("status --json"), "{err}");
+}
+
+/// The gate's `status --json` prints the adapter row of a factory's row as
+/// the loop left it (#2506): the view the chat sees names the adapter the
+/// factory reported, with its state.
+#[test]
+fn gate_status_json_carries_the_adapter_row() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("status.json"),
+        r#"{"at":1763000000,"pools":[{"name":"main","ceiling":4,"max_wait":86400,
+            "factories":[{"name":"acme-web","priority":"high","tag":"v0.9.0",
+                          "installed":null,"running":0,"cycles":null,"plan":null,
+                          "why":null,"held":0,"problem":null,"limit_at":null,
+                          "adapter":{"read":"row","tag":"v0.9.0",
+                                     "commit":"0123456789abcdef0123456789abcdef01234567",
+                                     "asset_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                                     "component_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                                     "state":"ready","why":null}}]}]}"#,
+    )
+    .unwrap();
+    let (code, out, err) = gate(
+        Some("status --json"),
+        &[Path::new("--repo"), &repo, Path::new("--state"), &state],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    let adapter = &v["pools"][0]["factories"][0]["adapter"];
+    assert_eq!(adapter["read"], "row");
+    assert_eq!(adapter["tag"], "v0.9.0");
+    assert_eq!(adapter["state"], "ready");
+    assert_eq!(adapter["why"], serde_json::Value::Null);
 }
 
 #[test]
@@ -1698,9 +1823,9 @@ fn gate_allows_a_question_of_a_factory_of_workshop_only() {
 #[test]
 fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit() {
     use factory_api::factory::{Choice, QuestionOutcome};
-    const PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
+    let plan = factory_api::question_plan();
     let asked = "factory question acme-web 12";
-    let ((code, out, err), ran) = gate_on_incus(asked, PLAN, 0);
+    let ((code, out, err), ran) = gate_on_incus(asked, plan, 0);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
@@ -1726,11 +1851,11 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
         serde_json::from_str::<QuestionOutcome>(out.trim()).unwrap(),
         QuestionOutcome::NothingWaits
     );
-    let other = PLAN.replace(r#""issue": 12"#, r#""issue": 13"#);
+    let other = plan.replace(r#""issue": 12"#, r#""issue": 13"#);
     for (stdout, status) in [
-        (PLAN, 1),
-        (PLAN, 64),
-        (PLAN, 78),
+        (plan, 1),
+        (plan, 64),
+        (plan, 78),
         ("", 0),
         ("{}", 0),
         (other.as_str(), 0),
@@ -1748,8 +1873,7 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
 #[test]
 fn gate_answer_in_words_passes_them_on_standard_input() {
     use factory_api::factory::{AnswerOutcome, TEXT_MAX};
-    const OPTION: &str = include_str!("../../../../vendor/tehas/api/answer.option.json");
-    let printed = OPTION
+    let printed = factory_api::answer_option()
         .replace(r#""choice": "option""#, r#""choice": "text""#)
         .replace(r#""option": 2"#, r#""option": null"#);
     let asked = "factory answer acme-web 12 --text - --by alice";
@@ -1793,9 +1917,9 @@ fn gate_answer_in_words_passes_them_on_standard_input() {
 #[test]
 fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
     use factory_api::factory::AnswerOutcome;
-    const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/answer.sample.json");
+    let sample = factory_api::answer_sample();
     let asked = "factory answer acme-web 12 retry --by alice";
-    let ((code, out, err), ran) = gate_on_incus(asked, SAMPLE, 0);
+    let ((code, out, err), ran) = gate_on_incus(asked, sample, 0);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
@@ -1824,10 +1948,10 @@ fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
             want
         );
     }
-    let other = SAMPLE.replace(r#""issue": 12"#, r#""issue": 13"#);
+    let other = sample.replace(r#""issue": 12"#, r#""issue": 13"#);
     for (stdout, status) in [
-        (SAMPLE, 2),
-        (SAMPLE, 77),
+        (sample, 2),
+        (sample, 77),
         ("", 0),
         ("{}", 0),
         (other.as_str(), 0),

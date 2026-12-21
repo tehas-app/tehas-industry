@@ -13,11 +13,9 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
-use github_client::ports::mark_of;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
-use queue::ticket::Ticket;
-use queue::ticket::{PLAN, PLANNING, READY, REFINE, RUNNING};
+use queue::ticket::{Ticket, mark_of};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;
@@ -25,20 +23,22 @@ use serde_json::{Value, json};
 use settings::secrets::same;
 use tehas_ports::WorkItem;
 
-use crate::github;
 use crate::milestones;
+use crate::open_work;
 use crate::ticket_chat;
 use workshop_auth::Served;
+use workshop_sessions::AppLogin;
 
 /// What an annex's grants must hold for each route under its door.
 mod grants;
 /// The same readers of one ticket as the board reads it for its page.
 mod item;
-/// The sentences tehas-obeya matches in an answer's `"error"`, named here.
+/// The sentences tehas-obeya matches in a refusal, named here with their
+/// kinds.
 mod says;
 pub use grants::{Admit, Asks, Grant, Grants, asks};
 pub use item::{item_ask_candidates, item_millwright_acts, item_open_ask, item_open_pulls};
-pub use says::{GRANT_REFUSED, KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+pub use says::{GRANT_REFUSED, KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON, refusal_kind};
 
 /// The kind of a ticket's state, the variant of `queue::ticket::Ticket` in
 /// snake case, so Obeya need not read the sentence that says it.
@@ -64,10 +64,16 @@ pub fn kind(t: &Ticket) -> &'static str {
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
 
-/// The labels of a ticket a cycle or a planning session owns, or whose
+/// The marks of a ticket a cycle or a planning session owns, or whose
 /// start is asked for: the millwright reads no answer on it then
 /// (millwright's `facts::BUSY`).
-const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
+const BUSY: [tehas_ports::Mark; 5] = [
+    tehas_ports::Mark::State(tehas_ports::State::Running),
+    tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+    tehas_ports::Mark::Act(tehas_ports::Act::Plan),
+    tehas_ports::Mark::State(tehas_ports::State::Planning),
+    tehas_ports::Mark::Act(tehas_ports::Act::Refine),
+];
 
 /// The accounts whose marked comments are the machine's, as the millwright
 /// tells them (millwright's `facts::Factory`): its own login, which writes
@@ -76,8 +82,8 @@ const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 /// or `<slug>`, as `queue::login::same_login` compares them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
-    pub millwright: String,
-    pub factory: String,
+    pub millwright: AppLogin,
+    pub factory: AppLogin,
 }
 
 /// An open ask of the millwright on a ticket: its question and choices.
@@ -174,7 +180,7 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
 /// no mark can have (`TicketDigest::labels`, tehas's Decided 130), such as
 /// `won't fix`. Display alone: nothing decides by the names.
 pub fn labels_shown_of(item: &WorkItem) -> BTreeSet<String> {
-    let mut labels = github::labels_of(item);
+    let mut labels = open_work::labels_of(item);
     labels.extend(
         (item.ticket.digest.labels.iter())
             .filter(|l| tehas_ports::MarkName::new(l.as_str()).is_err())
@@ -196,7 +202,7 @@ pub fn urgent_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> bool {
     // An issue the queue does not list, as an epic's own, has no factory
     // state; one that waits for approval adds nothing to urgency.
     let state = view.state(n).cloned().unwrap_or(State::NeedsApproval);
-    let labels = github::labels_of(item);
+    let labels = open_work::labels_of(item);
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
     release::urgent(&now, &state, &labels, None)
 }
@@ -266,7 +272,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
         "title": digest.title,
         "url": digest.link.as_str(),
         "author": digest.author.as_ref().map(|a| a.login.as_str()),
-        "createdAt": github::created(item),
+        "createdAt": open_work::created(item),
         "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
@@ -400,7 +406,7 @@ fn ticket_title(view: &View, n: u64) -> String {
 }
 
 /// An open ticket an answer leaves out because the last sync could not
-/// read it, with why in a person's words (`github::outcome_clause` with
+/// read it, with why in a person's words (`open_work::outcome_clause` with
 /// `Speaker::Plain`, which never names the code host's product).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LeftOut {
@@ -573,7 +579,7 @@ pub fn not_placed(open: &BTreeMap<u64, WorkItem>) -> BTreeSet<u64> {
 /// The most sub-tickets one filing makes.
 pub const SUBS_MAX: usize = 10;
 /// The longest draft id Obeya may send: the workshop adds its own prefix
-/// and a sub-ticket's place to it, within the wizard's 64.
+/// and a sub-ticket's place to it, within the person acts' 64.
 pub const DRAFT_MAX: usize = 48;
 
 /// A filing as Obeya asks for it.
@@ -588,7 +594,7 @@ pub struct Filing {
 }
 
 /// The filing in a request's JSON, or the sentence that says why it is not
-/// one. The wizard's own checks of each title and body follow.
+/// one. The person acts' own checks of each title and body follow.
 pub fn filing(v: &Value) -> Result<Filing, String> {
     let draft = v["draft"].as_str().unwrap_or("");
     let ok_draft = !draft.is_empty()
@@ -674,8 +680,8 @@ pub fn sibling_url(url: &str, n: u64) -> String {
     }
 }
 
-/// The wizard's draft id of a filing's parent, and of its sub-ticket `i`:
-/// kept apart from the wizard's own drafts by a prefix. The parent and the
+/// The draft id of a filing's parent, and of its sub-ticket `i`, in the
+/// person acts' store: kept apart from other drafts by a prefix. The parent and the
 /// sub-tickets have prefixes of their own, and a sub-ticket's place comes
 /// before the draft, so no draft's parent or part can take another's id:
 /// draft `a-1` and the first part of draft `a` file apart.
@@ -848,9 +854,8 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
 }
 
 /// What lets Obeya call the workshop's `/annex/obeya/` routes, and the one
-/// origin besides the wizard's that a frame's code may be posted to. It is
-/// here, beside Obeya's sentences, and not with the wizard's access in
-/// `auth`: the sentence that says Obeya is not on is one of [`says`]. The
+/// origin a frame's code may be posted to. It is here, beside Obeya's
+/// sentences, and not in `auth`: the sentence that says Obeya is not on is one of [`says`]. The
 /// door checks the key in [`AnnexKeys`]; this keeps it for the workshop's
 /// own asks of Obeya. Its `Debug` shows the key as `Secret(..)`.
 pub struct ObeyaAccess {

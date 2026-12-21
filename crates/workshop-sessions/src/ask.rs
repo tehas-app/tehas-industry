@@ -19,7 +19,9 @@
 //! leaves the deck with the next pass, which is what keeps a button honest: a
 //! row that comes back every hour was never settled.
 
+use port_site::entry::item_of_page;
 use serde::{Deserialize, Serialize};
+use tehas_ports::{Item, TicketKey};
 
 /// The most choices one ask may answer with. Past it the choices are not a
 /// decision a button answers, so the ask gets no choices at all rather than
@@ -275,8 +277,8 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// Whether a kept link reads. `link` stores the path of a GitHub issue or
-/// pull request (`owner/repo/pull/1260`), which is what the page turns into
+/// Whether a kept link reads. `link` stores the path of an issue's or a
+/// pull request's page (`owner/repo/pull/1260`), which is what the page turns into
 /// an address, so there is no scheme to check; what must not be in it is a
 /// fragment that could leave the site or reach the page as anything but text.
 fn reads_link(path: &str) -> bool {
@@ -289,60 +291,50 @@ fn reads_link(path: &str) -> bool {
         && !path.starts_with('.')
 }
 
-/// A GitHub URL from an ask's question or a report line, so a row can offer
-/// the page it belongs to. The punctuation that cannot belong to a URL is
-/// cut from both ends of the word, which is what lets
-/// "merge https://github.com/o/r/pull/1260, then close it" offer its page.
-/// Only a plain `github.com/<owner>/<repo>/issues|pull/<n>` is taken, so a
-/// link the page offers cannot point somewhere else.
-/// The GitHub page an ask names, which is only ever the ask's own issue or
-/// pull request. `issue` is the ask's own, from the same row. A question
-/// naming no page, or a second one besides it, leaves `None`: pressing a
-/// button for this ask and landing on another issue's page misleads the
-/// person reading it, and a row with no link still tells the truth about the
-/// wait. A step has no id, so `None` asks no question of the link.
+/// The path and the number of the issue or pull request whose plain page
+/// `word` is: no anchor, and a path of at most [`LINK_MAX`]. The address is
+/// read with the host compiled in and no host is asked, so a wait keeps its
+/// row while the adapter's host is down.
+fn page_path(word: &str) -> Option<(&str, u64)> {
+    // A place on the page is not the page: the reader takes an anchor.
+    if word.contains('#') {
+        return None;
+    }
+    let number = match item_of_page(word)?.1 {
+        Item::Ticket(TicketKey::Number(n)) => n.get(),
+        Item::Change(n) => n.get(),
+        Item::Ticket(TicketKey::Key(_)) => return None,
+    };
+    let (_, path) = word.strip_prefix("https://")?.split_once('/')?;
+    (path.len() <= LINK_MAX).then_some((path, number))
+}
+
+/// The page an ask's question or a report line names, as the path its row
+/// keeps, so the row can offer the page it belongs to. The punctuation that
+/// cannot belong to a URL is cut from both ends of the word, which is what
+/// lets "merge <page>, then close it" offer the page. Only the plain page of
+/// an issue or a pull request is taken, so a link the page offers cannot
+/// point somewhere else.
+///
+/// The page is only ever the ask's own issue or pull request. `issue` is the
+/// ask's own, from the same row. A question naming no page, or a second one
+/// besides it, leaves `None`: pressing a button for this ask and landing on
+/// another issue's page misleads the person reading it, and a row with no
+/// link still tells the truth about the wait. A step has no id, so `None`
+/// asks no question of the link.
 pub fn link(text: &str, issue: Option<u64>) -> Option<String> {
     let mut found: Option<String> = None;
     for word in text.split_ascii_whitespace() {
         let word = word
             .trim_start_matches(['<', '(', '[', '"', '\'', '|'])
             .trim_end_matches(['>', ')', ']', '"', '\'', '|', ',', '.', ';', ':', '?']);
-        let Some(tail) = word.strip_prefix("https://github.com/") else {
-            continue;
-        };
-        // A tail with markup in it is not a URL, so it is no link at all.
-        // Checked here, where the answer is known, rather than against the
-        // question, which names its own pull request as often as not.
-        if tail.contains(['<', '>', '"', '`', '\\', '\'']) || tail.len() > LINK_MAX {
-            continue;
-        }
-        // owner / repo / kind / number, and nothing more: a URL with a fifth
-        // segment is a page this row has no business opening. The owner and
-        // repository are not checked beyond being there; the kind and the
-        // number are what says this is an issue or a pull request, and a
-        // number that is not the ask's own is a page this row will not open.
-        let mut parts = tail.split('/');
-        let (Some(owner), Some(repo), Some(kind), Some(number)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if owner.is_empty()
-            || repo.is_empty()
-            || !matches!(kind, "issues" | "pull")
-            || number.is_empty()
-            || !number.bytes().all(|b| b.is_ascii_digit())
-            || parts.next().is_some()
-        {
-            continue;
-        }
-        let Ok(number) = number.parse::<u64>() else {
+        let Some((path, number)) = page_path(word) else {
             continue;
         };
         if issue.is_some_and(|own| own != number) {
             return None;
         }
-        found = Some(tail.to_owned());
+        found = Some(path.to_owned());
     }
     found
 }
@@ -462,7 +454,7 @@ pub fn parse_waits(line: &str) -> Option<Ask> {
     // is where the person goes to read what the wait is, and a row whose link
     // does not belong to it invites them to the wrong one. The page checks it
     // the same way, and one rule held twice is a rule that drifts.
-    if !is_page(url) || !url.ends_with(&format!("/{issue}")) {
+    if page_path(url).is_none_or(|(_, number)| number != issue) {
         return None;
     }
     // The question is everything up to the marker, so a question that holds
@@ -481,28 +473,6 @@ pub fn parse_waits(line: &str) -> Option<Ask> {
         at: None,
     };
     ask.reads().then_some(ask)
-}
-
-/// Whether `url` is the plain GitHub page of issue or pull request `number`
-/// or of any number, which is what a row's own page must be.
-fn is_page(url: &str) -> bool {
-    let Some(tail) = url.strip_prefix("https://github.com/") else {
-        return false;
-    };
-    let mut parts = tail.split('/');
-    let (Some(owner), Some(repo), Some(kind), Some(number)) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    !owner.is_empty()
-        && !repo.is_empty()
-        && matches!(kind, "issues" | "pull")
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
-        && parts.next().is_none()
-        && tail.len() <= LINK_MAX
-        && !tail.contains(['<', '>', '"', '`', '\\', '\''])
 }
 
 /// The rows of a report, read from the lines the chat already holds. Rows

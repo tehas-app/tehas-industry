@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,8 +11,6 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
-use tehas_ports::fake::World;
-use tehas_ports::{AccountKind, Standing};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
@@ -21,8 +19,7 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
 use crate::support::{
-    Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
-    made_up_sign_ins, padded, seconds_now,
+    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, padded, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -568,7 +565,7 @@ async fn refused_move_is_409_with_reason() {
     assert_eq!(status, 409);
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        answer["error"],
+        answer["title"],
         "#2 is a part of epic #1, which keeps its chain order."
     );
     assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
@@ -1219,6 +1216,38 @@ async fn queue_cli_posts_move() {
     assert_eq!(printed["next"], json!([2]));
 }
 
+/// A refused move is told in the refusal's title, the one error shape's
+/// sentence (#2093): the subcommand reads no other member.
+#[tokio::test]
+async fn queue_cli_says_a_refusal_s_title() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let _ = s.read(&mut buf).await;
+        let body = r#"{"type":"x:conflict","title":"Held back by its chain.","status":409}"#;
+        let answer = format!(
+            "HTTP/1.1 409 Conflict\r\ncontent-type: application/problem+json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(answer.as_bytes()).await.unwrap();
+    });
+    let home = testing::TestDir::new("workshop-home");
+    let out = tokio::process::Command::from(crate::program::workshop(&home))
+        .args(["queue", FACTORY, &pin9(0).to_string()])
+        .env("INDUSTRY_WORKSHOP_LISTEN", addr.to_string())
+        .output()
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Held back by its chain."), "{said}");
+}
+
 #[tokio::test]
 async fn queue_cli_fails_closed() {
     let home = testing::TestDir::new("workshop-home");
@@ -1240,16 +1269,17 @@ async fn queue_cli_fails_closed() {
     assert_eq!(run(&["nonsense"], None), Some(64));
 }
 
-// --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
+// --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
 
 use testing::TestDir;
-use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
+use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_sync::obeya::ObeyaAccess;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
-/// `server` with the sign-in and the wizard's access, and jules's landing
+/// `server` with the sign-in and Obeya's access, and jules's landing
 /// cookie.
-async fn signed_server() -> (Server, Arc<Auth>, String) {
+async fn signed_server() -> (Server, Arc<Auth>, String, Person) {
     let s = server().await;
     let auth = Arc::new(
         Auth::new(Sites {
@@ -1258,24 +1288,25 @@ async fn signed_server() -> (Server, Arc<Auth>, String) {
         .with_factories([FACTORY.to_owned()]),
     );
     s.app.sign_in_with(Arc::clone(&auth));
-    s.app
-        .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()));
+    s.app.obeya_with(
+        ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
+    );
+    s.app.annex_keys_with(crate::support::obeya_keys());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let id = auth
-        .session_for(Person::new("jules".into(), "gho_secret".into()), now)
-        .unwrap();
-    (s, auth, format!("industry_session={id}"))
+    let jules = Person::new("jules".into(), "gho_secret".into());
+    let id = auth.session_for(jules.clone(), now).unwrap();
+    (s, auth, format!("industry_session={id}"), jules)
 }
 
-/// With no watched factory there is no sign-in site: a GitHub sign-in on the
-/// landing site answers 503, naming why, and sends no one to GitHub (I4
-/// slice 20a; 1.x signed in with no factory).
+/// A workshop that was never told its gateway and client id signs no one
+/// in: the landing site answers its sign-in with 503, in our words, and
+/// sends no one to GitHub (I-P15b).
 #[tokio::test]
 async fn with_no_sign_in_site_a_sign_in_answers_503() {
-    let (s, _auth, _) = signed_server().await;
+    let (s, _auth, _, _) = signed_server().await;
     let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
     assert_eq!(status, 503, "{body}");
     assert!(body.contains("no one signs in here"), "{body}");
@@ -1314,75 +1345,9 @@ async fn raw(
 }
 
 #[tokio::test]
-async fn the_frame_page_posts_only_to_the_wizard_origin() {
-    let (s, auth, cookie) = signed_server().await;
-    let path = frame_path(WIZARD, &challenge(VERIFIER));
-    let (status, _, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
-    assert_eq!(status, 200, "{page}");
-    assert_eq!(page.matches("<script").count(), 1, "{page}");
-    assert!(!page.contains("src="), "{page}");
-    let code = code_in(&page);
-    assert!(
-        page.contains(&format!(
-            "window.opener.postMessage({{code:\"{code}\"}},\"{WIZARD}\")"
-        )),
-        "{page}"
-    );
-    assert!(page.contains("window.close()"), "{page}");
-    assert!(!page.contains("gho_secret"));
-    assert!(
-        auth.frame_take(Seat::Wizard, &code, VERIFIER, net::now())
-            .is_some()
-    );
-
-    // Any other origin is refused before anything else.
-    for other in [
-        "http://evil.example",
-        "http://wizard.tehas/",
-        "http://wizard.tehas:8080",
-        "https://wizard.tehas",
-        "*",
-    ] {
-        let (status, _, body) = raw(
-            &s,
-            "GET",
-            &frame_path(other, &challenge(VERIFIER)),
-            &[("cookie", &cookie)],
-            None,
-        )
-        .await;
-        assert_eq!(status, 400, "{other}: {body}");
-        assert!(!body.contains("postMessage"));
-    }
-    for bad in ["", "short", &"A".repeat(44)] {
-        let (status, _, _) = raw(
-            &s,
-            "GET",
-            &frame_path(WIZARD, bad),
-            &[("cookie", &cookie)],
-            None,
-        )
-        .await;
-        assert_eq!(status, 400, "{bad}");
-    }
-
-    // Not signed in: the sign-in page, which comes back here.
-    let (status, _, page) = raw(&s, "GET", &path, &[], None).await;
-    assert_eq!(status, 200);
-    assert!(!page.contains("postMessage"), "{page}");
-    assert!(
-        page.contains(&format!(
-            "/auth/signin?back={}",
-            workshop_auth::form(&path).replace('&', "&amp;")
-        )),
-        "{page}"
-    );
-}
-
-#[tokio::test]
 async fn the_frame_page_is_not_framable() {
-    let (s, _, cookie) = signed_server().await;
-    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (s, _, cookie, _) = signed_server().await;
+    let path = frame_path(OBEYA, &challenge(VERIFIER));
     let (status, headers, page) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
     assert_eq!(status, 200);
     let csp = headers["content-security-policy"].to_str().unwrap();
@@ -1405,154 +1370,10 @@ async fn the_frame_page_is_not_framable() {
 
 #[tokio::test]
 async fn the_frame_page_is_only_on_the_landing_site() {
-    let (s, _, _) = signed_server().await;
-    let path = frame_path(WIZARD, &challenge(VERIFIER));
+    let (s, _, _, _) = signed_server().await;
+    let path = frame_path(OBEYA, &challenge(VERIFIER));
     let resp = s.send("GET", &path, CHAT, None, None).await;
     assert_ne!(resp.status(), 200);
-}
-
-/// A frame session for jules, the way the wizard gets one.
-async fn frame_session(s: &Server, cookie: &str) -> String {
-    let path = frame_path(WIZARD, &challenge(VERIFIER));
-    let (_, _, page) = raw(s, "GET", &path, &[("cookie", cookie)], None).await;
-    let code = code_in(&page);
-    let (status, _, body) = raw(
-        s,
-        "POST",
-        "/wizard/take",
-        &[("x-industry-wizard", WIZARD_KEY)],
-        Some(json!({"code": code, "verifier": VERIFIER})),
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    v["session"].as_str().unwrap().to_owned()
-}
-
-#[tokio::test]
-async fn wizard_routes_without_the_key_are_401() {
-    let (s, _, cookie) = signed_server().await;
-    let session = frame_session(&s, &cookie).await;
-    let (status, _, body) = raw(
-        &s,
-        "GET",
-        "/wizard/who",
-        &[
-            ("x-industry-wizard", WIZARD_KEY),
-            ("x-industry-session", &session),
-        ],
-        None,
-    )
-    .await;
-    assert_eq!((status, body.as_str()), (200, "{\"login\":\"jules\"}"));
-
-    let wrong = [
-        vec![("x-industry-session", session.as_str())],
-        vec![
-            ("x-industry-wizard", "nope"),
-            ("x-industry-session", session.as_str()),
-        ],
-        vec![
-            ("x-industry-wizard", ""),
-            ("x-industry-session", session.as_str()),
-        ],
-        vec![
-            ("x-industry-wizard", "nope"),
-            ("x-industry-session", session.as_str()),
-            ("cookie", cookie.as_str()),
-        ],
-    ];
-    for headers in &wrong {
-        for (method, path) in [
-            ("GET", "/wizard/who"),
-            ("POST", "/wizard/take"),
-            ("GET", "/wizard/other"),
-        ] {
-            let (status, _, body) = raw(&s, method, path, headers, Some(json!({}))).await;
-            assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
-            assert!(!body.contains("jules"));
-        }
-    }
-    // The key without a live session is 401 too, and a cookie is no session.
-    for headers in [
-        vec![("x-industry-wizard", WIZARD_KEY)],
-        vec![
-            ("x-industry-wizard", WIZARD_KEY),
-            ("x-industry-session", "nope"),
-        ],
-        vec![
-            ("x-industry-wizard", WIZARD_KEY),
-            ("cookie", cookie.as_str()),
-        ],
-    ] {
-        let (status, _, _) = raw(&s, "GET", "/wizard/who", &headers, None).await;
-        assert_eq!(status, 401, "{headers:?}");
-    }
-    // A code workshop never gave is 401.
-    let (status, _, _) = raw(
-        &s,
-        "POST",
-        "/wizard/take",
-        &[("x-industry-wizard", WIZARD_KEY)],
-        Some(json!({"code": "0".repeat(64), "verifier": VERIFIER})),
-    )
-    .await;
-    assert_eq!(status, 401);
-}
-
-#[tokio::test]
-async fn a_landing_sign_out_ends_the_frame_session() {
-    let (s, _, cookie) = signed_server().await;
-    let session = frame_session(&s, &cookie).await;
-    let (status, _, _) = raw(
-        &s,
-        "POST",
-        "/auth/signout",
-        &[
-            ("cookie", &cookie),
-            ("origin", &format!("http://{LANDING}")),
-        ],
-        None,
-    )
-    .await;
-    assert_eq!(status, 303);
-    let (status, _, _) = raw(
-        &s,
-        "GET",
-        "/wizard/who",
-        &[
-            ("x-industry-wizard", WIZARD_KEY),
-            ("x-industry-session", &session),
-        ],
-        None,
-    )
-    .await;
-    assert_eq!(status, 401);
-}
-
-#[tokio::test]
-async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
-    let s = server().await;
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    s.app.sign_in_with(Arc::clone(&auth));
-    let id = auth
-        .session_for(Person::new("jules".into(), "gho_secret".into()), net::now())
-        .unwrap();
-    let cookie = format!("industry_session={id}");
-    let path = frame_path(WIZARD, &challenge(VERIFIER));
-    let (status, _, _) = raw(&s, "GET", &path, &[("cookie", &cookie)], None).await;
-    assert_eq!(status, 404);
-    let (status, _, _) = raw(
-        &s,
-        "GET",
-        "/wizard/who",
-        &[("x-industry-wizard", WIZARD_KEY)],
-        None,
-    )
-    .await;
-    assert_eq!(status, 401);
 }
 
 /// A pass that guessed a verb (`queue next`) is told its argument was read as
@@ -1720,11 +1541,38 @@ fn pressed_view() -> workshop_sync::milestones::View {
 
 #[tokio::test]
 async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
-    let (s, _, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
-    // No cookie: the dashboard has no sign-in, and neither has this.
+    // The rule of tehas-app/tehas-industry#2943 reads the repository: the
+    // workshop knows acme-web, and GitHub says its repository is public.
+    let world = tehas_ports::fake::World::new()
+        .with_account(
+            "jules",
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        )
+        .person(jules.key(), "jules");
+    s.app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
+        endpoints: Vec::new(),
+    });
+    s.app.keep_tickets(
+        vec![workshop_sync::ticket_chat::Setup {
+            factory: FACTORY.into(),
+            repo: "acme/acme-web".into(),
+            tickets: settings::Tickets::Managed,
+            markers: Default::default(),
+            machine: Default::default(),
+        }],
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
+        )]),
+    );
+    // Public stays public: no cookie, and the framed view answers.
     let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;
     assert_eq!(status, 200, "{page}");
     let policy = headers["content-security-policy"].to_str().unwrap();
@@ -1745,31 +1593,41 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     assert_eq!(v["view"]["buttons"], json!({"patch": null, "minor": null}));
     assert!(v["view"]["pending"].is_null(), "{body}");
     assert!(!body.contains("jules"), "no login: {body}");
-    // The full view, its JSON and every press still need the sign-in.
+    // The full view follows its repository too: a public one answers it
+    // with no sign-in (#2943). Every press keeps the sign-in's gate.
+    for path in [
+        "/factory/acme-web/milestones",
+        "/factory/acme-web/milestones.json",
+    ] {
+        let (status, _, _) = raw(&s, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}");
+    }
     for (method, path) in [
-        ("GET", "/factory/acme-web/milestones"),
-        ("GET", "/factory/acme-web/milestones.json"),
         ("POST", "/factory/acme-web/milestones"),
         ("POST", "/factory/acme-web/releases"),
     ] {
         let (status, _, body) = raw(&s, method, path, &[], Some(json!({"action": "plan"}))).await;
-        // A page without the sign-in is the sign-in page.
+        // A press without the sign-in is the sign-in page.
         let gated = status != 200 || !body.contains("data-factory");
         assert!(gated, "{method} {path}: {status} {body}");
     }
-    // A factory without milestones has no Releases view.
+    // A factory without milestones has no Releases view: signed in, its
+    // name reaches the arm, which has nothing to answer (#2943).
     for path in ["/factory/other/releases", "/factory/other/releases.json"] {
-        assert_eq!(raw(&s, "GET", path, &[], None).await.0, 404, "{path}");
+        let (status, _, _) = raw(&s, "GET", path, &[("cookie", &cookie)], None).await;
+        assert_eq!(status, 404, "{path}");
     }
 }
 
 /// The factories are signed-in content: a signed-out visitor, at the
-/// gate's sign-in page, at `/signin`, or at the Releases view the
-/// dashboard frames with no sign-in, is told no factory's name. The
-/// Releases view is a frame and draws no bar at all, cookie or not.
+/// gate's sign-in page or at `/signin`, is told no factory's name. The
+/// Releases view follows its repository too (#2943, the owner's ruling):
+/// of a factory the workshop holds no repository for, a signed-out
+/// visitor meets the sign-in's page, which tells no name, and the framed
+/// view answers the signed-in person alone.
 #[tokio::test]
 async fn signed_out_no_page_names_a_factory() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
@@ -1784,14 +1642,20 @@ async fn signed_out_no_page_names_a_factory() {
     }
     let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
     assert!(page.contains(&named), "signed in: {page}");
-    for cookie in ["", cookie.as_str()] {
-        let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", cookie).await;
-        assert_eq!(status, 200, "{page}");
-        assert!(page.contains("data-frame=\"1\""), "{page}");
-        assert!(!page.contains("class=\"shell-bar\""), "{page}");
-        assert!(!page.contains(&named), "{page}");
-        assert!(!page.contains("jules"), "{page}");
-    }
+    // Releases of a factory the workshop holds no repository for: the
+    // sign-in's gate answers the signed-out visitor, page and JSON both,
+    // and tells no name; the frame answers the signed-in person.
+    let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("/auth/signin?back="), "{page}");
+    assert!(!page.contains(&named), "{page}");
+    assert!(!page.contains("jules"), "{page}");
+    let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", &cookie).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("data-frame=\"1\""), "{page}");
+    assert!(!page.contains("class=\"shell-bar\""), "{page}");
+    assert!(!page.contains(&named), "{page}");
+    assert!(!page.contains("jules"), "{page}");
 }
 
 #[tokio::test]
@@ -1831,12 +1695,14 @@ async fn a_labels_factory_has_no_milestones_view() {
 /// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; jules
 /// signed in. The sites over `inner`, the World's site or a faulty one.
 fn milestones_world(
+    jules: &Person,
     inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
 ) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
     use tehas_ports::{AccountKind, Standing, TicketKey};
+    // jules is known to the World by the key of their own session.
     let world = tehas_ports::fake::World::new()
         .with_account("jules", AccountKind::Person, Standing::Write)
-        .person(workshop::web::person_key("jules").as_str(), "jules");
+        .person(jules.key(), "jules");
     world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
     let head = world.head("main").unwrap();
     world.clone().tag("v0.9.1", &head);
@@ -1853,13 +1719,13 @@ fn milestones_world(
     }
     world.clone().ticket(40, |t| {
         t.title("An epic")
-            .mark(github_client::ports::mark_of(queue::ticket::EPIC))
+            .mark(queue::ticket::mark_of(queue::ticket::EPIC))
             .part(key(41))
             .part(key(42))
     });
     let site = inner(&world);
     let sites = workshop_sync::milestones::Sites {
-        queue: workshop_sync::github::QueueSite::new(Arc::clone(&site), None),
+        queue: workshop_sync::open_work::QueueSite::new(Arc::clone(&site)),
         person: Some(site),
     };
     (world, sites)
@@ -1884,8 +1750,10 @@ async fn milestones_press(s: &Server, cookie: &str, press: Value) -> (u16, Strin
 /// next release, each a target set as jules.
 #[tokio::test]
 async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
-    let (s, _auth, cookie) = signed_server().await;
-    let (world, sites) = milestones_world(|w| Arc::new(tehas_ports::fake::FakeSite::new(w)) as _);
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
+        Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
+    });
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1921,8 +1789,8 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
 #[tokio::test]
 async fn a_signed_out_milestones_press_ends_the_session() {
     use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
-    let (s, _auth, cookie) = signed_server().await;
-    let (world, sites) = milestones_world(|w| {
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(
             Faulty::new(tehas_ports::fake::FakeSite::new(w))
                 .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
@@ -2240,7 +2108,7 @@ async fn a_sender_reads_only_its_own_messages() {
 /// one byte past the cap answers 413 before any parse, and the cap itself
 /// passes. The document says the fault; the gate sits behind the reader's
 /// hop, where the route reader cannot follow it, so the proof stands at
-/// the interface, as the wizard and Obeya POST doors' 413s do (#2189).
+/// the interface, as Obeya's POST door's 413 does (#2189).
 #[tokio::test]
 async fn the_messages_door_answers_413_over_the_body_cap() {
     let s = server().await;
@@ -2249,7 +2117,7 @@ async fn the_messages_door_answers_413_over_the_body_cap() {
         .message_padded(Some(KEY), padded(base.clone(), BODY_MAX + 1))
         .await;
     assert_eq!(status, 413, "one byte past the cap: {v}");
-    assert_eq!(v["error"], "the request is too big");
+    assert_eq!(v["title"], "the request is too big");
     let (status, v) = s.message_padded(Some(KEY), padded(base, BODY_MAX)).await;
     assert_ne!(status, 413, "the cap itself passes: {v}");
 }
@@ -2258,16 +2126,16 @@ async fn the_messages_door_answers_413_over_the_body_cap() {
 
 #[tokio::test]
 async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     for path in [
-        "/api/acme-web/messages/..%2F..%2Fwizard%2Fa",
-        "/wizard/../api/acme-web/messages",
-        "/wizard/./who",
-        "/wizard/%2e%2e/auth/x",
-        "/wizard/%2E%2E/auth/x",
+        "/api/acme-web/messages/..%2F..%2Fannex%2Fa",
+        "/annex/obeya/../api/acme-web/messages",
+        "/annex/obeya/./who",
+        "/annex/obeya/%2e%2e/auth/x",
+        "/annex/obeya/%2E%2E/auth/x",
         "/a%2fb",
         "/a%252fb",
-        "/wizard/who%25",
+        "/annex/obeya/who%25",
         "/.",
         "/..",
     ] {
@@ -2275,7 +2143,11 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
             &s,
             "GET",
             path,
-            &[("cookie", &cookie), ("x-industry-wizard", WIZARD_KEY)],
+            &[
+                ("cookie", &cookie),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+            ],
             None,
         )
         .await;
@@ -2289,1046 +2161,11 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
     assert_eq!(status, 200);
 }
 
-// --- What the wizard is served for -------------------------------------------
-
-#[tokio::test]
-async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
-    let s = server().await;
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    s.app.sign_in_with(auth);
-    s.app.wizard_with(
-        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-            .with_factories(["acme-web".to_owned(), "acme-api".to_owned()]),
-    );
-    for key in [None, Some("not-the-key")] {
-        let headers: Vec<(&str, &str)> =
-            key.map(|k| ("x-industry-wizard", k)).into_iter().collect();
-        let (status, _, body) = raw(&s, "GET", "/wizard/serves", &headers, None).await;
-        assert_eq!(status, 401, "{body}");
-        assert!(!body.contains("acme"), "{body}");
-    }
-    let (status, _, body) = raw(
-        &s,
-        "GET",
-        "/wizard/serves",
-        &[("x-industry-wizard", WIZARD_KEY)],
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v, json!({"factories": ["acme-api", "acme-web"]}));
-}
-
-/// The factories' plugin skills as the gate reads them, counting each read:
-/// acme-web has tehas's sample, acme-api lacks the feature, and acme-old's
-/// gate fails its first read.
-#[derive(Default)]
-struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
-
-const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
-
-impl workshop_sync::Floor for SkillsFloor {
-    fn status<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::Status> {
-        Box::pin(async { Err("not read here".to_owned()) })
-    }
-
-    fn history<'a>(
-        &'a self,
-        _: &'a str,
-        _: u64,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::History> {
-        Box::pin(async { Err("not read here".to_owned()) })
-    }
-
-    fn skills<'a>(
-        &'a self,
-        factory: &'a str,
-        chat: factory_api::ChatHost,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::PluginSkills> {
-        Box::pin(async move {
-            let reads = {
-                let mut n = self.0.lock().unwrap();
-                let reads = n.entry(factory.to_owned()).or_default();
-                *reads += 1;
-                *reads
-            };
-            match factory {
-                "acme-web" => {
-                    let sample = SKILLS.replace(
-                        r#""chat": "wizard""#,
-                        &format!(r#""chat": "{}""#, chat.word()),
-                    );
-                    factory_api::PluginSkills::from_exit(0, &sample, chat)
-                }
-                "acme-old" if reads == 1 => Err("the gate's factory plugin-skills exited 1".into()),
-                _ => factory_api::PluginSkills::from_exit(78, "", chat),
-            }
-        })
-    }
-}
-
-/// `/wizard/skills?<query>`: its status and body.
-async fn skills_of(s: &Server, query: &str, headers: &[(&str, &str)]) -> (u16, String) {
-    let path = format!("/wizard/skills?{query}");
-    let (status, _, body) = raw(s, "GET", &path, headers, None).await;
-    (status, body)
-}
-
-#[tokio::test]
-async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
-    let s = server().await;
-    s.app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
-    s.app.wizard_with(
-        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-            .with_factories(["acme-web", "acme-api", "acme-old"].map(str::to_owned)),
-    );
-    let floor = Arc::new(SkillsFloor::default());
-    s.app
-        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::Floor>);
-    let key = &[("x-industry-wizard", WIZARD_KEY)];
-
-    let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
-    assert_eq!(status, 401, "{body}");
-    for chat in ["wizard", "assistant"] {
-        let (status, body) = skills_of(&s, &format!("factory=acme-web&chat={chat}"), key).await;
-        assert_eq!(status, 200, "{body}");
-        let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["chat"], chat);
-        assert_eq!(v["skills"].as_array().unwrap().len(), 2, "{v}");
-    }
-    // Read once per host, then served from what was read.
-    let (status, _) = skills_of(&s, "factory=acme-web&chat=wizard", key).await;
-    assert_eq!(status, 200);
-    assert_eq!(floor.0.lock().unwrap()["acme-web"], 2);
-
-    let (status, body) = skills_of(&s, "factory=acme-api&chat=wizard", key).await;
-    assert_eq!(status, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v, json!({"api": 1, "chat": "wizard", "skills": []}));
-
-    // A failed read is a 503, and is read again on the next ask.
-    let (status, body) = skills_of(&s, "factory=acme-old&chat=wizard", key).await;
-    assert_eq!(status, 503, "{body}");
-    assert!(!body.contains('\n'), "{body}");
-    let (status, body) = skills_of(&s, "factory=acme-old&chat=wizard", key).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(floor.0.lock().unwrap()["acme-old"], 2);
-
-    for (query, want) in [
-        ("factory=acme-off&chat=wizard", 404),
-        ("chat=wizard", 404),
-        ("factory=acme-web&chat=obeya", 400),
-        ("factory=acme-web&chat=landing", 400),
-        ("factory=acme-web", 400),
-    ] {
-        let (status, body) = skills_of(&s, query, key).await;
-        assert_eq!(status, want, "{query}: {body}");
-    }
-    assert!(!floor.0.lock().unwrap().contains_key("acme-off"));
-}
-
-// --- The ticket page in the wizard's frame (spec 2026-11-06-ticket-wizard.md,
-// "The conversation", step 7, and "Walking back") ------------------------------
-
-/// Where `FACTORY`'s dashboard is, as `init` puts it beside the landing site.
-const DASHBOARD: &str = "http://acme-web.example.org";
-const FRAME_TOKEN: &str = "gho_framed";
-/// A teammate who did not file the tickets and may not triage.
-const MATE_TOKEN: &str = "gho_mate";
-
-/// The labels of each issue, which both GitHub fakes below read.
-type Labels = Arc<Mutex<BTreeMap<u64, Vec<String>>>>;
-
-fn graph_issue(n: u64, labels: &[String]) -> Value {
-    json!({
-        "__typename": "Issue",
-        "number": n,
-        "title": format!("Issue {n}"),
-        "state": "OPEN",
-        "url": format!("https://github.com/{REPO}/issues/{n}"),
-        "createdAt": "2026-11-04T08:40:00Z",
-        "body": format!("Shaped with the ticket wizard.\n\nWhat issue {n} asks for."),
-        "author": {"login": "jules"},
-        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
-        "comments": {"nodes": []},
-        "timelineItems": {"nodes": []},
-    })
-}
-
-/// The ticket page's site: tehas's fake World, each read taking `slow`,
-/// and each ticket filed into it as `labels` holds it when it is read, so
-/// what the wizard's routes wrote is what the page reads.
-fn framed_site(labels: Labels, slow: Duration) -> (Arc<dyn tehas_ports::Site>, World) {
-    let mut world = World::new();
-    for login in FRAMED {
-        world = world
-            .with_account(login, AccountKind::Person, Standing::Write)
-            .person(workshop::web::person_key(login).as_str(), login);
-    }
-    let site = crate::ports_fake::Counted::new(&world);
-    site.set_slow(slow);
-    let filed = Mutex::new(BTreeSet::new());
-    site.before_read(move |world, n| {
-        let Some(l) = labels.lock().unwrap().get(&n).cloned() else {
-            return;
-        };
-        if filed.lock().unwrap().insert(n) {
-            crate::ports_fake::put(world, &graph_issue(n, &l));
-        }
-        crate::ports_fake::set_labels(world, n, &l);
-    });
-    // GitHub says the people may read the repository, and triage nothing.
-    let person = crate::ports_fake::PersonSite::new(site.site());
-    person.set_standing(Some(Standing::Read));
-    (person.site(), world)
-}
-
-/// The people the framed pages sign in.
-const FRAMED: [&str; 2] = ["jules", "teammate"];
-
-/// What a write through the World was: its kind.
-fn write_kind(w: &tehas_ports::Write) -> &'static str {
-    match w {
-        tehas_ports::Write::TicketNote { .. } => "note",
-        tehas_ports::Write::Close { .. } => "close",
-        tehas_ports::Write::EditTicket { .. } => "edit",
-        tehas_ports::Write::FileTicket(_) => "file",
-        _ => "other",
-    }
-}
-
-/// The ticket page's assistant: asked anything, it proposes a new title and
-/// text, then says so.
-struct Proposer;
-
-impl workshop_sync::assistant::Ask for Proposer {
-    fn ask<'a>(
-        &'a self,
-        messages: &'a [workshop_sync::assistant::Message],
-        _tools: &'a [workshop_sync::assistant::Tool],
-    ) -> workshop_sync::ticket_chat::Fut<'a, workshop_sync::assistant::Answer> {
-        let answered = messages
-            .last()
-            .is_some_and(|m| matches!(m, workshop_sync::assistant::Message::ToolResult { .. }));
-        Box::pin(async move {
-            Ok(workshop_sync::assistant::Answer {
-                text: answered.then(|| "Here is the new title and text.".to_owned()),
-                calls: if answered {
-                    Vec::new()
-                } else {
-                    vec![workshop_sync::assistant::Call {
-                        id: "c1".into(),
-                        name: workshop_sync::assistant::PROPOSE_CHANGE.into(),
-                        args: json!({"title": "A better title", "body": "Better text"}),
-                    }]
-                },
-                tokens: 10,
-                cut: false,
-            })
-        })
-    }
-}
-
-struct NoRuns;
-
-impl workshop_sync::assistant::Runs for NoRuns {
-    fn status(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::mcp::StatusAnswer> {
-        Box::pin(async { serde_json::from_value(json!({})).map_err(|e| e.to_string()) })
-    }
-}
-
-struct Framed {
-    s: Server,
-    /// jules's landing cookie and frame session, both of the token
-    /// `FRAME_TOKEN`.
-    cookie: String,
-    session: String,
-    /// The teammate's landing cookie.
-    mate: String,
-    labels: Labels,
-    /// The World the ticket pages and the wizard's routes reach.
-    world: World,
-}
-
-/// `server` with the ticket pages, the sign-in, and the wizard on for
-/// `FACTORY` when `wizard_on`. Issues #398 to #401 are open; #399 is being
-/// planned, #400 worked on and #401 refreshed.
-async fn framed(wizard_on: bool) -> Framed {
-    framed_slow(wizard_on, Duration::ZERO).await
-}
-
-/// `framed`, with each read of an issue taking `issue`.
-async fn framed_slow(wizard_on: bool, issue: Duration) -> Framed {
-    let s = server().await;
-    let labels: Labels = Arc::new(Mutex::new(BTreeMap::from([
-        (398, Vec::new()),
-        (
-            399,
-            vec!["tehas:ready".to_owned(), "tehas:planning".to_owned()],
-        ),
-        (
-            400,
-            vec!["tehas:ready".to_owned(), "tehas:running".to_owned()],
-        ),
-        (
-            401,
-            vec!["tehas:ready".to_owned(), "tehas:refreshing".to_owned()],
-        ),
-    ])));
-    let (site, world) = framed_site(Arc::clone(&labels), issue);
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    s.app.sign_in_with(Arc::clone(&auth));
-    let on: Vec<String> = if wizard_on {
-        vec![FACTORY.to_owned()]
-    } else {
-        Vec::new()
-    };
-    s.app
-        .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
-    s.app.set_known(workshop_sync::Known {
-        factories: [FACTORY.to_owned()].into(),
-        repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
-        endpoints: Vec::new(),
-    });
-    s.app.keep_tickets(
-        vec![workshop_sync::ticket_chat::Setup {
-            factory: FACTORY.into(),
-            repo: REPO.into(),
-            tickets: settings::Tickets::Managed,
-            markers: ["jules".to_owned()].into(),
-            machine: Default::default(),
-        }],
-        BTreeMap::from([(FACTORY.to_owned(), site)]),
-        None,
-    );
-    s.app.keep_assistant(
-        Arc::new(Proposer),
-        [(
-            FACTORY.to_owned(),
-            Arc::new(NoRuns) as Arc<dyn workshop_sync::assistant::Runs>,
-        )]
-        .into(),
-    );
-    let jules = || Person::new("jules".into(), FRAME_TOKEN.into());
-    let mate = auth
-        .session_for(
-            Person::new("teammate".into(), MATE_TOKEN.into()),
-            net::now(),
-        )
-        .unwrap();
-    let id = auth.session_for(jules(), net::now()).unwrap();
-    let code = auth
-        .frame_code(Seat::Wizard, &jules(), &challenge(VERIFIER), net::now())
-        .unwrap();
-    let session = auth
-        .frame_take(Seat::Wizard, &code, VERIFIER, net::now())
-        .unwrap();
-    Framed {
-        s,
-        cookie: format!("industry_session={id}"),
-        session,
-        mate: format!("industry_session={mate}"),
-        labels,
-        world,
-    }
-}
-
-impl Framed {
-    /// A request to the chat site, as the page sends it from there.
-    async fn chat(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<Value>,
-    ) -> Response<Incoming> {
-        let stream = TcpStream::connect(self.s.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", CHAT)
-            .header("origin", format!("http://{CHAT}"));
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
-            .await
-            .unwrap()
-    }
-
-    async fn ask(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<Value>,
-    ) -> (u16, String) {
-        let resp = self.chat(method, path, headers, body).await;
-        let status = resp.status().as_u16();
-        let body = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
-    }
-
-    fn header(&self) -> [(&str, &str); 1] {
-        [("x-industry-session", self.session.as_str())]
-    }
-
-    /// The framed view of `n`, with the frame's session.
-    async fn view(&self, n: u64) -> Value {
-        let (status, body) = self
-            .ask(
-                "GET",
-                &format!("/api/{FACTORY}/ticket/{n}?frame=1"),
-                &self.header(),
-                None,
-            )
-            .await;
-        assert_eq!(status, 200, "{body}");
-        serde_json::from_str(&body).unwrap()
-    }
-
-    /// What a person wrote through the World: each write's kind, and who.
-    /// The labels the test sets are the factory's, and left out.
-    fn writes(&self) -> Vec<(&'static str, String)> {
-        self.world
-            .wrote()
-            .into_iter()
-            .filter(|w| FRAMED.contains(&w.by.login.as_str()))
-            .map(|w| (write_kind(&w.what), w.by.login.as_str().to_owned()))
-            .collect()
-    }
-
-    /// How many calls went out as jules.
-    fn as_jules(&self) -> u64 {
-        self.world
-            .sent_by(&tehas_ports::Actor::Person(workshop::web::person_key(
-                "jules",
-            )))
-    }
-}
-
-fn csp(resp: &Response<Incoming>) -> String {
-    resp.headers()["content-security-policy"]
-        .to_str()
-        .unwrap()
-        .to_owned()
-}
-
-#[tokio::test]
-async fn only_the_frame_form_of_the_ticket_page_is_framable() {
-    let f = framed(true).await;
-    let cookie = [("cookie", f.cookie.as_str())];
-    // The ticket page as people open it: never framed.
-    let plain = f
-        .chat("GET", &format!("/{FACTORY}/ticket/398"), &cookie, None)
-        .await;
-    assert_eq!(plain.status(), 200);
-    assert!(
-        csp(&plain).ends_with("frame-ancestors 'none'"),
-        "{}",
-        csp(&plain)
-    );
-    // The frame form: framed by the factory's dashboard, through the
-    // wizard's page, and by nothing else.
-    let resp = f
-        .chat("GET", &format!("/{FACTORY}/ticket/398?frame=1"), &[], None)
-        .await;
-    assert_eq!(resp.status(), 200);
-    let policy = csp(&resp);
-    assert!(
-        policy.ends_with(&format!("frame-ancestors {DASHBOARD} {WIZARD}")),
-        "{policy}"
-    );
-    assert!(!policy.contains('*'), "{policy}");
-    let page = String::from_utf8(
-        resp.into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
-    )
-    .unwrap();
-    // It is told the one origin its session may come from, and holds no
-    // sign-out form and no login: the frame signs in through the wizard.
-    assert!(
-        page.contains(&format!("data-parent=\"{WIZARD}\"")),
-        "{page}"
-    );
-    assert!(page.contains("data-frame=\"1\""), "{page}");
-    assert!(!page.contains("/auth/signout"), "{page}");
-    assert!(page.contains("data-login=\"\""), "{page}");
-    // Every other page keeps 'none'.
-    for (host, path) in [
-        (CHAT, "/".to_owned()),
-        (CHAT, format!("/{FACTORY}/ticket/398?frame=0")),
-    ] {
-        let stream = TcpStream::connect(f.s.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let req = Request::builder()
-            .uri(&path)
-            .header("host", host)
-            .header("cookie", &f.cookie)
-            .body(Full::new(Bytes::new()))
-            .unwrap();
-        let resp = tx.send_request(req).await.unwrap();
-        assert_eq!(resp.status(), 200, "{path}");
-        assert!(csp(&resp).ends_with("frame-ancestors 'none'"), "{path}");
-    }
-    let (status, headers, _) = raw(&f.s, "GET", "/", &[("cookie", &f.cookie)], None).await;
-    assert_eq!(status, 200);
-    assert!(
-        headers["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .ends_with("frame-ancestors 'none'")
-    );
-
-    // A factory the wizard is not on for has no frame form at all.
-    let off = framed(false).await;
-    let resp = off
-        .chat("GET", &format!("/{FACTORY}/ticket/398?frame=1"), &[], None)
-        .await;
-    assert_eq!(resp.status(), 404);
-    let (status, _) = off
-        .ask(
-            "GET",
-            &format!("/api/{FACTORY}/ticket/398?frame=1"),
-            &off.header(),
-            None,
-        )
-        .await;
-    assert_eq!(status, 404);
-}
-
-#[tokio::test]
-async fn the_framed_ticket_page_refuses_a_cookie_alone() {
-    let f = framed(true).await;
-    let cookie = [("cookie", f.cookie.as_str())];
-    let api = format!("/api/{FACTORY}/ticket/398");
-    // The cookie alone, or with a session that is not one, is no sign-in
-    // in the frame form.
-    for headers in [
-        vec![("cookie", f.cookie.as_str())],
-        vec![
-            ("cookie", f.cookie.as_str()),
-            ("x-industry-session", "nope"),
-        ],
-        vec![],
-    ] {
-        for (method, path, body) in [
-            ("GET", format!("{api}?frame=1"), None),
-            ("GET", format!("{api}/events?frame=1"), None),
-            (
-                "POST",
-                format!("{api}/say?frame=1"),
-                Some(json!({"text": "hi"})),
-            ),
-            (
-                "POST",
-                format!("{api}/act?frame=1"),
-                Some(json!({"kind": "plan"})),
-            ),
-            (
-                "POST",
-                format!("{api}/withdraw?frame=1"),
-                Some(json!({"reason": "no"})),
-            ),
-        ] {
-            let (status, got) = f.ask(method, &path, &headers, body).await;
-            assert_eq!(status, 401, "{method} {path} {headers:?}: {got}");
-            assert!(!got.contains("jules"), "{got}");
-        }
-    }
-    assert!(f.writes().is_empty());
-    // The frame's session in its header is.
-    let v = f.view(398).await;
-    assert_eq!(v["you"], "jules");
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("{api}/say?frame=1"),
-            &f.header(),
-            Some(json!({"text": "from the dock"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{got}");
-    // Its live updates are a stream the page reads with `fetch`, with the
-    // header, since EventSource sends none.
-    let resp = f
-        .chat("GET", &format!("{api}/events?frame=1"), &f.header(), None)
-        .await;
-    assert_eq!(resp.status(), 200);
-    let mut stream = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
-    assert!(
-        stream
-            .next_named("chat")
-            .await
-            .as_str()
-            .unwrap()
-            .contains("Your chat about #398")
-    );
-    // Outside the frame form the header is nothing and the cookie is all.
-    let (status, _) = f.ask("GET", &api, &f.header(), None).await;
-    assert_eq!(status, 401);
-    let (status, got) = f.ask("GET", &api, &cookie, None).await;
-    assert_eq!(status, 200, "{got}");
-    assert!(f.writes().is_empty());
-}
-
-/// The factory as the gate reads it for the progress line, each read taking
-/// the time given: nothing running, and no history.
-struct SlowFloor(Duration);
-
-impl workshop_sync::Floor for SlowFloor {
-    fn status<'a>(
-        &'a self,
-        _: &'a str,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::Status> {
-        let slow = self.0;
-        Box::pin(async move {
-            tokio::time::sleep(slow).await;
-            let at = chrono::DateTime::from_timestamp(net::now(), 0)
-                .unwrap()
-                .to_rfc3339();
-            factory_api::Status::parse(
-                &json!({
-                    "api": 1, "time": at, "age": 1, "stale": false, "state": "pass",
-                    "reasons": [], "paused": {"local": false, "label": false},
-                    "limit": {"state": "none"}, "running": [], "planning": [],
-                })
-                .to_string(),
-            )
-            .map_err(|e| e.to_string())
-        })
-    }
-
-    fn history<'a>(
-        &'a self,
-        _: &'a str,
-        _: u64,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::History> {
-        let slow = self.0;
-        Box::pin(async move {
-            tokio::time::sleep(slow).await;
-            factory_api::History::parse(&json!({"api": 1, "runs": []}).to_string())
-                .map_err(|e| e.to_string())
-        })
-    }
-    fn skills<'a>(
-        &'a self,
-        _: &'a str,
-        _: factory_api::ChatHost,
-    ) -> workshop_sync::ticket_chat::Fut<'a, factory_api::PluginSkills> {
-        Box::pin(async { Err("not read here".to_owned()) })
-    }
-}
-
-#[tokio::test]
-async fn a_cold_open_waits_for_its_slowest_read_not_their_sum() {
-    const SLOW: Duration = Duration::from_millis(800);
-    // The issue's read and the factory's status and history each take
-    // about SLOW; the person's standing is read beside them.
-    let f = framed_slow(true, SLOW).await;
-    f.s.app.keep_floor(Arc::new(SlowFloor(SLOW)));
-    let start = tokio::time::Instant::now();
-    let v = f.view(398).await;
-    let took = start.elapsed();
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    assert!(took >= SLOW, "{took:?}");
-    // One after another they would take at least twice SLOW.
-    assert!(took < SLOW * 2, "a cold open took {took:?}");
-}
-
-#[tokio::test]
-async fn withdraw_is_not_offered_while_a_turn_runs() {
-    let f = framed(true).await;
-    // A new ticket that nothing works on: both are offered to who filed it.
-    let v = f.view(398).await;
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    assert_eq!(v["walk"]["may_change"], true, "{v}");
-    // A planning turn, a cycle, a refresh: neither, and a press is refused
-    // and writes nothing.
-    for n in [399, 400, 401] {
-        let v = f.view(n).await;
-        assert_eq!(v["walk"]["may_withdraw"], false, "#{n}: {v}");
-        assert_eq!(v["walk"]["may_change"], false, "#{n}: {v}");
-        let (status, got) = f
-            .ask(
-                "POST",
-                &format!("/api/{FACTORY}/ticket/{n}/withdraw?frame=1"),
-                &f.header(),
-                Some(json!({"reason": "not needed"})),
-            )
-            .await;
-        assert_eq!(status, 409, "#{n}: {got}");
-    }
-    assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // A press reads GitHub again: a turn that starts after the page opened
-    // refuses it too.
-    f.labels
-        .lock()
-        .unwrap()
-        .insert(398, vec!["tehas:ready".into(), "tehas:planning".into()]);
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
-            &f.header(),
-            Some(json!({"reason": "not needed"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{got}");
-    assert!(f.writes().is_empty());
-}
-
-#[tokio::test]
-async fn a_queue_change_reads_nothing_with_the_persons_token() {
-    let f = framed(true).await;
-    let resp = f
-        .chat(
-            "GET",
-            &format!("/api/{FACTORY}/ticket/398/events?frame=1"),
-            &f.header(),
-            None,
-        )
-        .await;
-    assert_eq!(resp.status(), 200);
-    let mut stream = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
-    let chat = stream.next_named("chat").await;
-    let chat = chat.as_str().unwrap();
-    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
-    // Each queue change builds the view again. Nothing in it changed, so
-    // nothing is sent; a message after them comes as the next view, once the
-    // stream has built it for each change before.
-    for i in 0..3 {
-        f.s.app.board().paused(FACTORY, format!("pause {i}"));
-    }
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
-            &f.header(),
-            Some(json!({"text": "after the pauses"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{got}");
-    let chat = stream.next_named("chat").await;
-    let chat = chat.as_str().unwrap();
-    assert!(chat.contains("after the pauses"), "{chat}");
-    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
-    // What the person may do with the repository is read once and kept
-    // (its facts and who they are, as them); the issue is never read as
-    // them for the page.
-    assert_eq!(f.as_jules(), 2);
-}
-
-#[tokio::test]
-async fn a_press_reads_the_issue_again_before_it_acts() {
-    let f = framed(true).await;
-    // GitHub has a planning turn the page's kept read does not hold yet:
-    // the page still offers Withdraw, and the press, which reads the issue
-    // afresh as the person, is refused and writes nothing.
-    let v = f.view(398).await;
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    f.labels
-        .lock()
-        .unwrap()
-        .insert(398, vec!["tehas:planning".into()]);
-    let v = f.view(398).await;
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    let before = f.as_jules();
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
-            &f.header(),
-            Some(json!({"reason": "not needed"})),
-        )
-        .await;
-    assert_eq!(status, 409, "{got}");
-    assert!(f.writes().is_empty(), "{:?}", f.writes());
-    assert!(
-        f.as_jules() > before,
-        "the press read the issue as the person"
-    );
-}
-
-impl Framed {
-    /// The framed view of #398 once the assistant has proposed a change in
-    /// jules's chat, and the row of that change.
-    async fn proposed(&self) -> (Value, Value) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let v = self.view(398).await;
-            let edit = v["chat"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["kind"] == "edit")
-                .cloned();
-            if let Some(e) = edit
-                && v["assistant"]["thinking"] == false
-            {
-                return (v, e);
-            }
-            assert!(tokio::time::Instant::now() < deadline, "no change proposed");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    async fn say_framed(&self, text: &str) {
-        let (status, got) = self
-            .ask(
-                "POST",
-                &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
-                &self.header(),
-                Some(json!({"text": text})),
-            )
-            .await;
-        assert_eq!(status, 200, "{got}");
-    }
-}
-
-#[tokio::test]
-async fn change_it_saves_only_the_proposed_text_and_only_on_the_press() {
-    let f = framed(true).await;
-    let change = format!("/api/{FACTORY}/ticket/398/change?frame=1");
-    // The person says what to change; the assistant proposes the whole new
-    // title and text, which the page shows as they are.
-    f.say_framed("Make the title clearer").await;
-    let (v, edit) = f.proposed().await;
-    assert_eq!(v["walk"]["may_change"], true, "{v}");
-    assert_eq!(edit["title"], "A better title");
-    assert_eq!(edit["body"], "Better text");
-    assert_eq!(edit["saved"], false);
-    // A typed yes saves nothing.
-    f.say_framed("yes").await;
-    let _ = f.proposed().await;
-    assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // Text the page sends is no change, nor is a row that is not one.
-    let (status, _) = f
-        .ask(
-            "POST",
-            &change,
-            &f.header(),
-            Some(json!({"title": "Mine", "body": "Mine"})),
-        )
-        .await;
-    assert_eq!(status, 400);
-    let said = v["chat"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["kind"] == "say")
-        .unwrap()["id"]
-        .clone();
-    let (status, _) = f
-        .ask("POST", &change, &f.header(), Some(json!({"row": said})))
-        .await;
-    assert_eq!(status, 404);
-    assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // The press on "Save to GitHub" saves the proposed text, as the person.
-    let (status, got) = f
-        .ask(
-            "POST",
-            &change,
-            &f.header(),
-            Some(json!({"row": edit["id"], "title": "Not this"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{got}");
-    let v: Value = serde_json::from_str(&got).unwrap();
-    assert_eq!(v["issue"], 398, "the answer is the page's view: {v}");
-    let saved = v["chat"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["kind"] == "edit")
-        .unwrap();
-    assert_eq!(saved["saved"], true, "{saved}");
-    let writes = f.writes();
-    assert_eq!(writes, [("edit", "jules".to_owned())]);
-    // Another person's change is not theirs to save.
-    let (status, _) = f
-        .ask(
-            "POST",
-            &format!("/api/{FACTORY}/ticket/398/change"),
-            &[("cookie", f.mate.as_str())],
-            Some(json!({"row": edit["id"]})),
-        )
-        .await;
-    assert_eq!(status, 404);
-    assert_eq!(f.writes().len(), 1);
-}
-
-#[tokio::test]
-async fn the_plain_page_offers_withdraw_and_change_it_to_who_filed_it() {
-    let f = framed(true).await;
-    let api = format!("/api/{FACTORY}/ticket/398");
-    let cookie = [("cookie", f.cookie.as_str())];
-    let (status, got) = f.ask("GET", &api, &cookie, None).await;
-    assert_eq!(status, 200, "{got}");
-    let v: Value = serde_json::from_str(&got).unwrap();
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
-    assert_eq!(v["walk"]["may_change"], true, "{v}");
-    // A teammate who did not file it and may not triage: neither is offered,
-    // and a press is refused before GitHub is written to.
-    let mate = [("cookie", f.mate.as_str())];
-    let (status, got) = f.ask("GET", &api, &mate, None).await;
-    assert_eq!(status, 200, "{got}");
-    let v: Value = serde_json::from_str(&got).unwrap();
-    assert_eq!(v["walk"]["may_withdraw"], false, "{v}");
-    assert_eq!(v["walk"]["may_change"], false, "{v}");
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("{api}/withdraw"),
-            &mate,
-            Some(json!({"reason": "not mine"})),
-        )
-        .await;
-    assert_eq!(status, 403, "{got}");
-    assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // Who filed it withdraws it from the plain page, as themself.
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("{api}/withdraw"),
-            &cookie,
-            Some(json!({"reason": "Done another way"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{got}");
-    assert_eq!(f.writes().len(), 2, "{:?}", f.writes());
-    // Where the wizard is off, the page offers neither.
-    let off = framed(false).await;
-    let (_, got) = off
-        .ask("GET", &api, &[("cookie", off.cookie.as_str())], None)
-        .await;
-    let v: Value = serde_json::from_str(&got).unwrap();
-    assert!(v.get("walk").is_none(), "{v}");
-}
-
-#[tokio::test]
-async fn withdraw_from_the_frame_writes_as_the_person() {
-    let f = framed(true).await;
-    let (status, got) = f
-        .ask(
-            "POST",
-            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
-            &f.header(),
-            Some(json!({"reason": "Done another way"})),
-        )
-        .await;
-    assert_eq!(status, 200, "{got}");
-    assert_eq!(
-        f.writes(),
-        [("note", "jules".to_owned()), ("close", "jules".to_owned())]
-    );
-    // From another site the press is refused before GitHub is asked.
-    let before = f.writes().len();
-    let stream = TcpStream::connect(f.s.addr).await.unwrap();
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let req = Request::builder()
-        .method("POST")
-        .uri(format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"))
-        .header("host", CHAT)
-        .header("origin", WIZARD)
-        .header("x-industry-session", &f.session)
-        .body(Full::new(Bytes::from(json!({"reason": "x"}).to_string())))
-        .unwrap();
-    assert_eq!(tx.send_request(req).await.unwrap().status(), 403);
-    assert_eq!(f.writes().len(), before);
-}
-
-#[tokio::test]
-async fn a_landing_sign_out_ends_the_framed_stream() {
-    let f = framed(true).await;
-    let resp = f
-        .chat(
-            "GET",
-            &format!("/api/{FACTORY}/ticket/398/events?frame=1"),
-            &f.header(),
-            None,
-        )
-        .await;
-    assert_eq!(resp.status(), 200);
-    let mut stream = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
-    // The logbook is the last part of a view.
-    assert!(
-        stream
-            .next_named("logbook")
-            .await
-            .as_str()
-            .unwrap()
-            .contains("data-part=\"logbook\"")
-    );
-    let (status, _, _) = raw(
-        &f.s,
-        "POST",
-        "/auth/signout",
-        &[
-            ("cookie", &f.cookie),
-            ("origin", &format!("http://{LANDING}")),
-        ],
-        None,
-    )
-    .await;
-    assert_eq!(status, 303);
-    // The next change sends the page to sign in, and nothing of the ticket.
-    f.s.app.synced(FACTORY, view(), vec![2]).await.unwrap();
-    let (name, v) = stream.next().await;
-    assert_eq!(
-        (name.as_str(), v),
-        ("signed_out", json!({"error": "sign in first"}))
-    );
-    let (status, _) = f
-        .ask(
-            "GET",
-            &format!("/api/{FACTORY}/ticket/398?frame=1"),
-            &f.header(),
-            None,
-        )
-        .await;
-    assert_eq!(status, 401);
-}
-
 // --- Ticket links go to the ticket's page in the shell (#2098, spec 2026-12-01-ui-layer.md)
 
 #[tokio::test]
 async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     let (status, _, page) = raw(
@@ -3357,58 +2194,148 @@ async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
 
-/// The landing site's `/auth/signin`: the state GitHub is sent, and the
-/// nonce cookie as the browser sends it back.
-async fn sign_in_started(s: &Server) -> (String, String) {
-    let (status, headers, body) = raw(s, "GET", "/auth/signin?back=%2F", &[], None).await;
-    assert_eq!(status, 303, "{body}");
-    let to = headers["location"].to_str().unwrap();
+// --- The sign-in itself (I-P15b) ----------------------------------------------
+
+/// The person's session token the credential port answers for the good
+/// code.
+const SIGNIN_TOKEN: &str = "gho_jules_signin_session";
+
+/// The fake of the credential port for the sign-in's tests: it takes a
+/// finished sign-in's code once, under the https back the port is given,
+/// and answers the person's account, its id, and their token with its
+/// true end. Never a web stub: nothing listens, no request rides, and a
+/// code it was not given is refused before anything is answered.
+#[derive(Clone, Default)]
+struct CredPort {
+    /// Each call the port took: the code, and the back it was traded
+    /// under.
+    asked: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl CredPort {
+    fn asked(&self) -> Vec<(String, String)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl tehas_ports::Reports for CredPort {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+}
+
+impl tehas_ports::Credentials for CredPort {
+    fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn is_group(&mut self, _name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn mint(&mut self, _scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+    fn signed_in(
+        &mut self,
+        code: &tehas_ports::SignInCode,
+        back: &tehas_ports::WebLink,
+    ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((code.as_str().to_owned(), back.as_str().to_owned()));
+        if code.as_str() != "good" {
+            // A code the port was never given: refused, as the host's
+            // `signin/exchange` refuses it.
+            return Err(tehas_ports::Outcome::Forbidden);
+        }
+        let mut account = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new("jules"),
+            tehas_ports::AccountKind::Person,
+        );
+        account.id = Some(tehas_ports::AccountId::new("7"));
+        Ok(tehas_ports::SignedIn::new(
+            account,
+            tehas_ports::Token::new(
+                tehas_ports::Secret::new(SIGNIN_TOKEN),
+                tehas_ports::At::new(4_000_000_000),
+            ),
+        ))
+    }
+    fn app_made(
+        &mut self,
+        _code: &tehas_ports::SetupCode,
+    ) -> tehas_ports::Got<tehas_ports::AppMade> {
+        Err(tehas_ports::Outcome::Forbidden)
+    }
+}
+
+/// Opens that port again for each trade: one instance per call, as the
+/// row's console socket is one connection per call.
+struct CredOpener(CredPort);
+
+impl workshop::web::CredentialOpener for CredOpener {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        Ok(Box::new(self.0.clone()))
+    }
+}
+
+/// `server` that signs in: the credential port answers the codes, and the
+/// sign-in names the client id and that port.
+async fn signin_server() -> (Server, Arc<Auth>, CredPort) {
+    let s = server().await;
+    let auth = Arc::new(
+        Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })
+        .with_factories([FACTORY.to_owned()]),
+    );
+    s.app.sign_in_with(Arc::clone(&auth));
+    s.app.sign_in_via("client-id".into());
+    let cred = CredPort::default();
+    s.app.credential_via(Arc::new(CredOpener(cred.clone())));
+    (s, auth, cred)
+}
+
+/// The button's link, the code traded once on the row's credential port,
+/// and the session opened (I-P15b).
+#[tokio::test]
+async fn a_sign_in_trades_the_code_on_the_rows_credential_port_and_opens_the_session() {
+    let (s, auth, cred) = signin_server().await;
+    // The button: the vetted entry's link, the client id named, the
+    // callback at the site's own address, which is the one the App has
+    // registered and the one the browser comes back to, and a nonce cookie
+    // for this browser alone.
+    let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    assert!(
+        to.starts_with("https://github.com/login/oauth/authorize?"),
+        "{to}"
+    );
+    assert!(to.contains("client_id=client-id"), "{to}");
+    assert!(
+        to.contains("redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback"),
+        "{to}"
+    );
     let state = to
         .split("state=")
         .nth(1)
         .unwrap()
         .split('&')
         .next()
-        .unwrap();
+        .unwrap()
+        .to_owned();
     let nonce = headers["set-cookie"]
         .to_str()
         .unwrap()
         .split(';')
         .next()
-        .unwrap();
-    (state.to_owned(), nonce.to_owned())
-}
-
-/// As serve hands the sign-in sites over with no factory: none for any
-/// origin. The workshop still serves, and the sign-in answers 503 in our
-/// words, never a redirect to GitHub.
-#[tokio::test]
-async fn with_no_factory_s_sign_in_site_the_sign_in_answers_503_for_its_origin() {
-    let (s, _, _) = signed_server().await;
-    s.app
-        .sign_in_sites(BTreeMap::new(), github_client::ports::People::new());
-    let (status, headers, body) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
-    assert_eq!(status, 503, "{body}");
-    assert!(
-        body.contains(&format!("no one signs in on http://{LANDING}")),
-        "{body}"
-    );
-    assert!(headers.get("location").is_none());
-}
-
-/// A sign-in GitHub could not finish says why in our words: the 400's body
-/// never shows the port's own value.
-#[tokio::test]
-async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
-    let (s, _, _) = signed_server().await;
-    // The made-up sign-in site, its token exchange pointed at a closed
-    // port: the code's trade reaches no one and the callback cannot
-    // finish. The dirs must outlive the test.
-    let origin = format!("http://{LANDING}");
-    let (sites, people, _dirs) = made_up_sign_ins(&[&origin]);
-    s.app.sign_in_sites(sites, people);
-    let (state, nonce) = sign_in_started(&s).await;
-    let (status, _, body) = raw(
+        .unwrap()
+        .to_owned();
+    assert!(nonce.starts_with("industry_signin="), "{nonce}");
+    // The answer, once, from the browser that began the flow.
+    let (status, headers, _) = raw(
         &s,
         "GET",
         &format!("/auth/callback?code=good&state={state}"),
@@ -3416,14 +2343,89 @@ async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
         None,
     )
     .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(
-        body.contains("did not finish: GitHub could not be reached"),
-        "{body}"
+    assert_eq!(status, 303);
+    let set = headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|c| c.to_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(set.contains("industry_session="), "{set}");
+    // The port took one trade: the code, under the https spelling of the
+    // callback the port is given. The token is its answer, never a
+    // question: it appears in nothing handed to the port.
+    assert_eq!(
+        cred.asked(),
+        vec![(
+            "good".to_owned(),
+            format!("https://{LANDING}/auth/callback")
+        )]
     );
-    for debug in ["Unavailable", "Passing", "Unreachable", "Sent::", "sent:"] {
-        assert!(!body.contains(debug), "{debug} in {body}");
-    }
+    // The session holds the person the port named, and their token.
+    let id = set
+        .split("industry_session=")
+        .nth(1)
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let person = auth
+        .person_at(
+            LANDING,
+            Some(&format!("industry_session={id}")),
+            seconds_now(),
+        )
+        .expect("the session holds its person");
+    assert_eq!(person.login, "jules");
+    assert_eq!(person.account(), "7");
+    assert_eq!(person.token(), SIGNIN_TOKEN);
+    assert!(
+        !person.ended(seconds_now()),
+        "the end is the port's: the token's true end, not the workshop's guess"
+    );
+}
+
+/// A code the port refuses answers the plain sentence, in our words, and
+/// opens no session.
+#[tokio::test]
+async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
+    let (s, _auth, cred) = signin_server().await;
+    let (status, headers, _) = raw(&s, "GET", "/auth/signin?back=%2F", &[], None).await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    let state = to
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    let nonce = headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (status, headers, body) = raw(
+        &s,
+        "GET",
+        &format!("/auth/callback?code=bad&state={state}"),
+        &[("cookie", nonce.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("The sign-in did not finish"), "{body}");
+    assert!(headers.get("set-cookie").is_none(), "{headers:?}");
+    // The port took the trade and refused it: one call, the code it was
+    // given, and no session opened of it.
+    assert_eq!(
+        cred.asked(),
+        vec![("bad".to_owned(), format!("https://{LANDING}/auth/callback"))]
+    );
 }
 
 // --- The shell's routes (#2098) ----------------------------------------------
@@ -3493,7 +2495,7 @@ async fn the_landing_site_serves_the_shells_pages() {
 /// of the shell's. The bar names the person and offers no Sign in.
 #[tokio::test]
 async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
-    let (s, _, cookie) = signed_server().await;
+    let (s, _, cookie, _) = signed_server().await;
     let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
     assert_eq!(
         (status, location.as_str()),

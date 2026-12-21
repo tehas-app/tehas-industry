@@ -40,7 +40,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {"enum": ["core", "surface", "plugin"], "description": "Where the view's content comes from: surface is an A2UI v1.0 stream from the part's API, drawn by the shell's renderer and catalog; plugin is a plugin's framed view on its own origin (plugin standard v3, section 9); core is industry's own code, and a part's list does not name it: a list that names it gets that view left out and said."},
-        "path": {"type": "string", "description": "For a surface, where on the part's API the stream is, for a plugin where its files are. An address is written as the part serves it, with {factory} where the factory's name goes."}
+        "path": {"type": "string", "description": "For a surface, where on the part's API the stream is, for a plugin where its files are. An address is written as the part serves it, with {factory} where the factory's name goes. An annex plant's list holds its surfaces only: the shell reads an annex's embedded plugin views from the manifests industry vouched for and frames them on the annex's view site, so it reads no path of a plugin view from a plant's list, and leaves such a view out."}
       }
     }
   }

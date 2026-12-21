@@ -9,13 +9,13 @@ use super::site::{
 };
 use super::state::{nz, split_key, ItemRec, Layout, State};
 use crate::{
-    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, ChangeToken,
-    CloseReason, Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed,
-    Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit,
-    MarkerKey, MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step,
-    StepPart, Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest,
-    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window,
-    WithCloser, Within, Write,
+    AccountId, Applied, At, Blocker, BlockerState, Bound, ChangeDigest, ChangeState, CloseReason,
+    Closed, ClosedTicket, Closer, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got,
+    Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey,
+    MarkerKind, NewTicket, Outcome, Part, Pool, Posted, Priority, Ref, Refusal, Step, StepPart,
+    Target, TargetEdit, TargetId, Ticket, TicketChange, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within,
+    Write,
 };
 
 fn at_ticket(s: &State, key: &TicketKey) -> Got<usize> {
@@ -34,6 +34,19 @@ fn open_of(s: &State, key: &TicketKey) -> bool {
     s.ticket_at(key).is_some_and(|at| s.items[at].open)
 }
 
+/// A part: the key, whether it stands open, and the title and link of
+/// the part's own ticket. A part the state does not hold, as one of
+/// another project, answers none of them.
+fn part(s: &State, k: &TicketKey) -> Part {
+    let title = s.ticket_at(k).map(|at| s.items[at].title.clone());
+    Part {
+        key: Ref::Here(k.clone()),
+        open: open_of(s, k),
+        link: title.as_ref().map(|_| s.ticket_link(k)),
+        title,
+    }
+}
+
 fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ticket> {
     let item = &s.items[at];
     let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
@@ -48,14 +61,7 @@ fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ti
         Depth::Cut { .. } => super::site::cut(&item.text),
         _ => item.text.clone(),
     };
-    let parts = item
-        .parts
-        .iter()
-        .map(|k| Part {
-            key: Ref::Here(k.clone()),
-            open: open_of(s, k),
-        })
-        .collect();
+    let parts = item.parts.iter().map(|k| part(s, k)).collect();
     let blockers = item.blockers.iter().map(|on| blocker(s, on)).collect();
     Ok(Ticket {
         digest,
@@ -103,8 +109,11 @@ fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Got<Vec<T
     Ok(all)
 }
 
-/// Does the filter take the item?
-fn takes(filter: &Filter, i: &super::state::ItemRec) -> bool {
+/// Does the filter take the item? The three shapes are read of the site:
+/// a blocker of the item's own waiting list, a part among the named
+/// ticket's parts, and a mention among the tickets the item's text
+/// names.
+fn takes(s: &State, filter: &Filter, i: &super::state::ItemRec) -> bool {
     filter.open.is_none_or(|o| i.open == o)
         && filter.carrying.iter().all(|m| i.marks.contains(m))
         && (filter.carrying_any.is_empty()
@@ -117,6 +126,20 @@ fn takes(filter: &Filter, i: &super::state::ItemRec) -> bool {
             .target
             .as_ref()
             .is_none_or(|t| i.target.as_ref() == Some(t))
+        && filter
+            .blocker
+            .as_ref()
+            .is_none_or(|b| i.blockers.contains(&Item::Ticket(b.clone())))
+        && filter.part.as_ref().is_none_or(|p| {
+            i.ticket.as_ref().is_some_and(|t| {
+                s.ticket_at(p)
+                    .is_some_and(|at| s.items[at].parts.contains(t))
+            })
+        })
+        && filter
+            .mention
+            .as_ref()
+            .is_none_or(|m| i.mentions.contains(m))
 }
 
 /// Newest `updated` first; ties in reverse list order, so the order is the
@@ -131,7 +154,7 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
 /// close it where ticket and blueprint are one item; none in a split world.
 fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Got<Vec<ClosedTicket>> {
     Ok(listed(s, |i| {
-        !i.open && i.closed.is_some_and(&when) && takes(filter, i)
+        !i.open && i.closed.is_some_and(&when) && takes(s, filter, i)
     })?
     .into_iter()
     .filter_map(|d| {
@@ -255,10 +278,6 @@ fn seq_of(c: Option<&Cursor>) -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn token(s: &State) -> ChangeToken {
-    ChangeToken::new(format!("v{}", s.seq))
-}
-
 pub(crate) fn since(c: Option<&Cursor>) -> u64 {
     seq_of(c)
 }
@@ -321,22 +340,14 @@ impl Tickets for Handle {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            whole(listed(s, |i| takes(filter, i))?, bound)
+            whole(listed(s, |i| takes(s, filter, i))?, bound)
         })
     }
 
     fn recent(&mut self, filter: &Filter, n: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = listed(s, |i| takes(filter, i))?;
+            let mut all = listed(s, |i| takes(s, filter, i))?;
             newest_first(&mut all, |d| d);
-            Ok(first(all, n.get()))
-        })
-    }
-
-    fn recently_closed(&mut self, n: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.run(Pool::Calls, |s, _| {
-            let mut all = closed_tickets(s, &Filter::default(), |_| true)?;
-            newest_first(&mut all, |c| &c.digest);
             Ok(first(all, n.get()))
         })
     }
@@ -344,9 +355,16 @@ impl Tickets for Handle {
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.run(Pool::Calls, |s, _| {
             if !s.count_any_on && !filter.carrying_any.is_empty() {
-                return Err(Outcome::Refused(Refusal::Unsupported));
+                return Err(if s.count_any_unavailable {
+                    Outcome::Unavailable {
+                        why: crate::Passing::Unreachable,
+                        sent: crate::Sent::No,
+                    }
+                } else {
+                    Outcome::Refused(Refusal::Unsupported)
+                });
             }
-            Ok(listed(s, |i| takes(filter, i))?.len() as u64)
+            Ok(listed(s, |i| takes(s, filter, i))?.len() as u64)
         })
     }
 
@@ -419,16 +437,7 @@ impl Tickets for Handle {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.run(Pool::Calls, |s, _| {
             let at = at_ticket(s, key)?;
-            whole_kept(
-                s.items[at]
-                    .parts
-                    .iter()
-                    .map(|k| Part {
-                        key: Ref::Here(k.clone()),
-                        open: open_of(s, k),
-                    })
-                    .collect(),
-            )
+            whole_kept(s.items[at].parts.iter().map(|k| part(s, k)).collect())
         })
     }
 
@@ -530,7 +539,9 @@ impl Tickets for Handle {
             for m in all {
                 if let Some(id) = s.mark_id(&m) {
                     if !named.iter().any(|n| n.mark == m) {
-                        named.push(MarkHeld::new(m, id));
+                        let mut held = MarkHeld::new(m, id);
+                        held.created = s.mark_made_at(&held.mark);
+                        named.push(held);
                     }
                 }
             }
@@ -560,22 +571,6 @@ impl Tickets for Handle {
         })
     }
 
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.run(Pool::Calls, |s, _| {
-            if !s.targets.iter().any(|t| t.id == *target) {
-                return Err(Outcome::NotFound);
-            }
-            whole(listed(s, |i| i.target.as_ref() == Some(target))?, bound)
-        })
-    }
-
-    fn changed(&mut self, since_token: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.run(Pool::Calls, |s, _| {
-            let now = token(s);
-            Ok((since_token != Some(&now), now))
-        })
-    }
-
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.run(Pool::Calls, |s, _| {
             let after = since(from);
@@ -589,6 +584,7 @@ impl Tickets for Handle {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
                     change.closed = item.closed;
+                    change.parts = item.parts.iter().map(|k| part(s, k)).collect();
                     tickets.push((item.seq, change));
                 }
                 for c in notes_of(s, at) {
@@ -632,14 +628,13 @@ fn what_is(s: &State, number: NonZeroU64) -> Got<Item> {
     Err(Outcome::NotFound)
 }
 
-/// Mark a ticket: `Refused(Invalid)` on a closed ticket or an unknown mark;
-/// a mark already on is done with no event.
+/// Mark a ticket: `Refused(Invalid)` on an unknown mark; a mark already
+/// on is done with no event. A closed ticket takes its marks as an open
+/// one does: the site this fake models answers the label of a closed
+/// issue, as tehas's shipped mark needs and a host answers.
 fn mark(s: &mut State, ctx: &Ctx, key: &TicketKey, m: &Mark) -> Did {
     known_mark(m)?;
     let at = at_ticket(s, key)?;
-    if !s.items[at].open {
-        return Err(Outcome::Refused(Refusal::Invalid));
-    }
     if s.items[at].put_mark(m) {
         event(s, at, ctx, Happened::Marked(m.clone()));
     }
@@ -782,8 +777,12 @@ impl TicketWrites for Handle {
     }
 
     fn prepare(&mut self) -> Result<(), Unprepared> {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::Prepare), |s, ctx| {
             s.prepared = true;
+            for m in crate::laws::marks::factory_marks() {
+                s.make_mark(&m, now);
+            }
             ctx.wrote(s, Write::Prepare);
             Ok(())
         })
@@ -791,6 +790,7 @@ impl TicketWrites for Handle {
     }
 
     fn prepare_one(&mut self, mark: &Mark) -> Did {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::PrepareOne), |s, _| {
             known_mark(mark)?;
             if matches!(mark, Mark::Project(_)) {
@@ -799,16 +799,19 @@ impl TicketWrites for Handle {
             if !s.prepared_marks.contains(mark) {
                 s.prepared_marks.push(mark.clone());
             }
+            s.make_mark(mark, now);
             Ok(())
         })
     }
 
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        let now = self.world.now();
         self.write(Op::Tickets(TicketsOp::EnsureMark), |s, ctx| {
             match s.project_marks.iter_mut().find(|m| m.name == spec.name) {
                 Some(m) => *m = spec.clone(),
                 None => s.project_marks.push(spec.clone()),
             }
+            s.make_mark(&Mark::Project(spec.name.clone()), now);
             ctx.wrote(s, Write::EnsureMark(spec.clone()));
             Ok(())
         })
@@ -965,27 +968,6 @@ impl TicketWrites for Handle {
         })
     }
 
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.write(Op::Tickets(TicketsOp::Reopen), |s, ctx| {
-            let at = at_ticket(s, key)?;
-            if !s.items[at].open {
-                let item = &mut s.items[at];
-                item.open = true;
-                item.reason = None;
-                item.closed = None;
-                item.closer = None;
-                event(s, at, ctx, Happened::Reopened);
-            }
-            ctx.wrote(
-                s,
-                Write::Reopen {
-                    ticket: key.clone(),
-                },
-            );
-            Ok(())
-        })
-    }
-
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
         self.write(Op::Tickets(TicketsOp::SetKind), |s, ctx| {
             if kind == Some(&Kind::Unknown) {
@@ -1001,24 +983,6 @@ impl TicketWrites for Handle {
                 Write::SetKind {
                     ticket: key.clone(),
                     kind: kind.cloned(),
-                },
-            );
-            Ok(())
-        })
-    }
-
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.write(Op::Tickets(TicketsOp::SetPriority), |s, ctx| {
-            let at = at_ticket(s, key)?;
-            if s.items[at].priority != p {
-                s.items[at].priority = p;
-                event(s, at, ctx, Happened::Priority(p));
-            }
-            ctx.wrote(
-                s,
-                Write::SetPriority {
-                    ticket: key.clone(),
-                    priority: p,
                 },
             );
             Ok(())
@@ -1124,24 +1088,6 @@ impl TicketWrites for Handle {
             ctx.wrote(
                 s,
                 Write::AddPart {
-                    parent: parent.clone(),
-                    child: child.clone(),
-                },
-            );
-            Ok(())
-        })
-    }
-
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.write(Op::Tickets(TicketsOp::RemovePart), |s, ctx| {
-            let at = at_ticket(s, parent)?;
-            if let Some(i) = s.items[at].parts.iter().position(|k| k == child) {
-                s.items[at].parts.remove(i);
-                s.touch(at, ctx.now);
-            }
-            ctx.wrote(
-                s,
-                Write::RemovePart {
                     parent: parent.clone(),
                     child: child.clone(),
                 },

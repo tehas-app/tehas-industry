@@ -102,12 +102,19 @@ fn every_answer_has_new_or_default() {
     let with = WithCloser::new(digest());
     assert_eq!(with.closer, None);
     assert_eq!(held.id, MarkId::new("m1"));
-    let _ = Part::new(Ref::Here(key()), true);
+    assert_eq!(held.created, None);
+    let part = Part::new(Ref::Here(key()), true);
+    assert!(part.title.is_none() && part.link.is_none());
     let _ = Blocker::new(Ref::Here(Item::Ticket(key())), BlockerState::Open);
     assert_eq!(TicketEvent::new(Happened::Marked(Mark::Epic)).at, None);
     assert!(!Target::new(TargetId::new("t1"), "T".into(), at()).open);
     assert!(ClosedTicket::new(digest(), at()).merged.is_empty());
-    assert!(TicketChange::new(digest()).closed.is_none());
+    let ticket_change = TicketChange::new(digest());
+    assert!(
+        ticket_change.closed.is_none()
+            && ticket_change.text.is_empty()
+            && ticket_change.parts.is_empty()
+    );
     assert!(Filed::new(key(), link()).first_line.is_empty());
     let comment = Comment::new(CommentId::new("c1"), at(), Revision::new("r1"), link());
     assert!(comment.markers.is_empty());
