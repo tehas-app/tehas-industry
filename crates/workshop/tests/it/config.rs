@@ -137,26 +137,3 @@ fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
     let keys = sender_keys(&d, &names).unwrap();
     assert_eq!(keys["work-session"], "sender-key-value");
 }
-
-#[test]
-fn a_github_remote_names_its_repository() {
-    use workshop_sync::github::repo_of_remote;
-    for url in [
-        "https://github.com/acme/industry-settings.git\n",
-        "https://github.com/acme/industry-settings",
-        "git@github.com:acme/industry-settings.git",
-    ] {
-        assert_eq!(
-            repo_of_remote(url).as_deref(),
-            Some("acme/industry-settings"),
-            "{url}"
-        );
-    }
-    for url in [
-        "https://gitlab.com/acme/s.git",
-        "https://github.com/acme",
-        "",
-    ] {
-        assert_eq!(repo_of_remote(url), None, "{url}");
-    }
-}

@@ -18,6 +18,8 @@
 //!
 //! Beside it stands [`program`], the command every program of the
 //! workshop's serve is started by, bounded or not.
+//! And [`missing_fence`], what a process's own status says of the fence a
+//! program it starts runs under.
 
 use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
@@ -27,6 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+mod fence;
+
+pub use fence::missing_fence;
 
 /// A command that starts `program` with the real group of this process as
 /// its only one of the three: real, effective and saved, whichever group this

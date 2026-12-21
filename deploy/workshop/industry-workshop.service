@@ -9,18 +9,19 @@
 # on a missing or malformed setting and is started again, so a fix that
 # arrives with the settings pull is picked up. pi reaches the models through
 # the relay, which holds the gateway key, and so does the assistant in the
-# ticket chat.
+# ticket chat. pi does not run as millwright: each session is asked of the
+# agent's socket and runs in a unit of its own, as the agent's user.
 [Unit]
 Description=industry-workshop: a millwright per factory, the chat and the landing page
-After=network-online.target industry-workshop-relay.service
-Wants=network-online.target industry-workshop-relay.service
+After=network-online.target industry-workshop-relay.service industry-agent.socket
+Wants=network-online.target industry-workshop-relay.service industry-agent.socket
 
 [Service]
 # serve starts as root, reads the sign-in from @KEYS@, and becomes
 # millwright before anything else runs: it sets these itself, as systemd
 # would for a unit naming its user.
 Environment=HOME=/home/millwright USER=millwright LOGNAME=millwright
-ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@
+ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@ --agent @AGENT_SOCKET@ --memory @AGENT_MEMORY@
 Restart=always
 RestartSec=30
 # SIGTERM goes to industry-workshop alone, which stops each pi in order and

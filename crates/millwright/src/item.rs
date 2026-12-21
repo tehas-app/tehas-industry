@@ -329,37 +329,7 @@ impl Settings {
         if !queue::login::is_repo(&repo) {
             return Err(format!("MW_REPO is not owner/repo: {repo}"));
         }
-        let backlog = get("MW_BACKLOG");
-        if backlog
-            .as_deref()
-            .is_some_and(|b| !queue::login::is_repo(b))
-        {
-            return Err(format!(
-                "MW_BACKLOG is not owner/repo: {}",
-                backlog.unwrap_or_default()
-            ));
-        }
-        let mut components = Vec::new();
-        if let Some(list) = get("MW_COMPONENTS") {
-            for pair in list.split_whitespace() {
-                let Some((_, repo)) = pair.split_once('=') else {
-                    return Err(format!(
-                        "MW_COMPONENTS is a list of name=owner/repo: {pair}"
-                    ));
-                };
-                if repo == "-" {
-                    continue;
-                }
-                if !queue::login::is_repo(repo) {
-                    return Err(format!(
-                        "MW_COMPONENTS is a list of name=owner/repo: {pair}"
-                    ));
-                }
-                if !components.iter().any(|c| c == repo) {
-                    components.push(repo.to_owned());
-                }
-            }
-        }
+        let (backlog, components) = settings::view::millwright_repos(&var)?;
         Ok(Settings {
             repo,
             backlog,

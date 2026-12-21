@@ -1901,3 +1901,7 @@ Reach::GitHub	#2932
 \bgithub_links\b	#2927
 \bgithub_url\b	#2927
 \brepo_of_url\b	#2927
+
+# The workshop's reader of the settings remote: the site reads a remote
+# back (Site::project_of).
+\brepo_of_remote\b	#2889

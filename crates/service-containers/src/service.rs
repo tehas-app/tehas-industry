@@ -447,15 +447,7 @@ fn running<R: Runner>(r: &Recipe, run: &R) -> bool {
 /// `NoNewPrivs` set, and no capability held or to be had. A missing line is
 /// a no.
 pub(crate) fn sandbox_holds(status: &str) -> bool {
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
-            .map(str::trim)
-    };
-    let none =
-        |name: &str| field(name).is_some_and(|v| v.bytes().all(|b| b == b'0') && !v.is_empty());
-    field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
+    bounded::missing_fence(status, &["CapEff", "CapBnd"]).is_none()
 }
 
 /// Refused unless the running service has the sandbox the unit asks for. One

@@ -237,3 +237,16 @@ fn only_a_full_commit_counts_for_a_skills_repository() {
     );
     assert!(skill_repos("").is_empty());
 }
+
+/// A session runs as the agent's own user, which holds no gate to
+/// industry's host (DS2 3.6): the rules send it to none, and say that
+/// draining, undraining and freeing the disk are a person's on the host.
+#[test]
+fn the_rules_send_no_session_to_industrys_gate() {
+    for gone in ["ssh gate", "scripts/factory clean", "MW_GATE"] {
+        assert!(!SYSTEM.contains(gone), "{gone}");
+    }
+    for said in ["holds no gate", "industry factory drain <project>"] {
+        assert!(SYSTEM.contains(said), "{said}");
+    }
+}

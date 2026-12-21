@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tehas_adapter_api::credential::AdapterCredentials;
 use tehas_adapter_api::site::{AdapterSite, Lender};
-use tehas_adapter_api::sockets::Socket;
+use tehas_adapter_api::sockets::{Serve, Socket};
 use tehas_ports::{
     Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
     Credentials, GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing,
@@ -31,6 +31,18 @@ const STATE: &str = "/var/lib/tehas";
 /// Passes at once one process holds on one row. A fifth waits until its
 /// own deadline and then answers nothing.
 const SLOTS: usize = 4;
+
+/// Passes at once a program of the agent's user holds on one row. The
+/// host gives the agent three of its places, and one pass holds two, its
+/// reading connection and its writing one, beside the row's kept site: a
+/// second pass waits for the first, as a fifth does for the four.
+const AGENT_SLOTS: usize = 1;
+
+/// The folder of a row's agent socket, beside its `sock`.
+const AGENT_DIR: &str = "agent";
+
+/// Where the passwd file stands, whose row names the agent's user.
+const PASSWD: &str = "/etc/passwd";
 
 /// The length of the pass a handle asked of a row's site directly gets.
 const PASS: Duration = Duration::from_secs(120);
@@ -128,6 +140,8 @@ struct Inner {
     /// person's token, and such a call answers signed-out with nothing
     /// sent.
     person: std::sync::OnceLock<Arc<dyn Lender>>,
+    /// Whether these are the agent's sites ([`Sites::agent_at`]).
+    agent: bool,
 }
 
 /// The rows with the file version they were read at.
@@ -185,12 +199,69 @@ pub fn adapter_rows(
     Ok((rest, rows))
 }
 
+/// The user whose programs reach a row by the agent's socket alone: the
+/// agent sessions of the workshop's container (DS2 3.6).
+pub const AGENT_USER: &str = "workshop-agent";
+
+/// Whether `uid` is the agent's user, as `passwd` (`/etc/passwd` text)
+/// names it: the row of that name, with that uid. A file with no such row
+/// names no agent.
+pub fn is_agent(passwd: &str, uid: u32) -> bool {
+    passwd.lines().any(|line| {
+        let mut fields = line.split(':');
+        fields.next() == Some(AGENT_USER)
+            && fields.nth(1).and_then(|u| u.parse::<u32>().ok()) == Some(uid)
+    })
+}
+
+/// Whether this process runs as the agent's user: its own uid, as the
+/// kernel gives it in the owner of `/proc/self`, against the passwd file.
+/// Nothing it was told decides it. A process that cannot say is not the
+/// agent's, and the folder of the five then keeps it out on its own.
+fn runs_as_agent() -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(me) = std::fs::metadata("/proc/self") else {
+        return false;
+    };
+    std::fs::read_to_string(PASSWD).is_ok_and(|passwd| is_agent(&passwd, me.uid()))
+}
+
+/// The scope word an agent's handle is opened with, and its actor: `read`
+/// for a reading handle and the site's own questions, `agent` for every
+/// other (DS2 3.6). The host refuses any other word on the agent's socket,
+/// and a word its actor does not agree with.
+pub(crate) fn agent_word(write: bool) -> Scope {
+    if write { Scope::Agent } else { Scope::Read }
+}
+
 impl Sites {
     /// The sites of a host program: the rows file at [`ROWS`] and the
     /// tehas state folder. Err, in plain words the caller exits 78 on:
     /// the file does not read, or the state folder is no folder.
+    ///
+    /// A program of the agent's user ([`AGENT_USER`]) gets the agent's
+    /// sites ([`Self::agent_at`]): it reaches a row by the agent's socket
+    /// alone.
     pub fn open() -> Result<Sites, String> {
-        Sites::at(ROWS, STATE)
+        if runs_as_agent() {
+            Sites::agent_at(ROWS, STATE)
+        } else {
+            Sites::at(ROWS, STATE)
+        }
+    }
+
+    /// The sites of the agent's user (DS2 3.6): every row is reached by
+    /// its agent's socket, in the folder `agent` beside its `sock`, and by
+    /// no socket of the five. A reading handle and the site's questions go
+    /// as `read`, every other handle as `agent`, whatever actor the program
+    /// names, and no person's token is lent. One pass at a time holds a
+    /// row ([`AGENT_SLOTS`]), and the credential port is refused.
+    pub fn agent_at(
+        rows_path: impl Into<PathBuf>,
+        state_root: impl Into<PathBuf>,
+    ) -> Result<Sites, String> {
+        let sites = Sites::made(rows_path.into(), state_root.into(), true)?;
+        Ok(sites)
     }
 
     /// The road's credential opener on the shipped paths: the sites of
@@ -223,8 +294,10 @@ impl Sites {
         rows_path: impl Into<PathBuf>,
         state_root: impl Into<PathBuf>,
     ) -> Result<Sites, String> {
-        let rows_path = rows_path.into();
-        let state_root = state_root.into();
+        Sites::made(rows_path.into(), state_root.into(), false)
+    }
+
+    fn made(rows_path: PathBuf, state_root: PathBuf, agent: bool) -> Result<Sites, String> {
         let rows = Arc::new(Rows::read(&rows_path)?);
         let version = FileVersion::of(&rows_path)?;
         if !state_root.is_dir() {
@@ -245,6 +318,7 @@ impl Sites {
                 markers: Mutex::new(HashMap::new()),
                 asking: Mutex::new(HashMap::new()),
                 person: std::sync::OnceLock::new(),
+                agent,
             }),
         })
     }
@@ -345,6 +419,11 @@ impl Sites {
         bound: Duration,
         clock: &mut dyn FnMut() -> Duration,
     ) -> Result<Box<dyn Credentials>, String> {
+        if self.inner.agent {
+            return Err(format!(
+                "{repo}: the agent's socket serves no credential call, and an agent session asks none"
+            ));
+        }
         let want = repo.trim().to_lowercase();
         // A rows file that vanished under a standing opener is a state
         // that never stood too: its refusal gets the [UNITS] prefix
@@ -378,7 +457,7 @@ impl Sites {
             }
         }
         let lender: Arc<dyn Lender> = Arc::new(Resolved {
-            socket: Socket::Console,
+            way: Way::Caller(Socket::Console),
             listener: self.inner.listener(),
             people: self.inner.person.get().cloned(),
         });
@@ -429,6 +508,26 @@ impl Inner {
         self.state_root.join(id).join("sock")
     }
 
+    /// The folder of `id`'s agent socket, beside its `sock`.
+    fn agent_dir(&self, id: &str) -> PathBuf {
+        self.state_root.join(id).join(AGENT_DIR)
+    }
+
+    /// The way the site's own questions go: the console's socket, or the
+    /// agent's as `read`.
+    fn asking_way(&self) -> Way {
+        if self.agent {
+            Way::Agent(agent_word(false))
+        } else {
+            Way::Caller(Socket::Console)
+        }
+    }
+
+    /// The pass slots one row has.
+    fn slots(&self) -> usize {
+        if self.agent { AGENT_SLOTS } else { SLOTS }
+    }
+
     /// The listener's name and addresses, as the rows hold them.
     fn listener(&self) -> Option<(String, Vec<IpAddr>)> {
         let held = self.read.lock().expect("the rows");
@@ -449,7 +548,7 @@ impl Inner {
         if let Some(site) = self.asked(id) {
             return Some(site.until(until));
         }
-        let site = connect(self, id, Socket::Console, None).ok()?;
+        let site = connect(self, id, self.asking_way(), None).ok()?;
         self.asking
             .lock()
             .expect("the asking")
@@ -474,7 +573,7 @@ fn take_slot(inner: &Arc<Inner>, id: &str, until: At) -> Option<Arc<Slot>> {
     let mut held = inner.slots.lock().expect("the slots");
     loop {
         let used = held.entry(id.to_string()).or_insert(0);
-        if *used < SLOTS {
+        if *used < inner.slots() {
             *used += 1;
             return Some(Arc::new(Slot {
                 inner: Arc::clone(inner),
@@ -673,41 +772,53 @@ impl PassSite {
     }
 
     /// The connected site for `by`'s socket, connected and kept on first
-    /// use. Err: the pass is over, was fifth, or its host cannot be
-    /// reached.
-    fn site_for(&self, by: &Actor) -> Result<Arc<dyn Site>, Outcome> {
+    /// use, and the actor its handle is opened as: `by` itself, or on the
+    /// agent's sites the agent's word for a handle that writes or not.
+    /// Err: the pass is over, was fifth, or its host cannot be reached.
+    fn site_for(&self, by: &Actor, write: bool) -> Result<(Arc<dyn Site>, Actor), Outcome> {
         if self.slot.is_none() || net::now() >= self.until.secs() {
             return Err(TIMEOUT);
         }
-        let socket = socket_of(by);
-        let cell = if socket == Socket::Mcp {
-            &self.mcp
+        let (way, actor) = if self.inner.agent {
+            let word = agent_word(write);
+            (Way::Agent(word), Actor::Ours(word))
         } else {
-            &self.console
+            (Way::Caller(socket_of(by)), by.clone())
+        };
+        let cell = match way {
+            Way::Caller(Socket::Mcp) | Way::Agent(Scope::Read) => &self.mcp,
+            _ => &self.console,
         };
         let mut held = cell.lock().expect("the link");
         if held.is_none() {
-            *held = Some(connect(&self.inner, &self.id, socket, Some(self.until)));
+            *held = Some(connect(&self.inner, &self.id, way, Some(self.until)));
         }
         match held.as_ref().expect("the link was set") {
             Ok(site) => {
                 if self.realms.get().is_none() {
                     let _ = self.realms.set(site.realms().to_vec());
                 }
-                Ok(Arc::clone(site))
+                Ok((Arc::clone(site), actor))
             }
             Err(_) => Err(UNREACHABLE),
         }
+    }
+
+    /// The site of the pass's own readings and questions.
+    fn reading(&self) -> Result<Arc<dyn Site>, Outcome> {
+        self.site_for(&Actor::Ours(Scope::Read), false)
+            .map(|(site, _)| site)
     }
 
     fn through<T>(
         &self,
         by: &Actor,
         caller: Caller,
+        write: bool,
         open: impl FnOnce(&dyn Site, &Actor, Caller) -> Got<T>,
     ) -> Got<T> {
-        match self.site_for(by) {
-            Ok(site) => open(site.as_ref(), by, caller),
+        match self.site_for(by, write) {
+            Ok((site, by)) => open(site.as_ref(), &by, caller),
             Err(outcome) => Err(outcome),
         }
     }
@@ -718,37 +829,37 @@ impl Site for PassSite {
         self.realms.get().map_or(&[], Vec::as_slice)
     }
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.through(by, caller, |s, b, c| s.tickets(b, c))
+        self.through(by, caller, false, |s, b, c| s.tickets(b, c))
     }
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
-        self.through(by, caller, |s, b, c| s.ticket_writes(b, c))
+        self.through(by, caller, true, |s, b, c| s.ticket_writes(b, c))
     }
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.through(by, caller, |s, b, c| s.blueprints(b, c))
+        self.through(by, caller, false, |s, b, c| s.blueprints(b, c))
     }
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.through(by, caller, |s, b, c| s.blueprint_writes(b, c))
+        self.through(by, caller, true, |s, b, c| s.blueprint_writes(b, c))
     }
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
-        self.through(by, caller, |s, b, c| s.code_host(b, c))
+        self.through(by, caller, false, |s, b, c| s.code_host(b, c))
     }
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
-        self.through(by, caller, |s, b, c| s.code_host_writes(b, c))
+        self.through(by, caller, true, |s, b, c| s.code_host_writes(b, c))
     }
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
-        self.through(by, caller, |s, b, c| s.identity(b, c))
+        self.through(by, caller, false, |s, b, c| s.identity(b, c))
     }
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
-        self.through(by, caller, |s, b, c| s.board(b, c))
+        self.through(by, caller, false, |s, b, c| s.board(b, c))
     }
     fn read_names(&self, text: &str) -> Got<Vec<Named>> {
-        match self.site_for(&Actor::Ours(Scope::Read)) {
+        match self.reading() {
             Ok(site) => site.read_names(text),
             Err(outcome) => Err(outcome),
         }
     }
     fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
-        match self.site_for(&Actor::Ours(Scope::Read)) {
+        match self.reading() {
             Ok(site) => site.read_page(page),
             Err(outcome) => Err(outcome),
         }
@@ -767,7 +878,7 @@ impl Site for PassSite {
             return word.clone();
         }
         let word = self
-            .site_for(&Actor::Ours(Scope::Read))
+            .reading()
             .map(|site| site.mark_name(mark))
             .unwrap_or_default();
         if !word.is_empty() {
@@ -784,7 +895,7 @@ impl Site for PassSite {
             return word.clone();
         }
         let word = self
-            .site_for(&Actor::Ours(Scope::Read))
+            .reading()
             .map(|site| site.marker_text(marker))
             .unwrap_or_default();
         if !word.is_empty() {
@@ -797,15 +908,14 @@ impl Site for PassSite {
         word
     }
     fn holds_marker(&self, text: &str) -> bool {
-        self.site_for(&Actor::Ours(Scope::Read))
-            .map_or(true, |site| site.holds_marker(text))
+        self.reading().map_or(true, |site| site.holds_marker(text))
     }
     fn project_of(&self, remote: &GitRemote) -> Option<ProjectName> {
-        let site = self.site_for(&Actor::Ours(Scope::Read)).ok()?;
+        let site = self.reading().ok()?;
         site.project_of(remote)
     }
     fn commit_email(&self, who: &Account) -> Option<String> {
-        let site = self.site_for(&Actor::Ours(Scope::Read)).ok()?;
+        let site = self.reading().ok()?;
         site.commit_email(who)
     }
     /// A view of a view keeps the earlier of the two deadlines, and the
@@ -837,7 +947,7 @@ fn socket_of(by: &Actor) -> Socket {
 /// so the host needs no name lookup (DS2, 3.10). It names the scope of the
 /// socket its calls go in on: the host sends nothing that names none.
 struct Resolved {
-    socket: Socket,
+    way: Way,
     listener: Option<(String, Vec<IpAddr>)>,
     /// The workshop's lender of persons, where the program gave one.
     people: Option<Arc<dyn Lender>>,
@@ -853,9 +963,10 @@ impl Lender for Resolved {
     /// The reads' socket carries the reads and no more; the console, which
     /// every write goes through, the whole of what the App may do.
     fn scope(&self) -> Option<Scope> {
-        Some(match self.socket {
-            Socket::Mcp => Scope::Read,
-            _ => Scope::Full,
+        Some(match self.way {
+            Way::Caller(Socket::Mcp) => Scope::Read,
+            Way::Caller(_) => Scope::Full,
+            Way::Agent(word) => word,
         })
     }
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
@@ -863,25 +974,36 @@ impl Lender for Resolved {
     }
 }
 
-/// `id`'s site on `socket`, with the pass's deadline carried to the host.
+/// The socket a connection goes in on: one of the five, or the agent's
+/// with the one word every call of the connection carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    Caller(Socket),
+    Agent(Scope),
+}
+
+/// `id`'s site on `way`, with the pass's deadline carried to the host.
 /// A connect that fails is tried again after [`RETRY_FIRST`], doubling to
 /// [`RETRY_MAX`], for at most [`RETRY_END`] and never past the deadline;
 /// Err is the last refusal, in the host's own words.
-fn connect(
-    inner: &Inner,
-    id: &str,
-    socket: Socket,
-    until: Option<At>,
-) -> Result<Arc<dyn Site>, String> {
-    let dir = inner.sock_dir(id);
+fn connect(inner: &Inner, id: &str, way: Way, until: Option<At>) -> Result<Arc<dyn Site>, String> {
+    let (dir, socket): (PathBuf, Serve) = match way {
+        Way::Caller(socket) => (inner.sock_dir(id), socket.into()),
+        Way::Agent(_) => (inner.agent_dir(id), Serve::Agent),
+    };
     let bot = match inner.bot.load(Ordering::Relaxed) {
         0 => None,
         id => Some(id),
     };
+    // The agent's socket takes no person's credential: none is lent there.
+    let people = match way {
+        Way::Caller(_) => inner.person.get().cloned(),
+        Way::Agent(_) => None,
+    };
     let lender: Arc<dyn Lender> = Arc::new(Resolved {
-        socket,
+        way,
         listener: inner.listener(),
-        people: inner.person.get().cloned(),
+        people,
     });
     let started = Instant::now();
     let mut wait = RETRY_FIRST;
@@ -1496,5 +1618,167 @@ mod tests {
             !e.starts_with(super::UNITS),
             "the entry refusal is no units' telling: {e}"
         );
+    }
+
+    // --- The agent's socket (DS2 3.6) -----------------------------------
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as Counted};
+
+    use tehas_adapter_api::serve::answer_agent;
+
+    /// A host of the row `1234abcd` on the agent's socket alone, answered
+    /// as the host answers it: the agent's two words and no other, and no
+    /// person's credential. It counts the connections it holds at once and
+    /// the most it held.
+    struct AgentHost {
+        most: Arc<AtomicUsize>,
+    }
+
+    fn agent_host(folder: &Folder) -> AgentHost {
+        std::fs::create_dir_all(folder.dir.join("1234abcd")).expect("the row's folder");
+        let listener = sockets::bind_agent(&folder.dir.join("1234abcd").join("agent"))
+            .expect("the agent's socket binds");
+        let world = World::new();
+        let site = Arc::new(FakeSite::new(&world));
+        let live = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let (held, top) = (Arc::clone(&live), Arc::clone(&most));
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (site, held, top) = (Arc::clone(&site), Arc::clone(&held), Arc::clone(&top));
+                std::thread::spawn(move || {
+                    let now = held.fetch_add(1, Counted::SeqCst) + 1;
+                    top.fetch_max(now, Counted::SeqCst);
+                    let desk = Desk::new(RENEW);
+                    answer_agent(stream, site.as_ref(), &desk);
+                    held.fetch_sub(1, Counted::SeqCst);
+                });
+            }
+        });
+        AgentHost { most }
+    }
+
+    fn agent_sites(folder: &Folder) -> Sites {
+        Sites::agent_at(folder.rows_path(), &folder.dir).expect("the sites open")
+    }
+
+    /// A program of the agent's user is known by its uid, as the passwd
+    /// file names the user, and by nothing it was told.
+    #[test]
+    fn an_agent_is_known_by_its_users_uid() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      millwright:x:1000:1000::/home/millwright:/bin/bash\n\
+                      workshop-agent:x:991:991::/var/lib/industry-workshop-agent/home:/usr/sbin/nologin\n";
+        assert!(super::is_agent(passwd, 991));
+        assert!(!super::is_agent(passwd, 1000));
+        assert!(!super::is_agent(passwd, 0));
+        assert!(!super::is_agent("", 991));
+        assert!(!super::is_agent(
+            "workshop-agents:x:991:991::/:/bin/sh\n",
+            991
+        ));
+        assert!(!super::is_agent(
+            "workshop-agent:x:991x:991::/:/bin/sh\n",
+            991
+        ));
+    }
+
+    /// The agent's sites send the agent's words alone, whatever actor a
+    /// program names: a reading handle opens as `read`, every other as
+    /// `agent`. The host, which refuses any other word on that socket and
+    /// a word that disagrees with its actor, opens them all.
+    #[test]
+    fn the_agents_socket_takes_the_agents_scope_alone() {
+        assert_eq!(super::agent_word(false), Scope::Read);
+        assert_eq!(super::agent_word(true), Scope::Agent);
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let _host = agent_host(&folder);
+        let site = agent_sites(&folder).site("acme/web").expect("the row");
+        let pass = site.until(At::new(net::now() + 60));
+        for by in [
+            Actor::Ours(Scope::Full),
+            Actor::Ours(Scope::Read),
+            Actor::Ours(Scope::Agent),
+            Actor::Ours(Scope::Files),
+            Actor::Operator,
+        ] {
+            assert!(pass.tickets(&by, C).is_ok(), "{by:?} reads tickets");
+            assert!(pass.ticket_writes(&by, C).is_ok(), "{by:?} writes tickets");
+            assert!(pass.code_host(&by, C).is_ok(), "{by:?} reads the code");
+            assert!(pass.board(&by, C).is_ok(), "{by:?} reads the board");
+        }
+    }
+
+    /// The agent's sites dial the agent's socket alone: the five of the
+    /// socket folder stand and answer, and are never dialled, for a handle
+    /// or for a question of the site. The credential port, which the
+    /// agent's socket does not serve, is refused before a socket is
+    /// looked at.
+    #[test]
+    fn the_agents_uid_opens_no_other_socket() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let _host = agent_host(&folder);
+        let sock = folder.dir.join("1234abcd").join("sock");
+        std::fs::create_dir_all(&sock).expect("the socket folder");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700))
+            .expect("the socket folder is closed");
+        let dialled = Arc::new(AtomicUsize::new(0));
+        for (_, listener) in sockets::bind(&sock).expect("the five bind").into_bound() {
+            let dialled = Arc::clone(&dialled);
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    dialled.fetch_add(1, Counted::SeqCst);
+                    drop(stream);
+                }
+            });
+        }
+        let sites = agent_sites(&folder);
+        let site = sites.site("acme/web").expect("the row");
+        assert!(
+            !site.realms().is_empty(),
+            "the site's question was answered"
+        );
+        let pass = site.until(At::new(net::now() + 60));
+        assert!(pass.tickets(&Actor::Ours(Scope::Full), C).is_ok());
+        assert!(pass.ticket_writes(&Actor::Ours(Scope::Full), C).is_ok());
+        assert_eq!(
+            dialled.load(Counted::SeqCst),
+            0,
+            "one of the five was dialled"
+        );
+        match sites.credentials("acme/web", &shipped()) {
+            Ok(_) => panic!("the agent's sites opened the credential port"),
+            Err(e) => assert!(e.contains("agent"), "{e}"),
+        }
+    }
+
+    /// The agent's sites hold three of the host's places on a row at most:
+    /// the row's kept site, and one pass with its reading and its writing
+    /// connection. A second pass waits for the first, and one whose
+    /// deadline is due answers the timeout with nothing sent.
+    #[test]
+    fn the_agent_holds_three_places_at_most() {
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        let host = agent_host(&folder);
+        let site = agent_sites(&folder).site("acme/web").expect("the row");
+        assert!(
+            !site.realms().is_empty(),
+            "the site's question was answered"
+        );
+        let first = site.until(At::new(net::now() + 60));
+        assert!(first.tickets(&Actor::Ours(Scope::Read), C).is_ok());
+        assert!(first.ticket_writes(&Actor::Ours(Scope::Agent), C).is_ok());
+        let second = site.until(At::new(net::now()));
+        assert_eq!(
+            second.tickets(&Actor::Ours(Scope::Read), C).err(),
+            Some(TIMEOUT),
+            "a second pass took a place beside the first"
+        );
+        assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);
+        drop(first);
+        let third = site.until(At::new(net::now() + 60));
+        assert!(third.tickets(&Actor::Ours(Scope::Read), C).is_ok());
+        assert!(host.most.load(Counted::SeqCst) <= 3, "{:?}", host.most);
     }
 }

@@ -383,7 +383,7 @@ pub(crate) struct Moved {
 /// that differ, is refused, since 2.0 acts as one app and the rewrite
 /// never picks one.
 pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result<Moved, String> {
-    let mut doc = industry.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let mut doc = industry.parse::<DocumentMut>().map_err(crate::masked)?;
     let held: Vec<Option<String>> = layers
         .iter()
         .map(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID))
@@ -710,7 +710,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
     let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
     let doc = text
         .parse::<DocumentMut>()
-        .map_err(|e| format!("{file}: {e}"))?;
+        .map_err(|e| crate::parse_error(file, e))?;
     let (dirs, problems) = crate::factory_dirs(root);
     if !problems.is_empty() {
         return Err(problems.join("; "));
@@ -1354,5 +1354,29 @@ mod tests {
             changes,
             ["TEHAS_FIXER_LOGIN dropped: millwright's name before the rename, which nothing reads"]
         );
+    }
+
+    /// The move of the app's ID refuses an industry.toml it cannot parse
+    /// with the parser's error, which quotes the line: a token on it is
+    /// hidden, plain, behind a written line end or behind a colour code,
+    /// and the line's number is still said.
+    #[test]
+    fn a_broken_line_is_refused_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::HostToken)
+            .expect("the corpus has a host's token");
+        let layers = [("industry.env".to_owned(), format!("{OLD_APP_ID}=7\n"))];
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let broken = format!(
+                "[backend]\nkind = \"incus\"\nnote = {before}{}\n",
+                sample.value
+            );
+            let e = move_app_id(&broken, &layers).unwrap_err();
+            assert!(e.contains("line 3"), "{before:?}: {e}");
+            shown.extend(sample.shows_in(&e).then_some(e));
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
     }
 }

@@ -6570,6 +6570,72 @@ async fn the_app_key_goes_up_before_the_update_from_every_release_that_takes_the
     }
 }
 
+/// What `tehas update --to <to>` of a 2.2 release does on a machine, by the
+/// update of the vendored kit: before anything moves it refuses with 78 a
+/// target below v2.2 while the instance it reads names an upstream, and it
+/// ends 78 for want of a token when that instance names none and the App
+/// key is not there. It reads the machine's own files, as the update does.
+fn update_of_two_point_two(f: &Fake, to: &str) {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    let env = GuestPath::new(INSTANCE_ENV).unwrap();
+    let below = !provision::create::at_or_past(to, "v2.2.0-alpha.1");
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        let names = files.get(&env).is_some_and(|text| {
+            String::from_utf8_lossy(text)
+                .lines()
+                .filter_map(|l| l.strip_prefix("TEHAS_ADAPTER_UPSTREAM="))
+                .any(|v| v.trim_matches('"') != "direct")
+        });
+        let refused = (below && names) || (!names && !files.contains_key(&key));
+        update.then(|| ran(if refused { 78 } else { 0 }, b""))
+    });
+}
+
+/// The 2.2 line keeps the way back from the path (tehas-app/tehas-industry#2841).
+/// A factory that v2.1.0-rc.1 put on the gateway comes to a 2.2 release, and
+/// one that a 2.2 release runs on the path comes off it, within 2.2 or back
+/// to 2.1, once its settings name neither half of the pair: the App key goes
+/// up before the update, the instance pushed under it names no upstream, and
+/// the update of each release passes.
+#[tokio::test]
+async fn the_two_point_two_line_gives_the_app_key_back_before_the_update() {
+    for (from, to) in [
+        ("v2.1.0-rc.1", "v2.2.0-beta.3"),
+        ("v2.1.8", "v2.2.0-beta.3"),
+        ("v2.2.0-beta.3", "v2.2.0-beta.4"),
+        ("v2.2.0-beta.3", "v2.1.8"),
+    ] {
+        let two_two = provision::create::at_or_past(from, "v2.2.0-alpha.1");
+        let u = upgraded_with_the_pair_taken_out(
+            from,
+            to,
+            Some(&upstream_block()),
+            |f| match two_two {
+                true => update_of_two_point_two(f, to),
+                false => update_wants_the_app_key(f, to),
+            },
+            |_| {},
+        )
+        .await;
+        assert_eq!(u.code, 0, "{from} to {to}: {}", u.e);
+        let up = update_cmd(to);
+        let at = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+        let key = format!("{APP_KEY} as tehas:tehas mode 0600");
+        assert!(
+            u.calls[..at].iter().any(|c| c.ends_with(&key)),
+            "{from} to {to}: the App key goes up before tehas update: {:#?}",
+            u.calls
+        );
+        assert!(
+            !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+            "{from} to {to}: {}",
+            u.envs[0]
+        );
+    }
+}
+
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose
 /// signature does not hold against the vendored key, stops the upgrade
 /// before the drain and every push: the release is fetched and checked

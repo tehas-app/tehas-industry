@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use common::Host;
 use industry_host::upgrade::{carry_on, container_left, run};
+use provision::Reach as Reaches;
 use provision::layout::Layout;
 use provision::layout::{Answers, save};
 use provision::{
@@ -917,6 +918,247 @@ fn an_upgrade_that_goes_on_never_unsets_the_only_copy_either() {
         "{e}"
     );
     assert!(!h.ran("systemd-creds encrypt"), "a layer was written");
+}
+
+/// This program as a 2.2 release, for the laws of the way back.
+const RUNNING_2_2: &str = "2.2.0-beta.4";
+/// A release that reads the app's secrets under their old names alone.
+const OLD_NAMES_ONLY: &str = "v2.1.8";
+/// The client's id and secret the laws of the way back set.
+const CLIENT_ID: &str = "Iv1.wayback-id";
+const CLIENT_SECRET: &str = "wayback-secret-1234";
+
+/// The shared secrets with the adapter's app under the new names alone:
+/// its key, its client's id and its client's secret.
+fn new_names_only() -> String {
+    format!(
+        "{}INDUSTRY_ADAPTER_CLIENT_ID={CLIENT_ID}\nINDUSTRY_ADAPTER_CLIENT_SECRET={CLIENT_SECRET}\n",
+        app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_ADAPTER_APP_KEY")
+    )
+}
+
+/// The app's key in [`app_secrets`], as the layer holds it.
+fn key_value() -> String {
+    app_secrets()
+        .trim_end()
+        .strip_prefix("INDUSTRY_GITHUB_APP_KEY=")
+        .unwrap()
+        .to_owned()
+}
+
+/// The way back from 2.2 to `tag` with `secrets` as the shared layer: what
+/// the run returned and said.
+fn back_to(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
+    released(h, tag);
+    let mut said = Vec::new();
+    let done = run(
+        h,
+        l,
+        RUNNING_2_2,
+        Some(tag),
+        true,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    );
+    (done, said)
+}
+
+/// No value of the app's is on a command line or in a line said.
+fn no_value_shown(h: &Host, said: &[String], e: Option<&str>) {
+    for v in [key_value().as_str(), CLIENT_ID, CLIENT_SECRET] {
+        assert!(
+            !h.calls.borrow().iter().any(|c| c.contains(v)),
+            "a value is on a command line"
+        );
+        assert!(!said.iter().any(|s| s.contains(v)), "a value was said");
+        assert!(!e.is_some_and(|e| e.contains(v)), "a value is in the error");
+    }
+}
+
+/// The way back from 2.2 to a release that reads the old names alone, on a
+/// host with the adapter's app under the new names alone: each is written
+/// under its old name first, through standard input, before the settings
+/// or a program changes, so that release's programs and the workshop's
+/// container both find them, and the way back is whole.
+#[test]
+fn the_way_back_to_the_old_names_writes_them_first() {
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
+    done.unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .expect("the shared layer was written");
+    let key = key_value();
+    for (name, value) in [
+        ("INDUSTRY_GITHUB_APP_KEY", key.as_str()),
+        ("INDUSTRY_GITHUB_CLIENT_ID", CLIENT_ID),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", CLIENT_SECRET),
+        ("INDUSTRY_ADAPTER_APP_KEY", key.as_str()),
+        ("INDUSTRY_ADAPTER_CLIENT_ID", CLIENT_ID),
+        ("INDUSTRY_ADAPTER_CLIENT_SECRET", CLIENT_SECRET),
+    ] {
+        assert!(
+            settings::envfile::value_of(&written, name).as_deref() == Some(value),
+            "{name} not written with its value"
+        );
+    }
+    let calls = h.calls.borrow().clone();
+    let at = |starts: &str| calls.iter().position(|c| c.starts_with(starts));
+    let bin = l.bin().display().to_string();
+    let wrote = at("systemd-creds encrypt --name=industry.env").unwrap();
+    let swap = at(&format!("cp -p {bin}/industry {bin}/industry.prev")).expect("the swap");
+    assert!(wrote < swap, "{calls:#?}");
+    for name in [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ] {
+        assert!(
+            said.iter()
+                .any(|s| s.starts_with(&format!("{name} set in industry.env"))),
+            "{name}: {said:#?}"
+        );
+    }
+    assert!(said.iter().any(|s| s == "upgraded to v2.1.8"), "{said:#?}");
+    no_value_shown(&h, &said, None);
+}
+
+/// Where the old names cannot be written, the way back stops before any
+/// change and names the step a person takes, never a value: no split host.
+#[test]
+fn the_way_back_stops_with_nothing_changed_when_the_old_names_cannot_be_written() {
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    h.answer("systemd-creds encrypt", 1, "");
+    let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
+    let e = done.unwrap_err();
+    assert!(
+        e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY")
+            && e.contains("standard input")
+            && e.contains("nothing was changed"),
+        "{e}"
+    );
+    let bin = l.bin().display().to_string();
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.contains(&bin)),
+        "a program was changed: {:#?}",
+        h.calls.borrow()
+    );
+    assert!(!said.iter().any(|s| s.starts_with("settings rewritten")));
+    no_value_shown(&h, &said, Some(&e));
+}
+
+/// An old name that holds another value than the new one is given the new
+/// one's, the one 2.2 acts with; one that holds the same is left as it is,
+/// and a move to a release that reads the new names writes no old one.
+#[test]
+fn the_old_names_take_the_value_2_2_acts_with() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "{}INDUSTRY_GITHUB_CLIENT_ID=an-older-id\nINDUSTRY_GITHUB_CLIENT_SECRET={CLIENT_SECRET}\n",
+            new_names_only()
+        ),
+    );
+    let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
+    done.unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    assert!(
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_CLIENT_ID").as_deref()
+            == Some(CLIENT_ID)
+            && !written.contains("an-older-id"),
+        "the old client id stands"
+    );
+    assert!(
+        said.iter().any(|s| s.starts_with(
+            "INDUSTRY_GITHUB_CLIENT_ID replaced in industry.env with the value of \
+             INDUSTRY_ADAPTER_CLIENT_ID"
+        )),
+        "{said:#?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.contains("INDUSTRY_GITHUB_CLIENT_SECRET")),
+        "{said:#?}"
+    );
+    no_value_shown(&h, &said, None);
+
+    let (_r, l, h) = host();
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    let (done, _) = back_to(&h, &l, "v2.2.0-alpha.9");
+    done.unwrap();
+    assert!(!h.ran("systemd-creds encrypt"), "{:#?}", h.calls.borrow());
+}
+
+/// A layer that already holds each old name with the value of its new
+/// one, as a way back that ran before leaves it: going back again writes
+/// no layer and says no name, so a second run of the way back changes
+/// nothing.
+#[test]
+fn a_second_way_back_with_both_names_equal_writes_nothing() {
+    let (_r, l, h) = host();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "{}{}INDUSTRY_GITHUB_CLIENT_ID={CLIENT_ID}\nINDUSTRY_GITHUB_CLIENT_SECRET={CLIENT_SECRET}\n",
+            new_names_only(),
+            app_secrets()
+        ),
+    );
+    let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
+    done.unwrap();
+    assert!(
+        !h.ran("systemd-creds encrypt --name=industry.env"),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert!(
+        !said.iter().any(|s| s.contains("INDUSTRY_GITHUB_")),
+        "{said:#?}"
+    );
+    assert!(said.iter().any(|s| s == "upgraded to v2.1.8"), "{said:#?}");
+    no_value_shown(&h, &said, None);
+}
+
+/// On the way back to a release that reads the old names alone and the
+/// settings this release cannot read, the old names are written before the
+/// release's own program is handed the rest: its `--continue` finds them.
+#[test]
+fn the_way_back_handed_over_writes_the_old_names_before_the_hand_over() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer("systemd-creds decrypt", 0, &new_names_only());
+    h.answer_containing("settings check", 0, "");
+    let (done, said) = back_to(&h, &l, OLD_NAMES_ONLY);
+    done.unwrap();
+    let calls = h.calls.borrow().clone();
+    let at = |part: &str| calls.iter().position(|c| c.contains(part));
+    let wrote = at("systemd-creds encrypt --name=industry.env").expect("the layer was written");
+    let handed = at(&format!(" upgrade --continue v{RUNNING_2_2}")).expect("the hand-over");
+    assert!(wrote < handed, "{calls:#?}");
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    assert!(
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_KEY").as_deref()
+            == Some(key_value().as_str()),
+        "the old key name not written"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.starts_with("INDUSTRY_GITHUB_APP_KEY set in industry.env")),
+        "{said:#?}"
+    );
+    no_value_shown(&h, &said, None);
 }
 
 /// The layers the upgrade reads the app's ID from on this host, as 1.0 did:
@@ -3795,6 +4037,122 @@ fn a_failed_check_takes_the_failed_adapter_folder_away_and_puts_the_old_one_back
     assert!(last(&take) < last(&back), "{calls:#?}");
 }
 
+/// The words the upgrade says when a container on the bridge cannot reach
+/// api.github.com: the release before needs it too, so the put-back is the
+/// host's network and not the release, and the words say so before the
+/// put-back line, with what to open first.
+const NEEDS_API: &str = "the check needs api.github.com reachable from a container on the \
+     host's bridge, and it is not: open first the host's firewall for the bridge's traffic \
+     out (with Docker on the host, systemctl status industry-forward and iptables -S \
+     DOCKER-USER), then run the upgrade again";
+
+#[test]
+fn a_check_failed_for_want_of_api_github_com_from_the_bridge_says_so_before_the_put_back() {
+    let (_r, l, h) = host();
+    let (needed, files) = common::code_hosts();
+    let api = provision::HostName::new("api.github.com").unwrap();
+    let others: Vec<_> = needed
+        .into_iter()
+        .filter(|t| *t != Reaches::CodeHost(api.clone()))
+        .collect();
+    h.port()
+        .reachable(&[others, files, vec![common::gateway()]].concat());
+    let mut said = Vec::new();
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("a container on the bridge cannot reach api.github.com"),
+        "{e}"
+    );
+    let at = |line: &str| {
+        said.iter()
+            .position(|s| s == line)
+            .unwrap_or_else(|| panic!("no {line:?} in {said:#?}"))
+    };
+    assert!(
+        at(NEEDS_API) < at("v9.0.0 failed its check; putting v1.2.3 back"),
+        "{said:#?}"
+    );
+}
+
+/// A bridge whose traffic out is dropped reaches none of the hosts no
+/// factory works without. The upgrade then names every one of them, in the
+/// plugin's order, and the upgrade part of deploy/README.md names the same
+/// hosts and quotes the line as the upgrade says it: an adopter who opens
+/// only some of them is put back again.
+#[test]
+fn a_bridge_that_reaches_no_needed_code_host_names_them_all_as_the_guide_quotes() {
+    let (_r, l, h) = host();
+    let (needed, files) = common::code_hosts();
+    let names: Vec<String> = needed
+        .iter()
+        .map(|t| match t {
+            Reaches::CodeHost(n) => n.as_str().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(names.len() > 1, "{names:?}");
+    h.port()
+        .reachable(&[files, vec![common::gateway()]].concat());
+    let mut said = Vec::new();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap_err();
+    let head = format!(
+        "the check needs {} reachable from a container on the host's bridge",
+        names.join(" and ")
+    );
+    let line = said
+        .iter()
+        .find(|s| s.starts_with("the check needs "))
+        .unwrap_or_else(|| panic!("{said:#?}"));
+    let all = NEEDS_API
+        .replacen("api.github.com", &names.join(" and "), 1)
+        .replacen("and it is not", "and they are not", 1);
+    assert_eq!(*line, all);
+    let readme = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md"),
+    )
+    .unwrap();
+    let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        readme.contains(&format!("\"{head}")),
+        "no \"{head} in deploy/README.md"
+    );
+    let needs = format!(
+        "The check needs {} reachable from a container on the host's bridge",
+        names.join(" and ")
+    );
+    assert!(readme.contains(&needs), "no {needs:?} in deploy/README.md");
+}
+
+/// A check that fails for another cause names no host of the bridge: the
+/// words of the put-back stay those of the check.
+#[test]
+fn a_check_failed_for_another_cause_names_no_host_of_the_bridge() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let mut said = Vec::new();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut |s| {
+        said.push(s.to_owned())
+    })
+    .unwrap_err();
+    assert!(
+        said.iter()
+            .any(|s| s == "v9.0.0 failed its check; putting v1.2.3 back"),
+        "{said:?}"
+    );
+    assert!(
+        !said
+            .iter()
+            .any(|s| s.contains("reachable from a container")),
+        "{said:#?}"
+    );
+}
+
 /// After a good settle the upgrade takes away nothing but the copy the
 /// swap kept of a folder that stood before it. The installer folder of
 /// this release's tag stays: its files are read by the new release's own
@@ -4536,4 +4894,443 @@ fn a_folder_and_a_tar_that_both_miss_the_pin_are_refused_naming_both() {
         "bytes that miss the pin were placed"
     );
     assert!(tar.is_file(), "a tar that misses the pin was taken away");
+}
+
+/// The version of 2.2 the laws of the way back run as: a release with the
+/// adapter hosts.
+const ON_2_2: &str = "2.2.0-rc.1";
+/// The 2.1 release the way back moves to: it has no adapter host.
+const BACK_TO: &str = "v2.1.8";
+/// Two rows of the host's adapter hosts, as 2.2's init writes their units.
+const HOST_ROWS: [&str; 2] = ["cee521c9", "da756ab9"];
+/// The row of the workshop's container's adapter host.
+const CONTAINER_ROW: &str = "16b9b025";
+
+/// A 2.2 host's adapter hosts: each row's unit and its drop-in folder, as
+/// 2.2's init leaves them, and the 2.1 release on the storage.
+fn with_adapter_hosts(l: &Layout, h: &Host) {
+    released(h, BACK_TO);
+    for id in HOST_ROWS {
+        let unit = l.units().join(format!("industry-adapter@{id}.service"));
+        std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+        std::fs::write(&unit, "[Unit]\n").unwrap();
+        std::fs::create_dir_all(l.units().join(format!("industry-adapter@{id}.service.d")))
+            .unwrap();
+    }
+}
+
+/// The workshop's container with one adapter host, its rows file as 2.2's
+/// workshop create writes it.
+fn with_container_adapter_host(h: &Host) {
+    let rows = format!("{{\"rows\":[{{\"id\":\"{CONTAINER_ROW}\",\"spki\":[]}}]}}");
+    h.port().file(
+        &workshop(),
+        &provision::GuestPath::new("/etc/industry/adapter/rows.json").unwrap(),
+        rows.as_bytes(),
+    );
+}
+
+/// The workshop rows of the host's own rows file, which 2.2's workshop
+/// create keeps there beside the host's.
+const WORKSHOP_ROWS: [&str; 2] = [CONTAINER_ROW, "0a1b2c3d"];
+
+/// The host's own rows file as 2.2 keeps it: the host's rows, and
+/// `workshop`'s with the place of the workshop.
+fn with_host_rows(l: &Layout, workshop: &[&str]) {
+    let row = |id: &str, place: &str| provision::RowEntry {
+        id: id.to_owned(),
+        place: place.to_owned(),
+        repository: format!("tehas-app/{place}-{id}"),
+        spki: Vec::new(),
+    };
+    let doc = provision::RowsDoc {
+        listener: provision::Listener {
+            name: "industry".to_owned(),
+            port: 8443,
+            addresses: Vec::new(),
+            spki: Vec::new(),
+        },
+        also: Vec::new(),
+        rows: HOST_ROWS
+            .iter()
+            .map(|id| row(id, "host"))
+            .chain(workshop.iter().map(|id| row(id, "workshop")))
+            .collect(),
+        factories: Vec::new(),
+    };
+    let at = provision::rows_file(l);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, provision::render_rows(&doc)).unwrap();
+}
+
+/// The container's rows file cannot be read: the machine host does not
+/// answer.
+fn container_rows_unread(h: &Host) {
+    h.port().fail(
+        MachineOp::Read,
+        Times::Always,
+        MachineFault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+}
+
+/// The commands the words give for the container's adapter hosts, each
+/// from the container's name on: the machine port's command line is the
+/// adapter's alone. Each starts as a person runs it, with sudo incus.
+fn container_stops(e: &str) -> Vec<String> {
+    let (_, run) = e
+        .rsplit_once("stop them with ")
+        .unwrap_or_else(|| panic!("{e}"));
+    run.split("; sudo incus")
+        .enumerate()
+        .map(|(i, c)| {
+            let c = if i == 0 {
+                c.strip_prefix("sudo incus")
+                    .unwrap_or_else(|| panic!("{e}"))
+            } else {
+                c
+            };
+            let at = c
+                .find(" exec workshop -- ")
+                .unwrap_or_else(|| panic!("{e}"));
+            c[at..].to_owned()
+        })
+        .collect()
+}
+
+/// The command that stops every adapter host in the container, as it
+/// runs pasted into a shell.
+const EVERY_CONTAINER_HOST: &str = " exec workshop -- sh -c 'for u in \
+    /etc/systemd/system/industry-adapter@*.service; do [ -f \"$u\" ] && \
+    systemctl disable --now \"$(basename \"$u\")\"; done'";
+
+/// The units the container was told to stop and disable.
+fn container_disabled(h: &Host) -> Vec<String> {
+    h.port()
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Exec(t, run, _) if t == workshop() && run.cmd.program() == "systemctl" => {
+                let args = run.cmd.args();
+                (args.len() == 3 && args[0] == "disable" && args[1] == "--now")
+                    .then(|| args[2].clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn host_disabled(h: &Host) -> Vec<String> {
+    h.calls
+        .borrow()
+        .iter()
+        .filter_map(|c| c.strip_prefix("systemctl disable --now industry-adapter@"))
+        .map(|rest| format!("industry-adapter@{rest}"))
+        .collect()
+}
+
+/// The way back from 2.2 to 2.1 stops and disables 2.2's adapter hosts on
+/// the host, which 2.1 does not use, and only once 2.1's units have passed
+/// the check: before that a failure puts 2.2 back whole. Their unit files
+/// stay, so the way up again starts them as it found them.
+#[test]
+fn the_way_back_to_2_1_stops_the_adapter_hosts_on_the_host_after_the_check() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        ON_2_2,
+        Some(BACK_TO),
+        true,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap();
+    let units: Vec<String> = HOST_ROWS
+        .iter()
+        .map(|id| format!("industry-adapter@{id}.service"))
+        .collect();
+    assert_eq!(host_disabled(&h), units, "{:#?}", h.calls.borrow());
+    let calls = h.calls.borrow();
+    let last = |starts: &str| calls.iter().rposition(|c| c.starts_with(starts)).unwrap();
+    let first = |starts: &str| calls.iter().position(|c| c.starts_with(starts)).unwrap();
+    let bin = l.bin().display().to_string();
+    let down = first("systemctl disable --now industry-adapter@");
+    assert!(last(&format!("{bin}/industry init --units-only")) < down);
+    assert!(last("systemctl is-active") < down, "{calls:#?}");
+    drop(calls);
+    for unit in &units {
+        assert!(l.units().join(unit).is_file(), "{unit} was taken away");
+        assert!(
+            said.iter()
+                .any(|s| s.contains(unit.as_str()) && s.contains(BACK_TO)),
+            "{unit}: {said:#?}"
+        );
+    }
+    let upgraded = said.iter().position(|s| s == "upgraded to v2.1.8").unwrap();
+    let stopped = said
+        .iter()
+        .position(|s| s.contains(units[0].as_str()))
+        .unwrap();
+    assert!(upgraded < stopped, "{said:#?}");
+}
+
+/// A way back whose check fails puts 2.2 back whole: its adapter hosts
+/// are never stopped.
+#[test]
+fn a_way_back_that_fails_its_check_leaves_the_adapter_hosts_running() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    with_container_adapter_host(&h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(host_disabled(&h).is_empty(), "{:#?}", h.calls.borrow());
+    assert!(container_disabled(&h).is_empty());
+}
+
+/// A move between two releases that both have the adapter hosts, back or
+/// forward, leaves them as they run.
+#[test]
+fn a_move_within_2_2_leaves_the_adapter_hosts_alone() {
+    for (from, to) in [(ON_2_2, "v2.2.0-beta.4"), ("2.2.0-beta.4", "v2.2.0-rc.1")] {
+        let (_r, l, h) = host();
+        with_adapter_hosts(&l, &h);
+        released(&h, to);
+        run(&h, &l, from, Some(to), true, signed, &mut quiet()).unwrap();
+        assert!(host_disabled(&h).is_empty(), "{from} to {to}");
+    }
+}
+
+/// In the workshop's container the adapter hosts stop once 2.1's own
+/// workshop create has taken the container: they are 2.2's workshop's
+/// until then.
+#[test]
+fn the_way_back_to_2_1_stops_the_containers_adapter_hosts_after_its_create() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    with_container_adapter_host(&h);
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        ON_2_2,
+        Some(BACK_TO),
+        true,
+        signed,
+        &mut |s: &str| {
+            said.push(s.to_owned());
+        },
+    )
+    .unwrap();
+    let unit = format!("industry-adapter@{CONTAINER_ROW}.service");
+    assert_eq!(container_disabled(&h), std::slice::from_ref(&unit));
+    let create = said
+        .iter()
+        .position(|s| s == "bring the workshop's container up to date")
+        .unwrap();
+    let stopped = said
+        .iter()
+        .rposition(|s| s.contains(unit.as_str()))
+        .unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(create < stopped, "{said:#?}");
+}
+
+/// A bring-up that fails leaves the container's adapter hosts running
+/// beside 2.2's workshop, and the words say how to stop them once the
+/// container has taken 2.1.
+#[test]
+fn a_way_back_whose_bring_up_fails_names_the_containers_adapter_hosts() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    with_container_adapter_host(&h);
+    h.answer("systemd-run", 1, "");
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(container_disabled(&h).is_empty());
+    assert_eq!(
+        host_disabled(&h).len(),
+        2,
+        "the host's were stopped all the same"
+    );
+    assert!(e.contains("upgraded to v2.1.8"), "{e}");
+    // The words name the command a person runs in the container; the law
+    // reads them from the container's name on, as the machine port's
+    // command line is the adapter's alone.
+    assert!(
+        e.contains(" exec workshop -- systemctl disable --now industry-adapter@16b9b025.service"),
+        "{e}"
+    );
+}
+
+/// An adapter host that does not stop fails the way back's last step with
+/// the command that stops it, and the host stays on 2.1: it passed its
+/// check.
+#[test]
+fn an_adapter_host_that_does_not_stop_is_named_with_its_command() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    h.answer(
+        "systemctl disable --now industry-adapter@cee521c9.service",
+        1,
+        "",
+    );
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.starts_with("upgraded to v2.1.8, but"), "{e}");
+    assert!(
+        e.contains("sudo systemctl disable --now industry-adapter@cee521c9.service"),
+        "{e}"
+    );
+    assert_eq!(
+        host_disabled(&h).len(),
+        2,
+        "one that fails stops none of the others"
+    );
+    let bin = l.bin().display().to_string();
+    assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
+}
+
+/// A way back that cannot tell whether the workshop's container is here
+/// does not count it as gone: its adapter hosts may still run there, and
+/// 2.1's own workshop create knows nothing of them. The way back ends with
+/// words that say so and the command that stops each, and the container is
+/// not touched, as no create of 2.1 has taken it. The machine host that
+/// cannot tell the container cannot give its rows either: the units are
+/// the workshop's rows of the host's own rows file.
+#[test]
+fn a_way_back_that_cannot_tell_the_container_names_its_adapter_hosts() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    with_host_rows(&l, &WORKSHOP_ROWS);
+    containers(&h, &["workshop"]);
+    with_container_adapter_host(&h);
+    h.port().exists_as(
+        &workshop(),
+        Err(MachineFault::Unreachable(Said::new(
+            "cannot reach the machine host",
+        ))),
+    );
+    container_rows_unread(&h);
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.starts_with("upgraded to v2.1.8, but"), "{e}");
+    assert!(e.contains("cannot reach the machine host"), "{e}");
+    let stops: Vec<String> = WORKSHOP_ROWS
+        .iter()
+        .map(|id| {
+            format!(" exec workshop -- systemctl disable --now industry-adapter@{id}.service")
+        })
+        .collect();
+    assert_eq!(container_stops(&e), stops, "{e}");
+    assert!(container_disabled(&h).is_empty());
+    assert!(
+        workshop_create_line(&h).is_none(),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert_eq!(
+        host_disabled(&h).len(),
+        2,
+        "the host's were stopped all the same"
+    );
+}
+
+/// When neither the container's rows nor the host's name a workshop row,
+/// the words give the one command that stops every adapter host in the
+/// container, and it runs as written: no placeholder a shell takes for a
+/// redirection.
+#[test]
+fn a_way_back_with_no_rows_to_read_names_a_command_that_stops_them_all() {
+    for (what, rows) in [
+        ("no rows file on the host", false),
+        ("a rows file with no workshop row", true),
+    ] {
+        let (_r, l, h) = host();
+        with_adapter_hosts(&l, &h);
+        with_workshop_settings(&l);
+        if rows {
+            with_host_rows(&l, &[]);
+        }
+        containers(&h, &["workshop"]);
+        with_container_adapter_host(&h);
+        h.port().exists_as(
+            &workshop(),
+            Err(MachineFault::Unreachable(Said::new(
+                "cannot reach the machine host",
+            ))),
+        );
+        container_rows_unread(&h);
+        let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+        assert_eq!(
+            container_stops(&e),
+            [EVERY_CONTAINER_HOST.to_owned()],
+            "{what}: {e}"
+        );
+        assert!(!e.contains('<'), "{what}: {e}");
+    }
+}
+
+/// When 2.1's create has taken the container but its rows cannot be read,
+/// the way back names each of its adapter hosts from the host's own rows
+/// file, with the command that stops it.
+#[test]
+fn a_way_back_that_cannot_read_the_containers_rows_names_them_from_the_hosts() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    with_host_rows(&l, &WORKSHOP_ROWS);
+    containers(&h, &["workshop"]);
+    with_container_adapter_host(&h);
+    container_rows_unread(&h);
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.starts_with("upgraded to v2.1.8, but"), "{e}");
+    assert!(workshop_create_line(&h).is_some(), "{e}");
+    assert!(container_disabled(&h).is_empty());
+    let stops: Vec<&str> = e
+        .lines()
+        .filter_map(|l| l.strip_prefix("  stop it with sudo incus"))
+        .filter_map(|c| c.find(" exec workshop -- ").map(|at| &c[at..]))
+        .collect();
+    let units: Vec<String> = WORKSHOP_ROWS
+        .iter()
+        .map(|id| {
+            format!(" exec workshop -- systemctl disable --now industry-adapter@{id}.service")
+        })
+        .collect();
+    assert_eq!(stops, units, "{e}");
+    assert!(!e.contains('<'), "{e}");
+}
+
+/// A move that leaves no adapter host behind and cannot tell the container
+/// stays as it was: it says so and stays upgraded.
+#[test]
+fn a_move_within_2_2_that_cannot_tell_the_container_stays_upgraded() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    released(&h, "v2.2.0-beta.4");
+    h.port().exists_as(
+        &workshop(),
+        Err(MachineFault::Unreachable(Said::new(
+            "cannot reach the machine host",
+        ))),
+    );
+    run(
+        &h,
+        &l,
+        ON_2_2,
+        Some("v2.2.0-beta.4"),
+        true,
+        signed,
+        &mut quiet(),
+    )
+    .unwrap();
 }

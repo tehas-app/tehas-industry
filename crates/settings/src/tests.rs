@@ -723,3 +723,211 @@ fn every_secret_pair_notices_with_both_spellings_and_no_value() {
         }
     }
 }
+
+/// deploy/README.md, "The app's key from 2.1": a host from 2.1 keeps its key
+/// under the old spelling, which 2.1 alone reads. The guide's words follow
+/// the readers: the section quotes the key's notice as the run says it and
+/// says the move can wait until 2.3; it says where the key's file comes from
+/// when the host never had one (2.1's `github setup` stored the key and gave
+/// no file), a new key made on the app's page; each line that sets the key
+/// takes the value from the file on standard input, never on the command
+/// line; the move unsets the old spelling on the same line as the set, after
+/// `&&`, so it goes only once the new one is stored; the way back sets the
+/// old spelling before the downgrade runs. A factory keeps its copy of the
+/// key until industry pushes to it again, which an upgrade does only when it
+/// moves the factory's tag with a drain: the section names `--no-drain`, and
+/// for a factory at its tag the drain, `factory create` and the undrain, the
+/// three commands in that order. Out of the section, no line sets
+/// the old spelling, and the secrets table gives the new one first.
+#[test]
+fn the_guide_moves_the_app_key_as_the_readers_read_it() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md");
+    let readme = std::fs::read_to_string(path).unwrap();
+    the_key_guide_holds(&readme).unwrap();
+}
+
+/// What [`the_guide_moves_the_app_key_as_the_readers_read_it`] asks of
+/// `readme`, the first broken rule as the error.
+fn the_key_guide_holds(readme: &str) -> Result<(), String> {
+    let [new, old] = AppSecret::Key.names();
+    let lines: Vec<&str> = readme.lines().collect();
+    let heading = "### The app's key from 2.1";
+    let at = lines
+        .iter()
+        .position(|l| *l == heading)
+        .ok_or("the guide has no heading for the key from 2.1")?;
+    let end = lines[at + 1..]
+        .iter()
+        .position(|l| l.starts_with("## ") || l.starts_with("### "))
+        .map_or(lines.len(), |n| at + 1 + n);
+    let section = &lines[at + 1..end];
+    let text = section.join("\n");
+    let notice = AppSecret::Key.notice();
+    if !section.iter().any(|l| l.trim() == notice) {
+        return Err(format!("the section does not quote the notice: {notice}"));
+    }
+    for want in ["can wait until 2.3", "Generate a private key", "app's page"] {
+        if !text.contains(want) {
+            return Err(format!("the section does not say {want:?}"));
+        }
+    }
+    // A factory at the tag it runs takes the new key from these three, in
+    // this order; an upgrade at that tag pushes nothing, and one with
+    // `--no-drain` pushes no key.
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let push = ["drain", "create", "undrain"].map(|op| {
+        let cmd = format!("`sudo industry factory {op} <project>`");
+        words
+            .find(&cmd)
+            .ok_or(format!("the section does not say {cmd}"))
+    });
+    match push {
+        [Ok(d), Ok(c), Ok(u)] if d < c && c < u => {}
+        [Ok(_), Ok(_), Ok(_)] => {
+            return Err("the section drains, runs factory create, then undrains".to_owned());
+        }
+        [d, c, u] => return Err(d.and(c).and(u).unwrap_err()),
+    }
+    for want in ["`sudo industry factory upgrade <project>`", "`--no-drain`"] {
+        if !words.contains(want) {
+            return Err(format!("the section does not say {want}"));
+        }
+    }
+    let set = |name: &str| format!("base64 -w0 app.pem | sudo industry secrets set {name}");
+    let unset = format!("sudo industry secrets unset {old}");
+    for l in section.iter().map(|l| l.trim()) {
+        let piped = |name: &str| {
+            l == set(name)
+                || l.strip_prefix(&set(name))
+                    .is_some_and(|r| r.starts_with(" && "))
+        };
+        // The doctor's own line, quoted as it says it, is no step of the
+        // move: it reads the value from a variable, not from the file.
+        let doctor =
+            format!("{new} is not set: printf '%s' \"$VALUE\" | sudo industry secrets set {new}");
+        let sets = [new, old]
+            .iter()
+            .any(|n| l.contains(&format!("secrets set {n}")));
+        if sets && l != doctor && !piped(new) && !piped(old) {
+            return Err(format!(
+                "a set of the key that is not from app.pem on standard input: {l}"
+            ));
+        }
+        if l.contains(&unset) && l != format!("{} && {unset}", set(new)) {
+            return Err(format!(
+                "an unset of {old} that does not follow the set with &&: {l}"
+            ));
+        }
+    }
+    let guarded = format!("{} && {unset}", set(new));
+    let first = |want: &str| section.iter().position(|l| l.trim() == want);
+    let last = |want: &str| section.iter().rposition(|l| l.trim() == want);
+    let back = section
+        .iter()
+        .position(|l| l.trim().starts_with("sudo industry upgrade --version"));
+    match (first(&guarded), last(&set(old)), back) {
+        (Some(n), Some(o), Some(b)) if n < o && o < b => {}
+        found => {
+            return Err(format!(
+                "the move sets {new} and, after &&, unsets {old}; the way back sets {old}, \
+                 then downgrades: {found:?}"
+            ));
+        }
+    }
+    if !text.contains("doctor") {
+        return Err("the section does not say what doctor says".to_owned());
+    }
+    let outside = lines[..at].iter().chain(&lines[end..]);
+    if let Some(l) = outside
+        .clone()
+        .find(|l| l.contains(&format!("secrets set {old}")))
+    {
+        return Err(format!("a line outside the section sets {old}: {l}"));
+    }
+    let row = outside
+        .clone()
+        .find(|l| l.starts_with("| `") && l.contains("the base64 of the `.pem` file"))
+        .ok_or("the secrets table has no row for the key")?;
+    let new_at = row.find(&format!("`{new}`"));
+    let old_at = row.find(&format!("`{old}`"));
+    match (new_at, old_at) {
+        (Some(0..=2), Some(o)) if o > 2 && row.contains("2.3") => Ok(()),
+        _ => Err(format!(
+            "the secrets table gives {new} first and {old} as read until 2.3: {row}"
+        )),
+    }
+}
+
+/// `readme` with the first `from` in the key's section, after its heading,
+/// made `to`.
+fn section_edit(readme: &str, from: &str, to: &str) -> String {
+    let at = readme.find("### The app's key from 2.1").unwrap();
+    let (head, tail) = readme.split_at(at);
+    format!("{head}{}", tail.replacen(from, to, 1))
+}
+
+/// The law above is red on a guide that breaks one of its rules.
+#[test]
+fn the_key_guide_law_is_red_on_a_broken_guide() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md");
+    let readme = std::fs::read_to_string(path).unwrap();
+    let [new, old] = AppSecret::Key.names();
+    let set = |name: &str| format!("base64 -w0 app.pem | sudo industry secrets set {name}");
+    let unset = format!("sudo industry secrets unset {old}");
+    let guarded = format!("\n{} && {unset}\n", set(new));
+    let on_line = readme.replacen(
+        &guarded,
+        &format!("\nsudo industry secrets set {new} \"$(base64 -w0 app.pem)\" && {unset}\n"),
+        1,
+    );
+    let unguarded = readme.replacen(&guarded, &format!("\n{}\n{unset}\n", set(new)), 1);
+    let semicolon = readme.replacen(&guarded, &format!("\n{}; {unset}\n", set(new)), 1);
+    let unset_first = readme.replacen(&guarded, &format!("\n{unset} && {}\n", set(new)), 1);
+    let late = readme.replacen(&format!("{}\n", set(old)), "", 1);
+    let downgrade = "sudo industry upgrade --version <the 2.1 tag> --force";
+    let after = readme.replacen(
+        &format!("{}\n{downgrade}\n", set(old)),
+        &format!("{downgrade}\n{}\n", set(old)),
+        1,
+    );
+    let notice = readme.replace(&AppSecret::Key.notice(), "a notice");
+    let no_file = readme.replace("Generate a private key", "make a key");
+    let not_optional = readme.replacen("can wait until 2.3", "can wait", 1);
+    let drain = "`sudo industry factory drain <project>`";
+    let create = "`sudo industry factory create <project>`";
+    let no_create = section_edit(&readme, create, "`sudo industry factory upgrade <project>`");
+    let no_drain_step = section_edit(&readme, drain, "nothing");
+    let create_first = section_edit(&section_edit(&readme, drain, "\u{0}"), create, drain)
+        .replacen('\u{0}', create, 1);
+    let flag = section_edit(&readme, "`--no-drain`", "a flag");
+    let table = readme.replacen(
+        &format!("| `{new}`, or the older `{old}`, read until 2.3 |"),
+        &format!("| `{old}` |"),
+        1,
+    );
+    let workshop = readme.replacen(
+        &format!("   {}\n", set(new)),
+        &format!("   {}\n", set(old)),
+        1,
+    );
+    for broken in [
+        on_line,
+        unguarded,
+        semicolon,
+        unset_first,
+        late,
+        after,
+        notice,
+        no_file,
+        not_optional,
+        no_create,
+        no_drain_step,
+        create_first,
+        flag,
+        table,
+        workshop,
+    ] {
+        assert_ne!(broken, readme, "the edit took");
+        assert!(the_key_guide_holds(&broken).is_err());
+    }
+}

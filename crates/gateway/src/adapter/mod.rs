@@ -28,7 +28,10 @@
 //! host's own `read`, the settings repository's files reads and, on the
 //! host, those of a repository whose files the settings have it read now
 //! ([`mint::Minter::may_raw`]). A pin alone serves no row of the workshop:
-//! its project must be one the settings show now ([`shown`]).
+//! its project must be one the settings show now ([`shown`]), or its
+//! repository one that a factory of the workshop names for the chat's verbs,
+//! which is given the agent's word and `read` alone
+//! ([`mint::Minter::held`]).
 //!
 //! A connection carries one request: keep alive is off. Its first line is
 //! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
@@ -151,7 +154,7 @@ use tokio_rustls::TlsAcceptor;
 use forward::{Failure, Outgoing, Supplier};
 use gate::{Class, Core, Permissions, Route, Version};
 use holder::Holder;
-use mint::{Minted, Minter};
+use mint::{Minted, Minter, RowScope};
 use shown::Shown;
 use signin::Exchanger;
 use tls::{Bound, LivePins, Pins};
@@ -1482,11 +1485,27 @@ fn answer<B>(
         return refuse(VERSION);
     }
     // Before any road is looked at, so none opens to it, for a scope or as a
-    // person.
-    if reach.minter.files_alone(bound)
-        && !matches!(&p.route, Route::Core(_, Core::MintScope(s)) if s == mint::FILES_SCOPE)
-    {
-        return refuse(mint::FILES_ALONE);
+    // person. The row's class is read once, from one reading of the settings,
+    // so a pull that lands meanwhile cannot leave it between two classes.
+    let files = matches!(&p.route, Route::Core(_, Core::MintScope(s)) if s == mint::FILES_SCOPE);
+    match reach.minter.held(bound) {
+        RowScope::Files if !files => return refuse(mint::FILES_ALONE),
+        // A row of the chat's verbs alone: the adapter's class, asking one of
+        // its words, and no other road, no person, no raw mint.
+        RowScope::Agent => {
+            let adapter = matches!(
+                &p.route,
+                Route::Origin {
+                    class: Class::Adapter,
+                    ..
+                }
+            );
+            let word = p.scope.as_deref();
+            if !adapter || !word.is_some_and(|w| mint::AGENT_ALONE_SCOPES.contains(&w)) {
+                return refuse(mint::AGENT_ALONE);
+            }
+        }
+        RowScope::Files | RowScope::Open => {}
     }
     let port_method = req
         .headers()

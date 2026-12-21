@@ -3638,6 +3638,7 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 mod app_laws;
 mod bench;
 mod board_laws;
+mod limit_laws;
 mod mint_laws;
 mod open_changes_laws;
 mod person_laws;

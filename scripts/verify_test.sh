@@ -18,6 +18,7 @@ for s in scripts/check-generic.sh scripts/verify_test.sh skills/millwright/scrip
   printf '%s\n' '#!/usr/bin/env bash' "echo ran $s >>\"\$T/calls\"" >"$tree/$s"
 done
 echo 'pass' >"$tree/scripts/architecture_checks_test.py"
+echo 'pass' >"$tree/scripts/riphub_count_test.py"
 chmod +x "$tree/scripts/"*.sh "$tree/skills/millwright/scripts/test.sh"
 
 cat >"$T/bin/cargo" <<'EOF'

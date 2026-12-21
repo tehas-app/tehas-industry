@@ -156,7 +156,13 @@ fn is_lookup(g: &Got) -> bool {
 /// The installation of each repository: acme/web and the two beside it 77,
 /// beta/web 88; any other is not installed.
 fn fake_installation(target: &str) -> Option<u64> {
-    let of_acme = ["acme/web", "acme/shop", "acme/depot"];
+    let of_acme = [
+        "acme/web",
+        "acme/shop",
+        "acme/depot",
+        "acme/backlog",
+        "acme/parts",
+    ];
     if of_acme
         .iter()
         .any(|repo| target == installation_path(repo).unwrap())
@@ -3025,6 +3031,20 @@ pub(super) async fn start_shipped_saying(
     operations: Option<Arc<BTreeMap<String, String>>>,
     say: impl FnOnce(&Path),
 ) -> Running {
+    start_shipped_shown(addr, web, entry, list, rows, operations, (say, None)).await
+}
+
+/// As [`start_shipped_saying`], with `shown` in place of what the settings
+/// give the rows, where a law names one.
+pub(super) async fn start_shipped_shown(
+    addr: SocketAddr,
+    web: Option<&str>,
+    entry: &str,
+    list: Option<BTreeMap<String, bool>>,
+    rows: &[(&str, &str, &str)],
+    operations: Option<Arc<BTreeMap<String, String>>>,
+    (say, shown): (impl FnOnce(&Path), Option<Shown>),
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-shipped");
     let conf = dir.path().join("settings");
     shipped_settings(&conf);
@@ -3064,6 +3084,11 @@ pub(super) async fn start_shipped_saying(
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");
     ready.supplier = Arc::new(supplier_at(addr));
+    if let Some(shown) = shown {
+        let minter = Arc::try_unwrap(ready.minter).ok().expect("the one minter");
+        let minter = minter.with_settings(Some(SETTINGS_REPO.to_owned()), shown);
+        ready.minter = Arc::new(minter);
+    }
     if let Some(web) = web {
         let holder = Arc::new(Holder::new(None, client));
         ready.signin = Arc::new(Exchanger::new(holder, web, &shipped_api()));

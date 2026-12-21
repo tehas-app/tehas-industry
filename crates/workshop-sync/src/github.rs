@@ -22,7 +22,6 @@ use factory_api::mcp::StatusAnswer;
 use port_site::callers::WORKSHOP_SYNC;
 use port_site::entry::{
     GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files, label,
-    project_of_remote,
 };
 use port_site::pass::{blocking, own_id};
 use port_site::targets::milestone_of;
@@ -35,8 +34,8 @@ use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use redact::Known;
 use tehas_ports::{
     Account, Actor, At, BlockerState, BoardAsk, Bound, ChangeNo, ChangeStates, Credentials, Depth,
-    Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Scope, Site, TicketKey,
-    TicketState, Unread, Window, WorkItem,
+    GitRemote, Happened, HappenedKind, Item as PortItem, Mark, OpenWork, Outcome, Ref, Scope, Site,
+    TicketKey, TicketState, Unread, Window, WorkItem,
 };
 
 use crate::ports::Orders;
@@ -954,10 +953,63 @@ pub fn ticket_reads(items: &[WorkItem], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// The `owner/name` of a remote of the project's code host, as `git remote
-/// get-url` prints it, in every form [`project_of_remote`] reads.
-pub fn repo_of_remote(url: &str) -> Option<String> {
-    project_of_remote(url).map(|repo| repo.as_str().to_owned())
+/// The project a clone's `origin` names, as the first of `sites` that
+/// reads the remote back names it (`Site::project_of`): a site answers for
+/// the remotes of its own host alone. `remote` is what `git remote get-url`
+/// prints. Err, in plain words that leave the remote out, since it may
+/// carry a credential: it is no git remote, or no site names a project of
+/// it, so nothing is read from it (fail closed).
+pub async fn project_of_origin(sites: Vec<Arc<dyn Site>>, remote: &str) -> Result<String, String> {
+    ask_origin(sites, origin_remote(remote)?).await
+}
+
+/// The project a clone's `origin` names, asked of `sites` as
+/// [`project_of_origin`] asks, and asked again every `every` while no site
+/// names it. A site names nothing while its adapter is not up, as on a
+/// host's start, so that answer is not the last word. `say` is told the
+/// reason it waits, once while it stands. Err only for a line that is no
+/// git remote, which no second ask makes one.
+pub async fn project_of_origin_kept(
+    sites: Vec<Arc<dyn Site>>,
+    remote: &str,
+    every: std::time::Duration,
+    mut say: impl FnMut(&str),
+) -> Result<String, String> {
+    let remote = origin_remote(remote)?;
+    let mut said = None;
+    loop {
+        match ask_origin(sites.clone(), remote.clone()).await {
+            Ok(project) => return Ok(project),
+            Err(why) => {
+                if said.as_ref() != Some(&why) {
+                    say(&why);
+                    said = Some(why);
+                }
+            }
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// The git remote `remote` is, as `git remote get-url` prints it.
+fn origin_remote(remote: &str) -> Result<GitRemote, String> {
+    GitRemote::new(remote.trim()).map_err(|_| "origin is no git remote".to_owned())
+}
+
+/// One ask of `sites` for the project `remote` names, the first that names
+/// it giving it.
+async fn ask_origin(sites: Vec<Arc<dyn Site>>, remote: GitRemote) -> Result<String, String> {
+    // A site answers over its host's socket: off the runtime, as a pass.
+    let asked =
+        tokio::task::spawn_blocking(move || sites.iter().find_map(|site| site.project_of(&remote)));
+    let named = match asked.await {
+        Ok(named) => named,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => return Err("the adapter was not asked what origin names".to_owned()),
+    };
+    named
+        .map(|project| project.as_str().to_owned())
+        .ok_or_else(|| "the adapter names no project of origin".to_owned())
 }
 
 /// What one sync saw and changed.

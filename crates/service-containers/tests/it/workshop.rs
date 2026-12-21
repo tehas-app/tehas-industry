@@ -1151,6 +1151,542 @@ fn only_the_relays_user_gets_the_gateway_key() {
     );
 }
 
+/// pi runs as a user of its own, in a unit of its own: the workshop asks
+/// the agent's socket, which its user alone may open, and systemd starts
+/// `industry-workshop agent` on the connection as `workshop-agent`, which
+/// is in no group of the workshop's. The unit's fences are said again in a
+/// drop-in that sorts after the image's, and pi's key is a copy of its own.
+#[test]
+fn pi_runs_as_its_own_user() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let has = |part: &str| ran.iter().any(|l| l.contains(part));
+    assert!(
+        has("useradd --system --user-group --no-create-home \
+             --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent"),
+        "{ran:#?}"
+    );
+    assert!(
+        !ran.iter().any(|l| l.contains("workshop-agent")
+            && (l.contains("usermod") || l.contains(" -G ") || l.contains("--groups"))),
+        "{ran:#?}"
+    );
+    for dir in [
+        "install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent",
+        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home",
+        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp",
+        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys",
+    ] {
+        assert!(has(dir), "{dir}: {ran:#?}");
+    }
+    let lines = |path: &str| -> Vec<String> {
+        f.input_of(path)
+            .unwrap_or_else(|| panic!("{path} was not written"))
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let socket = lines("/etc/systemd/system/industry-agent.socket");
+    for line in [
+        "ListenStream=/run/industry-agent.sock",
+        "SocketUser=millwright",
+        "SocketGroup=millwright",
+        "SocketMode=0600",
+        "Accept=yes",
+    ] {
+        assert!(socket.iter().any(|l| l == line), "{line}: {socket:#?}");
+    }
+    let unit = lines("/etc/systemd/system/industry-agent@.service");
+    for line in [
+        "User=workshop-agent",
+        "Group=workshop-agent",
+        "StandardInput=socket",
+        "StandardOutput=socket",
+        "NoNewPrivileges=yes",
+        "ProtectProc=invisible",
+        "KillMode=control-group",
+        "ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi \
+         --home /var/lib/industry-workshop-agent/home --scratch /var/lib/industry-workshop-agent/tmp \
+         --keys /var/lib/industry-workshop-agent/keys --shared /home/millwright/.pi/agent \
+         --memory /var/lib/industry-workshop-agent/memory/memory.db",
+    ] {
+        assert!(unit.iter().any(|l| l == line), "{line}: {unit:#?}");
+    }
+    // The workshop's state and keys are hidden; the rows file, which the
+    // verbs read to find each project's agent socket, is not.
+    let hidden = unit
+        .iter()
+        .find_map(|l| l.strip_prefix("InaccessiblePaths="))
+        .expect("the unit hides the workshop's folders");
+    assert!(hidden.contains("-/var/lib/industry-workshop "), "{hidden}");
+    assert!(
+        hidden.contains("-/var/lib/industry-workshop-keys"),
+        "{hidden}"
+    );
+    assert!(!hidden.contains("/etc/industry"), "{hidden}");
+    let again = lines("/etc/systemd/system/industry-agent@.service.d/zzzz-agent.conf");
+    for line in ["NoNewPrivileges=yes", "ProtectProc=invisible"] {
+        assert!(again.iter().any(|l| l == line), "{line}: {again:#?}");
+    }
+    let serve = f
+        .input_of("/etc/systemd/system/industry-workshop.service")
+        .unwrap();
+    assert!(
+        serve.contains(" --agent /run/industry-agent.sock"),
+        "{serve}"
+    );
+    for put in [
+        "put workshop:/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB \
+         workshop-agent:workshop-agent 0600",
+        "put workshop:/var/lib/industry-workshop-agent/home/.pi/agent/models.json \
+         workshop-agent:workshop-agent 0600",
+    ] {
+        assert!(has(put), "{put}: {ran:#?}");
+    }
+    let listen = ran
+        .iter()
+        .position(|l| l.contains("systemctl restart industry-agent.socket"))
+        .expect("the agent's socket listens");
+    let serves = ran
+        .iter()
+        .position(|l| l.contains("systemctl restart industry-workshop.service"))
+        .expect("the workshop starts");
+    assert!(listen < serves, "{ran:#?}");
+}
+
+/// The agent's sessions get the settings their verbs need and nothing of
+/// the workshop's: for each factory a file of the agent's own, mode 600, at
+/// the place the skill's scripts read under the agent's home, which names
+/// the factory's settings where the agent's unit shows them, the agent's
+/// own copy of the factory's key, and no gate. The unit shows the
+/// settings clone's factories read only, and the workshop's clone itself
+/// stays hidden.
+#[test]
+fn the_agents_settings_are_its_own_and_hold_no_gate() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let has = |part: &str| ran.iter().any(|l| l.contains(part));
+    let path = "/var/lib/industry-workshop-agent/home/.config/millwright/acme-web.env";
+    assert!(
+        has(&format!(
+            "put workshop:{path} workshop-agent:workshop-agent 0600"
+        )),
+        "{ran:#?}"
+    );
+    let text = f.input_of(&format!("put workshop:{path} ")).unwrap();
+    assert_eq!(
+        text,
+        workshop::agent_factory_env("acme-web", workshop::AGENT_SETTINGS, workshop::AGENT_KEYS)
+    );
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        [
+            "MW_SETTINGS_DIR=/var/lib/industry-workshop-agent/settings/acme-web",
+            "MW_REACH=mcp",
+            "MW_MCP_KEY_FILE=/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB",
+            "MW_GATE=",
+        ]
+    );
+    let ends = |tail: &str| ran.iter().any(|l| l.ends_with(tail));
+    for folder in [".config", ".config/millwright"] {
+        let made = format!(
+            "with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/{folder}"
+        );
+        assert!(ends(&made), "{made}: {ran:#?}");
+    }
+    assert!(
+        ends(": install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings"),
+        "{ran:#?}"
+    );
+    let unit = f
+        .input_of("/etc/systemd/system/industry-agent@.service")
+        .unwrap();
+    assert!(
+        unit.lines().any(|l| l
+            == "BindReadOnlyPaths=/var/lib/industry-workshop/settings/factories:\
+                /var/lib/industry-workshop-agent/settings"),
+        "{unit}"
+    );
+}
+
+/// The agent's unit hides the workshop's home whole and shows of it pi's
+/// skills and extensions alone, read only, with the pi-rukas checkout they
+/// point into: no step opens the workshop's home to other users.
+#[test]
+fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains(": chmod ") && l.contains("/home/millwright")),
+        "{ran:#?}"
+    );
+    let unit = f
+        .input_of("/etc/systemd/system/industry-agent@.service")
+        .unwrap();
+    let said = |key: &str| -> Vec<String> {
+        unit.lines()
+            .filter_map(|l| l.strip_prefix(key))
+            .flat_map(|v| v.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+            .collect()
+    };
+    assert_eq!(said("ProtectHome="), ["tmpfs"], "{unit}");
+    assert_eq!(
+        said("BindReadOnlyPaths="),
+        [
+            "/home/millwright/.pi/agent/skills",
+            "-/home/millwright/.pi/agent/extensions",
+            "-/home/millwright/pi-rukas",
+            "/var/lib/industry-workshop/settings/factories:/var/lib/industry-workshop-agent/settings",
+        ],
+        "{unit}"
+    );
+    assert_eq!(
+        said("InaccessiblePaths="),
+        [
+            "-/var/lib/industry-workshop",
+            "-/var/lib/industry-workshop-keys",
+            "-/var/lib/industry-workshop-relay",
+        ],
+        "{unit}"
+    );
+    assert_eq!(
+        said("ReadWritePaths="),
+        ["/var/lib/industry-workshop-agent"]
+    );
+}
+
+/// The millwright's memory, where holds, lessons and asks are kept, is one
+/// file in a folder of the agent's own whose group is the workshop's: the
+/// agent's sessions write it, and the workshop reads it for the landing
+/// page's activity, by its group alone. Both are told its place. What 2.1's
+/// sessions kept as the workshop's user, the memory and beside it the
+/// approvals' records, the pseudonyms' table and salt, is carried to the
+/// agent's places once, with the workshop stopped, before the agent's socket
+/// listens: the workshop's user hands it over in a folder of its own that
+/// the agent's group reads, the agent's user takes it, and root writes in
+/// neither's folder. Root marks the carry done in its own folder, which the
+/// agent can not change, and a run that finds the mark, or nothing of 2.1,
+/// carries nothing.
+#[test]
+fn the_millwrights_memory_is_the_agents_and_the_workshop_reads_it() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.every_line();
+    let at = |part: &str| {
+        ran.iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("{part}: {ran:#?}"))
+    };
+    at(
+        "install -d -m 2750 -o workshop-agent -g millwright /var/lib/industry-workshop-agent/memory",
+    );
+    at("install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry");
+    let folders: Vec<usize> = [".local", ".local/share", ".local/share/millwright"]
+        .iter()
+        .map(|folder| {
+            at(&format!(
+                "with USER=workshop-agent: install -d -m 0700 -- \
+                 /var/lib/industry-workshop-agent/home/{folder}"
+            ))
+        })
+        .collect();
+    assert_eq!(
+        workshop::AGENT_DATA,
+        format!("{}/.local/share/millwright", workshop::AGENT_HOME)
+    );
+    assert_eq!(
+        workshop::AGENT_CONFIG,
+        format!("{}/.config/millwright", workshop::AGENT_HOME)
+    );
+    assert_eq!(
+        workshop::MEMORY_2_1,
+        format!("{}/memory.db", workshop::DATA_2_1)
+    );
+    let carried = format!(
+        "sh -c {} carried {} {} {d}/approvals {d}/pseudonyms.tsv {}/pseudonym.salt",
+        workshop::CARRY_PROBE_SH,
+        workshop::CARRIED,
+        workshop::MEMORY_2_1,
+        workshop::CONFIG_2_1,
+        d = workshop::DATA_2_1,
+    );
+    let probes: Vec<usize> = ran
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(&carried))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(probes.len(), 4, "each step of the carry asks it: {ran:#?}");
+    let stop = at("systemctl stop industry-workshop.service");
+    let hand = at(&format!(
+        "with USER=millwright: sh -c {} hand {} {} {}",
+        workshop::CARRY_HAND_SH,
+        workshop::HANDOVER_DIR,
+        workshop::DATA_2_1,
+        workshop::CONFIG_2_1
+    ));
+    let take = at(&format!(
+        "with USER=workshop-agent: sh -c {} take {} {} {} {}",
+        workshop::CARRY_TAKE_SH,
+        workshop::HANDOVER_DIR,
+        workshop::AGENT_MEMORY_DIR,
+        workshop::AGENT_DATA,
+        workshop::AGENT_CONFIG
+    ));
+    let cleared = at(&format!(
+        "with USER=millwright: rm -rf -- {0}/memory.db {0}/memory.db-journal \
+         {0}/pseudonyms.tsv {0}/pseudonym.salt {0}/approvals",
+        workshop::HANDOVER_DIR
+    ));
+    let marked = at("put workshop:/var/lib/industry-workshop-agent/carried root:root 0644");
+    assert!(
+        folders.iter().all(|&made| made < take),
+        "the agent's folders stand before it takes: {ran:#?}"
+    );
+    assert!(
+        probes[0] < stop
+            && stop < probes[1]
+            && probes[1] < hand
+            && hand < probes[2]
+            && probes[2] < take
+            && take < cleared
+            && cleared < probes[3]
+            && probes[3] < marked,
+        "{ran:#?}"
+    );
+    assert!(
+        marked < at("systemctl restart industry-agent.socket"),
+        "{ran:#?}"
+    );
+    let memory = "--memory /var/lib/industry-workshop-agent/memory/memory.db";
+    for unit in ["industry-agent@.service", "industry-workshop.service"] {
+        let text = f.input_of(&format!("/etc/systemd/system/{unit}")).unwrap();
+        assert!(text.contains(memory), "{unit}: {text}");
+    }
+    let unit = f
+        .input_of("/etc/systemd/system/industry-agent@.service")
+        .unwrap();
+    assert!(unit.lines().any(|l| l == "UMask=0027"), "{unit}");
+}
+
+/// The carry of 2.1's records, run as its steps run it. The memory and a
+/// journal beside it, the approvals' records, and the pseudonyms' table and
+/// salt are handed over and taken whole to the agent's places: the memory
+/// and the records readable by the folder's group, the table and the salt
+/// the agent's alone. A link, a file with another name, a folder that is a
+/// link and a file of a half write are not carried, so nothing 2.1's
+/// sessions could plant hands the agent a file of the workshop's. What the
+/// agent already has is never written over, a handover of before is not
+/// taken for this one, and with nothing of 2.1 nothing is made. The probe
+/// says carried once root's mark stands, or when there is nothing of 2.1.
+#[test]
+fn the_records_of_2_1_are_carried_once_as_each_user() {
+    let d = testing::TestDir::new("records-carry");
+    let at = |p: &str| d.join(p);
+    for dir in [
+        "old/share",
+        "old/config",
+        "carry",
+        "new/memory",
+        "new/share",
+        "new/config",
+        "outside/dir",
+    ] {
+        std::fs::create_dir_all(at(dir)).unwrap();
+    }
+    let sh = |script: &str, verb: &str, args: &[PathBuf]| {
+        std::process::Command::new("sh")
+            .args(["-c", script, verb])
+            .args(args)
+            .status()
+            .unwrap()
+            .code()
+    };
+    let places = || {
+        vec![
+            at("marker"),
+            at("old/share/memory.db"),
+            at("old/share/approvals"),
+            at("old/share/pseudonyms.tsv"),
+            at("old/config/pseudonym.salt"),
+        ]
+    };
+    let carried = |want: i32| {
+        assert_eq!(
+            sh(workshop::CARRY_PROBE_SH, "carried", &places()),
+            Some(want),
+            "probe"
+        );
+    };
+    // The hand step's lines, one for each file it does not hand over.
+    let carry = || {
+        let hand = std::process::Command::new("sh")
+            .args(["-c", workshop::CARRY_HAND_SH, "hand"])
+            .args([at("carry"), at("old/share"), at("old/config")])
+            .output()
+            .unwrap();
+        assert_eq!(hand.status.code(), Some(0));
+        assert!(hand.stdout.is_empty());
+        let take = [
+            at("carry"),
+            at("new/memory"),
+            at("new/share"),
+            at("new/config"),
+        ];
+        assert_eq!(sh(workshop::CARRY_TAKE_SH, "take", &take), Some(0));
+        String::from_utf8(hand.stderr).unwrap()
+    };
+    let mode = |p: &str| std::fs::metadata(at(p)).unwrap().permissions().mode() & 0o777;
+    let write = |p: &str, text: &str, mode: u32| {
+        std::fs::write(at(p), text).unwrap();
+        std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Nothing of 2.1: carried, and a carry makes nothing.
+    carried(0);
+    std::fs::write(at("carry/memory.db-journal"), b"of before").unwrap();
+    assert_eq!(carry(), "", "nothing is there to skip");
+    for p in [
+        "new/memory/memory.db",
+        "new/memory/memory.db-journal",
+        "new/memory/approvals",
+        "new/share/pseudonyms.tsv",
+        "new/config/pseudonym.salt",
+    ] {
+        assert!(!at(p).exists(), "{p}");
+    }
+    // What 2.1's sessions kept, and what they could have planted beside it.
+    std::fs::create_dir_all(at("old/share/approvals/i1")).unwrap();
+    write("old/share/memory.db", "the 2.1 memory", 0o600);
+    write("old/share/memory.db-journal", "its journal", 0o600);
+    write("old/share/pseudonyms.tsv", "acme\tjolly-otter\n", 0o600);
+    write("old/config/pseudonym.salt", "the salt", 0o600);
+    write("old/share/approvals/i1/acme-web", "21 2026-12-01\n", 0o640);
+    write("old/share/approvals/i1/.acme-web.new", "half", 0o640);
+    write("outside/secret", "the workshop's", 0o600);
+    write("outside/dir/acme-api", "the workshop's", 0o600);
+    std::os::unix::fs::symlink(at("outside/secret"), at("old/share/approvals/i1/linked")).unwrap();
+    std::fs::hard_link(at("outside/secret"), at("old/share/approvals/i1/named")).unwrap();
+    std::os::unix::fs::symlink(at("outside/dir"), at("old/share/approvals/i2")).unwrap();
+    carried(1);
+    let said = carry();
+    for name in ["i1/linked", "i1/named", "approvals/i2"] {
+        assert_eq!(
+            said.lines().filter(|l| l.contains(name)).count(),
+            1,
+            "one line says {name} is not carried: {said}"
+        );
+    }
+    assert_eq!(said.lines().count(), 3, "{said}");
+    for (p, text, want) in [
+        ("new/memory/memory.db", "the 2.1 memory", 0o640),
+        ("new/memory/memory.db-journal", "its journal", 0o640),
+        ("new/memory/approvals/i1/acme-web", "21 2026-12-01\n", 0o640),
+        ("new/share/pseudonyms.tsv", "acme\tjolly-otter\n", 0o600),
+        ("new/config/pseudonym.salt", "the salt", 0o600),
+    ] {
+        assert_eq!(std::fs::read_to_string(at(p)).unwrap(), text, "{p}");
+        assert_eq!(mode(p), want, "{p}");
+    }
+    for p in [
+        "new/memory/approvals/i1/linked",
+        "new/memory/approvals/i1/named",
+        "new/memory/approvals/i1/.acme-web.new",
+        "new/memory/approvals/i2",
+    ] {
+        assert!(
+            std::fs::symlink_metadata(at(p)).is_err(),
+            "not carried: {p}"
+        );
+    }
+    for p in [
+        "carry/memory.db",
+        "carry/memory.db-journal",
+        "carry/pseudonyms.tsv",
+        "carry/pseudonym.salt",
+        "carry/approvals/i1/acme-web",
+    ] {
+        assert_eq!(mode(p) & 0o077, 0o040, "the group's to read: {p}");
+    }
+    for p in ["carry/approvals", "carry/approvals/i1"] {
+        assert_eq!(mode(p) & 0o077, 0o050, "the group's to enter: {p}");
+    }
+    // Carried, but not marked: the probe still asks for the carry.
+    carried(1);
+    std::fs::write(at("marker"), "carried\n").unwrap();
+    carried(0);
+    // What the agent has is its own.
+    std::fs::remove_file(at("marker")).unwrap();
+    for p in [
+        "new/memory/memory.db",
+        "new/memory/approvals/i1/acme-web",
+        "new/share/pseudonyms.tsv",
+        "new/config/pseudonym.salt",
+    ] {
+        std::fs::write(at(p), "the agent's own").unwrap();
+    }
+    carry();
+    for p in [
+        "new/memory/memory.db",
+        "new/memory/approvals/i1/acme-web",
+        "new/share/pseudonyms.tsv",
+        "new/config/pseudonym.salt",
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(at(p)).unwrap(),
+            "the agent's own",
+            "{p}"
+        );
+    }
+    // A memory of 2.1 that is a link, or a second name of a file, is said
+    // and not handed over.
+    std::fs::remove_file(at("old/share/memory.db")).unwrap();
+    std::os::unix::fs::symlink(at("outside/secret"), at("old/share/memory.db")).unwrap();
+    std::fs::remove_file(at("old/share/pseudonyms.tsv")).unwrap();
+    std::fs::hard_link(at("outside/secret"), at("old/share/pseudonyms.tsv")).unwrap();
+    let said = carry();
+    for name in ["share/memory.db:", "share/pseudonyms.tsv:"] {
+        assert_eq!(
+            said.lines().filter(|l| l.contains(name)).count(),
+            1,
+            "one line says {name} is not carried: {said}"
+        );
+    }
+    for p in ["carry/memory.db", "carry/pseudonyms.tsv"] {
+        assert!(std::fs::symlink_metadata(at(p)).is_err(), "handed: {p}");
+    }
+    let mut left = vec![at("new")];
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            assert!(
+                !e.file_name().to_string_lossy().ends_with(".carry"),
+                "nothing is left half carried: {}",
+                e.path().display()
+            );
+            if e.file_type().unwrap().is_dir() {
+                left.push(e.path());
+            }
+        }
+    }
+}
+
 #[test]
 fn gate_key_is_forced_command() {
     let w = full_world();
@@ -1471,6 +2007,17 @@ fn the_settings_directory_follows_the_checkout_prefix() {
         unit.contains("--repo /var/lib/industry-workshop/settings/industry "),
         "{unit}"
     );
+    // The agent's sessions are shown the same factories, from the settings
+    // folder in the clone, not from the clone's root.
+    let agent = f
+        .input_of("/etc/systemd/system/industry-agent@.service")
+        .unwrap();
+    assert!(
+        agent.lines().any(|l| l
+            == "BindReadOnlyPaths=/var/lib/industry-workshop/settings/industry/factories:\
+                /var/lib/industry-workshop-agent/settings"),
+        "{agent}"
+    );
 }
 
 /// The read of the checkout runs as the industry user, on the one host
@@ -1780,7 +2327,9 @@ fn the_unit_runs_serve_as_millwright() {
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
              --keys /var/lib/industry-workshop-keys --user millwright \
-             --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810\n"
+             --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810 \
+             --agent /run/industry-agent.sock \
+             --memory /var/lib/industry-workshop-agent/memory/memory.db\n"
         ),
         "{serve}"
     );
@@ -3552,6 +4101,7 @@ mod rows {
     fn rows_answers(f: &Fake, w: &World) {
         fix_repo_answers(f, w);
         f.answer(&[&as_millwright("id -u")], 0, "990\n");
+        f.answer(&["exec workshop: id -u workshop-agent"], 0, "991\n");
         pin_is(f, WEB, &pin('d'));
         pin_is(f, API, &pin('e'));
         pin_is(f, SETTINGS, &pin('f'));
@@ -3757,7 +4307,7 @@ mod rows {
                 .unwrap();
             for line in [
                 format!("\nReadWritePaths=/var/lib/tehas/{id}/agent\n"),
-                "\nEnvironment=TEHAS_ADAPTER_AGENT_UID=990\n".to_owned(),
+                "\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n".to_owned(),
             ] {
                 assert_eq!(text.contains(&line), agent, "{repository}: {text}");
             }
@@ -3773,6 +4323,31 @@ mod rows {
                 .position(|l| l.contains(&start))
                 .expect("a start");
             assert!(made.is_none_or(|made| made < start), "{repository}");
+        }
+    }
+
+    /// The hosts of the project rows admit the agent's own user on the
+    /// agent's socket, never the workshop's: the login stays the workshop's
+    /// user, whose sockets the agent's user can not open.
+    #[test]
+    fn the_agents_uid_opens_no_other_socket() {
+        let w = rows_world();
+        let f = first(&w);
+        origin_is(&f, &w, "https://github.com/Acme/Settings.git");
+        run(&f, &w).unwrap();
+        for repository in [WEB, API] {
+            let unit = format!("industry-adapter@{}.service", id(repository));
+            let text = f
+                .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
+                .unwrap();
+            assert!(
+                text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"),
+                "{text}"
+            );
+            assert!(
+                text.contains("\nEnvironment=TEHAS_ADAPTER_LOGIN_UID=990\n"),
+                "{text}"
+            );
         }
     }
 
@@ -3819,6 +4394,101 @@ mod rows {
         ] {
             let held = |l: &String| l.split(' ').any(|word| word == path);
             assert!(clear.is_some_and(held), "{path}: {ran:#?}");
+        }
+    }
+
+    const BACKLOG: &str = "acme/backlog";
+    const PARTS: &str = "acme/parts";
+
+    /// The factories' `millwright.env`, each with `lines` after its own.
+    fn millwright_says(w: &World, web: &str, api: &str) {
+        for (factory, lines) in [("acme-web", web), ("acme-api", api)] {
+            let at = w.repo.join(format!("factories/{factory}/millwright.env"));
+            std::fs::write(at, format!("MW_FACTORY={factory}\n{lines}")).unwrap();
+        }
+    }
+
+    /// One row for each repository that a setting names, once whichever
+    /// factory names it and however it is spelled. One that has a row
+    /// already, as a factory's own or the settings', gets no second.
+    #[test]
+    fn each_repository_the_millwright_names_has_one_row() {
+        let w = rows_world();
+        millwright_says(
+            &w,
+            "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=example-org/acme-web host=- parts=acme/parts\"\n",
+            "MW_BACKLOG=Acme/Backlog\nMW_COMPONENTS='api=Example-Org/ACME-API conf=acme/settings'\n",
+        );
+        let f = first(&w);
+        pin_is(&f, BACKLOG, &pin('1'));
+        pin_is(&f, PARTS, &pin('2'));
+        run(&f, &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, API, SETTINGS, BACKLOG, PARTS]);
+        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
+        for repository in [BACKLOG, PARTS] {
+            let (id, inside) = (id(repository), inside.as_ref().unwrap());
+            assert!(inside.contains(&id), "{repository}: {inside}");
+            let unit = format!("industry-adapter@{id}.service");
+            let text = f
+                .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
+                .unwrap();
+            assert!(text.contains(&format!("\nEnvironment=TEHAS_REPO={repository}\n")));
+            assert!(text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"));
+            assert!(!text.contains("TEHAS_ADAPTER_FOR"), "{repository}: {text}");
+            assert!(told(&f).contains(&format!("systemctl enable --now {unit}")));
+        }
+    }
+
+    /// A row whose setting is gone goes whole: its pin from the gateway's
+    /// file, and its host, unit, certificate and sockets from the container.
+    #[test]
+    fn a_row_goes_with_the_millwright_setting_that_names_it() {
+        let w = rows_world();
+        let named = "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=parts=acme/parts\n";
+        millwright_says(&w, named, "");
+        let answers = |f: Fake| {
+            pin_is(&f, BACKLOG, &pin('1'));
+            pin_is(&f, PARTS, &pin('2'));
+            f
+        };
+        let before = answers(first(&w));
+        run(&before, &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, API, SETTINGS, BACKLOG, PARTS]);
+        millwright_says(&w, "MW_COMPONENTS=parts=acme/parts\n", "");
+        let f = answers(next(&before, &w));
+        run(&f, &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, API, SETTINGS, PARTS]);
+        let file = String::from_utf8(bytes(&w)).unwrap();
+        assert!(!file.contains(&pin('1')), "the pin was kept");
+        let gone = id(BACKLOG);
+        let inside = f.input_of("put workshop:/etc/industry/adapter/rows.json ");
+        assert!(!inside.unwrap().contains(&gone));
+        let down = format!("systemctl disable --now industry-adapter@{gone}.service");
+        assert_eq!(told(&f), [down]);
+        let ran = f.ran();
+        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        for path in [
+            format!("/etc/systemd/system/industry-adapter@{gone}.service"),
+            format!("/etc/industry/adapter/{gone}"),
+            format!("/var/lib/tehas/{gone}"),
+            format!("/etc/tehas/instances/{gone}"),
+        ] {
+            let held = |l: &String| l.split(' ').any(|word| word == path);
+            assert!(clear.is_some_and(held), "{path}: {ran:#?}");
+        }
+    }
+
+    /// A value the verbs refuse names nothing, and the create says which
+    /// file it is and goes on.
+    #[test]
+    fn a_value_that_does_not_read_gives_no_row_and_is_said() {
+        let w = rows_world();
+        millwright_says(&w, "MW_BACKLOG=backlog\n", "MW_COMPONENTS=acme/parts\n");
+        let said = run(&first(&w), &w).unwrap();
+        assert_eq!(repositories(&w), [WEB, API, SETTINGS]);
+        for (factory, setting) in [("acme-web", "MW_BACKLOG"), ("acme-api", "MW_COMPONENTS")] {
+            let at = format!("factories/{factory}/millwright.env: {setting} ");
+            assert!(said.iter().any(|l| l.starts_with(&at)), "{at}: {said:#?}");
         }
     }
 
@@ -4376,6 +5046,11 @@ mod rows {
             HOME.to_owned(),
             STATE.to_owned(),
             "/var/lib/industry-workshop-relay".to_owned(),
+            "/var/lib/industry-workshop-agent/home".to_owned(),
+            "/var/lib/industry-workshop-agent/tmp".to_owned(),
+            "/var/lib/industry-workshop-agent/keys".to_owned(),
+            "/var/lib/industry-workshop-agent/memory".to_owned(),
+            "/var/lib/industry-workshop-agent/carry".to_owned(),
         ];
         want.extend(socks);
         want.extend(agents);

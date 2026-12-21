@@ -49,4 +49,4 @@ pub use upstream::{adapter_upstream, spki_sha256};
 pub(crate) use upstream::{client_files_as, open_client_file, open_client_under, open_under};
 #[cfg(test)]
 use upstream::{is_path, is_pins, is_upstream, pins_value, upstream_value};
-pub use workshop::{Endpoint, endpoints};
+pub use workshop::{Endpoint, endpoints, millwright_repos, workshop_millwright_repos};

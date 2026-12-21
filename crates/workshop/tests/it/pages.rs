@@ -1845,9 +1845,18 @@ fn the_shell_gives_the_scripts_the_label() {
     }
 }
 
-/// The texts that name the adapter take its label: no line but a comment
-/// writes a provider's name in the files that hold them, save the one that
-/// tells an administrator which login to add.
+/// The sign-in page's button names the adapter by the label of the entry
+/// the release carries, as the person signs in with it.
+#[test]
+fn the_sign_in_page_names_the_entrys_label() {
+    let html = pages::signin("/auth/signin?back=%2F", None);
+    let button = format!("Sign in with {}</a>", port_site::entry::label());
+    assert!(html.contains(&button), "{html}");
+}
+
+/// The texts that name the adapter take its label, and the rest a fixed
+/// word: no line but a comment writes a provider's name in the files that
+/// hold them.
 #[test]
 fn the_labelled_texts_name_no_provider() {
     let mut named = Vec::new();
@@ -1882,10 +1891,7 @@ fn the_labelled_texts_name_no_provider() {
         ),
     ] {
         for (n, line) in text.lines().enumerate() {
-            if line.contains("GitHub")
-                && !line.trim_start().starts_with("//")
-                && !line.contains("login to TEHAS_ALLOWED_LABELERS")
-            {
+            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
                 named.push(format!("{file}:{}: {}", n + 1, line.trim()));
             }
         }

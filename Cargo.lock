@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.2.0-beta.4"
+version = "2.2.0-beta.5"
 dependencies = [
  "chrono",
  "serde",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.2.0-beta.4"
+version = "2.2.0-beta.5"
 dependencies = [
  "base64",
  "chrono",
@@ -1107,6 +1107,7 @@ dependencies = [
  "net",
  "provision",
  "queue",
+ "redact",
  "rpassword",
  "rustls",
  "rustls-pki-types",
@@ -2036,6 +2037,7 @@ dependencies = [
  "argv-owners",
  "base64",
  "blake2",
+ "bounded",
  "flate2",
  "port-site",
  "provision",
@@ -2855,6 +2857,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "service-containers",
  "settings",
  "sha2",
  "site",

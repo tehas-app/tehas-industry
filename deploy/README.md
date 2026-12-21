@@ -810,7 +810,7 @@ client ID and secret:
 
 | Secret | Value |
 | --- | --- |
-| `INDUSTRY_GITHUB_APP_KEY` | the base64 of the `.pem` file GitHub gave |
+| `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, read until 2.3 | the base64 of the `.pem` file GitHub gave |
 | `INDUSTRY_GITHUB_CLIENT_ID` | the app's client ID |
 | `INDUSTRY_GITHUB_CLIENT_SECRET` | a client secret made on the app's page |
 
@@ -1435,7 +1435,17 @@ the release carries (not `industry-fleet`, the laptop's, nor the stub
 skills the host did not have before are taken away again. It moves to no
 release older than v1.0.0, back or forward. On the way back to 2.1, 2.1's own
 `workshop create` installs `gh` in the workshop's container again, and its
-workshop writes the agent's login anew. It never touches a factory. When
+workshop writes the agent's login anew. A release before 2.2 reads the
+adapter's app's key, client id and client secret under the old names
+alone (`INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID`,
+`INDUSTRY_GITHUB_CLIENT_SECRET`). On the way back to one, before anything
+else changes, the upgrade writes each one `industry.env` sets under its
+new name (`INDUSTRY_ADAPTER_...`) under the old name too, with the value
+2.2 acts with, and says each name it wrote, never a value. Where it cannot
+write them, it stops with nothing changed and names the steps: each old
+name set again with `sudo industry secrets set`, the value on standard
+input, as "The app's key from 2.1" below shows for the key. Back on 2.2 the old names may stay:
+the new names win. It never touches a factory. When
 the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
 The same command tells the gateway the certificates of the container. A
@@ -1443,6 +1453,61 @@ container that you delete and do not make again loses them at the next
 pull of the settings that succeeds (`industry-pull.timer`, every five
 minutes). While the pulls fail they stay good: see
 `journalctl -u industry-pull`.
+
+2.1 does not use the adapter hosts of 2.2 (`industry-adapter@<row>.service`,
+on the host and in the workshop's container), and knows nothing of them. On
+the way back to 2.1 the program of 2.2 that runs the upgrade stops and
+disables them: those on the host once 2.1's units have passed the check, and
+those in the container once 2.1's own `workshop create` has taken it. A way
+back that fails its check puts 2.2 back with its adapter hosts running.
+Their unit files, certificates and rows stay, so the way up to 2.2 again
+starts them. When one does not stop, when the container's `workshop create`
+fails, or when the upgrade cannot tell whether the container is there, the
+upgrade ends with an error that names each one left and the command that
+stops it. When the container's own rows cannot be read, the workshop's rows
+in the host's rows file name its adapter hosts; when those name none, the
+error gives the command below that stops every one in the container. A
+host that went back to 2.1 before v2.2.0-rc.1 still runs them: stop them by hand, on the host
+
+```sh
+for u in /etc/systemd/system/industry-adapter@*.service; do
+  [ -f "$u" ] && sudo systemctl disable --now "$(basename "$u")"
+done
+```
+
+and in the workshop's container
+
+```sh
+sudo incus exec workshop -- sh -c 'for u in /etc/systemd/system/industry-adapter@*.service; do [ -f "$u" ] && systemctl disable --now "$(basename "$u")"; done'
+```
+
+On a host whose workshop lives in an Incus project, put `--project <name>`
+after `incus`, as the upgrade's own error does.
+
+The check needs api.github.com and github.com reachable from a container
+on the host's bridge, as `init` and `doctor` do: api.github.com for the
+adapter's app, github.com for git. A host without them fails the check
+and is put back on the version it had, which needs the same hosts, so its
+units may not come back either. The upgrade says so before it puts the
+host back, and names the hosts it cannot reach; when the bridge's traffic
+out is dropped, that is both: "the check needs api.github.com and
+github.com reachable from a container on the host's bridge, and they are
+not". Open both, not one: a host that reaches only one is put back again.
+Open first the host's firewall for the bridge's traffic out: with Docker on
+the host, `systemctl status industry-forward` and `iptables -S
+DOCKER-USER` ("Docker on the host"). Then run the upgrade again.
+
+The check of an upgrade is run by the program already on the host, so an
+upgrade from 2.1 is checked by 2.1's program, which asks a container on the
+bridge only for https://github.com. A 2.1 host whose bridge reaches
+github.com but not api.github.com passes that check and is upgraded, not
+put back, and says nothing of api.github.com. Before you upgrade from 2.1,
+open both from the bridge as above; after the upgrade, run `sudo industry
+doctor`, which says "a container on the bridge cannot reach api.github.com"
+while that host is still closed. From v2.2.0-beta.2 on, the check asks for
+both and puts the host back without them, and its error names each host
+the bridge cannot reach. An upgrade run by this release or a later one also
+says the line quoted above.
 
 When this program cannot read the settings and the release's own check
 passes on them, as when a release renames a setting, this program hands
@@ -1495,6 +1560,83 @@ A host that runs Obeya on 2.0, or whose settings still hold `[obeya]` or an
 `obeya` line under `[workshop]`, takes those names out before the upgrade to
 2.1 and writes them back in 2.1's names after it. With them in place the
 upgrade is refused and nothing changes. "Obeya from 2.0" gives the steps.
+
+### The app's key from 2.1
+
+Industry 2.1 reads the app's key under `INDUSTRY_GITHUB_APP_KEY` alone.
+2.2 reads it under `INDUSTRY_ADAPTER_APP_KEY`, and still under
+`INDUSTRY_GITHUB_APP_KEY` until 2.3, which reads the new name alone. The
+upgrade renames no secret: a host from 2.1 keeps its key under the old
+name and runs as before, so the move below can wait until 2.3. While the
+key stands under the old name, each run that reads it says this notice
+once: the gateway in `journalctl -u industry-gateway`, a command such as
+`sudo industry factory create` on the terminal, and the workshop in `sudo
+incus exec workshop -- journalctl -u industry-workshop`:
+
+```
+variable `INDUSTRY_GITHUB_APP_KEY` is deprecated since 2.2 and is not read from 2.3: use `INDUSTRY_ADAPTER_APP_KEY`
+```
+
+The move needs the app's key as a `.pem` file, called `app.pem` here. A
+host whose app was made by `industry init` or `sudo industry github setup`
+never had that file: setup stored the key GitHub sent, and industry has no
+command that prints a secret. Without the file, make a new key: on the
+app's page on GitHub, under "Private keys", "Generate a private key"
+downloads a new `.pem` file. Then set the key under the new name, with
+the unset of the old name after `&&`, so the old name goes only once the
+new one is stored:
+
+```
+base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY && sudo industry secrets unset INDUSTRY_GITHUB_APP_KEY
+```
+
+The key goes on standard input, never on the command line. A missing or
+empty `app.pem` gives `set` an empty value, which it refuses, and the old
+name stays. Each command restarts the gateway and the loop, which read
+`industry.env`. With a workshop, run `sudo industry workshop create` then,
+which gives the workshop's container the key under the new name. From
+then on no part says the notice. With a new key, keep the old one on the
+app's page: each factory on the app key's path holds its own copy of the
+key it was given, and takes the new one only when industry pushes to it
+again. A `sudo industry factory upgrade <project>` that moves the
+factory's tag pushes it, but one with `--no-drain` pushes no key. At the
+tag it runs, an upgrade does nothing, so run
+`sudo industry factory drain <project>`, then
+`sudo industry factory create <project>`, then
+`sudo industry factory undrain <project>`. Once every factory on the path
+has had one of those after the move, the old key may be deleted on the
+app's page. Keep `app.pem` for the way back below.
+
+`sudo industry doctor` takes the key under either name, so it says the
+same before the move and after it: nothing of the key, and `all is well`
+when the rest of the host is. It names the key only when neither name
+holds it:
+
+```
+INDUSTRY_ADAPTER_APP_KEY is not set: printf '%s' "$VALUE" | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY
+```
+
+The notice, not the doctor, tells a key that still stands under the old
+name.
+
+A host that has moved the key sets it under the old name again before
+going back to 2.1, since 2.1 reads that name alone. A host that has not
+moved it has nothing to do. With the `app.pem` of the move, or another
+new key from the app's page:
+
+```
+base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
+sudo industry upgrade --version <the 2.1 tag> --force
+```
+
+While both names are set, 2.2 reads the new one and 2.1 the old one.
+Unset the old name again once the host runs 2.2. A host that goes back
+without it has no key for 2.1: its gateway mints no token, so a factory's
+ask for one is answered 503 `not-served`, and 2.1's `workshop create`
+stops with `INDUSTRY_GITHUB_APP_KEY is not in industry's secrets`. With a
+workshop, the downgrade then ends with `the workshop's container did not
+report taking it`. Set the key under the old name and run `sudo industry
+workshop create` to mend it.
 
 ### Skills from other repositories
 
@@ -1865,8 +2007,11 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    key yourself:
 
    ```
-   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
+   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY
    ```
+
+   A key set under the older `INDUSTRY_GITHUB_APP_KEY` is read too, until
+   2.3 ("The app's key from 2.1").
 
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
@@ -2002,6 +2147,39 @@ container gets a new industry release or a changed secret:
   address on the bridge, `[gateway] listen`, with the host's key pinned.
   A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
   is taken out;
+- pi's own user, `workshop-agent`, in no group of the workshop's, and its
+  folders in `/var/lib/industry-workshop-agent`: its home, its scratch, and
+  `keys`, with a copy of each factory's MCP key, mode 600, the one secret a
+  session is given, and its own `models.json`. `industry-agent.socket`, which
+  only the workshop's user may open, starts `industry-agent@.service` for
+  each session the workshop asks for, as `workshop-agent`, with
+  `NoNewPrivileges=yes` and `ProtectProc=invisible` said again in its
+  drop-in `zzzz-agent.conf`. A session reaches the projects through the
+  `agent.sock` of each project's adapter host, at the scope `agent` for
+  writes and `read` for reads, and opens none of the workshop's sockets.
+  Its unit hides `/home/millwright` (`ProtectHome=tmpfs`) and shows of it
+  pi's skills and extensions alone, read only, with the pi-rukas checkout
+  they point into, and the `factories` of the settings folder in the clone
+  (the clone itself, or its subfolder where `industry.toml` is) read only
+  in `settings`. Its own `.config/millwright/<factory>.env`, mode 600, names
+  those settings, its own key and no gate: a session holds none. The
+  millwright's memory is `memory/memory.db`, in a folder of
+  `workshop-agent`'s whose group is the workshop's (2750): the sessions
+  write it and the workshop reads it for the landing page. The approvals'
+  records sit beside it in `memory/approvals`, and the pseudonyms' table
+  and salt in the session's home, `.local/share/millwright/pseudonyms.tsv`
+  and `.config/millwright/pseudonym.salt`. The first run carries what 2.1's
+  sessions kept in `/home/millwright` there once, with the workshop stopped
+  for the copy: the memory (`.local/share/millwright/memory.db`), the
+  approvals' records (`.local/share/millwright/approvals`) and the
+  pseudonyms' table and salt (`.local/share/millwright/pseudonyms.tsv`,
+  `.config/millwright/pseudonym.salt`), so the first digest still sees
+  which bodies changed and a product keeps its pseudonym. The workshop's
+  user hands them over in `carry` (its own, read by the agent's group),
+  the agent's user takes them, never over a file it has, and root writes in
+  neither folder; only plain files with no other name are carried, not a
+  link. Root then marks it done in `carried`, which the agent can not take
+  away. The old files stay in place;
 - `industry-workshop-relay.service` and `industry-workshop.service` in the
   container, restarted when any of the above changed, or any setting the
   workshop reads when it starts: `industry.toml`, and each factory's

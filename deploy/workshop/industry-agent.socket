@@ -1,0 +1,17 @@
+# The agent's socket, in the workshop's container: where the workshop asks
+# for an agent session. Its user alone may open it. Each connection starts
+# one instance of the agent's unit, as the agent's own user, with the
+# connection as its standard input and output. Written by industry workshop
+# create: an edit here is lost.
+[Unit]
+Description=industry-workshop: the agent's socket
+
+[Socket]
+ListenStream=@AGENT_SOCKET@
+SocketUser=@USER@
+SocketGroup=@USER@
+SocketMode=0600
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

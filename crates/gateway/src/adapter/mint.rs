@@ -87,7 +87,7 @@ use serde::{Deserialize, Deserializer};
 use super::forward::{self, Failure, Supplier};
 use super::gate::{Level, Permissions};
 use super::holder::Holder;
-use super::shown::Shown;
+use super::shown::{Kind, Shown};
 use super::tls::Bound;
 
 /// One JSON object read whole, values and all: GitHub's answers pass the
@@ -138,12 +138,15 @@ pub(crate) const ADAPTER_READ: [(&str, Level); 3] = [
     ("pull_requests", Level::Read),
 ];
 
-/// The list of the workshop's agent: the full one with the code read and
-/// not written, so what goes out under it pushes, merges and tags nothing.
+/// The list of the workshop's agent: the full one with the code and the
+/// pull requests read and not written, so what goes out under it pushes,
+/// merges and tags nothing, and closes, reopens, retargets, edits or approves
+/// no pull request. Its comments and labels on a pull request go by the
+/// issues' routes, which the issues' write allows.
 pub(crate) const AGENT: [(&str, Level); 7] = [
     ("contents", Level::Read),
     ("issues", Level::Write),
-    ("pull_requests", Level::Write),
+    ("pull_requests", Level::Read),
     ("metadata", Level::Read),
     ("actions", Level::Read),
     ("checks", Level::Read),
@@ -171,6 +174,10 @@ pub(crate) const FILES_SCOPE: &str = "files";
 /// The word a row of the workshop alone may ask beside [`ADAPTER_SCOPES`]
 /// ([`Minter::may_ask`]), and nobody raw.
 pub(crate) const AGENT_SCOPE: &str = "agent";
+/// The words a row of the workshop may ask on a repository that the chat's
+/// verbs alone act on ([`RowScope::Agent`]): the agent's for the writes,
+/// and `read` for the reads.
+pub(crate) const AGENT_ALONE_SCOPES: [&str; 2] = [AGENT_SCOPE, "read"];
 /// The words the `adapter` class may ask, whatever its certificate. Version
 /// 1's bounds are read by them too ([`scope_word`]).
 pub(crate) const ADAPTER_SCOPES: [&str; 3] = ["full", "session", "read"];
@@ -272,11 +279,18 @@ pub(crate) const SCOPE: Failure = Failure::of(
     "the scope is not one this listener may mint, and nothing is minted",
 );
 /// What the workshop's row of the settings repository hears to all but the
-/// one ask it has ([`Minter::files_alone`]).
+/// one ask it has ([`RowScope::Files`]).
 pub(crate) const FILES_ALONE: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "scope",
     "this row is given a token that reads the files of the settings repository, and nothing else",
+);
+/// What the workshop's row of a repository that the chat's verbs alone act on
+/// hears to all but the asks it has ([`RowScope::Agent`]).
+pub(crate) const AGENT_ALONE: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "scope",
+    "this row is given the scopes agent and read on its repository, and nothing else",
 );
 const BUSY_RAW: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
@@ -603,6 +617,18 @@ pub(crate) struct Minter {
     bots: Mutex<HashMap<String, u64>>,
 }
 
+/// How far a certificate is held ([`Minter::held`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowScope {
+    /// The files reads ([`FILES_SCOPE`]) and no other thing.
+    Files,
+    /// The agent's word and the reads ([`AGENT_ALONE_SCOPES`]) and no other
+    /// thing.
+    Agent,
+    /// Neither: the roads judge it.
+    Open,
+}
+
 /// Seconds since the epoch, now.
 fn epoch() -> u64 {
     std::time::SystemTime::now()
@@ -638,16 +664,42 @@ impl Minter {
         }
     }
 
-    /// Whether the certificate of `bound` is given the files reads and no
-    /// other thing: the workshop's row of the settings repository, which root
-    /// on the host loads, while the key of the row is in a container. A row of
-    /// the workshop that is of no project the settings show now is taken for
-    /// that one too, and where the settings repository has no name every row
-    /// of the workshop is. That name is read when the gateway starts.
-    pub(crate) fn files_alone(&self, bound: &Bound) -> bool {
+    /// How far the certificate of `bound` is held, by one reading of the
+    /// settings for the request it asks.
+    ///
+    /// [`RowScope::Files`]: the workshop's row of the settings repository,
+    /// which root on the host loads, while the key of the row is in a
+    /// container. A row of the workshop that is of no project the settings
+    /// show now, and that no factory of the workshop names for the chat's
+    /// verbs, is held so too, and where the settings repository has no name
+    /// every row of the workshop is. That name is read when the gateway starts.
+    ///
+    /// [`RowScope::Agent`]: the workshop's row of a repository that is no
+    /// project, and that a factory the workshop shows names in `MW_BACKLOG` or
+    /// `MW_COMPONENTS` now. The chat's verbs act there and need no more: they
+    /// read, and write issues, comments and labels. Nothing of the workshop
+    /// pushes, merges or tags there, so no row of it may.
+    ///
+    /// The settings are read once ([`Shown::kind`]), so a pull that lands
+    /// while the request is judged never leaves the row between the two.
+    pub(crate) fn held(&self, bound: &Bound) -> RowScope {
+        if !bound.workshop {
+            return RowScope::Open;
+        }
+        if self.is_settings_or_nameless(bound) {
+            return RowScope::Files;
+        }
+        match self.shown.kind(&bound.repo) {
+            Kind::Project => RowScope::Open,
+            Kind::Named => RowScope::Agent,
+            Kind::Neither => RowScope::Files,
+        }
+    }
+
+    /// Whether the settings repository has no name, or is `bound`'s.
+    fn is_settings_or_nameless(&self, bound: &Bound) -> bool {
         let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
-        bound.workshop
-            && (self.settings_repo.as_ref().is_none_or(is) || !self.shown.has(&bound.repo))
+        self.settings_repo.as_ref().is_none_or(is)
     }
 
     /// Whether the certificate of `bound` may ask a raw mint of `scope`: a
@@ -1666,6 +1718,47 @@ mod tests {
         }
     }
 
+    /// A row of the workshop of a repository that a factory of the workshop
+    /// names for the chat's verbs, and that is no project, is held to the
+    /// agent's word and the reads. The settings repository's row stays held to
+    /// the files reads though a factory names it, a repository nothing names
+    /// is held as the settings repository's, and a row of the host is held to
+    /// neither.
+    #[test]
+    fn a_row_of_what_the_millwright_names_is_held_to_the_verbs_words() {
+        let shown = Shown::fixed(&["acme/web"], &[]).with_named(&[
+            "acme/backlog",
+            "acme/settings",
+            "acme/web",
+        ]);
+        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+            .with_settings(Some("Acme/Settings".to_owned()), shown);
+        for (repo, agent, files) in [
+            ("acme/backlog", true, false),
+            ("Acme/Backlog", true, false),
+            ("acme/web", false, false),
+            ("acme/settings", false, true),
+            ("acme/other", false, true),
+        ] {
+            for workshop in [true, false] {
+                let bound = Bound {
+                    factory: "law".to_owned(),
+                    repo: repo.to_owned(),
+                    origins: None,
+                    own_app: false,
+                    row: true,
+                    workshop,
+                };
+                let held = match (agent && workshop, files && workshop) {
+                    (true, _) => RowScope::Agent,
+                    (_, true) => RowScope::Files,
+                    _ => RowScope::Open,
+                };
+                assert_eq!(minter.held(&bound), held, "{bound:?}");
+            }
+        }
+    }
+
     /// A row of the workshop that is of none of the projects the settings
     /// show is held as the settings repository's.
     #[test]
@@ -1674,14 +1767,15 @@ mod tests {
             let shown = Shown::fixed(&["acme/web", "acme/settings"], &[]);
             let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
                 .with_settings(named.map(str::to_owned), shown);
-            minter.files_alone(&Bound {
+            let bound = Bound {
                 factory: "law".to_owned(),
                 repo: repo.to_owned(),
                 origins: None,
                 own_app: false,
                 row: true,
                 workshop,
-            })
+            };
+            minter.held(&bound) == RowScope::Files
         };
         let named = Some("Acme/Settings");
         for (named, repo, alone) in [

@@ -18,6 +18,8 @@ provision = { path = "../provision" }
 # The release tag order, and the login rule the GitHub setup asks.
 queue = { path = "../queue" }
 rpassword.workspace = true
+# The one mask, over a parser's error that quotes a line of the settings.
+redact = { path = "../redact" }
 serde_json.workspace = true
 # The services' containers: init applies the names, the upgrade asks whether
 # the workshop's container is there.

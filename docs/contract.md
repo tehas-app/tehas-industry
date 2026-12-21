@@ -908,9 +908,23 @@ generator's `NOT_PUBLIC` as building.
   the settings repository is served `POST /v2/mint/files` alone, for the
   token its checkout is pulled with: all else it asks is `403` with `scope`,
   as is all that a row of the workshop asks while the settings checkout
-  names no repository, or for a repository that is neither one of a factory
-  in `[workshop] factories` nor the annex's. The gateway reads that list while
-  it runs, again when a settings file changed; while the settings do not load
+  names no repository, or for a repository that is not one of a factory in
+  `[workshop] factories`, nor the annex's, nor one that the `millwright.env`
+  of such a factory names in `MW_BACKLOG` or `MW_COMPONENTS`. A row of the
+  workshop for a repository that only those two settings name is served
+  `adapter` in version 2 asking the scope `agent` or `read`, and all else it
+  asks is `403` with `scope` (tehas-app/tehas-industry#3131). The scope
+  `agent`, on any row of the workshop, reads code and pull requests and
+  writes issues, their comments and their labels. The issues' routes take
+  a pull request's number too, so on a pull request a token of it can
+  comment, label, retitle, change the body, close and reopen. It can not
+  open a pull request, change its base, merge, review or approve one, push
+  or tag. tehas's `open-change`, `edit-change` and `close-change` go by the
+  pull requests' routes, so the adapter refuses them over `agent`, a known
+  issue of v2.2.0. The gateway judges each request of a row of the workshop by one reading of the
+  settings: a project, a repository those two settings name, or neither,
+  which is held as the settings repository's row. The gateway reads that list
+  while it runs, again when a settings file changed; while the settings do not load
   or name no factory, no repository is on it, the annex's neither. While git
   writes the checkout the list stays as it was read before. A git lock there,
   `.git/index.lock`, that is more than a minute old counts as settings that do

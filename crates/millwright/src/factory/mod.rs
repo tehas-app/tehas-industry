@@ -210,6 +210,16 @@ fn say(why: impl std::fmt::Display) {
     eprintln!("millwright: {why}");
 }
 
+/// Says that `what` goes through industry's gate, which this run does not
+/// hold, and `so`, what it leaves undone. An agent session of the workshop
+/// holds none: the gate is a host's, above the agent's scope.
+fn no_gate(what: &str, so: &str) {
+    say(format!(
+        "{what}: no gate to industry's host: MW_GATE is unset, as in an agent session of the \
+         workshop, which holds none; {so}"
+    ));
+}
+
 /// A process's exit status as a code to exit with.
 fn code_of(status: std::process::ExitStatus) -> u8 {
     use std::os::unix::process::ExitStatusExt;
@@ -843,9 +853,10 @@ impl<'a> Tehas<'a> {
             "eras" => no_mcp("eras", "the agent image on its sessions"),
             "disk" | "clean" => {
                 if !self.has_gate() {
-                    say(format!(
-                        "{verb} needs industry's gate over MCP: set MW_GATE, or until tehas has a tool for it"
-                    ));
+                    no_gate(
+                        verb,
+                        "a person runs it through industry on the host, until tehas has a tool for it",
+                    );
                     return Some(exit(69));
                 }
                 let known = matches!(
@@ -923,6 +934,13 @@ impl<'a> Tehas<'a> {
                 .unwrap_or("")
                 .to_owned()
         } else {
+            no_gate(
+                "status",
+                &format!(
+                    "whether a person drained or stopped {}, and its disk, are not read",
+                    self.factory
+                ),
+            );
             String::new()
         };
         // A refused /mcp (a key turned away, or 502 from the proxy) is read
@@ -1244,6 +1262,7 @@ impl<'a> Tehas<'a> {
                 // The takeover reads industry's refresh asks. With no gate
                 // the verb says it read none, and takes nothing over.
                 if !self.has_gate() {
+                    no_gate("stale", "no refresh ask is read, and nothing is taken over");
                     return self.own(&own, None);
                 }
                 let status = capture(&mut self.gate("status --json"), None, false).out;
@@ -1263,6 +1282,7 @@ impl<'a> Tehas<'a> {
                     )
                     .out
                 } else {
+                    no_gate("titles", "tehas api is not read, and no title is written");
                     String::new()
                 };
                 own.push("--api-stdin");
