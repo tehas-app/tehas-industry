@@ -401,8 +401,22 @@ const READ: [&str; 6] = [
     "retry-after",
 ];
 
-/// Answer headers that never reach an adapter, whatever a grant names.
-const NEVER_READ: [&str; 3] = ["set-cookie", "www-authenticate", "location"];
+/// Answer headers that never reach an adapter, whatever a grant names:
+/// session state; the origin's and a proxy's word on credentials; a pointer
+/// elsewhere, as the gate follows redirects itself; the host's and the
+/// upstream's own `tehas-` headers.
+const NEVER_READ: [&str; 10] = [
+    "set-cookie",
+    "set-cookie2",
+    "www-authenticate",
+    "proxy-authenticate",
+    "authentication-info",
+    "proxy-authentication-info",
+    "location",
+    "content-location",
+    "refresh",
+    "tehas-*",
+];
 
 fn listed(name: &str, list: &[&str]) -> bool {
     let name = name.to_ascii_lowercase();
@@ -971,5 +985,48 @@ mod tests {
             assert!(!extra_read_ok(name));
             assert!(!read(name, &[name.to_string()]));
         }
+    }
+
+    #[test]
+    fn kept_answer_headers_are_never_read() {
+        for name in [
+            "Set-Cookie2",
+            "Proxy-Authenticate",
+            "Authentication-Info",
+            "Proxy-Authentication-Info",
+            "Content-Location",
+            "Refresh",
+            "Tehas-Upstream-Error",
+        ] {
+            assert!(!extra_read_ok(name), "{name}");
+            assert!(!read(name, &[name.to_string()]), "{name}");
+        }
+    }
+
+    /// No shipped vetted entry names an answer header the host keeps.
+    /// `api/plugins-default` holds the entries; `api/plugins-blessed`
+    /// holds repository ids only.
+    #[test]
+    fn no_shipped_entry_names_a_kept_answer_header() {
+        let api = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+        let blessed = std::fs::read_to_string(api.join("plugins-blessed")).expect("blessed list");
+        assert!(blessed
+            .lines()
+            .all(|l| l.starts_with('#') || l.chars().all(|c| c.is_ascii_digit())));
+        let text = std::fs::read_to_string(api.join("plugins-default")).expect("shipped entries");
+        let all: serde_json::Value = serde_json::from_str(&text).expect("shipped entries read");
+        let entries = all["entries"].as_array().expect("a list of entries");
+        assert!(!entries.is_empty());
+        let mut checked = 0;
+        for entry in entries {
+            let headers = &entry["entry"]["reach"]["headers"];
+            let names = headers["read"].as_array().into_iter().flatten();
+            for name in names.chain(headers.get("request_id")) {
+                let name = name.as_str().expect("a header name");
+                assert!(extra_read_ok(name), "a shipped entry names {name}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no shipped entry names a header");
     }
 }

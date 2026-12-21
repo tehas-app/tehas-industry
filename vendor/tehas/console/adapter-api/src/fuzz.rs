@@ -54,7 +54,18 @@ const READ: [&str; 6] = [
     "link",
     "retry-after",
 ];
-const NEVER_READ: [&str; 3] = ["set-cookie", "www-authenticate", "location"];
+const NEVER_READ: [&str; 10] = [
+    "set-cookie",
+    "set-cookie2",
+    "www-authenticate",
+    "proxy-authenticate",
+    "authentication-info",
+    "proxy-authentication-info",
+    "location",
+    "content-location",
+    "refresh",
+    "tehas-*",
+];
 
 /// The most bytes of one request header's value, as the gate holds it.
 const VALUE_MAX: usize = 1024;

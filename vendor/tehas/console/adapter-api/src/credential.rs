@@ -623,7 +623,12 @@ pub trait CredentialHost: Send + Sync {
 /// the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Untaken {
-    /// This end could not connect to the host's socket: nothing was sent.
+    /// Nothing listens on the host's socket: no socket file stands, or
+    /// no host accepts on the one that stands. Nothing was sent. A
+    /// socket that stands and refuses this end, such as one of the
+    /// instance's group that this user may not open, is no such end:
+    /// its words are [`AdapterCredentials::unconnected`]'s
+    /// (tehas-app/tehas-factory#5638).
     NoConnection,
     /// The host refused the call as unsupported without saying it took
     /// it: a host that does not serve the credential port.
@@ -645,6 +650,8 @@ pub struct AdapterCredentials {
     until: Option<At>,
     seen: Vec<Outcome>,
     untaken: Option<Untaken>,
+    unconnected: Option<String>,
+    cause: Option<String>,
 }
 
 impl AdapterCredentials {
@@ -666,6 +673,8 @@ impl AdapterCredentials {
             until: None,
             seen: Vec::new(),
             untaken: None,
+            unconnected: None,
+            cause: None,
         }
     }
 
@@ -694,6 +703,8 @@ impl AdapterCredentials {
             until: self.until,
             seen: Vec::new(),
             untaken: None,
+            unconnected: None,
+            cause: None,
         }
     }
 
@@ -703,10 +714,15 @@ impl AdapterCredentials {
     /// as every other caller's is: this port makes one per call.
     fn call(&mut self, method: Method, args: &Args) -> Got<Item> {
         self.untaken = None;
-        let mut conn = match Connection::connect(&self.dir, self.socket) {
+        self.unconnected = None;
+        self.cause = None;
+        let mut conn = match Connection::connect_told(&self.dir, self.socket, crate::caller::wall) {
             Ok(c) => c,
-            Err(_) => {
-                self.untaken = Some(Untaken::NoConnection);
+            Err((down, none)) => {
+                if none {
+                    self.untaken = Some(Untaken::NoConnection);
+                }
+                self.unconnected = Some(down.why);
                 return Err(self.kept(Outcome::Unavailable {
                     why: p::Passing::Unreachable,
                     sent: p::Sent::No,
@@ -748,10 +764,11 @@ impl AdapterCredentials {
         };
         match end {
             End::Answer(item) => Ok(item),
-            End::Outcome(why, _) => {
+            End::Outcome(why, cause) => {
                 if why == Outcome::Refused(p::Refusal::Unsupported) && !conn.taken() {
                     self.untaken = Some(Untaken::NoPort);
                 }
+                self.cause = cause;
                 Err(self.kept(why))
             }
         }
@@ -761,6 +778,20 @@ impl AdapterCredentials {
     /// no call was made.
     pub fn untaken(&self) -> Option<Untaken> {
         self.untaken
+    }
+
+    /// The words of the last call's connect where it failed, for any
+    /// cause: nothing listening, a socket this user may not open, or a
+    /// host that takes no more connections. None where it connected.
+    pub fn unconnected(&self) -> Option<&str> {
+        self.unconnected.as_deref()
+    }
+
+    /// The cause the last call's end carried beside its outcome, as the
+    /// host wrote it: the caller holds it to the host's own words before
+    /// it says it. None where the end carried none.
+    pub fn cause(&self) -> Option<&str> {
+        self.cause.as_deref()
     }
 
     /// The outcome the port reports: kept for `take_reports` once.

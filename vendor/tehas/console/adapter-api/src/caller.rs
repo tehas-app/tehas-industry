@@ -220,7 +220,7 @@ pub struct Connection {
 }
 
 /// The wall clock, seconds since the epoch.
-fn wall() -> i64 {
+pub(crate) fn wall() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -278,12 +278,35 @@ impl Connection {
         socket: impl Into<Serve>,
         now: fn() -> i64,
     ) -> Result<Connection, Down> {
+        Connection::connect_told(sock_dir, socket, now).map_err(|(down, _)| down)
+    }
+
+    /// [`Connection::connect`], told apart: the bool is true where
+    /// nothing listens on the socket (no socket file, or a file no host
+    /// accepts on), and false where the dial failed for another cause,
+    /// such as a socket this user may not open or a host that takes no
+    /// more connections (tehas-app/tehas-factory#5638).
+    pub fn connect_told(
+        sock_dir: &Path,
+        socket: impl Into<Serve>,
+        now: fn() -> i64,
+    ) -> Result<Connection, (Down, bool)> {
         let path = sock_dir.join(socket.into().name());
-        let stream = dial(&path, Instant::now() + QUIET).map_err(|why| Down {
-            why: format!("the adapter host does not answer {}: {why}", path.display()),
+        let stream = dial(&path, Instant::now() + QUIET).map_err(|why| {
+            let none = matches!(
+                why.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            );
+            let down = Down {
+                why: format!("the adapter host does not answer {}: {why}", path.display()),
+            };
+            (down, none)
         })?;
-        stream.set_write_timeout(Some(QUIET)).map_err(|why| Down {
-            why: format!("the socket will not take its write timeout: {why}"),
+        stream.set_write_timeout(Some(QUIET)).map_err(|why| {
+            let down = Down {
+                why: format!("the socket will not take its write timeout: {why}"),
+            };
+            (down, false)
         })?;
         Ok(Connection::over(stream, now))
     }
