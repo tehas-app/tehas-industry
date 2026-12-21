@@ -62,22 +62,22 @@ one that is not newer than the host's. A first install reads `latest` only
 to choose which folder to fetch the installer from: the installer itself
 names its own tag, `--version` must name that same tag, and no file of
 another release passes its comment, so pointing `latest` elsewhere changes
-nothing a published installer puts down. The GitHub release of
+nothing a published installer puts down. The code host's release of
 each tag holds the same files, signed, to put back. Versioning would keep
 old copies but stop no overwrite, and object lock is set only when a bucket
 is made, so neither is on.
 
 The release key and its password are two repository secrets
 (`INDUSTRY_MINISIGN_SECRET_KEY`, `INDUSTRY_MINISIGN_PASSWORD`), as are the
-bucket's keys. GitHub's plan for the organisation has no environment secrets
+bucket's keys. github.com's plan for the organisation has no environment secrets
 for a private repository, so nothing narrows them to the release workflow:
 anyone who can push a branch to tehas-industry can reach the repository's
 secrets from a pull request's run.
 
 or, from a laptop, `industry bootstrap root@<host>`, which
 brings the programs over ssh and runs `init` there. `init` asks for the
-settings repository, makes a deploy key for it, sets up the industry's GitHub
-App (see "The industry's GitHub App") and waits for the pull request that adds
+settings repository, makes a deploy key for it, sets up the adapter's
+app (see "The adapter's app") and waits for the pull request that adds
 its `[adapter] app_id`, asks for each token the settings name,
 generates each factory's gateway key, starts the units and checks them. A
 second run changes nothing that is right. `init --preseed FILE` takes the
@@ -223,7 +223,7 @@ Its DNS and TLS are as for the other sites.
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
-GitHub and no ticket page is put in front of the internet.
+the code host and no ticket page is put in front of the internet.
 
 ## Units
 
@@ -265,7 +265,7 @@ container.
 
 Docker's FORWARD chain drops traffic it does not know, and that includes the
 factories' bridge, `incusbr0`. Without an exception the factories cannot
-reach GitHub or the gateway. When Docker is installed, `init` writes
+reach the code host or the gateway. When Docker is installed, `init` writes
 `industry-forward.service` and enables it with `--now`. It is a oneshot unit
 that runs after `docker.service` and is wanted by it, so it puts the rules
 back after every reboot and every Docker restart. Each rule is inserted into
@@ -481,11 +481,11 @@ already stops the upgrade before the drain. A missing archive directory, or
 `[warehouse]` with no key, stops it before anything is written. Without
 `[archive]` the upgrade says that nothing is archived and goes on.
 
-Without `--tag`, an upgrade from a release first asks GitHub for the newest
+Without `--tag`, an upgrade from a release first asks the code host for the newest
 release of `release_repo`, with no token, so that repository must be public.
 When it is newer than the tag in `factory.toml`, the upgrade writes it into
 the file as `--tag` would, and you commit that change. A tag in the file
-that is the same or newer, such as a release candidate, is kept. When GitHub
+that is the same or newer, such as a release candidate, is kept. When the code host
 cannot be asked, the upgrade stops before it touches the machine: pass
 `--tag`. A factory from a checkout still follows its file.
 
@@ -791,11 +791,11 @@ tehas's own is, else with a token of the industry's app, and `tehas
 update --to` inside the factory downloads as the app. So the app's installation
 must reach the release repository while it is private, besides the product.
 
-### The industry's GitHub App
+### The adapter's app
 
-The industry has one GitHub App. Every factory, the millwright, the workshop
+The industry has one app, the adapter's app. Every factory, the millwright, the workshop
 (including its sign-in), `industry upgrade`, the settings clone
-and the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user
+and the skills fetch act as it, so the code host shows one `<slug>[bot]`. No user
 token is used. A factory may act as an app of its own instead (see "A
 factory's own app" below); everything else stays on industry's. The settings
 name it:
@@ -810,7 +810,7 @@ client ID and secret:
 
 | Secret | Value |
 | --- | --- |
-| `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, read until 2.3 | the base64 of the `.pem` file GitHub gave |
+| `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, read until 2.3 | the base64 of the `.pem` file github.com gave |
 | `INDUSTRY_GITHUB_CLIENT_ID` | the app's client ID |
 | `INDUSTRY_GITHUB_CLIENT_SECRET` | a client secret made on the app's page |
 
@@ -833,7 +833,7 @@ sudo industry github setup --existing --app-id 5452597 --app-key-file ~/app.pem
 sudo industry github check
 ```
 
-The wizard asks GitHub through the adapter's own program, started for that
+The wizard asks the code host through the adapter's own program, started for that
 moment as the `industry` user, never as root. The installer lays its files; on
 a host without them the command stops with 78 and names `sudo industry init
 --units-only`. It stops the same way where that program is of a tehas release
@@ -854,7 +854,7 @@ never changes an app that stands already: with `--existing`, on a run that only
 checks, or after a change of `url`, add them by hand on the app's page (see
 "Workshop").
 
-GitHub gives a new app's key once. So the wizard asks all that can refuse
+github.com gives a new app's key once. So the wizard asks all that can refuse
 before it trades the code: that no key stands in the secrets yet, that they can
 be written, and that the adapter's program answers. When it stops before the
 trade it says that the code is not spent: run it again within the hour and
@@ -875,7 +875,7 @@ Run again before that merge, the wizard stops and says it waits for the
 pull request; it never makes a second app over the stored key. Run again on
 a configured host, it only checks.
 
-With `--existing` it takes the app's ID and key file. GitHub gives the client
+With `--existing` it takes the app's ID and key file. github.com gives the client
 ID and secret only on the app's page, so when the settings have `[workshop]`
 the wizard asks for `INDUSTRY_ADAPTER_CLIENT_ID` and
 `INDUSTRY_ADAPTER_CLIENT_SECRET` when the secrets hold them under neither name.
@@ -885,7 +885,7 @@ names, and the older names of the table above are still read.
 
 `industry github check` mints one token and reports the login, the permissions
 and the reach of each repository as `ok` or what is missing. It never prints
-the token. It asks GitHub directly with the app's key, so it does not show that
+the token. It asks the code host directly with the app's key, so it does not show that
 calls get through the gateway. Repositories under a second owner need the app
 installed there too; the check lists them with the install link.
 
@@ -907,14 +907,14 @@ client ID and secret, with the callback URLs given under the workshop below.
 
 #### A person's own token
 
-A sandbox, a person's own session on a factory's line, acts on GitHub as
+A sandbox, a person's own session on a factory's line, acts as
 that person, with a user access token of this app that can do only what
 both the person and the app may. Nothing asks for one yet: this is what
 the app needs before the sandbox is let in. Industry gets the token with
-GitHub's device flow: the person is shown a code and GitHub's address, and
+github.com's device flow: the person is shown a code and github.com's address, and
 approves the app there once. Industry keeps the token's refresh token,
 sealed, and makes a fresh token from it before the old one runs out;
-GitHub's refresh tokens last about six months, and one that is revoked or
+github.com's refresh tokens last about six months, and one that is revoked or
 past its time asks the person again. It is never the token of the person's
 own `gh` or SSH agent.
 
@@ -923,7 +923,7 @@ Two settings on the app's page are a person's to change, once:
 - "Enable Device Flow", under "Identifying and authorizing users", is on.
   With it off, industry reads the refusal and asks nobody.
 - "Expire user authorization tokens", under "Optional features", stays on,
-  as GitHub sets it for a new app. With it off, GitHub's tokens never
+  as github.com sets it for a new app. With it off, github.com's tokens never
   expire and come with no refresh token, and industry refuses them.
 
 The refresh tokens are sealed with a key of industry's own,
@@ -942,60 +942,22 @@ industry's release with no credential, so they take no App and no token.
 #### What the app spends
 
 The factories, the workshop and industry's loop share the app's installation
-on an owner, and GitHub gives that installation one budget an hour for each of
-REST, GraphQL and search (5,000 points each for most installations). Each
-program counts what its own requests cost, by owner, budget and the name of the
-request. A GraphQL query asks GitHub what it cost; a mutation counts 1, and so
-does a REST request. The count lives in memory and starts again when the
-program does. No token or request text is logged.
+on an owner, and github.com gives that installation one budget an hour for each of
+REST, GraphQL and search (5,000 points each for most installations).
 
-Once a window ends (GitHub's reset passes), or an hour has gone by, the next
-request logs one summary line for the window just ended. A window is one
-budget as GitHub names it by its reset, so two apps installed on one owner, each
-with a budget of its own, keep a window each:
+Each kind of token has a budget of its own, as github.com counts it: the
+app's installation, and a signed-in person's own budget, which writes made
+for them (a press, a move, a filing) spend. A person's budget is theirs
+across every program that uses their account, so their own use elsewhere
+spends it too.
 
-```
-tehas-industry-workshop: github budget: acme graphql as the app, window to 14:05 UTC: this process spent 1210 points in 240 calls, 31 hits; GitHub counted 4830 of 5000 with 170 left, 3620 by others; top: issues query 720 points (240 calls, 0 hits), ...
-```
-
-The program's user agent comes first: `tehas-industry-workshop` for the workshop,
-`industry` for industry's loop. "this process" is
-what the program spent; "hits" are reads it served without a cost: from
-what it kept a short time (the workshop keeps the open epics from the
-sync's last read, the organisation's issue types and the fields pass's
-last read), or a REST list GitHub answered 304 to because it had not
-changed. "GitHub
-counted" is GitHub's own count at the window's last answer, and "by others" is
-that count less this program's: the other programs on the same installation
-(the factories, industry's loop or the workshop) and whatever ran before this
-program started in the window. "top" names the five requests that spent the
-most, with their points, calls and hits. A request without a name of its own
-is named by its method and the kinds of its path, such as `GET
-/repos/:repo/milestones`.
-
-Each kind of token is counted in a window of its own, as GitHub counts it:
-"as the app" is the app's installation, and "as a person" is a signed-in
-person's own budget, which writes made for them (a press, a move, a filing)
-spend. A person's budget is theirs across every program that uses their
-account, so its "by others" holds their own use elsewhere too. No line holds a
-token or names the person.
-
-The first time in a window that less than 10% of the budget is left, one more
-line says so, with the same top requests:
-
-```
-tehas-industry-workshop: github budget low: acme graphql as the app: 480 of 5000 left until 14:05 UTC; this process spent 1100 points of the 4520 counted, 3420 by others; top: ...
-```
-
-Read the line of each program on the host (the workshop and `industry-loop`)
-to see who spends the budget. A budget that runs out holds the requests on it
-until the reset, as the lines "GitHub's rate limit for this app is spent" and
-"... is renewed" say.
+A budget that runs out holds the requests on it until the reset, as the
+lines "GitHub's rate limit for this app is spent" and "... is renewed" say.
 
 #### A factory's own app
 
 All factories on one app share one installation, and so one rate budget of
-GitHub's: a busy factory can spend what the workshop and the other factories
+github.com's: a busy factory can spend what the workshop and the other factories
 need. A factory may act as an app of its own, with its own budget and a key
 that reaches only its own repositories. It is optional: a factory without one
 acts as industry's app, and an industry may run on one app alone.
@@ -1040,9 +1002,9 @@ slug = "acme-web"
 The slug is the app's name in `https://github.com/apps/<slug>`. It is written
 down because the workshop's chat, which holds no key of the factory's, tells
 the factory's pull requests by it; the batch millwright and the mcp verbs read
-it too. `factory create` and `factory upgrade` ask GitHub, with the key in the
+it too. `factory create` and `factory upgrade` ask the adapter, with the key in the
 factory's secrets, which app it belongs to, before they change anything. They
-stop when it is another app than the settings name, and name both; when GitHub
+stop when it is another app than the settings name, and name both; when the adapter
 does not take the key for that ID at all; and when the question gets no answer,
 which they say as that. They stop as well when the ID or the key is the industry
 app's own. The question needs the adapter host that this release brings.
@@ -1255,7 +1217,7 @@ a resumed upgrade runs that update again first, and an upgrade whose own
 update failed stops there, drained and named by the update, running no
 step of the release. A create always runs the release's installer, and
 then the root step too for a factory on the path, and for every factory of
-tehas v2.2.0-alpha.9 or later, which reaches GitHub through its adapter
+tehas v2.2.0-alpha.9 or later, which reaches the code host through its adapter
 host alone. Off the path take v2.2.0-alpha.16 or later: it is the first
 whose root step also writes the drop ins that lead the factory's units to
 that host, and an earlier one leaves them out, so its factory starts
@@ -1352,7 +1314,7 @@ tehas v2.2.0-alpha.16 on the factory keeps its drop ins and socket file,
 since its calls go through that host with an upstream or without; an
 older release takes them out. A factory that still runs tehas
 v2.1.0-rc.1 or older needs one thing more: that release does its own update
-and asks GitHub to write commit statuses, which an App made by industry's
+and asks the code host to write commit statuses, which an App made by industry's
 setup may not do. For this one upgrade give the App `Commit statuses: Read
 and write` and accept it on the installation, or destroy the factory and
 create it again. Nothing of the path is taken
@@ -1579,7 +1541,7 @@ variable `INDUSTRY_GITHUB_APP_KEY` is deprecated since 2.2 and is not read from 
 
 The move needs the app's key as a `.pem` file, called `app.pem` here. A
 host whose app was made by `industry init` or `sudo industry github setup`
-never had that file: setup stored the key GitHub sent, and industry has no
+never had that file: setup stored the key it was sent, and industry has no
 command that prints a secret. Without the file, make a new key: on the
 app's page on GitHub, under "Private keys", "Generate a private key"
 downloads a new `.pem` file. Then set the key under the new name, with
@@ -1965,7 +1927,7 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 `crates/settings`). To turn it on for a factory:
 
 1. Millwright has no account of its own: it acts as the industry's app (see
-   "The industry's GitHub App"), which needs write access to the product
+   "The adapter's app"), which needs write access to the product
    repository so its labels and comments go through.
 2. In a pull request: `[millwright]` in `industry.toml`. Millwright acts as the
    industry's app, so no login is set.
@@ -1988,7 +1950,7 @@ the landing page. It runs in one Incus system
 container, `workshop`, beside the factories. Off until `industry.toml` has
 `[workshop]` (see `crates/settings`). The chat itself stays at `chat.<suffix>`.
 
-1. The workshop acts as the industry's app (see "The industry's GitHub App"),
+1. The workshop acts as the industry's app (see "The adapter's app"),
    installed on each factory's repository and on the settings repository. The
    container clones the settings with a token scoped to that repository.
 2. In a pull request to the settings: `[workshop]`, and for each of its
@@ -2015,7 +1977,7 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
 
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
-   needs a GitHub sign-in and read access to that repository. What is not a
+   needs a sign-in and read access to that repository. What is not a
    page of one repository stays behind the sign-in. The sign-in needs two
    callback URLs on the App: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
@@ -2025,7 +1987,7 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    both. An App that stood before, or was made before `url` was set, does not:
    add the two in its settings on GitHub. An App that an earlier release made
    has the chat's alone, so add the landing site's. Each site signs in for itself with a cookie of its own; once a
-   person has allowed the App, the second site passes through GitHub without
+   person has allowed the App, the second site passes through the code host without
    a question. The wizard stores the app's client ID and secret, or set them
    yourself:
 
@@ -2034,7 +1996,7 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET
    ```
 
-   Any GitHub account may sign in. Reading a page of a private factory needs
+   Any account on the code host may sign in. Reading a page of a private factory needs
    read access to the factory's repository, the same way the Obeya room
    checks: a person whose account cannot read it is refused the page. What a
    person can change is still the factory's rule (its allowed labellers),
@@ -2079,7 +2041,7 @@ container gets a new industry release or a changed secret:
   The millwright has no login of the code host there: it reads and writes
   with the verbs of `industry-millwright`;
 - the tools the skills need (git, jq, sqlite3, ssh) from the image's
-  packages; node from nodejs.org and bun from its GitHub releases, each
+  packages; node from nodejs.org and bun from its releases on github.com, each
   checked by its sha256, and pi and pi-rukas, all at the versions the
   vendored tehas release pins in `vendor/tehas/host/versions.env`, without
   pi-rukas's sandbox image. pi-rukas is taken at the commit that release
@@ -2222,7 +2184,7 @@ A sender is a program that may message a factory's session with a key of its
 own (spec `docs/specs/2026-11-01-chat-messages.md`). It posts to
 `POST /api/<factory>/messages` on the chat's site with
 `Authorization: Bearer <key>` and `{"text": "..."}`, and gets 202 and the
-message's id. The route needs no GitHub sign-in: the key is its check. No key
+message's id. The route needs no sign-in: the key is its check. No key
 or a wrong one is 401, a factory the sender is not listed for is 403, a text
 over 8 KiB is 413, and more than 10 messages an hour to one factory is 429.
 The session gets the message framed as a program's, never the
@@ -2301,7 +2263,7 @@ own `models.json` that points straight at a server has no rows.
 
 The page is for the tailnet only. It follows the factory's repository: a page
 of a public repository answers without a sign-in, and a page of a private one
-needs a GitHub sign-in and read access to that repository. No page of the site
+needs a sign-in and read access to that repository. No page of the site
 may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
@@ -2382,7 +2344,7 @@ Who keeps the milestones is one key in the factory's `factory.toml` (spec
 ```toml
 [workshop]
 milestones = "industry"   # the default with managed tickets
-# milestones = "hand"     # a person keeps them on GitHub; industry only reads
+# milestones = "hand"     # a person keeps them on the code host; industry only reads
 # milestones = "none"     # no releases: the factory is a queue
 ```
 
@@ -2397,7 +2359,7 @@ On the way to 1.0, a factory may hold more open industry milestones than three:
 later ones a person planned, or the fourth Obeya planned with. Each one between
 next and the backlog is left alone: nothing closes, retitles or empties it, it
 becomes next in turn, and `industry doctor` names it. Drop an empty one in the
-Milestones view, or close it on GitHub once its tickets are elsewhere.
+Milestones view, or close it on the code host once its tickets are elsewhere.
 
 The factory works toward the releases in order (spec
 `docs/specs/2026-11-12-release-target.md`): after the Priority pins, the queue
@@ -2424,7 +2386,7 @@ pattern = 'version = "{version}"'
 `roll = "prepare"` in the same table lets a finished release roll forward on
 its own: once every issue of the next release is closed and in, or current
 holds fixes and nothing open, industry opens the version bump as the app. A
-person still merges it, with Release in Obeya or on GitHub. Without `roll`,
+person still merges it, with Release in Obeya or on the code host. Without `roll`,
 or with `roll = "off"`, a person presses for each release. Any other value
 stops the command with 78 and says how to fix it.
 
@@ -2489,7 +2451,7 @@ person from the settings and restarting the gateway ends their key.
 
 Industry 2.1 has no ticket wizard (#2745), and nothing takes its place yet:
 Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
-"Obeya"). File tickets on GitHub. No limit takes the place of
+"Obeya"). File tickets on the code host. No limit takes the place of
 `[wizard.limits]`. A host that ran the wizard on
 2.0 upgrades as any other, and then:
 
@@ -2935,11 +2897,11 @@ sudo incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obey
 and then gets Obeya's 2.0 settings back, starts Obeya again when 2.0 has
 kept its pinned release: 2.0 keeps its releases under
 `/var/lib/industry/obeya`, and its start reads a kept release before it asks
-GitHub, so no download is needed. Neither 2.0's off path nor 2.1 removes
+the code host, so no download is needed. Neither 2.0's off path nor 2.1 removes
 that folder, and 2.1 keeps an annex's releases elsewhere, under
 `/var/lib/industry-obeya`. A tag 2.0 has not kept needs the download, which
 fails: 2.0 asks Obeya's releases of the name the repository had before it
-moved, and GitHub answers that name with a redirect alone. Then Obeya stays
+moved, and the code host answers that name with a redirect alone. Then Obeya stays
 off on 2.0 until the host moves to 2.1 again, or the operator places a
 release's files by hand.
 

@@ -10,7 +10,7 @@
 #   changed #<n> <url> <title>   listed before, body edited since: read it
 #                                again, not asked for approval this time
 #   waiting <n> shown <k>        how many wait in all, how many listed
-# Exit: industry-millwright's: 0 read, 2 GitHub not read, 3 the queue not
+# Exit: industry-millwright's: 0 read, 2 the adapter was not read, 3 the queue not
 # read, 78 the record does not read; 64 any argument; 78 settings missing or
 # industry-workshop or industry-millwright not on PATH.
 set -uo pipefail

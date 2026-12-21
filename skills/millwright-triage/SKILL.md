@@ -45,7 +45,7 @@ attack a running installation never reaches public view through triage.
   a planner session, or a cycle's brief.
 - **Where the fix goes depends on the component's repository.** Read it
   with `file-issue visibility <component>` in phase 1, once per component
-  per triage. It prints `private` only when GitHub says so plainly; an
+  per triage. It prints `private` only when the adapter says so plainly; an
   error, a component with no repository, or an answer that does not read
   prints `public`. The answer decides, not a list in an adapter.
   - **Public:** the fix is the owner's to route, a private security

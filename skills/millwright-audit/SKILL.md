@@ -52,7 +52,7 @@ The targets are the components named in `MW_AUDIT_TARGETS` (words of
 3. **Search first.** Before the row, `file-issue search <words>` on its
    own, with words for the findings the lens expects on this target (its
    "Looks for" column), and read the result: what is already filed, under
-   any lens and by any factory's session. GitHub's search needs every word,
+   any lens and by any factory's session. github.com's search needs every word,
    so search a few short queries rather than one long one. A finding filed there is
    not filed again, whatever lens finds it.
 4. `mw-mem audit start <target> <lens> <commit>` records the start and
@@ -101,7 +101,7 @@ The agent's own install and model login are shown to it only when
 `MW_AUDIT_AGENT_KEEP` names them (words, absolute or relative to the home,
 such as `.pi/agent/auth.json .local/share/pi`), read-only. A kept path that is
 or holds `~/.ssh`, `~/.config`, a secrets folder or a file a key variable
-names is refused. The clone must carry no credential: a GitHub token
+names is refused. The clone must carry no credential: a token of the code host
 anywhere in its git configuration, a URL with a password or an http one
 with a user (a remote's `url` or `pushurl`, an `insteadOf` section), or an
 extra header stops it with 64.
