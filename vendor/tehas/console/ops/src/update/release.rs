@@ -1,13 +1,14 @@
 //! The release half of `tehas update`: the releases there are, a download and
-//! its two checks, the unpack beside the versions already on the host, the
+//! its checks, the unpack beside the versions already on the host, the
 //! instance checked against the target's own rules, and the switch of
 //! ~/tehas/current.
 //!
 //! The repository releases come from and the key a signature is checked with
 //! are built into tehas (tehas_core::release), never read from a file an
-//! earlier release left on the host or from the download. Nothing is unpacked before both checks pass, and current moves
-//! only after the unpack and the target's own settings check, so whatever
-//! fails leaves the host on the version it runs. An install.sh that says it
+//! earlier release left on the host or from the download. Nothing is unpacked
+//! before the checks pass, and current moves only after the unpack and the
+//! target's own settings check, so whatever fails leaves the host on the
+//! version it runs. An install.sh that says it
 //! installed nothing after the switch has current and the image tag put back
 //! (`undo`).
 //!
@@ -28,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
+use tehas_core::release::Package;
 use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
 use tehas_core::{release, version};
 use tehas_ports::{
@@ -275,10 +277,6 @@ fn arch() -> Result<&'static str, String> {
     })
 }
 
-fn tarball_of(tag: &str, arch: &str) -> String {
-    format!("tehas-{tag}-linux-{arch}.tar.gz")
-}
-
 /// A .sha256 names the tarball and nothing else, so the check is of this file.
 fn sum_names(sums: &str, tarball: &str) -> bool {
     let names: Vec<&str> = sums
@@ -291,7 +289,7 @@ fn sum_names(sums: &str, tarball: &str) -> bool {
 }
 
 /// The members of `tar -tv` that a release does not hold: anything not a file
-/// or a directory, anything outside tehas-<tag>/, anything that climbs out.
+/// or a directory, anything outside `top`, anything that climbs out.
 fn strangers(listing: &str, top: &str) -> Vec<String> {
     listing
         .lines()
@@ -320,19 +318,36 @@ pub(crate) fn installed(host: &Host) -> String {
 /// does, so a host installed before the setting existed keeps updating the way
 /// it did. A host with neither is not guessed at.
 pub(crate) fn source(host: &Host) -> Result<&'static str, u8> {
+    source_seen(host).ok_or_else(|| {
+        let home = host.home.display();
+        fault(&format!("no platform checkout at {home}/platform and no {home}/current: set TEHAS_UPDATE_FROM=release in {}/instance.env to install from a release, or clone the platform repository there", instance_dir()));
+        78
+    })
+}
+
+/// [`source`] without its words: None for a host with neither.
+fn source_seen(host: &Host) -> Option<&'static str> {
     match host.from.as_str() {
-        "git" => return Ok("git"),
-        "release" => return Ok("release"),
+        "git" => return Some("git"),
+        "release" => return Some("release"),
         _ => {}
     }
     if fs::symlink_metadata(host.current()).is_ok_and(|m| m.file_type().is_symlink()) {
-        Ok("release")
+        Some("release")
     } else if host.checkout().join(".git").exists() {
-        Ok("git")
+        Some("git")
     } else {
-        let home = host.home.display();
-        fault(&format!("no platform checkout at {home}/platform and no {home}/current: set TEHAS_UPDATE_FROM=release in {}/instance.env to install from a release, or clone the platform repository there", instance_dir()));
-        Err(78)
+        None
+    }
+}
+
+/// The tree the host runs, as the update chooses it: the platform checkout
+/// while it updates from git, else `current`. A host with neither gets
+/// `current`, which names no version, and says nothing here.
+pub(crate) fn running_tree(host: &Host) -> PathBuf {
+    match source_seen(host) {
+        None | Some("release") => host.current(),
+        Some(_) => host.checkout(),
     }
 }
 
@@ -410,21 +425,22 @@ fn repo() -> Result<String, u8> {
 const READS: Actor = Actor::Ours(Scope::Read);
 
 /// Whether the factory's answer, to the handle's making or to its first
-/// call, sends the update to the anonymous handle: a gh with no
-/// credential or one no longer good (`SignedOut`), one that may not read
-/// the project (`Forbidden`), or no gh to run, nothing sent
-/// (`Unavailable { Unreachable, No }`). Never a failure of the site's or
-/// one that may have been sent: those fail the update as they are
-/// (the merge train, 2026-11-25).
-fn anonymous_instead(o: &Outcome) -> bool {
+/// call, sends the update to the anonymous handle: no child host to reach,
+/// nothing sent (`Unavailable { Unreachable, No }`) — the road where the
+/// instance names no release repository of its own, the App is not on it,
+/// or its token could not be had (the cause said beside it). A token that
+/// was had and that GitHub refuses (`SignedOut`, `Forbidden`) ends the read
+/// instead: a second try as nobody would hide its cause (#5622). Never a
+/// failure of the site's or one that may have been sent: those fail the
+/// update as they are (the merge train, 2026-11-25). The status platform
+/// read holds the same rule.
+pub fn anonymous_instead(o: &Outcome) -> bool {
     matches!(
         o,
-        Outcome::SignedOut
-            | Outcome::Forbidden
-            | Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        }
     )
 }
 
@@ -440,6 +456,41 @@ impl Stopped {
     /// handle refuses a private project and one that is not there alike.
     fn not_public(&self) -> bool {
         self.anonymous && matches!(self.why, Outcome::Refused(_) | Outcome::NotFound)
+    }
+}
+
+/// What is said when even the anonymous read finds no repository to read:
+/// the name is wrong, or the repository is private, and GitHub answers the
+/// same for both. The words name the cures that are true. Behind an
+/// industry the gateway mints a token for its own repository alone, so
+/// there the only road is a public release repository; where the App's
+/// token could not be had for another cause than its absence, that cause
+/// is named and the App is not said to be missing (#5622).
+fn not_public_words(repo: &str) -> String {
+    not_public_words_for(
+        repo,
+        crate::github::names_upstream(),
+        crate::github::release_token_failure().as_deref(),
+    )
+}
+
+/// The same with the question of the industry answered by `upstream`, and
+/// the failure of the App's token by `failed`, so the words are testable
+/// without the settings.
+fn not_public_words_for(repo: &str, upstream: bool, failed: Option<&str>) -> String {
+    let common = "the version installed and the settings stand as they were; nothing was changed";
+    let found = format!("release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both");
+    let away = "take TEHAS_RELEASE_REPO out of instance.env and update from tehas's own releases";
+    match (upstream, failed) {
+        (true, _) => format!(
+            "{found}; behind an industry the gateway mints a token for its own repository alone, so behind one the release repository has to be public, or TEHAS_RELEASE_REPO has to be taken out of instance.env and the update taken from tehas's own releases; {common}"
+        ),
+        (false, Some(why)) => format!(
+            "{found}; the app's token for it could not be had ({why}), so tehas read as nobody; the cures are: put right what kept the token back and update again, or make {repo} public, or {away}; {common}"
+        ),
+        (false, None) => format!(
+            "{found}, and the app is not installed on it, so tehas read as nobody; the cures are: install the app on {repo}, or make {repo} public, or {away}; {common}"
+        ),
     }
 }
 
@@ -485,9 +536,7 @@ pub(crate) fn list(site: Releases) -> Result<Vec<Published>, u8> {
                 stopped.why.line()
             ));
             if stopped.not_public() {
-                tell(&format!(
-                    "release: there is no public repository {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both; tehas 2.2 cannot read releases from a private repository yet; without TEHAS_RELEASE_REPO in instance.env the update takes tehas's own releases; the version installed and the settings stand as they were; nothing was changed"
-                ));
+                tell(&not_public_words(&repo));
             }
             Err(1)
         }
@@ -607,12 +656,14 @@ fn download(site: Releases, repo: &str, tag: &str, dir: &Path, names: &[String])
     true
 }
 
-/// Both checks of a download; false when either cannot say yes.
-fn verify(dir: &Path, tarball: &str) -> bool {
-    verify_with(dir, tarball, "minisign")
+/// The checks of a download: its sum, its signature, and that the signature
+/// says this tag and this file. False when one cannot say yes.
+fn verify(dir: &Path, package: &Package) -> bool {
+    verify_with(dir, package, "minisign")
 }
 
-fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
+fn verify_with(dir: &Path, package: &Package, minisign: &str) -> bool {
+    let tarball = package.file.as_str();
     let sums = format!("{tarball}.sha256");
     let signature = format!("{tarball}.minisig");
     for name in [tarball, &sums, &signature] {
@@ -645,24 +696,34 @@ fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
         ));
         return false;
     }
+    // -Q prints the trusted comment and nothing else, once the signature
+    // holds. The comment is never read out of the .minisig: a line added to
+    // that file would be read too.
     let ran = Command::new(minisign)
-        .args(["-q", "-V", "-p"])
+        .args(["-Q", "-V", "-p"])
         .arg(&key)
         .arg("-m")
         .arg(dir.join(tarball))
         .arg("-x")
         .arg(dir.join(&signature))
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .output();
     match ran {
         Err(_) => {
             fault("minisign is not installed, so the signature cannot be checked (sudo apt-get install minisign)");
             false
         }
-        Ok(s) if !s.success() => {
+        Ok(said) if !said.status.success() => {
             fault(&format!(
                 "{tarball} is not signed by the release key built into tehas (host/release/minisign.pub)"
+            ));
+            false
+        }
+        Ok(said) if said.stdout != format!("{}\n", package.comment).as_bytes() => {
+            fault(&format!(
+                "the signature of {tarball} is of another file or another version: it does not say {}",
+                package.comment
             ));
             false
         }
@@ -670,12 +731,12 @@ fn verify_with(dir: &Path, tarball: &str, minisign: &str) -> bool {
     }
 }
 
-/// Every member under tehas-<tag>/, a file or a directory, no member that climbs
-/// out: what is unpacked is the release and nothing beside it. It goes into a
-/// directory beside the versions and is renamed into place, so a version that
-/// is there is whole.
-fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
-    let tarball = dir.join(tarball_name);
+/// Every member under the package's top folder, a file or a directory, no
+/// member that climbs out: what is unpacked is the release and nothing beside
+/// it. It goes into a directory beside the versions and is renamed into place,
+/// so a version that is there is whole.
+fn unpack(host: &Host, tag: &str, dir: &Path, package: &Package) -> bool {
+    let tarball = dir.join(&package.file);
     let versions = host.home.join("versions");
     let tree = versions.join(tag);
     if first_line(&tree.join("VERSION")) == tag {
@@ -690,7 +751,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
     let bad = if rc != 0 {
         vec!["(unreadable)".to_string()]
     } else {
-        strangers(&listing, &format!("tehas-{tag}/"))
+        strangers(&listing, &format!("{}/", package.top))
     };
     if !bad.is_empty() {
         let named: String = bad.iter().take(3).map(|n| format!("{n} ")).collect();
@@ -719,7 +780,7 @@ fn unpack(host: &Host, tag: &str, dir: &Path, tarball_name: &str) -> bool {
         fault(&format!("could not unpack {}", tarball.display()));
         return false;
     }
-    let top = stage.join(format!("tehas-{tag}"));
+    let top = stage.join(&package.top);
     if first_line(&top.join("VERSION")) != tag {
         let _ = fs::remove_dir_all(&stage);
         fault(&format!(
@@ -1067,10 +1128,12 @@ fn bring(site: Releases, host: &Host, target: &str, tree: &Path, arch: &str) -> 
         tell("release: cannot make a directory to download into; nothing was changed");
         return 1;
     };
-    let tarball = tarball_of(target, arch);
-    let brought = fetch(site, target, &download, &tarball)
-        && verify(&download, &tarball)
-        && unpack(host, target, &download, &tarball);
+    // The tag alone says which file to ask for: one that is not there ends the
+    // update, and is never looked for under the other name.
+    let package = release::package(target, arch);
+    let brought = fetch(site, target, &download, &package.file)
+        && verify(&download, &package)
+        && unpack(host, target, &download, &package);
     let _ = fs::remove_dir_all(&download);
     if !brought {
         tell(&format!(
@@ -1174,6 +1237,14 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
     if to.is_none() && !installed.is_empty() && older(&newest, &installed) {
         target = installed.clone();
     }
+    // --to was held to this before; a host that runs from a checkout can be
+    // sent below 2.2 by the newest release too.
+    if target != installed && crate::github::names_upstream() {
+        if let Some(words) = super::way::back(&target, super::way::running(host)) {
+            tell(&words);
+            return 78;
+        }
+    }
     // The prereleases of a version are read as that version's notes, so only
     // the one moved to or from is shown.
     let list: Vec<Published> = list
@@ -1261,7 +1332,8 @@ pub(crate) fn go(site: Releases, host: &Host, to: Option<&str>, plan: &mut Plan)
             unread.join(", ")
         ));
     }
-    match super::judge::judge(host, &tree, &target) {
+    match super::way::whole(&tree, &target).and_then(|()| super::judge::judge(host, &tree, &target))
+    {
         Ok(moves) => moves.iter().for_each(|line| say(line)),
         Err((rc, words)) => {
             tell(&words);
@@ -1755,10 +1827,6 @@ mod tests {
         assert_eq!(arch_of("arm64"), None);
         assert_eq!(arch_of("riscv64"), None);
         assert_eq!(arch_of(""), None);
-        assert_eq!(
-            tarball_of("v1.2.0", "x86_64"),
-            "tehas-v1.2.0-linux-x86_64.tar.gz"
-        );
     }
 
     #[test]
@@ -1804,63 +1872,115 @@ mod tests {
         );
     }
 
+    /// The tarball of `package` in `dl/`, everything under `top`.
+    fn tarred(d: &super::super::testing::Dir, package: &Package, top: &str) {
+        d.file("dl/.keep", "");
+        let (rc, said) = output(
+            Command::new("tar")
+                .args(["-czf", &format!("../dl/{}", package.file), top])
+                .current_dir(d.0.join("src")),
+        );
+        assert_eq!(rc, 0, "{said}");
+    }
+
     #[test]
     fn a_release_that_carries_the_engine_and_the_front_unpacks_whole() {
         // From v2.1.0-beta.3 the tarball holds them under libexec/; the
         // update takes them as it takes any member of the release.
-        let d = dir("unpack-carried");
         let carried = [
             "libexec/engine/engine.wasm",
             "libexec/engine/engine.wasm.wit",
             "libexec/front/tehas-front",
         ];
-        d.file("src/tehas-v1.2.0/VERSION", "v1.2.0\n");
-        for f in carried {
-            d.file(format!("src/tehas-v1.2.0/{f}"), f);
+        for package in [
+            release::old_package("v1.2.0", "x86_64"),
+            release::new_package("v1.2.0", "x86_64"),
+        ] {
+            let top = &package.top;
+            let d = dir(&format!("unpack-carried-{top}"));
+            d.file(format!("src/{top}/VERSION"), "v1.2.0\n");
+            for f in carried {
+                d.file(format!("src/{top}/{f}"), f);
+            }
+            tarred(&d, &package, top);
+            let home = d.0.join("home");
+            assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), &package));
+            for f in carried {
+                let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
+                assert_eq!(got.ok().as_deref(), Some(f));
+            }
         }
-        d.file("dl/.keep", "");
-        let (rc, said) = output(
-            Command::new("tar")
-                .args(["-czf", "../dl/t.tar.gz", "tehas-v1.2.0"])
-                .current_dir(d.0.join("src")),
-        );
-        assert_eq!(rc, 0, "{said}");
-        let home = d.0.join("home");
-        assert!(unpack(&host(&home), "v1.2.0", &d.0.join("dl"), "t.tar.gz"));
-        for f in carried {
-            let got = fs::read_to_string(home.join("versions/v1.2.0").join(f));
-            assert_eq!(got.ok().as_deref(), Some(f));
+    }
+
+    #[test]
+    fn a_file_with_the_other_top_folder_is_refused() {
+        let old = release::old_package("v1.2.0", "x86_64");
+        let new = release::new_package("v1.2.0", "x86_64");
+        for (package, other) in [(&old, &new.top), (&new, &old.top)] {
+            let d = dir(&format!("unpack-other-{other}"));
+            d.file(format!("src/{other}/VERSION"), "v1.2.0\n");
+            tarred(&d, package, other);
+            let home = d.0.join("home");
+            assert!(!unpack(&host(&home), "v1.2.0", &d.0.join("dl"), package));
+            assert!(!home.join("versions/v1.2.0").exists(), "{other}");
         }
     }
 
     // A download as a release gives it, a key on the host that is not the
     // release key, and a minisign that answers `rc` when it is handed the key
-    // built into tehas and 1 for any other.
-    fn signed(d: &super::super::testing::Dir, rc: u8) -> (String, PathBuf) {
-        let t = "tehas-v1.2.0-linux-x86_64.tar.gz".to_string();
+    // built into tehas and 1 for any other. As the real one does with -Q, it
+    // says the trusted comment, here the .minisig's first line, when `rc` is 0.
+    fn signed(d: &super::super::testing::Dir, rc: u8) -> (Package, PathBuf) {
+        let package = release::old_package("v1.2.0", "x86_64");
+        let t = &package.file;
         d.file(format!("dl/{t}"), "a release\n");
-        let (_, sum) = output(
-            Command::new("sha256sum")
-                .arg(&t)
-                .current_dir(d.0.join("dl")),
-        );
+        let (_, sum) = output(Command::new("sha256sum").arg(t).current_dir(d.0.join("dl")));
         d.file(format!("dl/{t}.sha256"), &format!("{sum}\n"));
-        d.file(format!("dl/{t}.minisig"), "signed\n");
+        d.file(format!("dl/{t}.minisig"), &format!("{}\n", package.comment));
         d.file("home/release/minisign.pub", "a key a release left\n");
         d.file("built-in.pub", release::KEY);
         let stub = d.0.join("minisign");
         let script = format!(
-            "#!/bin/sh\nk=\nwhile [ $# -gt 0 ]; do [ \"$1\" != -p ] || k=$2; shift; done\ncmp -s \"$k\" '{}' || exit 1\nexit {rc}\n",
+            "#!/bin/sh\nk=\nx=\nQ=\nwhile [ $# -gt 0 ]; do case $1 in -p) k=$2 ;; -x) x=$2 ;; -Q) Q=1 ;; esac; shift; done\ncmp -s \"$k\" '{}' || exit 1\n[ {rc} = 0 ] || exit {rc}\n[ -z \"$Q\" ] || head -n 1 \"$x\"\n",
             d.0.join("built-in.pub").display()
         );
         tehas_core::testing::write_exe(&stub, script).unwrap();
-        (t, stub)
+        (package, stub)
     }
 
     #[test]
     fn a_download_passes_only_with_both_checks() {
         let d = dir("verify-good");
         let (t, stub) = signed(&d, 0);
+        assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
+    }
+
+    #[test]
+    fn the_whole_comment_is_compared() {
+        let d = dir("verify-comment");
+        let (t, stub) = signed(&d, 0);
+        let sig = format!("dl/{}.minisig", t.file);
+        let good = t.comment.as_str();
+        // The release key signed each of these: another tag, another file,
+        // the other name's word, a part of the comment or more than it.
+        for said in [
+            release::old_package("v1.1.0", "x86_64").comment,
+            release::new_package("v1.2.0", "x86_64").comment,
+            good.replacen("tehas ", "tehas-factory ", 1),
+            "tehas v1.2.0 install".to_string(),
+            "tehas v1.2.0".to_string(),
+            format!("{good} "),
+            format!(" {good}"),
+            format!("{good}.sha256"),
+            String::new(),
+        ] {
+            d.file(&sig, &format!("{said}\n{good}\n"));
+            assert!(
+                !verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()),
+                "{said:?}"
+            );
+        }
+        d.file(&sig, &format!("{good}\n"));
         assert!(verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1882,7 +2002,7 @@ mod tests {
     fn a_sum_that_does_not_match_stops_before_the_signature() {
         let d = dir("verify-bad-sum");
         let (t, stub) = signed(&d, 0);
-        d.file(format!("dl/{t}"), "tampered\n");
+        d.file(format!("dl/{}", t.file), "tampered\n");
         assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
     }
 
@@ -1891,7 +2011,7 @@ mod tests {
         for gone in ["tar.gz", "tar.gz.sha256", "tar.gz.minisig"] {
             let d = dir(&format!("verify-{gone}"));
             let (t, stub) = signed(&d, 0);
-            let name = t.replace("tar.gz", gone);
+            let name = t.file.replace("tar.gz", gone);
             fs::remove_file(d.0.join("dl").join(name)).unwrap();
             assert!(!verify_with(&d.0.join("dl"), &t, stub.to_str().unwrap()));
         }
@@ -2007,6 +2127,33 @@ mod tests {
         );
     }
 
+    /// A first install that installed nothing takes its own line and its own
+    /// tree out. A tree that an earlier line names stood here once: it stays,
+    /// with the line, as prune would keep it.
+    #[test]
+    fn an_undone_first_install_keeps_the_tree_an_earlier_line_names() {
+        for (before, kept) in [("v1.1.0\nv1.0.0\n", true), ("v1.0.0\n", false)] {
+            let d = dir("undo-earlier-line");
+            let h = host(&d.0);
+            d.file("versions/v1.1.0/VERSION", "v1.1.0\n");
+            let history = Home::new(d.0.path()).state(State::ReleaseHistory);
+            d.file(&history, before);
+            assert!(switch(&h, "v1.1.0"));
+            undo(
+                &h,
+                &Undo {
+                    to: "v1.1.0".to_string(),
+                    was: String::new(),
+                    image: None,
+                },
+            );
+            assert_eq!(fs::read_to_string(&history).unwrap(), before);
+            assert!(fs::symlink_metadata(d.0.join("current")).is_err());
+            let version = d.0.join("versions/v1.1.0/VERSION");
+            assert_eq!(version.is_file(), kept, "{before}");
+        }
+    }
+
     #[test]
     fn a_missing_setting_is_named_with_its_example() {
         let said = "tehas: TEHAS_NEW_KNOB is not set (see /i/instance.env)\nsomething else";
@@ -2056,6 +2203,25 @@ mod tests {
             assert_eq!(refuses(version, Reach::Past), past, "{version}");
             assert!(!refuses(version, Reach::Taken), "{version}");
         }
+    }
+
+    #[test]
+    fn the_running_tree_is_the_one_the_update_takes() {
+        let d = dir("running-tree");
+        let mut h = host(d.0.path());
+        // Neither: current, which names no version.
+        assert_eq!(running_tree(&h), h.current());
+        // A checkout of its own and no current: the checkout.
+        fs::create_dir_all(h.checkout().join(".git")).unwrap();
+        assert_eq!(running_tree(&h), h.checkout());
+        // A release host: current, though a checkout stands beside it.
+        fs::create_dir_all(d.0.join("versions/v2.2.0")).unwrap();
+        std::os::unix::fs::symlink("versions/v2.2.0", h.current()).unwrap();
+        assert_eq!(running_tree(&h), h.current());
+        // The setting decides over the layout.
+        fs::remove_file(h.current()).unwrap();
+        h.from = "release".to_string();
+        assert_eq!(running_tree(&h), h.current());
     }
 
     #[test]
@@ -2230,9 +2396,9 @@ mod tests {
 
     mod the_fallback {
         //! The anonymous handle in the factory's place, on the ports' fake:
-        //! when the factory's read handle, made or asked first, is signed out,
-        //! forbidden or has no gh to run, and never on a failure of the
-        //! site's (the merge train, 2026-11-25).
+        //! only when the factory's read handle finds no child host to reach,
+        //! and never on a failure of the site's (the merge train, 2026-11-25)
+        //! or on a refused token (#5622).
 
         use super::*;
         use std::cell::RefCell;
@@ -2299,41 +2465,110 @@ mod tests {
         }
 
         #[test]
-        fn a_signed_out_factory_handle_reads_and_downloads_anonymously() {
-            let d = dir("release-fallback-signed-out");
-            let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Made(Outcome::SignedOut), &asked);
-            assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
-            assert!(written(&d.0));
-            // Absolute, not via READS: this is the claim itself, so a flip
-            // of READS to another actor fails here.
-            assert_eq!(
-                *asked.borrow(),
-                [
-                    Actor::Ours(Scope::Read),
-                    Actor::Anonymous,
-                    Actor::Anonymous,
-                    Actor::Anonymous
-                ],
-                "the update must ask as the factory's account at read scope, then anonymously"
-            );
-            // The list too, when its first call answers signed out.
-            let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Asked(CodeHostOp::Releases, Fault::SignedOut), &asked);
-            let got = first(&site, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX));
-            assert!(got.is_ok());
-            assert_eq!(*asked.borrow(), [READS, Actor::Anonymous]);
+        fn a_refused_or_expired_token_ends_the_read_without_an_anonymous_try() {
+            // The token the release road lent is refused or no longer good:
+            // the read ends with its cause; a second try as nobody would
+            // hide it (#5622). The downloads: the making or the file itself
+            // refuses, and no anonymous handle is made.
+            for (name, ours) in [
+                ("made-signed-out", Ours::Made(Outcome::SignedOut)),
+                ("made-forbidden", Ours::Made(Outcome::Forbidden)),
+                (
+                    "file-signed-out",
+                    Ours::Asked(CodeHostOp::Download, Fault::SignedOut),
+                ),
+            ] {
+                let d = dir(&format!("release-refused-{name}"));
+                let asked = RefCell::new(Vec::new());
+                let site = maker(ours, &asked);
+                assert!(!download(&site, "o/r", "v1.2.0", &d.0, &names()), "{name}");
+                assert!(!written(&d.0), "{name}");
+                assert_eq!(*asked.borrow(), [READS], "{name}");
+            }
+            // The list, asked first and refused: the read ends with its
+            // cause, not with an anonymous try that could answer NotFound
+            // and be read as a project that is not public.
+            for (name, ours, why) in [
+                (
+                    "list-signed-out",
+                    Ours::Asked(CodeHostOp::Releases, Fault::SignedOut),
+                    Outcome::SignedOut,
+                ),
+                (
+                    "list-forbidden",
+                    Ours::Asked(CodeHostOp::Releases, Fault::Forbidden),
+                    Outcome::Forbidden,
+                ),
+            ] {
+                let asked = RefCell::new(Vec::new());
+                let site = maker(ours, &asked);
+                let Err(stopped) = first(&site, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX))
+                else {
+                    panic!("{name}: the list answered after a refused token");
+                };
+                assert_eq!(stopped.why, why, "{name}");
+                assert!(!stopped.not_public(), "{name}");
+                assert_eq!(*asked.borrow(), [READS], "{name}");
+            }
         }
 
         #[test]
-        fn a_forbidden_first_call_downloads_every_file_anonymously() {
-            let d = dir("release-fallback-forbidden");
+        fn the_refusal_of_a_private_release_repository_names_the_cures() {
+            // Without an industry: the app on it, its being made public, or
+            // taking the setting out (#5622). Behind one: only the public
+            // road, because the gateway mints its own repository alone.
+            let plain = not_public_words_for("acme/widget", false, None);
+            for words in [
+                "install the app on acme/widget",
+                "make acme/widget public",
+                "take TEHAS_RELEASE_REPO out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(plain.contains(words), "{words} missing from: {plain}");
+            }
+            assert!(!plain.contains("industry"));
+            let industry = not_public_words_for("acme/widget", true, None);
+            for words in [
+                "behind an industry the gateway mints a token for its own repository alone",
+                "the release repository has to be public",
+                "taken out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(industry.contains(words), "{words} missing from: {industry}");
+            }
+            // The App's token could not be had for another cause: that
+            // cause is named, and the App is not said to be missing.
+            let failed = not_public_words_for("acme/widget", false, Some("MINT-CAUSE"));
+            for words in [
+                "the app's token for it could not be had (MINT-CAUSE)",
+                "make acme/widget public",
+                "take TEHAS_RELEASE_REPO out of instance.env",
+                "nothing was changed",
+            ] {
+                assert!(failed.contains(words), "{words} missing from: {failed}");
+            }
+            for words in ["is not installed", "install the app on"] {
+                assert!(!failed.contains(words), "{words} in: {failed}");
+            }
+        }
+
+        #[test]
+        fn the_factory_handle_downloads_every_file_at_read_scope() {
+            // Where the road lends a token that answers, the whole update
+            // rides the factory's handle at read scope: nobody is never
+            // asked (#5622). Absolute actors, not via READS: a flip of
+            // READS to another actor fails here.
+            let d = dir("release-read-scope");
             let asked = RefCell::new(Vec::new());
-            let site = maker(Ours::Asked(CodeHostOp::Download, Fault::Forbidden), &asked);
+            let fake = FakeSite::new(&world());
+            let site = |by: &Actor, repo: &str, _: Duration| {
+                assert_eq!(repo, "o/r");
+                asked.borrow_mut().push(by.clone());
+                fake.code_host(by, Caller::new("update"))
+            };
             assert!(download(&site, "o/r", "v1.2.0", &d.0, &names()));
             assert!(written(&d.0));
-            // An anonymous handle of its own for each of the three files.
-            assert_eq!(*asked.borrow(), [READS, ANON, ANON, ANON]);
+            assert_eq!(*asked.borrow(), [Actor::Ours(Scope::Read)]);
         }
 
         #[test]
@@ -2406,8 +2641,13 @@ mod tests {
         #[test]
         fn only_an_anonymous_refusal_is_read_as_a_project_that_is_not_public() {
             let private = World::new().release("v1.2.0", &[]).private();
+            // The road off: no child host to reach, so the read asks as
+            // nobody and the private project answers like an absent one.
             let asked = |by: &Actor, _: &str, _: Duration| match by {
-                &READS => Err(Outcome::SignedOut),
+                &READS => Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                }),
                 by => FakeSite::new(&private).code_host(by, Caller::new("update")),
             };
             let Err(stopped) = first(&asked, "o/r", Duration::ZERO, |h| h.releases(ALL_MAX)) else {
@@ -2567,7 +2807,12 @@ mod tests {
             let site = |by: &Actor, repo: &str, limit: Duration| -> Got<Box<dyn CodeHost + Send>> {
                 assert_eq!(repo, "o/r");
                 if *by != Actor::Anonymous {
-                    return Err(Outcome::SignedOut);
+                    // The road off: no child host to reach, nothing sent.
+                    // (A refused token would end the read, #5622.)
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Unreachable,
+                        sent: Sent::No,
+                    });
                 }
                 let secs = i64::try_from(limit.as_secs()).unwrap();
                 let until = slow.now.load(Order::SeqCst) + secs;

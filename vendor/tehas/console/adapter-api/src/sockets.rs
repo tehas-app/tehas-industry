@@ -54,6 +54,18 @@ pub const MCP_DIR: &str = "mcp";
 /// the frame text.
 pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
 
+/// The writes of the code host that the agent's socket serves, and no
+/// others. The list is closed: a write that it does not name is refused
+/// there, one added to the port later too, until it is named here.
+pub const AGENT_CHANGE_WRITES: [&str; 6] = [
+    "open-change",
+    "edit-change",
+    "mark-change",
+    "unmark-change",
+    "comment-change",
+    "close-change",
+];
+
 /// One caller's socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Socket {
@@ -210,10 +222,10 @@ pub fn serves(socket: Socket, port: Port) -> bool {
 }
 
 /// The port set of the agent's socket: the reads the world exports and
-/// their writes, the identity and the board, and no code host writes, no
-/// mint, no credential. The agent reads and writes its own work; it
-/// mints no token and answers none of the credential port's five calls,
-/// on any frame.
+/// their writes, the identity and the board, and no mint, no credential.
+/// Of the code host's writes it serves [`AGENT_CHANGE_WRITES`] alone. The
+/// agent reads and writes its own work; it mints no token and answers
+/// none of the credential port's five calls, on any frame.
 pub fn serves_agent(port: Port) -> bool {
     matches!(
         port,
@@ -223,6 +235,7 @@ pub fn serves_agent(port: Port) -> bool {
             | Port::Blueprints
             | Port::BlueprintWrites
             | Port::CodeHost
+            | Port::CodeHostWrites
             | Port::Identity
             | Port::Board
     )
@@ -230,15 +243,21 @@ pub fn serves_agent(port: Port) -> bool {
 
 /// Which socket of the host answers a connection: one of the five caller
 /// sockets, or the agent's own. The socket decides the port set, never
-/// the frame text (10.5). The agent's socket is named by no [`Socket`] a
-/// caller dials: it is the host's, and the peer check, not a path a
-/// caller reaches, says who may stand on it.
+/// the frame text (10.5). The agent's socket is no [`Socket`] of the
+/// five: a caller dials it by this name, in the folder of the agent's
+/// own, and the host's peer check says who may stand on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
     /// One of the five caller sockets.
     Caller(Socket),
     /// The agent's socket, in the folder of the agent's own.
     Agent,
+}
+
+impl From<Socket> for Serve {
+    fn from(socket: Socket) -> Serve {
+        Serve::Caller(socket)
+    }
 }
 
 impl Serve {

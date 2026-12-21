@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tehas_adapter_api::caller::{stop_on, Connection, End, Waits, HOST_NOT_MERGEABLE};
+use tehas_adapter_api::direct;
 use tehas_adapter_api::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
 use tehas_adapter_api::lend::Book;
 use tehas_adapter_api::site::{AdapterSite, Lender, LinkBook};
@@ -200,13 +201,14 @@ fn served(mut host: Host, seen: Arc<Mutex<Vec<Frame>>>) {
     }
 }
 
-/// The hung resolver of the two site laws: fast until the law arms it,
-/// then a lookup that sleeps far past any deadline, with the asks
-/// counted.
+/// The hung resolver of the two site laws: it gives `answer` at once until
+/// the law arms it, then a lookup sleeps far past any deadline, with the
+/// asks counted.
 fn hung_lender(
     socket: Socket,
     armed: &Arc<std::sync::atomic::AtomicBool>,
     asked: &Arc<AtomicU32>,
+    answer: Vec<std::net::IpAddr>,
 ) -> Arc<Stamped> {
     let (hang, count) = (armed.clone(), asked.clone());
     Arc::new(stamped(socket, "up.example", move |_| {
@@ -214,7 +216,7 @@ fn hung_lender(
             count.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_secs(60));
         }
-        vec![ip("192.0.2.7")]
+        answer.clone()
     }))
 }
 
@@ -283,7 +285,7 @@ fn a_view_deadline_ends_the_lookup_wait_at_its_time() {
     let (dir, listener) = listening("view-until", Socket::Cycle);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(AtomicU32::new(0));
-    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    let keys = hung_lender(Socket::Cycle, &armed, &asked, vec![ip("192.0.2.7")]);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let watching = seen.clone();
     let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
@@ -383,7 +385,9 @@ fn a_hung_lookup_holds_no_later_call_behind_the_link() {
     let (dir, listener) = listening("hung-link", Socket::Cycle);
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::new(AtomicU32::new(0));
-    let keys = hung_lender(Socket::Cycle, &armed, &asked);
+    // No address until then: an answer that names nothing is kept by no
+    // view, so each of the law's calls asks for itself.
+    let keys = hung_lender(Socket::Cycle, &armed, &asked, Vec::new());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let watching = seen.clone();
     let host = std::thread::spawn(move || served(Host::accept(&listener), watching));
@@ -1264,6 +1268,43 @@ fn a_site_on_a_host_that_hangs_is_down_after_five_seconds() {
 }
 
 #[test]
+fn a_host_that_takes_no_more_connections_is_down_after_five_seconds_or_at_a_stop() {
+    let dir = std::env::temp_dir().join(format!(
+        "cl-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("the laws may make a temporary directory");
+    let dir = Law { path: dir };
+    // A queue of one that nobody takes from: the first caller fills it.
+    use rustix::net::{bind, listen, socket, AddressFamily, SocketAddrUnix, SocketType};
+    let host = socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
+    let at = SocketAddrUnix::new(dir.join(Socket::Dispatch.name())).expect("a short path");
+    bind(&host, &at).expect("the laws may bind a socket");
+    listen(&host, 0).expect("the host listens");
+    let _first = connect(&dir);
+    // On a thread of its own, so a connect with no bound fails the law.
+    let dial = |stop: bool| {
+        let (dir, (tell, told)) = (dir.path.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            stop_on(stop.then(|| Arc::new(AtomicBool::new(true))));
+            let began = Instant::now();
+            let down = Connection::connect(&dir, Socket::Dispatch).err();
+            let _ = tell.send((down, began.elapsed()));
+        });
+        told.recv_timeout(Duration::from_secs(9))
+            .expect("the connect has a bound")
+    };
+    let (down, took) = dial(false);
+    let why = down.expect("a host that takes nobody is down").why;
+    assert!(why.contains("it takes no more connections"), "{why}");
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    let (down, took) = dial(true);
+    assert!(down.is_some());
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
 fn a_stop_ends_a_wait_at_once_and_sends_nothing_after_it() {
     let (dir, listener) = listening("told", Socket::Dispatch);
     let mut conn = connect(&dir);
@@ -1635,7 +1676,7 @@ fn a_sink_stream_is_written_as_it_is_read() {
 }
 
 /// A host that streams past the limit the call named is cut where the
-/// caller reads it: the answer is the file cut short, what was written
+/// caller reads it: the answer is the ports' too large, what was written
 /// stays written, and the connection ends with the call. A caller
 /// without the bound cannot stop: it would write the host's whole
 /// stream and call that the file.
@@ -1668,11 +1709,8 @@ fn a_sink_cut_at_the_calls_limit_keeps_what_was_written() {
     let got = caller.join().expect("the call returns");
     assert_eq!(
         got,
-        Err(Outcome::Unavailable {
-            why: Passing::Broken,
-            sent: Sent::Maybe,
-        }),
-        "a stream past the call's own limit is the file cut short: {got:?}"
+        Err(Outcome::Unread(Unread::TooLarge)),
+        "a stream past the call's own limit is too large: {got:?}"
     );
     assert_eq!(
         *have.lock().expect("the tee"),
@@ -2489,6 +2527,110 @@ fn an_unworded_scope_or_empty_address_list_is_not_sent() {
     }
 }
 
+/// The frames of two calls of a site that lends through `keys`, each on a
+/// view of its own with seven handles of its own, as the report of a
+/// stopped cycle makes them: for each view its seven opens, then its call.
+fn two_calls_of_seven_handles(keys: Arc<dyn Lender>) -> [Vec<Frame>; 2] {
+    let (dir, listener) = listening("names", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = AdapterSite::connect_lending(&site_dir, Socket::Cycle, Ok(None), keys)
+            .expect("the site connects");
+        let by = full();
+        // The handles stay until both calls are made, so no drop frame
+        // stands between the frames the law reads.
+        let mut held: Vec<Box<dyn std::any::Any>> = Vec::new();
+        for _ in 0..2 {
+            let view = site.until(in_a_minute());
+            let mut board = view.board(&by, LINKS).expect("a handle");
+            held.push(Box::new(view.ticket_writes(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.blueprint_writes(&by, LINKS).expect("one")));
+            held.push(Box::new(view.code_host_writes(&by, LINKS).expect("one")));
+            held.push(Box::new(view.tickets(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.blueprints(&by, LINKS).expect("a handle")));
+            held.push(Box::new(view.code_host(&by, LINKS).expect("a handle")));
+            let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+            held.push(Box::new(board));
+        }
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let mut number = 0;
+    let views = [(); 2].map(|()| {
+        let mut frames = Vec::new();
+        for _ in 0..7 {
+            let open = host.recv();
+            assert_eq!(open.body.text("method"), Some("open"));
+            host.end_ok(open.call, Item::Int(number));
+            number += 1;
+            frames.push(open);
+        }
+        let call = host.recv();
+        assert_eq!(call.body.text("method"), Some("as-blockers"));
+        host.end_ok(call.call, Item::List(Vec::new()));
+        frames.push(call);
+        frames
+    });
+    site.join().expect("the calls return");
+    views
+}
+
+/// A minute on from now, in the whole seconds of a deadline.
+fn in_a_minute() -> At {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock");
+    At::new(now.as_secs() as i64 + 60)
+}
+
+/// The names are asked once for the handles of one call and the call
+/// itself, on the direct path and behind an upstream alike: every frame of
+/// the view carries that one answer, so the host checks the addresses of
+/// each. The next call asks anew and carries where the names moved to.
+#[test]
+fn one_call_and_its_handles_ask_each_name_once() {
+    for upstream in [false, true] {
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let count = asked.clone();
+        // A name answers 192.0.2.1 the first time, 192.0.2.2 the second.
+        let resolve = move |name: &str| {
+            let mut asked = count.lock().expect("one lock");
+            asked.push(name.to_string());
+            let times = asked.iter().filter(|had| *had == name).count() as u8;
+            vec![std::net::IpAddr::from([192, 0, 2, times])]
+        };
+        let names: &[&str] = match upstream {
+            true => &["up.example"],
+            false => &["api.example", "files.example"],
+        };
+        let keys: Arc<dyn Lender> = match upstream {
+            true => Arc::new(stamped(Socket::Cycle, names[0], resolve)),
+            false => direct::over(
+                names.iter().map(|name| name.to_string()).collect(),
+                None,
+                Arc::new(resolve),
+            ),
+        };
+        let views = two_calls_of_seven_handles(keys);
+        for (frames, at) in views.iter().zip(["192.0.2.1", "192.0.2.2"]) {
+            let list = || Item::List(vec![Item::Text(at.to_string())]);
+            let want = Item::Map(names.iter().map(|n| (n.to_string(), list())).collect());
+            for f in frames {
+                assert_eq!(f.body.get("resolved"), Some(want.clone()), "{upstream}");
+            }
+        }
+        let mut asked = asked.lock().expect("one lock").clone();
+        asked.sort();
+        let mut twice = [names, names].concat();
+        twice.sort();
+        assert_eq!(asked, twice, "each name once for each call");
+    }
+}
+
 /// The five sockets, in the order the host binds them.
 const EVERY_SOCKET: [Socket; 5] = [
     Socket::Dispatch,
@@ -3096,4 +3238,74 @@ fn the_refusal_of_an_older_host_comes_back_as_it_came() {
     );
     let _ = host;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lender with nothing to lend, for the credential client's laws.
+struct NoLend;
+
+impl Lender for NoLend {
+    fn lend(&self) -> Option<Token> {
+        None
+    }
+}
+
+/// The credential client tells by what it saw itself whether a host
+/// took its call: a socket no host listens on, and a refusal as
+/// unsupported that does not say it was taken, are the two calls no
+/// host took; every other end is a host's that took it, the unsent
+/// unreachable of a host that could not mount its plugin among them
+/// (tehas-app/tehas-factory#5226).
+#[test]
+fn the_credential_client_tells_a_call_no_host_took_from_one_a_host_took() {
+    use tehas_adapter_api::caller::TAKEN;
+    use tehas_adapter_api::credential::{AdapterCredentials, Untaken};
+    use tehas_ports::{Credentials as _, Scope};
+    let (dir, listener) = listening("untaken", Socket::Cycle);
+    let unsupported = || {
+        vec![
+            ("outcome", Item::Text("refused".into())),
+            ("why", Item::Text("unsupported".into())),
+        ]
+    };
+    let unreachable = || {
+        vec![
+            ("outcome", Item::Text("unavailable".into())),
+            ("why", Item::Text("unreachable".into())),
+            ("sent", Item::Text("no".into())),
+        ]
+    };
+    let taken = |mut entries: Vec<(&'static str, Item)>| {
+        entries.push((TAKEN, Item::Bool(true)));
+        entries
+    };
+    let ends = [
+        (unsupported(), Some(Untaken::NoPort)),
+        (taken(unsupported()), None),
+        (taken(unreachable()), None),
+    ];
+    for (n, (end, want)) in ends.into_iter().enumerate() {
+        let path = dir.to_path_buf();
+        let asked = std::thread::spawn(move || {
+            let mut creds = AdapterCredentials::new(&path, Socket::Cycle, Arc::new(NoLend), None);
+            let got = creds.mint(Scope::Full);
+            (got.is_err(), creds.untaken())
+        });
+        let mut host = Host::accept(&listener);
+        let frame = host.recv();
+        host.end_outcome(frame.call, end);
+        let (failed, untaken) = asked.join().expect("the call returns");
+        assert!(failed, "end {n} is no token");
+        assert_eq!(untaken, want, "end {n}");
+    }
+    drop(listener);
+    let _ = std::fs::remove_file(dir.join(Socket::Cycle.name()));
+    let mut creds = AdapterCredentials::new(&dir, Socket::Cycle, Arc::new(NoLend), None);
+    assert_eq!(
+        creds.mint(Scope::Full).err(),
+        Some(Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        })
+    );
+    assert_eq!(creds.untaken(), Some(Untaken::NoConnection));
 }

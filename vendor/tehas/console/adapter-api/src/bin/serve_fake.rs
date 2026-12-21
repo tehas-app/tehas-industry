@@ -26,7 +26,8 @@
 //
 // The "cred" object answers the credential port, the three calls of the
 // setup: "groups" names the logins an is-group call answers as groups,
-// "app_id" and "app_login" are the App's facts, and "made_id",
+// "app_id", "app_login" and "app_on" (the owners it is installed on) are
+// the App's facts, and "made_id",
 // "made_login" and "made_key" (with "made_client_id" and
 // "made_client_secret" where the answer carries a client) are the answer
 // of an app-made call. A call whose answer the file holds nowhere is
@@ -126,6 +127,9 @@ struct Cred {
     /// The App's own account, as the facts of an app call give it.
     app_id: Option<String>,
     app_login: Option<String>,
+    /// The owners the App is installed on, as the facts of an app call
+    /// give them: the setup's wait for the installation reads them.
+    app_on: Vec<String>,
     /// The answer of an app-made call: the new app, its bot and its key,
     /// and the client where the answer carries one.
     made_id: Option<String>,
@@ -238,7 +242,8 @@ impl tehas_adapter_api::credential::CredentialHost for ServedCred {
                         tehas_ports::AccountKind::Bot,
                     );
                     account.id = Some(tehas_ports::AccountId::new(id.clone()));
-                    let mut facts = tehas_ports::AppFacts::new(account, Vec::new(), Vec::new());
+                    let on = w.app_on.iter().map(tehas_ports::Login::new).collect();
+                    let mut facts = tehas_ports::AppFacts::new(account, Vec::new(), on);
                     facts.here = true;
                     Ok(tehas_adapter_api::credential::end_app(&facts))
                 }

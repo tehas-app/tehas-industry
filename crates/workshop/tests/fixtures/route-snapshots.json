@@ -1257,7 +1257,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",
@@ -1284,7 +1284,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",
@@ -2125,7 +2125,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",

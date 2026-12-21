@@ -55,6 +55,13 @@
 #   sudo ./bootstrap.sh clock         keep the clock right on a restored VM:
 #                                     qemu-guest-agent on a VM, and chrony set
 #                                     to step the clock at any time after boot
+#   ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name>
+#                           [<upstream options>]
+#                                     change nothing; print the adapter host's
+#                                     unit as the plugins part writes it from
+#                                     these values for the account that asks,
+#                                     so install.sh can compare it with the
+#                                     one that stands
 #   ./bootstrap.sh check              change nothing; one line per tool with
 #                                     the version found and the one expected,
 #                                     and one each for the slice, its rule and
@@ -1294,22 +1301,39 @@ plugin_units_do() {
 # there and its status does not answer. No main process is no proof either
 # way: the unit is skipped until install.sh puts the program in place, and
 # starts at its next start.
+#
+# systemd sets NoNewPrivs in the new process some moments after it made it, and
+# a restart is over before that. So the proof looks again, each time at the
+# process that is the main one then, and only a 1 it read ends it well. A
+# process that ended between two looks proves nothing; the next one is asked.
+# 100 looks with 0.05 s between them are 5 s at the least: systemd took about
+# 0.1 s on an idle host, so a busy one has fifty times that, and only a run
+# that is going to fail waits for all of it.
 plugin_ad_prove() { # <id>
-  local unit pid line
+  local unit pid line look why=""
   unit="tehas-ad-$1.service"
-  pid=$(unit_show "$unit" -p MainPID) ||
-    die "could not ask the system manager for the main process of $unit"
-  pid=${pid#MainPID=}
-  [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
-  [ "$pid" = 0 ] && return 0
-  [ -r "$plugin_proc/$pid/status" ] ||
-    die "$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
-  line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status")
-  case $line in
-    1) return 0 ;;
-    0) die "$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
-    *) die "$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
-  esac
+  for ((look = 0; look < 100; look++)); do
+    [ "$look" = 0 ] || sleep 0.05
+    pid=$(unit_show "$unit" -p MainPID) ||
+      die "could not ask the system manager for the main process of $unit"
+    pid=${pid#MainPID=}
+    [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
+    if [ "$pid" = 0 ]; then
+      [ -n "$why" ] || return 0
+      why="$unit: its main process ended before NoNewPrivs 1 was seen on it, and no other runs; journalctl -u $unit says why it ended"
+      continue
+    fi
+    if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status" 2>/dev/null); then
+      why="$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
+      continue
+    fi
+    case $line in
+      1) return 0 ;;
+      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
+      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
+    esac
+  done
+  die "$why"
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
@@ -1490,6 +1514,29 @@ do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream op
   upstream_sources
   plugin_plan "$user"
   plugin_apply "$user"
+}
+
+# The adapter host's unit on standard output, as plugin_apply writes it for the
+# account that asks. Any account may: it reads the template and the passwd.
+do_adapter_unit() { # <id> <instance directory> <owner/name> [<upstream options>]
+  local id=${1:-} path=${2:-} project=${3:-} user uid home
+  local usage="usage: ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name> $up_usage"
+  [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key) ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+    if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+    shift 2
+  done
+  upstream_given
+  [[ $id =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $id"
+  user=$(id -un)
+  IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$user")"
+  if ! plain_path "$path" || ! plain_path "$home"; then die "not two plain paths: $path and $home"; fi
+  plugin_unit_text "$plugin_templates/tehas-ad.service" "$id" "$path" "$user" "$home" "$uid" "$project"
 }
 
 # --- shared -------------------------------------------------------------------
@@ -1952,6 +1999,7 @@ do_user() {
 case "${1:-}" in
   root) shift; do_root "$@" ;;
   plugins) shift; do_plugins "$@" ;;
+  adapter-unit) shift; do_adapter_unit "$@" ;;
   slice) shift; do_slice "$@" ;;
   user) do_user ;;
   dev) shift; do_dev "$@" ;;
@@ -1959,7 +2007,7 @@ case "${1:-}" in
   check) do_check ;;
   *)
     # the header's usage block, from its first line to the check line
-    sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

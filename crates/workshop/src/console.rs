@@ -201,7 +201,11 @@ pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown
     // lines, so what is left out is read next time.
     let mut text = clean(&rest[..to]);
     while text.len() > CHUNK {
-        let target = to * CHUNK / text.len();
+        let mut target = to * CHUNK / text.len();
+        // A byte place, which may fall inside a wide character.
+        while !rest.is_char_boundary(target) {
+            target -= 1;
+        }
         match rest[..target].rfind('\n') {
             Some(i) => to = i + 1,
             None => {
@@ -223,16 +227,22 @@ pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown
 }
 
 /// `text` as a page may show it: control characters out, then anything
-/// that looks secret hidden.
+/// that looks secret hidden. The mask reads the text as it is shown, so a
+/// secret that a control character parted is read whole, and it is told
+/// where something was taken out ([`redact::mask_joined`]), so a token that
+/// a sequence parted from the word before it is read as it stood.
 pub fn clean(text: &str) -> String {
-    redact::mask(&strip_controls(text))
+    let (shown, joins) = stripped(text);
+    redact::mask_joined(&shown, &joins)
 }
 
 /// `text` without terminal escape sequences and control characters, but
-/// for newlines and tabs. A carriage return inside a line overwrites it, as
-/// on a terminal, so a progress bar shows its last state.
-pub fn strip_controls(text: &str) -> String {
+/// for newlines and tabs, and the places in what is left where something
+/// was taken out, in order. A carriage return inside a line overwrites it,
+/// as on a terminal, so a progress bar shows its last state.
+fn stripped(text: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len());
+    let mut joins: Vec<usize> = Vec::new();
     let mut chars = text.chars().peekable();
     let mut line_start = 0;
     while let Some(c) = chars.next() {
@@ -242,10 +252,14 @@ pub fn strip_controls(text: &str) -> String {
                 if c == '\n' {
                     line_start = out.len();
                 }
+                continue;
             }
             '\r' => {
                 if chars.peek().is_some_and(|n| *n != '\n') {
                     out.truncate(line_start);
+                    while joins.last().is_some_and(|j| *j > line_start) {
+                        joins.pop();
+                    }
                 }
             }
             '\u{1b}' => match chars.next() {
@@ -268,10 +282,16 @@ pub fn strip_controls(text: &str) -> String {
             '\u{9b}' => csi(&mut chars),
             '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => string(&mut chars),
             c if c.is_control() => {}
-            c => out.push(c),
+            c => {
+                out.push(c);
+                continue;
+            }
+        }
+        if joins.last() != Some(&out.len()) {
+            joins.push(out.len());
         }
     }
-    out
+    (out, joins)
 }
 
 /// The rest of a control sequence: parameters and intermediates, then the
@@ -306,6 +326,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn strip_controls(text: &str) -> String {
+        stripped(text).0
+    }
+
     #[test]
     fn escapes_and_controls_go_and_newlines_and_tabs_stay() {
         assert_eq!(
@@ -332,6 +356,232 @@ mod tests {
     #[test]
     fn a_secret_behind_colour_is_still_hidden() {
         assert_eq!(clean("TOKEN=\u{1b}[1mabc\u{1b}[0m\n"), "TOKEN=[hidden]\n");
+    }
+
+    /// A control character taken out may join a token's two halves, or join
+    /// a word to its front: either way the token is hidden whole, and the
+    /// word before it stays.
+    #[test]
+    fn a_token_a_control_character_parts_or_joins_is_hidden() {
+        let prefix = redact::host_prefixes().next().unwrap();
+        let token = format!("{prefix}{}", "MadeUp0Tok3n".repeat(3));
+        let (head, tail) = token.split_at(20);
+        for (raw, shown) in [
+            (format!("pushed {head}\u{7}{tail} ok"), "pushed {} ok"),
+            (format!("pushed {head}\u{1b}[0m{tail} ok"), "pushed {} ok"),
+            (format!("pushed {head}\u{1b}(B{tail} ok"), "pushed {} ok"),
+            (format!("pushed said\u{7}{token} ok"), "pushed said{} ok"),
+            (format!("pushed said\u{0}{token} ok"), "pushed said{} ok"),
+            (
+                format!("pushed said\u{1b}[0m{token} ok"),
+                "pushed said{} ok",
+            ),
+            (format!("pushed said\u{1b}(B{token} ok"), "pushed said{} ok"),
+            (format!("pushed said\u{9b}0m{token} ok"), "pushed said{} ok"),
+            (
+                format!("pushed said\u{1b}[0m{head}\u{7}{tail} ok"),
+                "pushed said{} ok",
+            ),
+            (format!("TOKEN\u{7}=abc{token}"), "TOKEN={}"),
+            (
+                "said\u{7}Bearer q1w2e3r4t5-fake".to_owned(),
+                "saidBearer {}",
+            ),
+        ] {
+            assert_eq!(clean(&raw), shown.replace("{}", redact::HIDDEN), "{raw:?}");
+        }
+    }
+
+    /// A `=` or `:` with no name before it, where a sequence or a control
+    /// character was taken out, as a bold banner has it, is shown as it is.
+    #[test]
+    fn a_coloured_banner_with_no_name_is_shown_as_it_is() {
+        for (raw, shown) in [
+            ("\u{1b}[1m=== Summary ===\u{1b}[0m\n", "=== Summary ===\n"),
+            ("\u{1b}[1m=====\u{1b}[0m\n", "=====\n"),
+            ("\u{1b}[33m=\u{1b}[0m value\n", "= value\n"),
+            ("\u{7}=x\n", "=x\n"),
+            ("ok \u{1b}[2m: done\n", "ok : done\n"),
+            ("a\n\u{1b}[1m: x\u{1b}[0m\n", "a\n: x\n"),
+        ] {
+            assert_eq!(clean(raw), shown, "{raw:?}");
+        }
+    }
+
+    /// Lines made by a fixed seed, so the law reads the same ones each run.
+    struct Lines(u64);
+
+    impl Lines {
+        fn next(&mut self) -> u64 {
+            // xorshift64*
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// A line of about `len` bytes: any character, or a piece of what
+        /// a terminal, raw JSON, an address or a secret holds.
+        fn line(&mut self, len: usize, pieces: &[String]) -> String {
+            const WIDE: &[char] = &[
+                '\u{e9}',
+                '\u{65e5}',
+                '\u{9b}',
+                '\u{85}',
+                '\u{2028}',
+                '\u{1f642}',
+            ];
+            let mut out = String::new();
+            while out.len() < len {
+                match self.below(5) {
+                    0 => out.push(char::from(self.below(0x80) as u8)),
+                    1 => out.push(WIDE[self.below(WIDE.len())]),
+                    _ => out.push_str(&pieces[self.below(pieces.len())]),
+                }
+            }
+            out
+        }
+
+        /// Places in a line of `len` bytes, any byte, in any order, some
+        /// twice, some at its end.
+        fn joins(&mut self, len: usize) -> Vec<usize> {
+            (0..self.below(len / 3 + 2))
+                .map(|_| self.below(len + 1))
+                .collect()
+        }
+    }
+
+    /// The pieces [`Lines`] makes lines of: sequences and control
+    /// characters, escapes written as programs write them, names, flags,
+    /// marks, and each sample of secret whole and in halves.
+    fn pieces() -> Vec<String> {
+        let mut out: Vec<String> = [
+            "\u{1b}[1m",
+            "\u{1b}[0m",
+            "\u{1b}[38;5;208m",
+            "\u{1b}(B",
+            "\u{1b}M",
+            "\u{1b}]0;t\u{7}",
+            "\u{1b}\n",
+            "\u{1b}",
+            "\u{7}",
+            "\u{0}",
+            "\u{9b}",
+            "\r",
+            "\r\n",
+            "\n",
+            "\t",
+            "=",
+            ":",
+            "==",
+            "===",
+            ": ",
+            "--",
+            " ",
+            "\"",
+            "'",
+            "\\",
+            "\\n",
+            r"\u001b",
+            r"\x1b",
+            r"\033",
+            r"\133",
+            r"\N{ESC}",
+            "%",
+            "%25",
+            "%1B",
+            "%5B",
+            "=1B",
+            "=0A",
+            "&#x1b;",
+            "&#91;",
+            "&#",
+            ";",
+            "^[",
+            "[",
+            "32m",
+            "1;",
+            "0",
+            "Bearer ",
+            "Authorization: ",
+            "Proxy-Authorization:",
+            "TOKEN",
+            "key",
+            "apiKey",
+            "password",
+            "--password ",
+            "_",
+            "-",
+            ".",
+            "://",
+            "@",
+            "{",
+            "}",
+            "eyJ",
+            "abc123",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for sample in redact::secret_samples() {
+            let half = sample.value.len() / 2;
+            if let Some((head, tail)) = sample
+                .value
+                .is_char_boundary(half)
+                .then(|| sample.value.split_at(half))
+            {
+                out.push(head.to_owned());
+                out.push(tail.to_owned());
+            }
+            out.push(sample.value);
+        }
+        out
+    }
+
+    fn read_all(line: &str) {
+        redact::mask(line);
+        let joins: Vec<usize> = (0..=line.len()).step_by(3).collect();
+        redact::mask_joined(line, &joins);
+        clean(line);
+    }
+
+    /// The mask, the mask told where joins are, and the console's clean
+    /// read any line without a panic, and a long line in time near its
+    /// length: one sixteen times as long takes at most 48 times what the
+    /// shorter took, and 5 s of room for a busy machine.
+    #[test]
+    fn any_line_is_read_without_a_panic_and_in_near_linear_time() {
+        let mut lines = Lines(0x9e37_79b9_7f4a_7c15);
+        let pieces = pieces();
+        for _ in 0..20_000 {
+            let len = lines.below(160);
+            let line = lines.line(len, &pieces);
+            let joins = lines.joins(line.len());
+            redact::mask(&line);
+            redact::mask_joined(&line, &joins);
+            let shown = clean(&line);
+            assert!(
+                !shown
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+                "{line:?} shows as {shown:?}"
+            );
+        }
+        let small = lines.line(16 * 1024, &pieces);
+        let large = lines.line(256 * 1024, &pieces);
+        let t = std::time::Instant::now();
+        read_all(&small);
+        let bound = t.elapsed() * 48 + std::time::Duration::from_secs(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            read_all(&large);
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(bound).is_ok(), "took over {bound:?}");
     }
 
     #[test]
@@ -381,6 +631,17 @@ mod tests {
         // Once the run ended, the last line is shown as it is.
         let s = shown("half", 15, 19, false, false);
         assert_eq!((s.offset, s.next, s.text.as_str()), (15, 19, "half"));
+    }
+
+    #[test]
+    fn a_chunk_cut_back_among_wide_characters_is_cut_whole() {
+        // Masking makes the chunk longer than its bound, and the place the
+        // cut looks back from falls inside a wide character.
+        let raw = format!("{}{}\n", "TOKEN=a\n".repeat(4000), "日".repeat(1846));
+        let s = shown(&raw, 0, raw.len() as u64 * 2, true, false);
+        assert!(s.text.len() <= CHUNK);
+        assert!(s.text.ends_with('\n'));
+        assert!(!s.text.contains("=a\n"), "every value is hidden");
     }
 
     #[test]

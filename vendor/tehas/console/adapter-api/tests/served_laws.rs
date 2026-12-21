@@ -398,6 +398,44 @@ fn the_dispatcher_on_its_socket_reaches_the_write_answer() {
     );
 }
 
+/// An answer past the one frame that carries it is cut, in the ports' word
+/// and over the shim as over the fake: an issue whose comment was edited
+/// with long texts holds by that word alone, where a broken line would be a
+/// failed read. The connection stays, so the call after it is answered.
+#[test]
+fn an_answer_past_one_frame_is_cut_and_the_connection_stays() {
+    probe_built();
+    let w = World::same_item().ticket(7, |t| t.title("seven"));
+    let seven = std::num::NonZeroU64::new(7).unwrap();
+    let note = w.add_comment(7, "alice", "first").expect("the ticket");
+    let direct = FakeSite::new(&w);
+    let mut own = direct.tickets(&full(), C).unwrap();
+    for n in 0..20 {
+        w.edit_comment_elsewhere(&note, &format!("{n}{}", "x".repeat(60_000)), "alice");
+    }
+    let edits = own.note_edits(&note, ALL_MAX).unwrap().into_items();
+    assert!(
+        edits.iter().map(|e| e.after.len()).sum::<usize>() > frame::MAX_FRAME,
+        "the history is longer than one frame"
+    );
+    let world = w.clone();
+    let shim = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+    })
+    .expect("the sockets bind");
+    let (fake, over_fake) = served(&w, Socket::Dispatch);
+    for site in [shim.site(Socket::Dispatch), over_fake] {
+        let mut h = site.tickets(&full(), C).expect("a handle");
+        assert_eq!(
+            h.note_edits(&note, ALL_MAX),
+            Err(Outcome::Unread(Unread::Cut)),
+            "the answer is cut, and no broken line"
+        );
+        assert_eq!(h.what_is(seven), own.what_is(seven));
+    }
+    drop(fake);
+}
+
 #[test]
 fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     let w = World::same_item();

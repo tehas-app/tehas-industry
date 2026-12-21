@@ -27,8 +27,8 @@ use tehas_adapter_api::site::Lender;
 use tehas_ports::{
     AccountId, Actor, At, BoardAsk, Body, Bound, ChangeNo, ChangeStates, Credentials, Depth,
     FileName, Filter, Got as Answered, HappenedKind, Mark, MarkName, Marker, NewTicket, Outcome,
-    PersonKey, PersonToken, Priority, Refusal, Scope, Secret, SignInCode, Site, State, TagName,
-    TicketKey, Token, WebLink, Window,
+    Passing, PersonKey, PersonToken, Priority, Refusal, Scope, Secret, Sent, SignInCode, Site,
+    State, TagName, TicketKey, Token, WebLink, Window,
 };
 
 use super::mint_laws::{
@@ -905,4 +905,120 @@ async fn the_files_of_a_change_are_read() {
     let paths: Vec<&str> = files.items().iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["src/export.rs", "docs/export.md"]);
     assert_eq!(bench.carried(), [minted()], "one request a change");
+}
+
+impl Bench {
+    /// The host of the row at `place` of `repo` too, at this line's gateway:
+    /// a second factory of the same machine. It is told it may ask the files
+    /// token where the settings repository's is.
+    async fn beside(&self, place: Place, repo: &'static str) -> Host {
+        let row = rows_of(place)
+            .into_iter()
+            .find(|row| row.repository == repo)
+            .expect("the settings name the repository");
+        let (at, listener) = (self._state.path().to_owned(), self.gateway.addr);
+        let files = repo == SETTINGS;
+        tokio::task::spawn_blocking(move || Host::start(&at, listener, &row, files))
+            .await
+            .expect("the host stands")
+    }
+
+    /// What the credential port of `repo`'s row gave for `call`.
+    async fn asked_of<T: Send + 'static>(
+        &self,
+        repo: &'static str,
+        call: impl FnOnce(&mut dyn Credentials) -> Answered<T> + Send + 'static,
+    ) -> Answered<T> {
+        let entry = port_site::entry::adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).unwrap();
+        let mut port = self
+            .sites
+            .credentials(repo, &entry)
+            .expect("the row's credential port opens");
+        tokio::task::spawn_blocking(move || call(port.as_mut()))
+            .await
+            .unwrap()
+    }
+}
+
+/// One token a minute for each factory and scope
+/// (tehas-app/tehas-industry#3113): the second ask of one factory and scope
+/// within the minute is refused by the gateway, `503` and nothing asked of
+/// the provider, and the program is told of a passing failure. Another
+/// scope of that factory, and the same scope of another factory, each get
+/// a token of their own in the same minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mint_comes_once_a_minute_for_each_factory_and_scope() {
+    let bench = Bench::stand(Place::Host, FACTORY, true, true).await;
+    let first = bench
+        .credentials("the first token of scope read", |port| {
+            port.mint(Scope::Read)
+        })
+        .await;
+    let passed = Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::Maybe,
+    };
+    bench
+        .refused("a second token of scope read", passed, |port| {
+            port.mint(Scope::Read)
+        })
+        .await;
+    let files = bench
+        .credentials("a token of another scope", |port| port.mint(Scope::Files))
+        .await;
+    let _settings = bench.beside(Place::Host, SETTINGS).await;
+    let other = bench
+        .asked_of(SETTINGS, |port| port.mint(Scope::Read))
+        .await;
+    let other = bench.answered("a token of another factory", other);
+    let got = [&first, &files, &other].map(|m| {
+        (
+            m.token.secret.expose().to_owned(),
+            m.scope,
+            m.project.as_str().to_owned(),
+        )
+    });
+    let token = |n: u32| format!("{MINTED}{n}");
+    assert_eq!(
+        got,
+        [
+            (token(1), Scope::Read, FACTORY.to_owned()),
+            (token(2), Scope::Files, FACTORY.to_owned()),
+            (token(3), Scope::Read, SETTINGS.to_owned()),
+        ]
+    );
+    let read = || {
+        of_web(&[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ])
+    };
+    assert_eq!(
+        mints(&bench.provider),
+        [read(), of_web(&[("contents", "read")]), read()],
+        "the refused ask reached no provider"
+    );
+    let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
+    let mut by_factory: Vec<(String, u64)> = recorded
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|l| l["class"] == "mint")
+        .map(|l| {
+            (
+                l["factory"].as_str().unwrap().to_owned(),
+                l["status"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let others = by_factory.split_off(3);
+    let statuses: Vec<u64> = by_factory.iter().map(|(_, s)| *s).collect();
+    assert_eq!(statuses, [200, 503, 200], "{recorded}");
+    assert!(
+        by_factory.iter().all(|(f, _)| *f == by_factory[0].0),
+        "{recorded}"
+    );
+    assert_eq!(others.len(), 1, "{recorded}");
+    assert_ne!(others[0].0, by_factory[0].0, "{recorded}");
+    assert_eq!(others[0].1, 200, "{recorded}");
 }

@@ -10,7 +10,10 @@
 //! stands the program and the component beside each other. The child is
 //! started with an empty environment but the four names a program of the
 //! host needs, so no proxy variable reaches it, as the unit clears them
-//! (DS4 3.2). A caller that runs as root starts the child as another
+//! (DS4 3.2). The live run's word naming the record of served calls goes
+//! along where the caller holds it, so a child writes its served calls
+//! where the service writes its own; the child opens the record before
+//! its fence. A caller that runs as root starts the child as another
 //! account by uid and gid; the child's peer rule admits root beside it.
 //!
 //! Why new logic: these moments ran `gh` and curl as children; a wasm
@@ -155,7 +158,7 @@ impl Child {
             // The child's reasons are for the person running the
             // command: they go where the command's own words go.
             .stderr(Stdio::inherit());
-        for name in GIVEN {
+        for name in GIVEN.into_iter().chain([crate::record::LIVE_CALLS]) {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);
             }

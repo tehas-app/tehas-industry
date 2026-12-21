@@ -221,9 +221,10 @@ impl Rig {
                 Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
             )]),
         );
-        // The sign-in is cut (I-P15a): the sign-in arms answer 503 in our
-        // words, so the recorded sign-in redirects stand red until the
-        // credential host brings the sign-in back.
+        // The sign-in goes through the home row's credential host since
+        // I-P15b: the rig names its client id, as web.rs does, and the
+        // authorize link is the shipped reach table's (tehas-app/tehas-industry#2926).
+        app.sign_in_via("client-id".into());
         let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{SESSION}={id}");
         let out_cookie = format!(
@@ -913,14 +914,6 @@ fn recorded() -> Vec<Record> {
 /// again is red too, so it leaves this list in the head that cures it.
 /// Each row names the issue that brings its answer back.
 const CUT_CASES: &[(&str, &str)] = &[
-    // The sign-in's roads answer again, but the link is the port's own
-    // now: it comes from the shipped reach table (github.com, https),
-    // not the settings' GitHub web, so these three answers hold their
-    // records until the table's word is recorded again
-    // (tehas-app/tehas-industry#2926).
-    ("chat signin", "tehas-app/tehas-industry#2926"),
-    ("landing signin", "tehas-app/tehas-industry#2926"),
-    ("landing signin get", "tehas-app/tehas-industry#2926"),
     // The releases view, its JSON and their gates follow their
     // repository since the owner's ruling on tehas-app/tehas-industry#2943:
     // a public repository opens them on GitHub's own word, and the rig

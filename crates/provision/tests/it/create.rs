@@ -9197,8 +9197,10 @@ fn installer_stub(name: &str, answer: &str) -> String {
 
 /// The stub commands an installer run under real sh meets besides its
 /// own tools. `id` answers root and the factory's group, `getent` answers
-/// the home the law set in `$STUB_HOME`, and `minisign` accepts, so the
-/// installer needs no package install of its own. The rest only log:
+/// the home the law set in `$STUB_HOME`, and `minisign` accepts and
+/// answers `-Q` with the trusted comment of the `.minisig` it is given, as
+/// minisign does once a signature holds, so the installer needs no package
+/// install of its own. The rest only log:
 /// nothing under the home is owned by anyone but the test's user, nothing
 /// is installed and nothing is restarted by these runs. The user and
 /// package commands belong to the release's `bootstrap.sh`, a stub here;
@@ -9218,7 +9220,10 @@ fn write_installer_stubs(stubs: &Path) {
             "echo \"tehas:x:9000:9000::/$STUB_HOME:/usr/sbin/nologin\"\n",
         ),
         ("chown", ""),
-        ("minisign", ""),
+        (
+            "minisign",
+            "x=\nQ=\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" != -Q ] || Q=1\n  [ \"$1\" != -x ] || x=$2\n  shift\ndone\n[ -z \"$Q\" ] || sed -n 's/^trusted comment: //p' \"$x\"\n",
+        ),
         ("apt-get", ""),
         ("useradd", ""),
         ("systemctl", ""),
@@ -9326,9 +9331,16 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
         .status()
         .expect("sha256sum writes the checksum");
     assert!(sum.success(), "sha256sum failed");
+    // The stub takes any signature; the installer then holds the trusted
+    // comment to this tag and this file, so the signature says what the
+    // factory signs its tarball with, the comment industry's own check of
+    // the tarball asks for too.
     std::fs::write(
         from.join(format!("{tarball}.minisig")),
-        b"a signature the stub accepts\n",
+        format!(
+            "untrusted comment: a signature the stub accepts\nsigned\n\
+             trusted comment: tehas {tag} {tarball}\nsigned\n"
+        ),
     )
     .unwrap();
     // The installer the create pushes beside the tarball, and the argv
@@ -9855,7 +9867,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "7a0048fb5132fd3bcad159ee54c21c325db2855b440ee262f52af0713bd3d9da",
+        "79585b452d48f9a1643673ad3d658c222897e3b41851e306f7bf6ddbba023d6a",
     ),
     (
         "host/versions.env",

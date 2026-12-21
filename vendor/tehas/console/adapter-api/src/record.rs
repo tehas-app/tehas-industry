@@ -1,34 +1,88 @@
 //! The record of served calls: one tab-separated line per answered call:
 //! time, port, method, caller, outcome, requests. Past five megabytes
 //! the file turns over once, becoming `.1` of its name; the reader reads both.
+//!
+//! A child host fences itself before it serves a call, and the fence
+//! lets it open nothing by path outside its own folders. So the child
+//! opens the record with [`hold`] before its fence, and every line it
+//! writes goes to that one open file. A held record never turns over:
+//! the fence refuses the rename, and the open file would go on writing
+//! to the turned file anyway. A child lives for one command, so its
+//! lines are few; the next writer that is not fenced turns the file over.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::Write as _,
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 /// The live run script's word naming the file; unset or empty is the record off.
 pub const LIVE_CALLS: &str = "TEHAS_LIVE_CALLS";
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 
+/// The record this process opened with [`hold`]: once held, every
+/// connection writes there and none opens the file by path.
+static HELD: OnceLock<Option<Live>> = OnceLock::new();
+
 fn plain(word: &str) -> bool {
     let ok = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.');
     !word.is_empty() && word.len() <= 48 && word.bytes().all(ok)
 }
 
+/// The record's file, opened to append, the host's own alone.
+fn open(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+}
+
 /// The record of one host, when the word has it on.
+#[derive(Clone)]
 pub struct Live {
     pub(crate) path: PathBuf,
+    /// The file [`hold`] opened, which every line goes to.
+    pub(crate) held: Option<Arc<File>>,
+}
+
+/// Open the record the word names now, for the rest of this process:
+/// what a child does before its fence goes up. No word opens nothing
+/// and changes nothing. Err names why the file did not open; the
+/// record is then off for this process, so no call tries again.
+pub fn hold() -> Result<(), String> {
+    let Some(word) = std::env::var_os(LIVE_CALLS).filter(|w| !w.is_empty()) else {
+        return Ok(());
+    };
+    let path = PathBuf::from(word);
+    let (live, said) = match open(&path) {
+        Ok(file) => (
+            Some(Live {
+                path,
+                held: Some(Arc::new(file)),
+            }),
+            Ok(()),
+        ),
+        Err(why) => (None, Err(format!("the record could not be opened: {why}"))),
+    };
+    let _ = HELD.set(live);
+    said
 }
 
 impl Live {
-    /// The record the word gives: None where it is unset or empty.
+    /// The record the word gives: None where it is unset or empty. A
+    /// process that held its record gets that one, or None where it
+    /// did not open.
     pub fn opened() -> Option<Live> {
+        if let Some(held) = HELD.get() {
+            return held.clone();
+        }
         let word = std::env::var_os(LIVE_CALLS).filter(|w| !w.is_empty())?;
         Some(Live {
             path: PathBuf::from(word),
+            held: None,
         })
     }
 
@@ -42,19 +96,25 @@ impl Live {
             eprintln!("live-calls: a word of the line stands off its shape: {method}");
             return;
         }
-        if fs::metadata(&self.path).is_ok_and(|meta| meta.len() > MAX_BYTES) {
-            let _ = fs::rename(&self.path, format!("{}.1", self.path.display()));
-        }
-        let line = format!("{time}\t{port}\t{method}\t{caller}\t{outcome}\t{requests}");
-        let mut opt = OpenOptions::new();
-        opt.create(true).append(true).mode(0o600);
-        match opt.open(&self.path) {
-            Ok(mut file) => {
-                if let Err(why) = writeln!(file, "{line}") {
-                    eprintln!("live-calls: the record could not be written: {why}");
+        let line = format!("{time}\t{port}\t{method}\t{caller}\t{outcome}\t{requests}\n");
+        let wrote = match &self.held {
+            // One write of the whole line: the threads of a child share the file.
+            Some(file) => (&**file).write_all(line.as_bytes()),
+            None => {
+                if fs::metadata(&self.path).is_ok_and(|meta| meta.len() > MAX_BYTES) {
+                    let _ = fs::rename(&self.path, format!("{}.1", self.path.display()));
+                }
+                match open(&self.path) {
+                    Ok(mut file) => file.write_all(line.as_bytes()),
+                    Err(why) => {
+                        eprintln!("live-calls: the record could not be opened: {why}");
+                        return;
+                    }
                 }
             }
-            Err(why) => eprintln!("live-calls: the record could not be opened: {why}"),
+        };
+        if let Err(why) = wrote {
+            eprintln!("live-calls: the record could not be written: {why}");
         }
     }
 }

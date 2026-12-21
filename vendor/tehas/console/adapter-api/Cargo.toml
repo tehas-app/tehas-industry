@@ -50,6 +50,9 @@ serde_json = "1"
 # starter hashes a long repository name to its socket step (src/child.rs,
 # tehas-app/tehas-factory#5615): no longer the component half alone.
 sha2 = "0.10"
+# The caller's connect with a bound (src/caller.rs): std has none for a unix
+# socket.
+rustix = { version = "1", default-features = false, features = ["net", "std"] }
 # The URL of each request `http.request` sends, built from its origin and
 # parsed again before it goes (src/http.rs). The component half alone.
 url = { version = "2", optional = true }
@@ -58,6 +61,9 @@ url = { version = "2", optional = true }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"], optional = true }
 
 [dev-dependencies]
+# The attach program's own fetch is the caller in front of the shim, over
+# the sockets (tests/attach_laws.rs).
+attach = { path = "../attach" }
 # Compiles the probe component the laws run through (tests/probe): the
 # same wasmtime, with a compiler, for the tests only.
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }

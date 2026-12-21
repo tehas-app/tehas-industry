@@ -3,17 +3,20 @@
 //! dispatcher meets the new host and no silent socket. The socket is the
 //! console's own of the five the host binds, in the directory its other
 //! callers ask (`tehas_core::features::adapter_sock_dir`). A plain connect is
-//! the ask, again and again under the bound. Silent when it answers; else the
-//! reason is on standard error, for install.sh's later line.
+//! the ask, again and again under the bound; a bound of 0 is one ask, for a
+//! host whose restart failed. Silent when it answers and the account has the
+//! five files a plugins run writes; else every reason is on standard error, for
+//! install.sh's later line.
 //!
 //! A session that began before root's step lacks the group the directory opens
 //! to: no restart and no waiting mends that, so it ends at once, and what is
 //! said is the whole cure.
 //!
 //! Exit: 0 answered, 1 out of time, 64 usage, 77 closed to this session, 78 no
-//! socket to ask, which no restart changes: install.sh then names root's step.
+//! socket to ask or one of the five files missing, which no restart changes:
+//! install.sh then names root's step.
 
-use super::{root, tell};
+use super::{finish, root, tell};
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -56,11 +59,28 @@ fn answers_within(sock: &Path, bound: Duration) -> Result<(), (String, u8)> {
                 return Err((format!("{cure}   ({dir} is closed to this session: one that began before root's step does not have the group it opens to)"), 77));
             }
             Err(why) if Instant::now() >= until => {
-                let (sock, bound) = (sock.display(), bound.as_secs());
-                return Err((format!("{sock} did not answer within {bound}s: {why}"), 1));
+                let sock = sock.display();
+                let within = match bound.as_secs() {
+                    0 => String::new(),
+                    s => format!(" within {s}s"),
+                };
+                return Err((format!("{sock} did not answer{within}: {why}"), 1));
             }
             Err(_) => thread::sleep(PAUSE),
         }
+    }
+}
+
+/// What the ask came to, with the files of the account that are missing: only
+/// root's step brings those, so it is the status whatever the host answered.
+fn with_missing(
+    asked: Result<(), (String, u8)>,
+    missing: Option<String>,
+) -> Result<(), (String, u8)> {
+    match (asked, missing) {
+        (asked, None) => asked,
+        (Ok(()), Some(missing)) => Err((missing, 78)),
+        (Err((why, _)), Some(missing)) => Err((format!("{why}; {missing}"), 78)),
     }
 }
 
@@ -74,12 +94,13 @@ pub fn verb(given: &[String]) -> u8 {
         tell("console update adapter: usage: wait <home> <seconds>");
         return 64;
     };
-    let (why, status) = match console_socket(&features::env_lookup, Path::new(home)) {
-        Err(why) => (why, 78),
-        Ok(sock) => match answers_within(&sock, Duration::from_secs(seconds.into())) {
-            Ok(()) => return 0,
-            Err(why) => why,
-        },
+    let asked = console_socket(&features::env_lookup, Path::new(home))
+        .map_err(|why| (why, 78))
+        .and_then(|sock| answers_within(&sock, Duration::from_secs(seconds.into())));
+    let missing =
+        features::env_lookup("HOME").and_then(|home| finish::missing_files(Path::new(&home)));
+    let Err((why, status)) = with_missing(asked, missing) else {
+        return 0;
     };
     tell(&why);
     status
@@ -151,7 +172,27 @@ mod tests {
         );
         // A socket not yet opened is waited for, as one that is not there.
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert_eq!(answers_within(&sock, Duration::ZERO).unwrap_err().1, 1);
+        let (why, status) = answers_within(&sock, Duration::ZERO).unwrap_err();
+        assert_eq!(status, 1);
+        assert!(why.contains("console.sock did not answer: "), "{why}");
+    }
+
+    #[test]
+    fn a_missing_file_is_roots_step_whatever_the_host_answered() {
+        let missing = || Some("these are missing: tehas-mcp".to_string());
+        let silent = || Err(("no answer".to_string(), 1));
+        assert_eq!(with_missing(Ok(()), None), Ok(()));
+        assert_eq!(with_missing(silent(), None), silent());
+        assert_eq!(
+            with_missing(Ok(()), missing()),
+            Err(("these are missing: tehas-mcp".to_string(), 78))
+        );
+        for status in [1, 77, 78] {
+            assert_eq!(
+                with_missing(Err(("no answer".to_string(), status)), missing()),
+                Err(("no answer; these are missing: tehas-mcp".to_string(), 78))
+            );
+        }
     }
 
     #[test]

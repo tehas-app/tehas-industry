@@ -865,11 +865,13 @@ pub trait CodeHost: Reports + Cites {
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change>;
     /// The files a change changes, whole.
     fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>>;
-    /// A change's events, oldest first in the site's order: every kind the
-    /// site records. An adapter that cannot give a kind refuses the read
-    /// `refused` of `unsupported`; it never leaves one out (Decided 124). `at`
-    /// does not order them; `more` may be true where only items the adapter
-    /// leaves out remain (Decided 126).
+    /// A change's events, oldest first in the site's order: every kind
+    /// `ChangeHappened` names. An adapter that cannot give one of them refuses
+    /// the read `refused` of `unsupported`; it never leaves one out (Decided
+    /// 124). An event of any other kind may be left out, and so are a review
+    /// not yet submitted and a label no mark can have. `at` does not order
+    /// them; `more` may be true where only items the adapter leaves out remain
+    /// (Decided 126).
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>>;
     /// The reviews of a change, whole, oldest first: what each reviewer
     /// said, never the notes they left on files, which are

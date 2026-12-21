@@ -6,21 +6,24 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- <user>
 #
-# It downloads the newest release (or the one --version names), checks the
+# It takes the files of one release from the directory --from names, checks the
 # tarball against its .sha256 and its minisign signature with the key written
-# below, never one from the download, and unpacks it. Then it prepares the host
+# below, never one from the download, holds the signature to this version and
+# this file, and unpacks it. It downloads nothing. Then it prepares the host
 # with that release's `bootstrap.sh root <user>`, which makes the user when it
 # is missing, puts the release in ~<user>/tehas/versions/<version>, points
 # ~<user>/tehas/current at it and gives both to the user. What is left is
 # `tehas setup`, as that user.
 #
-# Usage: install [--version vX.Y.Z[-beta.N]] [--from <dir>] [--repo owner/name]
+# Usage: install --version vX.Y.Z[-beta.N] --from <dir> [--repo owner/name]
 #                [--no-bootstrap] [<upstream options>] <user>
-#   --version       a release other than the newest, or a prerelease
-#                   (vX.Y.Z-alpha.N, -beta.N, -rc.N), which is never the newest
-#   --from <dir>    the tarball, its .sha256 and its .minisig are in <dir>;
-#                   nothing is downloaded. Needs --version
-#   --repo          where the releases are, owner/name on GitHub
+#   --version       the release in <dir>, or a prerelease (vX.Y.Z-alpha.N,
+#                   -beta.N, -rc.N)
+#   --from <dir>    the tarball, its .sha256 and its .minisig are in <dir>,
+#                   as tehas-factory-<version>-linux-<arch>.tar.gz or under the
+#                   older name tehas-<version>-linux-<arch>.tar.gz. When a file
+#                   of the first name is there, that name is taken
+#   --repo          taken and not used: host/release/get hands its own on
 #   --no-bootstrap  the host is prepared already; only place the release
 #   --upstream direct, or --upstream <https url> --upstream-spki "<pin>[ <pin>]"
 #     --upstream-cert <path> --upstream-cert-key <path>
@@ -28,13 +31,12 @@
 #                   bootstrap.sh root, whose manual page gives their forms;
 #                   each at most once, and none with --no-bootstrap
 #
-# Exit: 0 installed; 1 a download, a check, the unpack or bootstrap.sh failed,
-#       and nothing was put in the user's home; 64 usage, an upstream option
-#       out of its form or set, or not run as root; 130 or 143 ended by
-#       SIGINT or SIGTERM, the staged tree removed.
+# Exit: 0 installed; 1 a file is missing, or a check, the unpack or
+#       bootstrap.sh failed, and nothing was put in the user's home; 64 usage,
+#       no --from, an upstream option out of its form or set, or not run as
+#       root; 130 or 143 ended by SIGINT or SIGTERM, the staged tree removed.
 set -eu
 
-repo=tehas-app/tehas-factory
 version=""
 from=""
 bootstrap=1
@@ -52,8 +54,8 @@ usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 64; }
 # The architecture in the name of the asset: the same choice as
 # console/ops/src/update/release.rs, repeated because this script runs on a host that has
 # nothing of tehas on it yet. Releases are published for x86_64 only, so
-# another machine stops before anything is downloaded.
-# The upstream options, held before any download to the forms bootstrap.sh
+# another machine stops before anything is read.
+# The upstream options, held before any file is read to the forms bootstrap.sh
 # holds them to, which are the settings rules upstream, spki-pins and path:
 # the release's bootstrap.sh is not here yet to ask.
 up_opts="" up="" up_spki="" up_cert="" up_key=""
@@ -112,7 +114,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --version) [ "$#" -ge 2 ] || usage; version=$2; shift ;;
     --from) [ "$#" -ge 2 ] || usage; from=$2; shift ;;
-    --repo) [ "$#" -ge 2 ] || usage; repo=$2; shift ;;
+    --repo) [ "$#" -ge 2 ] || usage; shift ;;
     --no-bootstrap) bootstrap=0 ;;
     --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key) [ "$#" -ge 2 ] || usage; up_opt "$1" "$2"; shift ;;
     -h | --help) usage ;;
@@ -123,13 +125,13 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$user" ] || { echo "install: name the user tehas runs as" >&2; exit 64; }
 case "$user" in root | -* | *[!a-z0-9_-]*) echo "install: not a user name for tehas: $user" >&2; exit 64 ;; esac
-case "$repo" in */*) ;; *) echo "install: --repo is owner/name: $repo" >&2; exit 64 ;; esac
 if [ -n "$version" ]; then
   printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' || { echo "install: --version is vX.Y.Z, or vX.Y.Z-alpha.N, -beta.N or -rc.N: $version" >&2; exit 64; }
 fi
-[ -z "$from" ] || [ -n "$version" ] || { echo "install: --from needs --version" >&2; exit 64; }
+[ -n "$from" ] || { echo "install: --from <dir> names the files of the release; host/release/get downloads them, checks them and runs this installer" >&2; exit 64; }
+[ -n "$version" ] || { echo "install: --from needs --version" >&2; exit 64; }
 upstream_given
-[ "$(id -u)" = 0 ] || { echo "install: run this as root (sudo sh -s -- $user)" >&2; exit 64; }
+[ "$(id -u)" = 0 ] || { echo "install: run this as root" >&2; exit 64; }
 
 for tool in tar sha256sum uname stat; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
@@ -200,41 +202,45 @@ done
 work=$(mktemp -d "$stage/tehas-install.XXXXXX") || die "could not stage under $stage"
 chmod 755 "$work" || die "could not open the staged tree to the login user"
 
-if [ -z "$version" ]; then
-  # The latest release's page redirects to its tag.
-  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
-    die "could not ask GitHub for the newest release of $repo (a private repository needs --from)"
-  version=${url##*/}
-  printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$repo has no release to install"
-fi
 arch=$(release_arch) ||
   die "this machine has no tehas release to install: releases are published for x86_64 only, and uname -m says $(uname -m)"
-tarball=tehas-$version-linux-$arch.tar.gz
+
+# The name is chosen once, before any check: any file of the new name in the
+# folder takes that name, and a set that is not whole or fails a check is an
+# error. The older name is never tried after it.
+word=tehas
+new=tehas-factory-$version-linux-$arch.tar.gz
+for f in "$new" "$new.sha256" "$new.minisig"; do
+  if [ -e "$from/$f" ] || [ -h "$from/$f" ]; then word=tehas-factory; fi
+done
+top=$word-$version
+tarball=$top-linux-$arch.tar.gz
+comment="$word $version $tarball"
 
 mkdir "$work/dl"
 for f in "$tarball" "$tarball.sha256" "$tarball.minisig"; do
-  if [ -n "$from" ]; then
-    cp "$from/$f" "$work/dl/$f" || die "$f is not in $from"
-  else
-    curl -fsSL -o "$work/dl/$f" "https://github.com/$repo/releases/download/$version/$f" || die "could not download $f"
-  fi
+  cp "$from/$f" "$work/dl/$f" || die "$f is not in $from"
 done
 
 [ "$(awk '{print $2}' "$work/dl/$tarball.sha256")" = "$tarball" ] || die "$tarball.sha256 does not name $tarball"
 (cd "$work/dl" && sha256sum -c --status "$tarball.sha256") || die "$tarball does not match its .sha256"
 printf '%s\n' "$pubkey" >"$work/minisign.pub"
-minisign -q -V -p "$work/minisign.pub" -m "$work/dl/$tarball" -x "$work/dl/$tarball.minisig" >/dev/null 2>&1 ||
+# -Q prints the trusted comment, once the signature holds: a file the key
+# signed as another file or for another version is refused.
+said=$(minisign -Q -V -p "$work/minisign.pub" -m "$work/dl/$tarball" -x "$work/dl/$tarball.minisig" 2>/dev/null) ||
   die "$tarball is not signed by the tehas release key"
+[ "$said" = "$comment" ] ||
+  die "the signature of $tarball is of another file or another version: it does not say $comment"
 say "$tarball matches its .sha256 and its signature"
 
-# Files and directories under tehas-<version>/ only.
-bad=$(tar -tvzf "$work/dl/$tarball" | awk -v top="tehas-$version/" '
+# Files and directories under the top folder only.
+bad=$(tar -tvzf "$work/dl/$tarball" | awk -v top="$top/" '
   { type = substr($1, 1, 1); name = $6 }
   (type != "-" && type != "d") || index(name, top) != 1 || name ~ /(^|\/)\.\.(\/|$)/ { print name }')
 [ -z "$bad" ] || die "$tarball holds what a release does not: $bad"
 mkdir "$work/tree"
 tar -xzf "$work/dl/$tarball" -C "$work/tree" --no-same-owner || die "could not unpack $tarball"
-tree=$work/tree/tehas-$version
+tree=$work/tree/$top
 [ "$(head -n 1 "$tree/VERSION" 2>/dev/null)" = "$version" ] || die "$tarball does not say it is $version"
 # bootstrap.sh runs the user's part as the user, from this tree.
 chmod 755 "$work" "$work/tree"
