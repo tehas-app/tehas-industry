@@ -34,7 +34,7 @@ fn models_at(
     key: impl Fn(&str) -> String,
 ) -> Result<String, String> {
     let mut v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", MODELS))?;
+        serde_json::from_str(models).map_err(|e| crate::parse_error(MODELS, e))?;
     let providers = v
         .get_mut("providers")
         .and_then(|p| p.as_object_mut())
@@ -100,7 +100,7 @@ pub fn models(s: &Settings, f: &Factory) -> Result<Option<String>, String> {
 /// pushed as [`model_key_env`] for a factory on the gateway.
 pub fn providers(models: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{MODELS}: {e}"))?;
+        serde_json::from_str(models).map_err(|e| crate::parse_error(MODELS, e))?;
     Ok(v.get("providers")
         .and_then(|p| p.as_object())
         .ok_or_else(|| format!("{MODELS}: no providers"))?

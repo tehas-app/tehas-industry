@@ -3718,8 +3718,8 @@ pub fn with_industry_version(tokens: &str, version: &str) -> String {
 /// The endpoint `provider` has in a `models.json`: its `baseUrl`, which
 /// `tehas setup` checks offers the model.
 pub fn endpoint(models: &str, provider: &str) -> Result<String, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(models).map_err(|e| format!("{}: {e}", settings::MODELS))?;
+    let v: serde_json::Value = serde_json::from_str(models)
+        .map_err(|e| format!("{}: {}", settings::MODELS, redact::mask(&e.to_string())))?;
     v["providers"][provider]["baseUrl"]
         .as_str()
         .map(str::to_owned)

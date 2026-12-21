@@ -21,7 +21,8 @@ pub struct Answers {
 }
 
 pub fn parse(text: &str) -> Result<Answers, String> {
-    let a: Answers = toml::from_str(text).map_err(|e| e.to_string())?;
+    // The parser's error quotes the line it stopped at.
+    let a: Answers = toml::from_str(text).map_err(|e| redact::mask(&e.to_string()))?;
     if a.settings_url.trim().is_empty() {
         return Err("settings_url is empty".to_owned());
     }
@@ -67,4 +68,32 @@ pub fn save(l: &Layout, a: &Answers) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     std::fs::write(&path, a.to_toml()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers that do not parse are refused with the parser's error,
+    /// which quotes the line: a token on it is hidden, plain, behind a
+    /// written line end or behind a colour code, and the line's number is
+    /// still said.
+    #[test]
+    fn a_broken_line_is_refused_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::GithubToken)
+            .expect("the corpus has a host's token");
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let broken = format!(
+                "settings_url = \"git@github.com:acme/settings.git\"\nnames = \"x\"\nnote = {before}{}\n",
+                sample.value
+            );
+            let e = parse(&broken).unwrap_err();
+            assert!(e.contains("line 3"), "{before:?}: {e}");
+            shown.extend(sample.shows_in(&e).then_some(e));
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
+    }
 }

@@ -4,6 +4,16 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.1.9 (2026-12-21)
+
+Take this release soon. It has one change: industry hides a secret in more of what it says about a settings file it cannot read.
+
+These versions belong together: industry v2.1.9, tehas v2.1.3 to v2.1.6, and Obeya v2.0.0. The factory's files industry carries stay those of tehas v2.1.0, as in v2.1.8, so a factory may run any 2.1 release.
+
+### Changes
+
+- What industry says about a settings file it cannot read goes through its mask, as its logs do: `industry settings check`, the check an upgrade runs, `industry doctor` and the other commands that read the settings. The file and the number of the line are still named.
+
 ## v2.1.8 (2026-12-21)
 
 Take this release soon. It has one change: industry hides a secret in more of the forms that a program's output can give it.

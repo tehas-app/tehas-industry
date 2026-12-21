@@ -1844,4 +1844,44 @@ mod tests {
         HOST.with(|h| *h.borrow_mut() = None);
         assert!(provision::layout::load_settings(&l, &l.settings()).is_err());
     }
+
+    /// A line of industry.toml that does not parse is said by the check,
+    /// root's run for an upgrade and another user's alike, with the
+    /// parser's error, which quotes the line: a token on it is hidden,
+    /// plain, behind a written line end or behind a colour code, and the
+    /// line's number is still said.
+    #[test]
+    fn the_check_says_a_broken_line_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::GithubToken)
+            .expect("the corpus has a host's token");
+        let root = "Uid:\t0\t0\t0\t0\n";
+        let other = "Uid:\t1000\t1000\t1000\t1000\n";
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let dir = testing::TestDir::new("industry-check-broken-line");
+            let l = Layout::under(&dir);
+            let given = dir.join("given");
+            std::fs::create_dir_all(&given).unwrap();
+            let broken = format!("[adapter]\napp_id = 1\nnote = {before}{}\n", sample.value);
+            let toml = given.join(Path::new("industry").with_extension("toml"));
+            std::fs::write(toml, broken).unwrap();
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            for status in [root, other] {
+                SAID.with(|s| s.borrow_mut().clear());
+                let code = check_settings_on(status, &l, &given, None);
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                assert_eq!(code, Some(ExitCode::from(EX_CONFIG)), "{said:#?}");
+                assert!(
+                    said.iter()
+                        .any(|s| s.contains("TOML parse error at line 3")),
+                    "{before:?}: {said:#?}"
+                );
+                shown.extend(said.into_iter().filter(|s| sample.shows_in(s)));
+            }
+            HOST.with(|h| *h.borrow_mut() = None);
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
+    }
 }

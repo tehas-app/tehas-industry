@@ -7401,7 +7401,11 @@ const ENV_NO_MODEL: &str =
 /// A gateway on ROLE_MODELS, `extra` added to industry.toml, and factory
 /// acme-web on industry's models with an instance.env that names no model.
 fn roles_repo(extra: &str) -> Repo {
-    let repo = Repo::new();
+    roles_repo_in(Repo::new(), extra)
+}
+
+/// [`roles_repo`] in `repo`.
+fn roles_repo_in(repo: Repo, extra: &str) -> Repo {
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{extra}"));
@@ -7520,6 +7524,163 @@ fn models_need_a_gateway() {
         &repo,
         "[models] names models of industry's models.json, and there is no [gateway]",
     );
+}
+
+/// A models.json whose line 3 holds `value` where a list of models
+/// stands, so the reader's error quotes it. Each `before` is JSON's own
+/// writing of what stands before the token: nothing, a line end and a
+/// colour code, which the reader's error writes out again.
+fn models_of_the_wrong_shape(value: &str) -> Vec<String> {
+    ["", r"x\n", r"\u001b[31m"]
+        .iter()
+        .map(|before| {
+            format!(
+                "{{\"providers\": {{\n\"fleet\": {{\"baseUrl\": \"http://x/v1\", \"apiKey\": \"$TEHAS_MODEL_KEY_GATEWAY\",\n\"models\": \"{before}{value}\"}}\n}}}}\n"
+            )
+        })
+        .collect()
+}
+
+/// A factory's own models.json that its model lines cannot read is
+/// refused with the reader's error, the token in it hidden and the line's
+/// number still said. The load refuses a token in the file before this
+/// reads it, so here the file changes after the load.
+#[test]
+fn a_factory_models_json_of_the_wrong_shape_gives_no_lines_and_no_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::GithubToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for text in models_of_the_wrong_shape(&sample.value) {
+        let repo = roles_repo("\n[models]\ndefault = \"coder\"\n");
+        repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+        repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+        );
+        let s = repo.load().unwrap();
+        repo.write("factories/acme-web/models.json", &text);
+        let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+        assert!(
+            e.contains("models.json: ") && e.contains("line 3"),
+            "{text:?}: {e}"
+        );
+        shown.extend(sample.shows_in(&e).then_some(e));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}
+
+/// The corpus's secrets that stand in words around them: a name's value,
+/// what follows `Bearer`, a header's value and a link's password, each
+/// also with the digits of its value taken out, and then in lower case,
+/// as letters alone after a name in lower case pass the load's look for a
+/// secret. Each comes with its whole text as JSON writes it inside a
+/// string.
+fn worded_secrets() -> Vec<(redact::Sample, String)> {
+    let worded = redact::secret_samples().into_iter().filter(|s| {
+        matches!(
+            s.shape,
+            redact::Shape::NamedValue
+                | redact::Shape::Bearer
+                | redact::Shape::Authorization
+                | redact::Shape::UrlPassword
+        )
+    });
+    let mut out = Vec::new();
+    for s in worded {
+        let letters: String = s.value.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let lettered = redact::Sample {
+            shape: s.shape,
+            text: s.text.replace(&s.value, &letters),
+            value: letters,
+        };
+        let lowered = redact::Sample {
+            shape: s.shape,
+            text: lettered.text.to_lowercase(),
+            value: lettered.value.to_lowercase(),
+        };
+        for s in [s, lettered, lowered] {
+            let written = serde_json::to_string(&s.text).unwrap();
+            let inside = written[1..written.len() - 1].to_owned();
+            if !out.iter().any(|(_, w)| *w == inside) {
+                out.push((s, inside));
+            }
+        }
+    }
+    out
+}
+
+/// Industry's own models.json, which the gateway reads, of the wrong
+/// shape: the load refuses it with the reader's error, which quotes the
+/// string it stopped at. A secret in it is hidden, and the line's number
+/// is still said.
+#[test]
+fn the_gateways_models_json_of_the_wrong_shape_is_said_without_its_secret() {
+    // Those the load's look passes reach the gateway's reader: a name's
+    // value and a bearer's token among them.
+    let passed: Vec<_> = worded_secrets()
+        .into_iter()
+        .filter(|(s, _)| redact::holds_secret(&s.text).is_none())
+        .collect();
+    for shape in [redact::Shape::NamedValue, redact::Shape::Bearer] {
+        assert!(
+            passed.iter().any(|(s, _)| s.shape == shape),
+            "no {shape:?} passes the load's look"
+        );
+    }
+    let mut shown = Vec::new();
+    for (sample, inside) in passed {
+        for text in models_of_the_wrong_shape(&inside) {
+            let repo = roles_repo("");
+            repo.write("models.json", &text);
+            let problems = repo.load().err().unwrap_or_default();
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.starts_with("models.json: ") && p.contains("line 3")),
+                "{text:?}: {problems:#?}"
+            );
+            shown.extend(problems.into_iter().filter(|p| sample.shows_in(p)));
+        }
+    }
+    assert!(shown.is_empty(), "a secret shows in {shown:#?}");
+}
+
+/// A reader's error names the file by its whole path, as it stands, even
+/// where a folder's name looks like a secret: only the error is masked.
+#[test]
+fn a_models_json_of_the_wrong_shape_is_named_by_its_whole_path() {
+    let (folder, _) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| {
+            s.shape == redact::Shape::NamedValue && !s.text.contains([' ', '"', '\\', '/'])
+        })
+        .expect("the corpus has a name's value in one word");
+    assert_ne!(redact::mask(&folder.text), folder.text, "it looks secret");
+    let repo = roles_repo_in(
+        Repo(testing::TestDir::new(&folder.text)),
+        "\n[models]\ndefault = \"coder\"\n",
+    );
+    repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let (sample, inside) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| s.shape == redact::Shape::Bearer)
+        .expect("the corpus has a bearer's token");
+    let text = models_of_the_wrong_shape(&inside).remove(0);
+    repo.write("factories/acme-web/models.json", &text);
+    let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+    let path = repo.path().join("factories/acme-web/models.json");
+    assert!(e.starts_with(&format!("{}: ", path.display())), "{e}");
+    assert!(e.contains("line 3"), "{e}");
+    assert!(!sample.shows_in(&e), "{e}");
 }
 
 #[test]

@@ -104,6 +104,34 @@ fn a_file_it_cannot_read_stops_it_with_the_reason() {
     assert!(e.starts_with("industry.toml: "), "{e}");
 }
 
+/// A line of industry.toml that does not parse stops the rewrite, and so
+/// `industry settings check` and the upgrade's check, with the parser's
+/// error, which quotes the line: a token on it is hidden, plain, behind a
+/// written line end or behind a colour code, and the line's number is
+/// still said.
+#[test]
+fn a_broken_line_is_said_without_its_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::GithubToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for before in ["", r"x\n", "\u{1b}[31m"] {
+        let dir = old_tree();
+        let broken = format!("[adapter]\napp_id = 1\nnote = {before}{}\n", sample.value);
+        std::fs::write(dir.join("industry.toml"), broken).unwrap();
+        let scratch = testing::TestDir::new("settings-rewrite-broken");
+        let copied = rewritten(&dir, &scratch.join("copy")).err();
+        for e in [settings::rewrite(&dir).err(), copied] {
+            let e = e.expect("a broken line was rewritten");
+            assert!(e.starts_with("industry.toml: "), "{before:?}: {e}");
+            assert!(e.contains("line 3"), "{before:?}: {e}");
+            shown.extend(sample.shows_in(&e).then_some(e));
+        }
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}
+
 /// A factory.toml that is not TOML is left for the loader, as a missing one
 /// is, so `industry settings check` keeps the loader's whole list.
 #[test]
