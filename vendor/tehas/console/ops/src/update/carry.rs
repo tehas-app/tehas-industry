@@ -653,6 +653,24 @@ mod tests {
         assert_eq!(judge(" "), (String::from("?"), None));
     }
 
+    /// An update, of this version and of the ones before it, warns of a
+    /// setting that no file of these parts of the release names
+    /// (`unknown_keys` in release.rs). A name that is still read is named in
+    /// the manual, so it draws the load's own notice and not that warning.
+    #[test]
+    fn an_update_finds_every_old_setting_name_in_the_parts_it_searches() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for row in carry::rows().iter().filter(|r| r.kind == "setting") {
+            let found = std::process::Command::new("grep")
+                .args(["-rqsw", "--", row.old])
+                .args(["bin", "libexec", "lib", "host", "install.sh", "instances"])
+                .current_dir(&root)
+                .status()
+                .unwrap();
+            assert!(found.success(), "{} is named nowhere", row.old);
+        }
+    }
+
     /// The law of the 2.1 home: the old words answer with the notice, the
     /// new wins where both stand, writes go to the new alone, the upgrade
     /// removes the old token dirs.

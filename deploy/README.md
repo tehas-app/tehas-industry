@@ -19,8 +19,8 @@ sudo industry init
 ```
 
 `latest` names the newest stable release, never a beta or a release
-candidate. To try a pre-release on a test host, name its tag in place of the
-second line, for example `tag=v2.2.0-beta.2`, and run the rest as it stands.
+candidate. To try a pre-release on a test host, write its tag in the `tag=`
+line, for example `tag=v2.2.0-beta.4`, and run the rest as it stands.
 
 The installer runs only once its signature holds with industry's release
 key (`deploy/minisign.pub`) and its trusted comment names the tag it was
@@ -354,11 +354,13 @@ It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
 
 `secrets list` tells some lines by their number and a reason, and not by a
-name: a line the grammar refuses, and one with no value after its name but
-`=` or a comment glued to it. What looks like the name of such a line may be a part of a secret, for
-instance base64 that was stored with no name. Do not type it: a command line
-stays in the shell's history and in sudo's log. Take the line out by its
-number:
+name: a line the grammar refuses, and one that may be a value with no name:
+a name followed by `==` or `=#`, or by `=` and then nothing but more `=`,
+blanks or a comment, unless the name is written as programs name their
+variables. A value in quotes keeps the line listed. What looks like the name
+of such a line may be a part of a secret, for instance base64 that was
+stored with no name. Do not type it: a command line stays in the shell's
+history and in sudo's log. Take the line out by its number:
 
 ```
 sudo industry secrets list --factory acme-web
@@ -373,10 +375,9 @@ notes it. The lines below move up by one, so run `secrets list` again
 before the next. The readers restart, and the previous layer is kept, as for
 a name: delete the kept copy with the `rm` line the command prints, since it
 still holds the secret. Then store the value under its name with `secrets
-set`. A line of `industry.env` with no value after its name but `=` or a
-comment goes on to
-every factory, and a factory keeps its copy until the next `industry factory
-upgrade`.
+set`. A line of `industry.env` that may be a value with no name goes on
+to every factory, and a factory keeps its copy until the next `industry
+factory upgrade`.
 
 A factory's client certificate and key for the gateway's adapter upstream
 are not a layer: they are two files the operator keeps on the host, named

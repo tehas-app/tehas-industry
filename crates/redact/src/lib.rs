@@ -18,7 +18,7 @@ mod shapes;
 // tests reach (`tests-reach`).
 #[doc(hidden)]
 pub use corpus::{Sample, plain_lines, secret_samples};
-pub use find::{Shape, find, holds_secret, inside_words, mask};
+pub use find::{Shape, find, find_joined, holds_secret, inside_words, mask, mask_joined};
 pub use known::Known;
 pub use secret::Secret;
 

@@ -491,16 +491,13 @@ fn a_sinks_answer_is_read_by_the_host() {
         let answer = h.fetch(&id, limit, &mut into);
         (answer, into)
     };
-    // The host's own answer of more than the limit is a file cut short,
-    // written nowhere, though the adapter was asked for no more.
-    let cut = Outcome::Unavailable {
-        why: Passing::Broken,
-        sent: Sent::Maybe,
-    };
+    // The host's own answer of more than the limit is too large, though
+    // the adapter was asked for no more.
+    let over = Outcome::Unread(Unread::TooLarge);
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 1 << 20);
     assert_eq!((answer, into), (Ok(()), vec![7; 64]));
     let (answer, into) = fetch(Lie::Sink(200, vec![7; 64]), 63);
-    assert_eq!(answer, Err(cut.clone()));
+    assert_eq!(answer, Err(over.clone()));
     assert!(into.is_empty());
     for (status, want) in [
         (404, Outcome::NotFound),
@@ -550,7 +547,7 @@ fn a_sinks_answer_is_read_by_the_host() {
                 sent: Sent::No,
             },
         ),
-        (HttpError::TooLarge, cut.clone()),
+        (HttpError::TooLarge, over.clone()),
         (HttpError::Cut, Outcome::Unread(Unread::Cut)),
         (HttpError::Spent, Outcome::Unread(Unread::Cut)),
     ] {
@@ -1317,4 +1314,160 @@ fn body_edits_together_whose_second_part_times_out_is_the_timeout() {
         "the failed part fails the read with its word"
     );
     assert_eq!(site.calls(of), 2, "no part is asked past the failed one");
+}
+
+/// An adapter on `w` whose writes are pinned and whose every port call takes
+/// over a second, and the ends the shim gave those calls since last asked.
+fn slow(w: &World) -> (Adapter, impl Fn() -> Vec<At>) {
+    let ends = probe::Ends::default();
+    let gives = probe::HostGives {
+        bot: Arc::new(FACTORY_BOT.and_then(std::num::NonZeroU64::new)),
+        pin: Some(w.project_id()),
+        slow: Some(Arc::clone(&ends)),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let adapter = probe::made_linked(
+        FakeSite::new(w),
+        Lie::None,
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the probe answers the world");
+    (adapter, move || std::mem::take(&mut *ends.lock().unwrap()))
+}
+
+/// The parts of a read of many keys share the one bound of a served call,
+/// which is what the caller waits for.
+#[test]
+fn the_parts_of_a_read_end_together() {
+    let (adapter, ends) = slow(&World::same_item());
+    let mut h = adapter.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    ends();
+    assert_eq!(h.several(&nos, Depth::Cut { notes: 0 }).len(), 23);
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+
+    let mut h = adapter.code_host(&full(), C).unwrap();
+    let filter = ChangeFilter {
+        numbers: (1..=23).filter_map(ChangeNo::new).collect(),
+        ..Default::default()
+    };
+    ends();
+    h.changes(&filter, b(50)).expect("the changes are read");
+    let got = ends();
+    assert_eq!(got.len(), 3, "ten numbers to a part");
+    assert!(got.iter().all(|e| *e == got[0]), "{got:?}");
+}
+
+/// A second from now, by the host's clock, taken at the start of a fresh
+/// second: the bound a slow call, which takes over one, will pass, while
+/// what is asked at once begins before it, however late in its second the
+/// law began.
+pub(crate) fn soon() -> At {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    let late = now().subsec_nanos();
+    std::thread::sleep(std::time::Duration::from_nanos(u64::from(
+        1_000_000_000 - late,
+    )));
+    At::new(i64::try_from(now().as_secs()).unwrap() + 1)
+}
+
+/// What a call at or past its deadline answers: never entered, so nothing
+/// was sent.
+const TIMEOUT: Outcome = Outcome::Unavailable {
+    why: Passing::Timeout,
+    sent: Sent::No,
+};
+
+/// The parts of a batched read share the one bound of the served call:
+/// a part that would begin after it is not asked, and its keys answer
+/// the timeout with nothing sent, while the part read before the bound
+/// keeps its answers.
+#[test]
+fn a_part_of_a_batched_read_that_begins_past_the_bound_is_not_asked() {
+    let (adapter, ends) = slow(&World::same_item());
+    let view = adapter.until(soon());
+    let mut h = view.blueprints(&full(), C).unwrap();
+    let nos: Vec<BlueprintNo> = (1..=23).filter_map(BlueprintNo::new).collect();
+    ends();
+    let got = h.several(&nos, Depth::Cut { notes: 0 });
+    let asked = ends();
+    assert_eq!(
+        asked.len(),
+        1,
+        "the two parts that begin past the bound are not asked"
+    );
+    assert_eq!(got.len(), 23, "every key is answered");
+    for (i, (_, d)) in got.iter().enumerate() {
+        if i < 10 {
+            if let Err(o) = d {
+                assert_ne!(
+                    *o, TIMEOUT,
+                    "the part asked before the bound keeps its answers"
+                );
+            }
+        } else {
+            assert_eq!(*d, Err(TIMEOUT), "key {i} of a part never asked");
+        }
+    }
+}
+
+/// A write shares the bound with what is asked before it, the pin's question
+/// and the author of a comment: with one of its own it could go out after the
+/// caller gave it up, looked for it and sent it again.
+#[test]
+fn a_write_ends_with_the_questions_before_it() {
+    let (w, id) = commented(&World::same_item());
+    let (adapter, ends) = slow(&w);
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    h.comment(bp(first_blueprint(&w)), "a note", &[])
+        .expect("the note is made");
+    let got = ends();
+    assert_eq!(got.len(), 2, "the pin's question, then the write");
+    assert_eq!(got[0], got[1], "the write ends with its question");
+
+    let mut h = adapter.blueprint_writes(&full(), C).unwrap();
+    ends();
+    edit(h.as_mut(), &id("the factory's")).expect("the comment is edited");
+    let got = ends();
+    assert_eq!(
+        got.len(),
+        4,
+        "the law's own read, the pin, the author, the edit"
+    );
+    assert_eq!(got[1], got[3], "the edit ends with the whole call");
+}
+
+/// The write's end is the end of its question too: when the question is
+/// answered past the bound they share, the call ends there and the write
+/// is not asked: the caller has given the call up, and a retry of it
+/// could make the write twice.
+#[test]
+fn a_write_answered_past_the_bound_of_its_pin_question_is_not_asked() {
+    let (w, _id) = commented(&World::same_item());
+    let (adapter, ends) = slow(&w);
+    let view = adapter.until(soon());
+    let mut h = view.blueprint_writes(&full(), C).unwrap();
+    ends();
+    let got = h.comment(bp(first_blueprint(&w)), "a note", &[]);
+    let asked = ends();
+    assert_eq!(
+        got,
+        Err(TIMEOUT),
+        "the call ends where its question went past the bound"
+    );
+    assert_eq!(
+        asked.len(),
+        1,
+        "the pin's question is asked, the write past the bound is not"
+    );
 }

@@ -38,7 +38,8 @@ use tehas_ports as p;
 use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
 use crate::lend::{handle_item, links_item, person_item, Book};
-use crate::sockets::{self, Port, Socket};
+use crate::names::{For, Names, Resolved};
+use crate::sockets::{Port, Serve};
 use crate::typed::{decode, encode};
 
 /// What `Tickets::new_ticket_link` answers where the adapter's call traps
@@ -52,7 +53,7 @@ pub const NO_LINK: &str = "https://adapter.invalid/";
 /// its own: what crossed is the host's word alone, and `meter` asks it
 /// (10.5, the pin laws read it over the socket).
 struct Inner {
-    socket: Socket,
+    socket: Serve,
     sock_dir: PathBuf,
     link: Mutex<Link>,
     realms: Vec<p::Realm>,
@@ -123,10 +124,12 @@ struct Confirmed {
     on: Option<u64>,
 }
 
-/// One view: the shared connection and the deadline `Site::until` set.
+/// One view: the shared connection, the deadline `Site::until` set, and
+/// the lender's addresses for the calls that end by it.
 struct SiteView {
     inner: Arc<Inner>,
     until: Option<p::At>,
+    names: Names,
 }
 
 /// What the caller brings to one `over`: the addresses the lender
@@ -149,7 +152,7 @@ impl SiteView {
         // The lender's slow work goes first, as the links do: a resolver
         // that keeps a call waiting holds no other call, and ages no
         // connection, from behind the connection's lock.
-        let resolved = self.stamp_resolved();
+        let resolved = self.stamp_resolved(For::Call);
         let mut link = self.link();
         self.over(
             &mut link,
@@ -165,11 +168,15 @@ impl SiteView {
     }
 
     /// The lender's addresses for one call, asked before the call takes
-    /// the connection's lock, with the time the call's deadline leaves.
-    fn stamp_resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
-        match &self.inner.keys {
-            Some(keys) => keys.resolved(self.stamp_wait()),
-            None => Vec::new(),
+    /// the connection's lock, with the time the call's deadline leaves. A
+    /// view with a deadline asks once for its handles and its call, since
+    /// the asking takes the call's own time (`names`); a view with none
+    /// lives as long as the program, and asks at each call.
+    fn stamp_resolved(&self, what: For) -> Resolved {
+        match (&self.inner.keys, self.until) {
+            (None, _) => Vec::new(),
+            (Some(keys), None) => keys.resolved(None),
+            (Some(keys), Some(_)) => self.names.of(keys.as_ref(), what, || self.stamp_wait()),
         }
     }
 
@@ -326,9 +333,11 @@ impl SiteView {
         // socket's scope too (10.4).
         args.extend(stamp_args(resolved));
         let keys = self.inner.keys.as_ref();
-        // A scope of no word says nothing: it is not sent.
+        // A scope of no word says nothing: it is not sent. The agent's
+        // socket answers no call without its word, so there the site's
+        // own questions carry it too.
         let scope = keys
-            .filter(|_| port != Port::Site)
+            .filter(|_| port != Port::Site || self.inner.socket == Serve::Agent)
             .and_then(|k| k.scope())
             .and_then(crate::words::scope_word);
         if let Some(word) = scope {
@@ -635,6 +644,16 @@ pub trait Lender: Send + Sync {
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         Vec::new()
     }
+    /// The addresses of the names that `got`, an earlier answer of this
+    /// lender, has none of, asked as `resolved` asks; nothing is asked
+    /// where it has them all. A lender of one name asks where it has none.
+    fn missing(&self, got: &Resolved, within: Option<Duration>) -> Resolved {
+        if got.is_empty() {
+            self.resolved(within)
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 /// Where a caller takes the links each board call carries (10.2): the
@@ -659,7 +678,7 @@ impl AdapterSite {
     /// from it too.
     pub fn connect_lending(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Arc<dyn Lender>,
     ) -> Result<AdapterSite, Down> {
@@ -679,7 +698,7 @@ impl AdapterSite {
     /// refuses them all before anything is sent.
     pub fn connect(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
     ) -> Result<AdapterSite, Down> {
         AdapterSite::connect_with(sock_dir, socket, pin, None)
@@ -691,7 +710,7 @@ impl AdapterSite {
     /// names no bot id, so nothing it reads is the factory's own.
     pub fn connect_linked(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Arc<dyn LinkBook>,
@@ -706,7 +725,7 @@ impl AdapterSite {
     /// it (`state/account-ids`); None, or 0, names none.
     pub fn connect_as(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         bot: Option<u64>,
         keys: Option<Arc<dyn Lender>>,
@@ -717,7 +736,7 @@ impl AdapterSite {
 
     fn connect_with(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
@@ -726,7 +745,7 @@ impl AdapterSite {
 
     fn connect_all(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Option<Arc<dyn LinkBook>>,
@@ -737,6 +756,7 @@ impl AdapterSite {
         // writes: a host that is down, silent or unreadable stops the
         // command (hard rule 2), and never leaves a half-built site over a
         // broken socket.
+        let socket = socket.into();
         let mut conn = Connection::connect(sock_dir, socket)?;
         let mut refused = |_id: u64| None;
         let realms = match conn.call(Port::Site, "realms", Vec::new(), None, None, &mut refused) {
@@ -792,6 +812,7 @@ impl AdapterSite {
                     later: Mutex::new(Vec::new()),
                 }),
                 until: None,
+                names: Names::default(),
             }),
         })
     }
@@ -803,7 +824,7 @@ impl AdapterSite {
     /// handle's calls are metered by the host alone, under this caller's
     /// name as the open carries it.
     fn open(&self, port: Port, by: &p::Actor, caller: p::Caller) -> p::Got<Box<Remote>> {
-        if !sockets::serves(self.view.inner.socket, port) {
+        if !self.view.inner.socket.serves(port) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
@@ -817,7 +838,7 @@ impl AdapterSite {
         };
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let links = self.view.links_for(port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Handle);
         let opened = {
             let mut link = self.view.link();
             self.view.open_on(
@@ -851,7 +872,7 @@ impl AdapterSite {
     /// with no upstream answers the port with the refusal its wire gives
     /// with none.
     pub fn mint_cycle(&self, read_only: bool) -> p::Got<p::Token> {
-        if !sockets::serves(self.view.inner.socket, Port::Mint) {
+        if !self.view.inner.socket.serves(Port::Mint) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
@@ -1036,6 +1057,7 @@ impl p::Site for AdapterSite {
             view: Arc::new(SiteView {
                 inner: self.view.inner.clone(),
                 until: Some(until),
+                names: Names::default(),
             }),
         })
     }
@@ -1076,7 +1098,7 @@ impl Remote {
         bound: Option<StreamBound<'_>>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Call);
         let mut link = self.view.link();
         let on = if held {
             self.confirm(&mut link, &resolved)?
@@ -1276,7 +1298,7 @@ impl Remote {
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         {
-            let resolved = self.view.stamp_resolved();
+            let resolved = self.view.stamp_resolved(For::Call);
             let mut link = self.view.link();
             self.confirm(&mut link, &resolved)?;
         }
@@ -1357,8 +1379,7 @@ impl p::Reports for Remote {
 
 impl p::Cites for Remote {
     /// The site's own words of the cite; a call that gave no answer reads
-    /// empty, and an empty cite names nothing: its one caller, `pull_cite`,
-    /// then spells the address itself.
+    /// empty, and an empty cite names nothing.
     fn cite(&self, what: &p::Cite) -> String {
         self.ask("cite", &(what,)).unwrap_or_default()
     }
@@ -1892,13 +1913,14 @@ impl p::Board for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sockets::Socket;
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.
     fn bare_view() -> SiteView {
         SiteView {
             inner: Arc::new(Inner {
-                socket: Socket::Dispatch,
+                socket: Socket::Dispatch.into(),
                 sock_dir: PathBuf::from("."),
                 link: Mutex::new(Link {
                     conn: None,
@@ -1914,6 +1936,7 @@ mod tests {
                 later: Mutex::new(Vec::new()),
             }),
             until: None,
+            names: Names::default(),
         }
     }
 

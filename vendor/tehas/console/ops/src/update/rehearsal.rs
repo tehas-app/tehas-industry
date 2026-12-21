@@ -35,8 +35,9 @@ fn scratch() -> PathBuf {
 }
 
 /// The stubs every law runs against, in one directory of its own that outlives
-/// the laws' own: the minisign that only accepts the key built into tehas and
-/// refuses a signature saying so, a docker that answers nothing, and the
+/// the laws' own: the minisign that only accepts the key built into tehas,
+/// refuses a signature saying so and answers -Q with the trusted comment, here
+/// the first line of the .minisig, a docker that answers nothing, and the
 /// instance whose settings every law carries over alike. All laws ask the same
 /// values, so the process-wide settings they set answer alike whichever of
 /// them runs. The instance directory comes back for the law that reads the
@@ -48,7 +49,7 @@ fn stubs() -> PathBuf {
     let key = dir.join("built-in.pub");
     put(&key, built_in::KEY, false);
     let script = format!(
-        "#!/bin/sh\nk=\nx=\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" != -p ] || k=$2\n  [ \"$1\" != -x ] || x=$2\n  shift\ndone\ncmp -s \"$k\" '{}' || exit 1\ngrep -q refused \"$x\" && exit 1\nexit 0\n",
+        "#!/bin/sh\nk=\nx=\nQ=\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" != -Q ] || Q=1\n  [ \"$1\" != -p ] || k=$2\n  [ \"$1\" != -x ] || x=$2\n  shift\ndone\ncmp -s \"$k\" '{}' || exit 1\ngrep -q refused \"$x\" && exit 1\n[ -z \"$Q\" ] || head -n 1 \"$x\"\n",
         key.display()
     );
     put(&dir.join("minisign"), &script, true);
@@ -284,12 +285,13 @@ fn the_2_1_run_carries_the_instance_settings_and_appends_to_the_history() {
 fn the_2_1_download_verifies_only_against_its_sha256_and_the_key_built_into_tehas() {
     stubs();
     const T: &str = "tehas-v2.1.0-linux-x86_64.tar.gz";
+    const SIGNED: &[u8] = b"tehas v2.1.0 tehas-v2.1.0-linux-x86_64.tar.gz\n";
     let honest = tarball_of_2_1("build-honest");
     let hex = sum::sha256_hex(&honest);
 
     // Honest, with a key a release left beside the versions: the built-in key
     // is the only one asked, and the host switches.
-    let (d, host, rc) = download_case("honest", T, &honest, &format!("{hex}  {T}\n"), b"signed");
+    let (d, host, rc) = download_case("honest", T, &honest, &format!("{hex}  {T}\n"), SIGNED);
     assert_eq!(rc, 0);
     assert_eq!(current_names(&d), Path::new("versions/v2.1.0"));
     assert_eq!(release::installed(&host), "v2.1.0");
@@ -299,13 +301,7 @@ fn the_2_1_download_verifies_only_against_its_sha256_and_the_key_built_into_teha
     // A byte changed after the sum was written: refused, and nothing changed.
     let mut tampered = honest.clone();
     tampered[0] ^= 0x01;
-    let (d, host, rc) = download_case(
-        "tampered",
-        T,
-        &tampered,
-        &format!("{hex}  {T}\n"),
-        b"signed",
-    );
+    let (d, host, rc) = download_case("tampered", T, &tampered, &format!("{hex}  {T}\n"), SIGNED);
     assert_eq!(rc, 1);
     assert_refused(&d, &host);
     assert!(
@@ -319,7 +315,7 @@ fn the_2_1_download_verifies_only_against_its_sha256_and_the_key_built_into_teha
         T,
         &honest,
         &format!("{hex}  tehas-v9.9.9-linux-x86_64.tar.gz\n"),
-        b"signed",
+        SIGNED,
     );
     assert_eq!(rc, 1);
     assert_refused(&d, &host);
@@ -335,6 +331,21 @@ fn the_2_1_download_verifies_only_against_its_sha256_and_the_key_built_into_teha
         &honest,
         &format!("{hex}  {T}\n"),
         b"refused",
+    );
+    assert_eq!(rc, 1);
+    assert_refused(&d, &host);
+    assert!(
+        !d.0.join("versions/v2.1.0").exists(),
+        "a refused release left a tree on the host"
+    );
+
+    // The release key's signature of another version: refused.
+    let (d, host, rc) = download_case(
+        "another-version",
+        T,
+        &honest,
+        &format!("{hex}  {T}\n"),
+        b"tehas v2.0.1 tehas-v2.0.1-linux-x86_64.tar.gz\n",
     );
     assert_eq!(rc, 1);
     assert_refused(&d, &host);

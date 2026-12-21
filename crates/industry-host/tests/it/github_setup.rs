@@ -936,6 +936,74 @@ fn repos_takes_no_settings_repository_from_a_padded_remote_today() {
     adds(&padded, &[]);
 }
 
+/// The example's settings with a `[[skills]]` repository and Obeya, an
+/// annex, run beside the workshop on a pool with a model server.
+fn with_skills_and_an_annex(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let server = "\nservers = [{ url = \"https://models.example.org/v1\", \
+                  token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]\n";
+    let mut text = text.replace("\nservers = []\n", server);
+    text.push_str(
+        "\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\n\
+         \n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nannexes = [\"obeya\"]\n\
+         \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+/// `industry github setup` and `industry github check` reach the factories'
+/// repositories and the settings repository, and leave out a `[[skills]]`
+/// repository and an annex's (tehas-app/tehas-industry#2930): the app is
+/// neither asked about them nor told to be installed there.
+#[test]
+fn setup_and_check_leave_the_skills_and_the_annex_repositories_out() {
+    let (_root, l) = host();
+    with_skills_and_an_annex(&l);
+    let loaded = industry_host::load(&l, &l.settings()).unwrap();
+    let s = &loaded.settings;
+    assert_eq!(s.skills.len(), 1, "the skills repository is read");
+    assert!(s.obeya_on(), "the annex is read");
+    let annex = settings::view::annex::OBEYA.repo;
+    let out = ["acme/skills", annex];
+    let repos = industry_host::github_repos(s, &l.settings(), URL);
+    for want in ["example-org/acme-web", "example-org/settings"] {
+        assert!(repos.iter().any(|r| r == want), "{want}: {repos:?}");
+    }
+    for repo in out {
+        assert!(!repos.iter().any(|r| r == repo), "{repo}: {repos:?}");
+    }
+
+    let r = Fake::default();
+    let secrets = holds_key(settings::GITHUB_APP_KEY);
+    let report = on(&r, &l, |on| industry_host::github_check(on, &secrets)).unwrap();
+    let lines = report.lines.join("\n");
+    for line in ["example-org/acme-web: ok", "example-org/settings: ok"] {
+        assert!(report.lines.iter().any(|l| l == line), "{line}: {lines}");
+    }
+    for repo in out {
+        assert!(!lines.contains(repo), "the check names {repo}: {lines}");
+        assert!(!r.asked("app").iter().any(|a| a == repo), "{repo}");
+    }
+
+    let r = Fake::holding(LAYER, &holds_key(settings::GITHUB_APP_KEY));
+    let mut p = Script::default();
+    let (done, said) = setup(&r, &l, &Options::default(), &mut p);
+    assert_eq!(done, Ok(Done::Checked));
+    for line in ["example-org/acme-web: ok", "example-org/settings: ok"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    for repo in out {
+        assert!(!said.contains(repo), "the setup names {repo}: {said}");
+        assert!(!r.asked("app").iter().any(|a| a == repo), "{repo}");
+    }
+}
+
 /// The check's line for other-org/releases when its `app` call is refused
 /// with `fault`, and how many problems the report counts.
 fn check_line_for(fault: Option<Outcome>) -> (String, usize) {

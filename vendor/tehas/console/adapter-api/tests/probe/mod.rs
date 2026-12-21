@@ -666,6 +666,10 @@ pub enum Lie {
     Sink(u16, Vec<u8>),
     /// The host's `http` answers a sink's request with this error.
     SinkError(HttpError),
+    /// `fetch` asks for the file whatever its length, as a component does
+    /// that cannot know it, and the host streams it to the limit of the
+    /// call and cuts it there, as the gate does.
+    Unmeasured,
     /// Each code host read and each code host write given no files first
     /// reads this file through the host's `blobs`, and traps unless that
     /// read is `refused(invalid)`: an adapter that reads a file outside a
@@ -760,16 +764,46 @@ pub struct Host {
     /// The bot of the entry now entering, set by `owner` just before the
     /// same entry's `bounded`.
     pending_bot: Option<Option<std::num::NonZeroU64>>,
+    /// Where a slow host keeps the end each port call was given.
+    slow: Option<Ends>,
 }
+
+/// The end the shim gave each port call, oldest first.
+pub type Ends = Arc<Mutex<Vec<At>>>;
 
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
 pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
 
 /// A sink's request through the probe's store reads its answer whole, as
-/// the fake's does; the sink laws that want the streaming path drive the
-/// real gate instead.
-impl tehas_adapter_api::shim::Sinks for Host {}
+/// the fake's does, and writes what the limit lets through of one past it
+/// ([`Lie::Unmeasured`]); the sink laws that want the streaming path drive
+/// the real gate instead.
+impl tehas_adapter_api::shim::Sinks for Host {
+    fn request_sink(
+        &mut self,
+        req: Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Answer, HttpError> {
+        let mut answer = Http::request(self, req)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        let body = std::mem::take(&mut answer.body);
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        let over = body.len() > most;
+        if over && !matches!(self.lie, Lie::Unmeasured) {
+            return Err(HttpError::TooLarge);
+        }
+        into.write_all(&body[..body.len().min(most)])
+            .map_err(|_| HttpError::Unavailable(w::Sent::Maybe))?;
+        if over {
+            return Err(HttpError::TooLarge);
+        }
+        Ok(answer)
+    }
+}
 
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {
@@ -785,7 +819,12 @@ impl Given for Host {
 
     /// The entry entering the adapter now: kept beside the bot just
     /// given, so a law can say which entry named the factory's id.
-    fn bounded(&mut self, _end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+    fn bounded(&mut self, end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+        if let (Some(ends), Some(_)) = (&self.slow, &call) {
+            ends.lock().unwrap_or_else(|p| p.into_inner()).push(end);
+            // Past a whole second, the stride a deadline is counted in.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
         let bot = self.pending_bot.take().unwrap_or_default();
         self.entered
             .lock()
@@ -1361,6 +1400,8 @@ pub struct HostGives {
     /// Where the host keeps the entries the shim entered, for the laws
     /// that read them back.
     pub entered: Entered,
+    /// Where the ends of the port calls go; each then takes over a second.
+    pub slow: Option<Ends>,
 }
 
 impl HostGives {
@@ -1373,6 +1414,7 @@ impl HostGives {
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
             entered: Arc::default(),
+            slow: None,
         }
     }
 }
@@ -1401,6 +1443,7 @@ pub fn made_linked(
             files: Files::default(),
             entered: gives.entered.clone(),
             pending_bot: None,
+            slow: gives.slow,
         },
     );
     Adapter::new(store, component, &linker, gives.links, gives.pin, gives.bot)

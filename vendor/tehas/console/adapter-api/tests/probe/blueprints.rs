@@ -210,7 +210,10 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]blueprints.fetch",
         |mut s: Ctx<'_>, (h, a, limit): (H, String, String)| {
-            let most = arg(from::decimal(&limit))?;
+            let most = match s.data().lie() {
+                Lie::Unmeasured => u64::MAX,
+                _ => arg(from::decimal(&limit))?,
+            };
             let mut bytes = Vec::new();
             let answer =
                 blueprints(&mut s, &h)?.fetch(&AttachmentId::new(a.clone()), most, &mut bytes);

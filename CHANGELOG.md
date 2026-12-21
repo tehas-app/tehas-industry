@@ -4,6 +4,21 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-beta.4 (2026-12-21)
+
+The fourth beta of the 2.2 line. Industry hides a secret in more of the forms that a program's output can give it, and the guide names the line that takes a pre-release's tag and says which lines `industry secrets list` tells by their number. A host on v2.2.0-beta.3 takes it with `sudo industry upgrade`. These versions belong together: industry v2.2.0-beta.4 and tehas v2.2.0-beta.3. For test hosts only.
+
+### Changes
+
+- The vendored tehas kit, and the adapter host and front door industry runs, move to the factory's signed v2.2.0-beta.3 release
+- The guide names the `tag=` line as the one to change when you install a pre-release
+- Industry hides a secret in more of the forms that a program's output can give it, in its logs and answers and in the workshop's console. A long line is still read in time that grows with its length
+- The guide and the contract say which lines of a secrets file `industry secrets list` tells by their number as the list itself decides, on the raw line: a name followed by `==` or `=#`, or by `=` and then nothing but more `=`, blanks or a comment, unless the name is written as programs name their variables; a value in quotes keeps the line listed (tehas-app/tehas-industry#3112)
+
+### Known issues
+
+- The known issues of v2.2.0-beta.2, below, hold for this release too.
+
 ## v2.2.0-beta.3 (2026-12-21)
 
 v2.2.0-beta.2 was tagged but never released: its release run stopped on a test of the workshop that assumed an order the program does not keep. This release carries all of v2.2.0-beta.2, as its section below says, and nothing else: the test now holds its own order. Read the notes of v2.2.0-beta.2 as this release's, its adopter action too. These versions belong together: industry v2.2.0-beta.3 and tehas v2.2.0-beta.1. For test hosts only.

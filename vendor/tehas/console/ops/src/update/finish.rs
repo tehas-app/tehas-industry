@@ -188,6 +188,17 @@ const PLUGINS_RUN: &str =
 /// src/update/root.rs words them for the tree it installed from, and runs
 /// nothing, as the other `later:` lines say commands they cannot run.
 fn plugins_later(home: &Path, step: &str) -> Option<String> {
+    missing_files(home).map(|missing| {
+        format!(
+            "later: {PLUGINS_RUN}, and {missing}; until that run goes, no call of the factory reaches GitHub and the factory starts nothing. Root's step:\n{step}"
+        )
+    })
+}
+
+/// Which of the five files are missing under `home`, in the words both later
+/// lines say it, this one and install.sh's (src/update/adapter.rs); None when
+/// all stand.
+pub(super) fn missing_files(home: &Path) -> Option<String> {
     let mut missing: Vec<String> = PLUGIN_CALLERS
         .iter()
         .copied()
@@ -207,12 +218,7 @@ fn plugins_later(home: &Path, step: &str) -> Option<String> {
     if !home.join(".config/tehas").join(SOCKET_FILE).is_file() {
         missing.push(SOCKET_FILE.to_string());
     }
-    (!missing.is_empty()).then(|| {
-        format!(
-            "later: {PLUGINS_RUN}, and these are missing: {}; until that run goes, no call of the factory reaches GitHub and the factory starts nothing. Root's step:\n{step}",
-            missing.join(", ")
-        )
-    })
+    (!missing.is_empty()).then(|| format!("these are missing: {}", missing.join(", ")))
 }
 
 /// The plugins line of a run whose account comes from the environment: the

@@ -26,7 +26,8 @@
 //! together), `unit <name>` for a unit of host/systemd, and
 //! `refused <feature> <reason>` for a feature that is on and that the tree
 //! cannot install: the adapter, whose component and route table only a
-//! release carries. Beside the trio it names the release's kit, held here to
+//! release carries. A release that lacks one of them is refused whole, on
+//! `refused tree <reason>` (src/update/way.rs). Beside the trio it names the release's kit, held here to
 //! the entry of the pinned component before install.sh writes a thing:
 //! `kitdir <path>` for the folder the install must hold swept to the release
 //! (its files, when the entry names a kit, follow as `kitfile <path>` for
@@ -44,7 +45,7 @@
 //! user can write `<root>`, and root would run what it holds. Exit 0,
 //! 1 a file of the checkout is missing, 64 usage.
 
-use super::{fault, say, tell};
+use super::{fault, say, tell, way};
 use std::env;
 use std::fs::{self, File};
 use std::io;
@@ -189,12 +190,17 @@ fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
     let at = |p: &str| Path::new("libexec").join(p);
     // Only a release carries what the adapter host reads beside its program:
     // a checkout builds none, and an install that cannot give all of it gives
-    // none of the adapter.
+    // none of the adapter. A release that lacks any of it is no release of
+    // ours, and install.sh stops on it.
     let on = programs.contains(&"tehas-adapter");
-    let refusal = on
-        .then(|| features::adapter_left_out(root))
-        .flatten()
-        .map(|why| format!("refused adapter {why}"));
+    let release = way::is_release(root);
+    let refusal = match (on, release) {
+        (false, _) => None,
+        (true, true) => way::lacks(root).map(|why| format!("refused tree {why}{}", way::CURE)),
+        (true, false) => {
+            features::adapter_left_out(root).map(|why| format!("refused adapter {why}"))
+        }
+    };
     if refusal.is_some() {
         programs.retain(|p| *p != "tehas-adapter");
     }
@@ -223,7 +229,10 @@ fn featured(root: &Path, get: &dyn Fn(&str) -> String) -> Vec<String> {
         .chain(kit_lines)
         .chain(units.into_iter().map(|u| format!("unit {u}")))
         .chain(refusal)
-        .chain(kit_refusal.map(|why| format!("refused kit {why}")))
+        .chain(kit_refusal.map(|why| {
+            let cure = if release { way::CURE } else { "" };
+            format!("refused kit {why}{cure}")
+        }))
         .collect()
 }
 
@@ -917,6 +926,94 @@ mod tests {
         let tree = release_tree("featured-no-component");
         fs::remove_file(tree.0.join("libexec").join(features::ADAPTER_COMPONENT)).unwrap();
         assert_eq!(featured(tree.0.path(), &get(&[])), [refused()]);
+    }
+
+    /// [`release_tree`] with the mark of a release, its pin and its entry told
+    /// the sums of the files it carries.
+    fn whole_release(name: &str) -> super::super::testing::Dir {
+        let d = release_tree(name);
+        d.file("VERSION", "v2.2.0\n");
+        let sum = tehas_core::sum::sha256_hex(b"x");
+        let read = |file: &str| fs::read_to_string(d.0.join(file)).unwrap();
+        let pin = read(features::ADAPTER_PIN_FILE);
+        let component = features::AdapterPin::parse(&pin).unwrap().component;
+        let entries = read(features::PLUGINS_DEFAULT);
+        let held: serde_json::Value = serde_json::from_str(&entries).unwrap();
+        let routes = held["entries"][0]["entry"]["routes_sha256"].as_str();
+        d.file(features::ADAPTER_PIN_FILE, &pin.replace(&component, &sum));
+        d.file(
+            features::PLUGINS_DEFAULT,
+            &entries
+                .replace(&component, &sum)
+                .replace(routes.unwrap(), &sum),
+        );
+        d
+    }
+
+    #[test]
+    fn a_release_that_lacks_a_part_of_its_adapter_is_refused_with_the_part_and_the_cure() {
+        let whole = whole_release("whole");
+        assert_eq!(
+            featured(whole.0.path(), &get(&[])),
+            TRIO.into_iter()
+                .chain(["kitdir libexec/adapter/kit"])
+                .collect::<Vec<_>>()
+        );
+        let refused = |d: &super::super::testing::Dir, why: &str| {
+            assert_eq!(
+                featured(d.0.path(), &get(&[])),
+                [format!("refused tree {why}{}", way::CURE)]
+            );
+        };
+        for (file, what) in [
+            (features::ADAPTER_COMPONENT, "adapter component"),
+            (features::ADAPTER_ROUTES, "adapter route table"),
+            (features::ADAPTER_OPERATIONS, "table of adapter operations"),
+        ] {
+            let d = whole_release("lacks");
+            fs::remove_file(d.0.join("libexec").join(file)).unwrap();
+            refused(
+                &d,
+                &format!("this release carries no {what}, libexec/{file}"),
+            );
+        }
+        // Another component or table than the pinned one is no part of it.
+        let d = whole_release("other-component");
+        d.file(Path::new("libexec").join(features::ADAPTER_COMPONENT), "y");
+        refused(
+            &d,
+            "the component's sha256 is not the one this release pins",
+        );
+        let d = whole_release("other-table");
+        d.file(Path::new("libexec").join(features::ADAPTER_ROUTES), "y");
+        refused(
+            &d,
+            "libexec/adapter/dist/routes.json is not the route table this release's entry names",
+        );
+        // The kit keeps its own word, and gets the cure too.
+        let d = whole_release("no-kit");
+        let entries = fs::read_to_string(d.0.join(features::PLUGINS_DEFAULT)).unwrap();
+        let hash = "a".repeat(64);
+        d.file(
+            features::PLUGINS_DEFAULT,
+            &super::super::testing::kit_told(&entries, Some((hash.as_str(), &["forge"]))),
+        );
+        assert_eq!(
+            featured(d.0.path(), &get(&[])).last().unwrap(),
+            &format!(
+                "refused kit the release names a kit and the folder holds none{}",
+                way::CURE
+            )
+        );
+        // A checkout has its source beside it and goes on without the adapter,
+        // whatever else lies in it.
+        let d = dir("checkout-version");
+        d.file("VERSION", "v2.2.0\n");
+        d.file("console/Cargo.toml", "");
+        assert_eq!(
+            featured(d.0.path(), &get(&[])),
+            [format!("refused adapter {}", features::ADAPTER_LEFT_OUT)]
+        );
     }
 
     #[test]

@@ -451,6 +451,91 @@ async fn a_pi_started_before_the_login_was_read_hands_over_to_one_that_is_told_i
     assert!(!first.contains("Run one millwright pass."), "{first}");
 }
 
+/// The App's login read while pi is busy: the tick that finds it does not
+/// cut the run short, the shift ends at the turn's settle with no tick after
+/// it, before the session's own ticker first comes, and the next pi is
+/// started with the login (tehas-app/tehas-industry#3114).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_pi_started_before_the_login_was_read_hands_over_once_it_settles() {
+    let d = dir();
+    let login = AppLogin::default();
+    let logins = [login.clone(), login.clone()];
+    // The session's ticker first sends the clock 30 s (its `TICK`) after the
+    // session starts, so after this: what is seen before then did not wait
+    // for that tick.
+    let started = std::time::Instant::now();
+    let first_tick = Duration::from_secs(30);
+    let (session, _heard) = start_told(&d, Arc::new(Kept::default()), fake_pi(), logins);
+    let log = |name: &str| std::fs::read_to_string(d.path().join("log").join(name));
+    let records = async |done: &dyn Fn(&str) -> bool| {
+        for _ in 0..1200 {
+            let text = log("records-1").unwrap_or_default();
+            if done(&text) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out on records-1: {:?}", log("records-1"));
+    };
+    // The fake holds this run open until the next steer reaches it.
+    session.input(Input::Admin("strand".into()));
+    records(&|t| t.contains("strand")).await;
+    login.learn("acme-industry[bot]");
+    // The clock's own time, as the session's ticker sends it: a shift
+    // started at it is not due for its hours when that ticker comes.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    session.input(Input::Tick(i64::try_from(now).unwrap()));
+    // Taken after the tick, as a steer while the run goes: it reaches the
+    // fake after anything the tick sent, and the run settles on it.
+    session.input(Input::Admin("then this".into()));
+    let prompt = serde_json::to_string(long_shift().handover_prompt).unwrap();
+    let handover = prompt.trim_matches('"');
+    let first = records(&|t| t.contains(handover)).await;
+    let at = |what: &dyn Fn(&str) -> bool| first.lines().position(what);
+    let steer = at(&|l| l.contains("then this") && l.contains("\"steer\""));
+    let handed = at(&|l| l.contains(handover) && l.contains("\"prompt\""));
+    // A handover read before the steer was sent while the run went.
+    assert!(
+        steer.is_some_and(|s| handed.is_some_and(|h| s < h)),
+        "handed over while the run went: {first}"
+    );
+    assert_eq!(first.matches(handover).count(), 1, "{first}");
+    // No second tick: the settle alone ends the shift, for the login, and
+    // pi 2 is up before the ticker's first tick could have ended it. The
+    // time is taken after pi 2 is seen, so a pi started by that tick is
+    // never counted as before it.
+    let mut second = None;
+    while second.is_none() && started.elapsed() < first_tick {
+        second = told(&d, 2).await;
+        if second.is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let seen = started.elapsed();
+    assert!(
+        second.is_some() && seen < first_tick,
+        "pi 2 was not up before the session's first tick: {seen:?} after the start, seen: {second:?}"
+    );
+    assert_eq!(
+        second.unwrap(),
+        [
+            "MW_FACTORY_LOGIN=acme-industry[bot]",
+            "MW_MILLWRIGHT_LOGIN=acme-industry[bot]"
+        ]
+    );
+    let shifts = d.path().join(format!("state/shifts/{FACTORY}.jsonl"));
+    let shifts = std::fs::read_to_string(shifts).unwrap();
+    let whys: Vec<serde_json::Value> = shifts
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["why"].clone())
+        .collect();
+    assert_eq!(whys, ["login"], "{shifts}");
+    assert_eq!(log("starts").unwrap().trim(), "2");
+}
+
 fn sender(text: &str) -> Line {
     Line {
         from: Some("ci".to_string()),

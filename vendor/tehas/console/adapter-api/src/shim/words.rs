@@ -239,16 +239,20 @@ fn with_types(mut words: Words, a: &BoardAsk) -> Words {
 /// update time is named and created oldest first otherwise, as its
 /// `pulls_words`, and the `head` branch where one is named. An author,
 /// closing blueprints and the times are taken by the adapter from what
-/// the list selects, and give no word. Held: a mark, which no word of
-/// the fill carries; and more numbers than the ten, which the read
+/// the list selects, and give no word. Marks give none either: the
+/// plugin holds each change to them where it filters the read itself
+/// (`change_taken` in its `adapter_export.rs`), which it does for numbers
+/// and for a list [`list_kept`] names. Held: one mark with nothing beside
+/// it, which the plugin leaves to the list's `labels` word, and no word
+/// here gives a label; and more numbers than the ten, which the read
 /// splits part by part (tehas-app/tehas-factory#5604).
 pub(super) fn change_filter(f: &ChangeFilter) -> Option<Words> {
-    if !f.carrying.is_empty() {
-        return None;
-    }
     if !f.numbers.is_empty() {
         let nos: Vec<String> = f.numbers.iter().map(|n| n.get().to_string()).collect();
         return numbers(&nos);
+    }
+    if !f.carrying.is_empty() && !list_kept(f) {
+        return None;
     }
     let (order, direction) = if f.merged_since.is_some() || f.updated_since.is_some() {
         ("UPDATED_AT", "DESC")
@@ -261,18 +265,34 @@ pub(super) fn change_filter(f: &ChangeFilter) -> Option<Words> {
     Some(words)
 }
 
+/// Whether the plugin keeps the changes of a list itself, the marks among
+/// what it keeps by: its `filtered_by_the_component`.
+fn list_kept(f: &ChangeFilter) -> bool {
+    f.carrying.len() > 1
+        || f.author.is_some()
+        || !f.closing.is_empty()
+        || f.merged_since.is_some()
+        || f.updated_since.is_some()
+}
+
 /// A board's ask of changes: the `states` and the `head` of its filter,
 /// which the board's lists carry alone. An author and the marks narrow
 /// at the plugin after each page, so they hold nothing and give no word
-/// here. Held: closing blueprints, a merged or updated time, or numbers,
-/// which no word of those lists carries.
+/// here. Numbers give no word at all: the plugin asks each change by its
+/// own number and holds it to the whole filter, and the lists, which need
+/// `states`, stay out of the call. Held: closing blueprints and a merged
+/// or updated time, which the plugin refuses on this ask.
 pub(super) fn change_ask(a: &ChangeAsk) -> Option<Words> {
     let f = &a.filter;
-    let past = !f.closing.is_empty()
-        || f.merged_since.is_some()
-        || f.updated_since.is_some()
-        || !f.numbers.is_empty();
-    (!past).then(|| states_and_head(f))
+    let past = !f.closing.is_empty() || f.merged_since.is_some() || f.updated_since.is_some();
+    if past {
+        return None;
+    }
+    Some(if f.numbers.is_empty() {
+        states_and_head(f)
+    } else {
+        Words::new()
+    })
 }
 
 /// The `states` a change filter takes, as the adapter's `pull_states`,
@@ -297,11 +317,14 @@ fn states_and_head(f: &ChangeFilter) -> Words {
 /// fill laws and the replay hold the turn.
 #[cfg(test)]
 mod laws {
-    use super::{board_ask, history_types, list_filter, open_work, search_filter, Words};
+    use super::{
+        board_ask, change_ask, change_filter, history_types, list_filter, numbers, open_work,
+        search_filter, states_and_head, Words,
+    };
     use std::num::NonZeroU64;
     use tehas_ports::{
-        BoardAsk, Depth, Filter, HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey, Window,
-        ALL_MAX,
+        At, Author, BlueprintNo, BoardAsk, ChangeAsk, ChangeFilter, ChangeNo, Depth, Filter,
+        HappenedKind, Kind, Mark, MarkName, TargetId, TicketKey, Window, ALL_MAX,
     };
 
     /// A project's own mark, by a name the call carries.
@@ -533,6 +556,92 @@ mod laws {
         assert_eq!(board_ask(&asked(&Filter::default())), history_alone());
         for f in by_marks_and_kind() {
             assert_eq!(board_ask(&asked(&f)), None, "{f:?} is held");
+        }
+    }
+
+    /// The narrowings of a list of changes that the plugin keeps itself.
+    fn kept_by_the_plugin() -> [ChangeFilter; 4] {
+        [
+            ChangeFilter {
+                author: Some(Author::Me),
+                ..ChangeFilter::default()
+            },
+            ChangeFilter {
+                closing: BlueprintNo::new(3).into_iter().collect(),
+                ..ChangeFilter::default()
+            },
+            ChangeFilter {
+                merged_since: Some(At::new(0)),
+                ..ChangeFilter::default()
+            },
+            ChangeFilter {
+                updated_since: Some(At::new(0)),
+                ..ChangeFilter::default()
+            },
+        ]
+    }
+
+    /// `f`, of the changes that carry `marks`.
+    fn marked(f: &ChangeFilter, marks: &[Mark]) -> ChangeFilter {
+        ChangeFilter {
+            carrying: marks.to_vec(),
+            ..f.clone()
+        }
+    }
+
+    /// Marks pass a list of changes with no word of their own where the
+    /// plugin keeps the list itself: more marks than one, and one mark
+    /// beside a narrowing it keeps by. One mark alone is held, and so is
+    /// one beside a head, which the site narrows by.
+    #[test]
+    fn a_list_of_changes_passes_the_marks_the_plugin_keeps_by() {
+        let two = [project("build"), Mark::Epic];
+        let plain = ChangeFilter::default();
+        let of_a_head = ChangeFilter {
+            head: tehas_ports::Branch::new("topic").ok(),
+            ..ChangeFilter::default()
+        };
+        for f in [&plain, &of_a_head] {
+            let words = change_filter(f);
+            assert!(words.is_some(), "{f:?} passes");
+            assert_eq!(change_filter(&marked(f, &two)), words, "{f:?} by two marks");
+            assert_eq!(change_filter(&marked(f, &two[..1])), None, "{f:?} by one");
+        }
+        for f in kept_by_the_plugin() {
+            let words = change_filter(&f);
+            assert!(words.is_some(), "{f:?} passes");
+            assert_eq!(change_filter(&marked(&f, &two[..1])), words, "{f:?}");
+        }
+    }
+
+    /// Changes asked by number pass any mark: the plugin holds each change
+    /// to the whole filter. The board's ask gives no word beside them, so
+    /// no list can answer it, and holds what the plugin refuses there.
+    #[test]
+    fn changes_by_number_pass_a_mark() {
+        let three = |f: &ChangeFilter| ChangeFilter {
+            numbers: ChangeNo::new(3).into_iter().collect(),
+            ..f.clone()
+        };
+        let ask = |filter: ChangeFilter| ChangeAsk {
+            filter,
+            files: None,
+            closing: false,
+            siblings: None,
+            activity: None,
+        };
+        let plain = ChangeFilter::default();
+        let epic = marked(&plain, &[Mark::Epic]);
+        for f in [&plain, &epic] {
+            let by_number = three(f);
+            assert_eq!(change_filter(&by_number), numbers(&["3".to_string()]));
+            assert_eq!(change_ask(&ask(by_number)), Some(Words::new()));
+            assert_eq!(change_ask(&ask(f.clone())), Some(states_and_head(f)));
+        }
+        let [_, refused @ ..] = kept_by_the_plugin();
+        for f in refused {
+            assert_eq!(change_ask(&ask(three(&f))), None, "{f:?} is held");
+            assert_eq!(change_ask(&ask(f)), None, "held without numbers too");
         }
     }
 

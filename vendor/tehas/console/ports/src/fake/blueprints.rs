@@ -12,8 +12,8 @@ use super::tickets::{page, since};
 use crate::{
     Attachment, AttachmentId, Blueprint, BlueprintChange, BlueprintDelta, BlueprintHit,
     BlueprintNo, BlueprintWrites, Blueprints, Bound, Comment, CommentId, Cursor, Depth, Did, Edit,
-    Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted, Revision, Took, Unread,
-    WebLink, Whole, Within, Write,
+    Got, Lost, Marker, MarkerEdit, NewBlueprint, Outcome, Pool, Posted, Revision, Took, WebLink,
+    Whole, Within, Write,
 };
 
 fn hits(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Vec<BlueprintHit> {
@@ -123,9 +123,9 @@ impl Blueprints for Handle {
         Ok(self.world.lock().attachments_in(text))
     }
 
-    /// Past `limit` is `Unread(TooLarge)`, and nothing is written. A sink
-    /// that will not take the bytes is `Unread(Malformed)`: what it holds
-    /// is not whole.
+    /// Past `limit` is `Unread(TooLarge)`, the bytes up to it written, as
+    /// a host that streams the file writes them. A sink that will not take
+    /// the bytes is `Unread(Malformed)`: what it holds is not whole.
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
         let bytes = self.run(Pool::Calls, |s, _| {
             if s.unreachable_files.contains(a) {
@@ -143,11 +143,7 @@ impl Blueprints for Handle {
                 .map(|(_, b)| b.clone())
                 .ok_or(Outcome::NotFound)
         })?;
-        if bytes.len() as u64 > limit {
-            return Err(Outcome::Unread(Unread::TooLarge));
-        }
-        into.write_all(&bytes)
-            .map_err(|_| Outcome::Unread(Unread::Malformed))
+        super::code_host::write_out(&bytes, limit, into)
     }
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {

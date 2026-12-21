@@ -31,8 +31,13 @@
 //! Text that a program wrote, such as raw JSON, a debug line or an address,
 //! holds escapes, and some end in a letter or a digit: `\n`, `%3D`, a colour
 //! code. Such a letter is the escape's and not the word's, so what follows it
-//! starts a word ([`starts`]). That holds for the known token shapes and
-//! JWTs. A private key block is found anywhere in a line.
+//! starts a word ([`behind`]). That holds for the known token shapes, JWTs,
+//! a name that names a secret, a flag and `Bearer`. A private key block is
+//! found anywhere in a line.
+//!
+//! Every rule reads a line in time near its length: a place inside a token
+//! already found is not read again, and a run that many places share is
+//! read once ([`Reach`], [`Next`]).
 
 use std::ops::Range;
 
@@ -155,7 +160,25 @@ const SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate", "ntlm", "to
 /// and apart. Spans that overlap are one span, with the first one's shape.
 /// Lines are read alone, but for a private key block, which spans lines.
 pub fn find(text: &str) -> Vec<(Shape, Range<usize>)> {
-    let found = spans(text);
+    find_joined(text, &[])
+}
+
+/// [`find`] for a text out of which something was taken, as a terminal's
+/// control characters are: `joins` are the places in it where what stood on
+/// either side came together. A secret may start at one though a word's
+/// character stands before it, so a token that a sequence parted from the
+/// word before it is found as it stood.
+pub fn find_joined(text: &str, joins: &[usize]) -> Vec<(Shape, Range<usize>)> {
+    let mut joins = joins.to_vec();
+    joins.sort_unstable();
+    joins.dedup();
+    let found = spans(
+        text,
+        Joins {
+            places: &joins,
+            ..Joins::default()
+        },
+    );
     let mut out: Vec<(Shape, Range<usize>)> = Vec::new();
     for (shape, r) in found {
         match out.last_mut() {
@@ -180,9 +203,17 @@ pub fn find(text: &str) -> Vec<(Shape, Range<usize>)> {
 /// digit-less value (`token: hunter`, `apiKey=xyz`), a `Bearer` word with
 /// no digit, and an `Authorization` value with no scheme and no digit.
 pub fn holds_secret(text: &str) -> Option<Shape> {
-    let mut found: Vec<(Shape, usize)> = spans(text)
+    // The spans come in order of their starts, so each kind is looked for
+    // from where the last look stopped, however much the spans overlap.
+    let mut digits = Next::new(|c| c.is_ascii_digit());
+    let mut letters = Next::new(|c| c.is_ascii_alphabetic());
+    let mut found: Vec<(Shape, usize)> = spans(text, Joins::default())
         .into_iter()
-        .filter(|(shape, r)| credential(text, *shape, r.clone()))
+        .filter(|(shape, r)| {
+            let digit = digits.after(text, r.start) < r.end;
+            let letter = letters.after(text, r.start) < r.end;
+            credential(text, *shape, r.clone(), digit, letter)
+        })
         .map(|(shape, r)| (shape, r.start))
         .collect();
     found.extend(inside_words(text).into_iter().map(|(s, r)| (s, r.start)));
@@ -190,12 +221,12 @@ pub fn holds_secret(text: &str) -> Option<Shape> {
 }
 
 /// Every span of every rule, in order, before overlapping ones are joined.
-fn spans(text: &str) -> Vec<(Shape, Range<usize>)> {
+fn spans(text: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
     let mut found = private_keys(text);
     let mut at = 0;
     for line in text.split('\n') {
         found.extend(
-            line_spans(line)
+            line_spans(line, joins.of_line(at))
                 .into_iter()
                 .map(|(s, r)| (s, at + r.start..at + r.end)),
         );
@@ -212,21 +243,24 @@ fn spans(text: &str) -> Vec<(Shape, Range<usize>)> {
 /// `Bearer` when the word after it looks like one; `Authorization` when its
 /// value starts with a scheme, or looks like one. Looking like one:
 /// [`CREDENTIAL_MIN`] long or more with a digit, or [`MIXED_MIN`] long or
-/// more with a digit and a letter.
-fn credential(text: &str, shape: Shape, r: Range<usize>) -> bool {
+/// more with a digit and a letter. Whether the value holds a `digit` and a
+/// `letter` the caller says, who reads that once for many values.
+fn credential(text: &str, shape: Shape, r: Range<usize>, digit: bool, letter: bool) -> bool {
     let value = &text[r.clone()];
-    let digit = value.bytes().any(|b| b.is_ascii_digit());
-    let looks = (value.len() >= CREDENTIAL_MIN && digit)
-        || (value.len() >= MIXED_MIN && digit && value.bytes().any(|b| b.is_ascii_alphabetic()));
+    let looks = digit && (value.len() >= CREDENTIAL_MIN || (value.len() >= MIXED_MIN && letter));
     match shape {
         Shape::NamedValue => looks || named_as_code(text, r.start) || quoted_value(text, r.start),
         Shape::Bearer => looks,
+        // A scheme first, and a word after it: the value is trimmed, so a
+        // space after the scheme has a word after it.
         Shape::Authorization => {
-            let mut words = value.split_whitespace();
-            let scheme = words
-                .next()
-                .is_some_and(|w| SCHEMES.contains(&w.to_ascii_lowercase().as_str()));
-            looks || (scheme && words.next().is_some())
+            let scheme = SCHEMES.iter().any(|s| {
+                value
+                    .get(..s.len())
+                    .is_some_and(|w| w.eq_ignore_ascii_case(s))
+                    && value[s.len()..].starts_with(char::is_whitespace)
+            });
+            looks || scheme
         }
         _ => true,
     }
@@ -235,10 +269,11 @@ fn credential(text: &str, shape: Shape, r: Range<usize>) -> bool {
 /// Whether the name before the value at `start` is written as code writes
 /// it: in capitals (`API_KEY=`), with a capitals last word after a quieter
 /// prefix (`config.API_KEY=`), quoted (`"password": `) or as a flag
-/// (`--token `).
+/// (`--token `). The name may stand behind an escape ([`behind`]), as raw
+/// JSON writes `\nTOKEN=`. Nothing that is trimmed here ends a line, so the
+/// name is read from its own line.
 fn named_as_code(text: &str, start: usize) -> bool {
-    let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
-    let before = text[line..start].trim_end_matches([' ', '\t', '"', '\'', '\\']);
+    let before = text[..start].trim_end_matches([' ', '\t', '"', '\'', '\\']);
     let before = before.strip_suffix(['=', ':']).unwrap_or(before);
     let before = before.trim_end_matches([' ', '\t', '\\']);
     let quoted = before.ends_with(['"', '\'']);
@@ -249,15 +284,95 @@ fn named_as_code(text: &str, start: usize) -> bool {
         .take_while(|(_, c)| is_name(*c))
         .last()
         .map_or(before.len(), |(j, _)| j);
-    let name = &before[from..];
-    let bare = name.trim_start_matches('-');
-    // The last word decides, so a dotted prefix hides nothing: capitals and
-    // digits, with no lowercase in it, is code.
-    let last = bare.rsplit(['_', '-', '.']).next().unwrap_or(bare);
-    let capitals = last.len() >= 2
-        && last.bytes().any(|b| b.is_ascii_uppercase())
-        && !last.bytes().any(|b| b.is_ascii_lowercase());
-    quoted || capitals || name.starts_with("--")
+    quoted
+        || names(text, from..before.len(), Joins::default()).any(|at| {
+            let name = &text[at..before.len()];
+            let bare = name.trim_start_matches('-');
+            // The last word decides, so a dotted prefix hides nothing:
+            // capitals and digits, with no lowercase in it, is code.
+            let last = bare.rsplit(['_', '-', '.']).next().unwrap_or(bare);
+            let capitals = last.len() >= 2
+                && last.bytes().any(|b| b.is_ascii_uppercase())
+                && !last.bytes().any(|b| b.is_ascii_lowercase());
+            capitals || name.starts_with("--")
+        })
+}
+
+/// The places in `r` of `line` where the name there may start: where it
+/// stands, then behind each escape it begins with ([`behind`]), those with
+/// nothing but hyphens after them left out.
+fn names(line: &str, r: Range<usize>, joins: Joins) -> impl Iterator<Item = usize> {
+    let letter = line[r.clone()].trim_end_matches('-').len() + r.start;
+    behind(line, r, joins)
+        .into_iter()
+        .filter(move |(at, _)| *at < letter)
+        .map(|(at, _)| at)
+}
+
+/// A name, read once from its end, for each place it may start at: a line
+/// with a join at each character gives a long name as many places, and each
+/// is then asked in a few steps, not by reading the name again.
+struct Name {
+    /// The last word of the whole name: a name that starts later has its
+    /// own start as the word's when that is later.
+    last: Range<usize>,
+    /// The places from which the name, its hyphens at the front trimmed, is
+    /// `Authorization` or `Proxy-Authorization`.
+    authorization: Vec<std::ops::RangeInclusive<usize>>,
+}
+
+impl Name {
+    /// The name in `r` of `line`, whose characters are a name's.
+    fn of(line: &str, r: Range<usize>) -> Self {
+        let b = line.as_bytes();
+        let separator = |i: usize| matches!(b[i], b'_' | b'-' | b'.');
+        let mut end = r.end;
+        while end > r.start && separator(end - 1) {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > r.start && !separator(start - 1) {
+            start -= 1;
+        }
+        // Words part where a capital follows a small letter or a digit too.
+        if let Some(k) = (start + 1..end).rev().find(|k| {
+            b[*k].is_ascii_uppercase()
+                && (b[k - 1].is_ascii_lowercase() || b[k - 1].is_ascii_digit())
+        }) {
+            start = k;
+        }
+        let mut authorization = Vec::new();
+        for word in ["authorization", "proxy-authorization"] {
+            let Some(q) = r.end.checked_sub(word.len()).filter(|q| *q >= r.start) else {
+                continue;
+            };
+            if line[q..r.end].eq_ignore_ascii_case(word) {
+                let mut h = q;
+                while h > r.start && b[h - 1] == b'-' {
+                    h -= 1;
+                }
+                authorization.push(h..=q);
+            }
+        }
+        Self {
+            last: start..end,
+            authorization,
+        }
+    }
+
+    /// Whether the name from `at` is `Authorization`.
+    fn authorization(&self, at: usize) -> bool {
+        self.authorization.iter().any(|r| r.contains(&at))
+    }
+
+    /// Whether the name from `at` names a secret: its last word is one of
+    /// [`NAMES`], or ends in a word that can only name one ([`secret_word`]).
+    /// Words part at `_`, `-` and `.`, and where a capital follows a small
+    /// letter or a digit.
+    fn secret(&self, line: &str, at: usize) -> bool {
+        let from = self.last.start.max(at);
+        from < self.last.end && secret_word(&line[from..self.last.end])
+    }
 }
 
 /// Whether the value at `start` stands between quotes: an assignment that
@@ -278,9 +393,12 @@ pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
         if !matches!(shape, Shape::HostToken | Shape::ModelKey) {
             continue;
         }
+        let (mut word_runs, mut name_runs) = (Reach::new(is_word), Reach::new(is_name));
         for (i, _) in text.match_indices(prefix) {
             let from = i + prefix.len();
-            if let Some(len) = token_len(prefix, &text[from..], INSIDE_MIN) {
+            let (word, _) = word_runs.from(text, from);
+            let whole = || name_runs.from(text, from).1;
+            if let Some(len) = token_len(prefix, &text[from..], word, whole, INSIDE_MIN) {
                 out.push((shape, i..from + len));
             }
         }
@@ -290,9 +408,14 @@ pub fn inside_words(text: &str) -> Vec<(Shape, Range<usize>)> {
 
 /// `text` with each span [`find`] gives replaced by [`HIDDEN`].
 pub fn mask(text: &str) -> String {
+    mask_joined(text, &[])
+}
+
+/// `text` with each span [`find_joined`] gives replaced by [`HIDDEN`].
+pub fn mask_joined(text: &str, joins: &[usize]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (_, r) in find(text) {
+    for (_, r) in find_joined(text, joins) {
         out.push_str(&text[at..r.start]);
         out.push_str(HIDDEN);
         at = r.end;
@@ -301,14 +424,20 @@ pub fn mask(text: &str) -> String {
     out
 }
 
-fn line_spans(line: &str) -> Vec<(Shape, Range<usize>)> {
+fn line_spans(line: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
+    let runs = Runs::default();
+    let joins = joins.with_runs(&runs);
     let mut hide = Vec::new();
-    hide.extend(assignments(line));
-    hide.extend(flags(line).into_iter().map(|r| (Shape::NamedValue, r)));
-    hide.extend(bearers(line).into_iter().map(|r| (Shape::Bearer, r)));
+    hide.extend(assignments(line, joins));
+    hide.extend(
+        flags(line, joins)
+            .into_iter()
+            .map(|r| (Shape::NamedValue, r)),
+    );
+    hide.extend(bearers(line, joins).into_iter().map(|r| (Shape::Bearer, r)));
     hide.extend(userinfo(line).into_iter().map(|r| (Shape::UrlPassword, r)));
-    hide.extend(tokens(line));
-    hide.extend(jwts(line).into_iter().map(|r| (Shape::Jwt, r)));
+    hide.extend(tokens(line, joins));
+    hide.extend(jwts(line, joins).into_iter().map(|r| (Shape::Jwt, r)));
     hide
 }
 
@@ -320,37 +449,29 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// Whether the name `name` names a secret: its last word is one of
-/// [`NAMES`], or ends in a word that can only name one.
-fn names_secret(name: &str) -> bool {
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut lower_before = false;
-    for c in name.chars() {
-        if matches!(c, '_' | '-' | '.') {
-            words.push(std::mem::take(&mut word));
-            lower_before = false;
-            continue;
-        }
-        if c.is_ascii_uppercase() && lower_before {
-            words.push(std::mem::take(&mut word));
-        }
-        lower_before = c.is_ascii_lowercase() || c.is_ascii_digit();
-        word.push(c.to_ascii_lowercase());
-    }
-    words.push(word);
-    let Some(last) = words.into_iter().rev().find(|w| !w.is_empty()) else {
-        return false;
+/// Whether `last`, the last word of a name, is one of [`NAMES`] or ends in
+/// a word that can only name a secret, in any case. Only its length and its
+/// end are read.
+fn secret_word(last: &str) -> bool {
+    let ends = |w: &str| {
+        last.len() >= w.len()
+            && last.as_bytes()[last.len() - w.len()..].eq_ignore_ascii_case(w.as_bytes())
     };
-    NAMES.contains(&last.as_str())
+    NAMES.iter().any(|n| last.eq_ignore_ascii_case(n))
         || ["token", "password", "secret", "apikey"]
-            .iter()
-            .any(|w| last.ends_with(w))
+            .into_iter()
+            .any(ends)
+}
+
+/// Whether `c` ends a value that is not quoted.
+fn ends_value(c: char) -> bool {
+    c.is_whitespace() || ",;\"'`)}]&|<>".contains(c)
 }
 
 /// The value that starts at or after `from`: quoted to its closing quote,
-/// else up to a space or a mark that ends a value. None when it is empty.
-fn value_at(line: &str, from: usize) -> Option<Range<usize>> {
+/// else up to a space or a mark that ends a value ([`ends_value`], looked
+/// for through `ends`). None when it is empty.
+fn value_at(line: &str, from: usize, ends: &mut Next) -> Option<Range<usize>> {
     let rest = &line[from..];
     let skipped = rest.len() - rest.trim_start_matches([' ', '\t']).len();
     let mut s = from + skipped;
@@ -366,17 +487,21 @@ fn value_at(line: &str, from: usize) -> Option<Range<usize>> {
         let close = line[s..].find(q).map_or(line.len(), |i| s + i);
         close - usize::from(line[s..close].ends_with('\\'))
     } else {
-        line[s..]
-            .find(|c: char| c.is_whitespace() || ",;\"'`)}]&|<>".contains(c))
-            .map_or(line.len(), |i| s + i)
+        ends.after(line, s)
     };
     (end > s).then_some(s..end)
 }
 
 /// `NAME=value`, `name: value` and `"name": "value"`, and an
-/// `Authorization` header's whole value.
-fn assignments(line: &str) -> Vec<(Shape, Range<usize>)> {
+/// `Authorization` header's whole value. The name may stand behind an escape
+/// ([`names`]).
+fn assignments(line: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
     let mut hide = Vec::new();
+    let mut ends = Next::new(ends_value);
+    let mut quotes = Next::new(|c| matches!(c, '"' | '\''));
+    // A quote, and where the spaces before it start: many values may end
+    // at one quote, and its spaces are read once.
+    let mut close = (usize::MAX, 0);
     for (i, c) in line.char_indices() {
         if c != '=' && c != ':' {
             continue;
@@ -397,61 +522,87 @@ fn assignments(line: &str) -> Vec<(Shape, Range<usize>)> {
             .take_while(|(_, c)| is_name(*c))
             .last()
             .map_or(before.len(), |(j, _)| j);
-        let name = before[start..].trim_start_matches('-');
         // A password in an address is the address's to hide.
-        if name.is_empty() || before[..start].ends_with("://") {
+        if before[..start].ends_with("://") {
             continue;
         }
-        let lower = name.to_ascii_lowercase();
-        if lower == "authorization" || lower == "proxy-authorization" {
+        let name = Name::of(line, start..before.len());
+        let mut found = names(line, start..before.len(), joins);
+        let Some(at) = found.find(|at| name.authorization(*at) || name.secret(line, *at)) else {
+            continue;
+        };
+        if name.authorization(at) {
             let s = i + 1 + (after.len() - after.trim_start().len());
-            let tail = &line[s..];
-            let len = tail.find(['"', '\'']).unwrap_or(tail.len());
-            let end = s + tail[..len].trim_end().len();
+            let quote = quotes.after(line, s);
+            if close.0 != quote {
+                close = (quote, line[..quote].trim_end().len());
+            }
+            let end = close.1.max(s);
             if end > s {
                 hide.push((Shape::Authorization, s..end));
             }
-        } else if names_secret(name)
-            && let Some(r) = value_at(line, i + 1)
-        {
+        } else if let Some(r) = value_at(line, i + 1, &mut ends) {
             hide.push((Shape::NamedValue, r));
         }
     }
     hide
 }
 
-/// `--token value`, a flag that names a secret followed by its value.
-fn flags(line: &str) -> Vec<Range<usize>> {
+/// `--token value`, a flag that names a secret followed by its value. It
+/// stands where a word starts ([`starts_word`]): after a space or a mark, at
+/// the line's start, or behind an escape.
+fn flags(line: &str, joins: Joins) -> Vec<Range<usize>> {
     let mut hide = Vec::new();
+    let mut ends = Next::new(ends_value);
+    let mut name_ends = Next::new(|c| !is_name(c));
+    let mut last: Option<(usize, Option<Range<usize>>)> = None;
+    // The name that ends at a place, read once for the flags that share it.
+    let mut named: Option<(usize, Name)> = None;
     let mut at = 0;
     while let Some(i) = line[at..].find("--").map(|i| at + i) {
         at = i + 2;
-        if line[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|c| !c.is_whitespace())
+        if !starts_word(line, i, joins) {
+            continue;
+        }
+        let name_end = name_ends.after(line, at);
+        if !line[name_end..].starts_with(' ') {
+            continue;
+        }
+        if named.as_ref().is_none_or(|(end, _)| *end != name_end) {
+            named = Some((name_end, Name::of(line, at..name_end)));
+        }
+        if !named
+            .as_ref()
+            .is_some_and(|(_, name)| name.secret(line, at))
         {
             continue;
         }
-        let name_end = line[at..]
-            .find(|c: char| !is_name(c))
-            .map_or(line.len(), |j| at + j);
-        let name = &line[at..name_end];
-        if !line[name_end..].starts_with(' ') || !names_secret(name) {
-            continue;
-        }
-        if line[name_end..].trim_start().starts_with('-') {
-            continue;
-        }
-        if let Some(r) = value_at(line, name_end) {
+        // Flags that end at one place, as `--a--token` behind a join has
+        // them, share the value after it: it is read once.
+        let value = match &last {
+            Some((end, value)) if *end == name_end => value.clone(),
+            _ => {
+                let value = if line[name_end..].trim_start().starts_with('-') {
+                    None
+                } else {
+                    value_at(line, name_end, &mut ends)
+                };
+                last = Some((name_end, value.clone()));
+                value
+            }
+        };
+        if let Some(r) = value
+            && hide.last() != Some(&r)
+        {
             hide.push(r);
         }
     }
     hide
 }
 
-/// What follows `Bearer`, as an authorization says it.
-fn bearers(line: &str) -> Vec<Range<usize>> {
+/// What follows `Bearer`, as an authorization says it. The word starts a
+/// word of its own, also behind an escape.
+fn bearers(line: &str, joins: Joins) -> Vec<Range<usize>> {
     const SCHEME: &str = "bearer ";
     // ASCII lowering keeps every byte where it was.
     let lower = line.to_ascii_lowercase();
@@ -459,7 +610,7 @@ fn bearers(line: &str) -> Vec<Range<usize>> {
     let mut at = 0;
     while let Some(i) = lower[at..].find(SCHEME).map(|i| at + i) {
         at = i + SCHEME.len();
-        if lower[..i].chars().next_back().is_some_and(is_word) {
+        if !starts_word(line, i, joins) {
             continue;
         }
         let s = at + (line[at..].len() - line[at..].trim_start().len());
@@ -515,64 +666,697 @@ fn words(line: &str, part: fn(char) -> bool) -> Vec<Range<usize>> {
     out
 }
 
-/// The character ESC as it stands, and as JSON, Rust, C and a shell write it.
-const ESC: [&str; 9] = [
-    "\u{1b}", r"\x1b", r"\x1B", r"\u001b", r"\u001B", r"\u{1b}", r"\u{1B}", r"\033", r"\e",
+/// ESC, which opens a terminal's sequences.
+const ESC: u32 = 0x1b;
+
+/// What follows ESC to open a terminal's control sequence: `[`.
+const OPEN: u32 = 0x5b;
+
+/// The one character that opens a control sequence alone.
+const CSI: u32 = 0x9b;
+
+/// The letters that end an escape of one letter after a backslash: the
+/// short forms of C, JSON and Python, and ESC as a shell and terminfo write
+/// it. Others, such as `\q`, are no escape, and a word goes on through them.
+const LETTERS: &[u8] = b"nrtbfvaeENB";
+
+/// The character a letter of [`LETTERS`] stands for after a backslash, for
+/// those that stand for one.
+fn letter_value(b: u8) -> Option<u32> {
+    Some(match b {
+        b'n' => 0x0a,
+        b'r' => 0x0d,
+        b't' => 0x09,
+        b'b' => 0x08,
+        b'f' => 0x0c,
+        b'v' => 0x0b,
+        b'a' => 0x07,
+        b'e' | b'E' => ESC,
+        _ => return None,
+    })
+}
+
+/// How often a percent sign may be encoded again (`%25`) before the escape
+/// it opens: as often as [`LOOK`] holds, far more than an address is ever
+/// encoded, and a bound, so that a long run of `25` costs a few looks. The
+/// `25`s count as one escape with the digits after them ([`escapes_at`]),
+/// so up to 32 hide what follows; 33 or more are past the bound.
+const PERCENT_DEPTH: usize = LOOK / 2;
+
+/// How many characters written otherwise than as they stand a run of a
+/// sequence's marks or intermediates is read through: a sequence holds few.
+const WRITTEN: usize = 4;
+
+/// The most places [`behind`] reads from one start, itself and those behind
+/// the escapes it begins with, one after another. A bound, so that a word of
+/// repeated escapes costs a few looks.
+const PLACES: usize = 16;
+
+/// How far a run that an escape is part of is read: the word before a name,
+/// a flag or `Bearer`, the underscores before a token, a control sequence's
+/// marks where some are written. Escapes are short, and so is a run of
+/// them; a longer run is read no further, so a line of repeats costs a few
+/// looks at each place. A control sequence's marks as they stand are read
+/// however many there are, each run once for the line ([`Runs`]).
+const LOOK: usize = 64;
+
+/// How many of the bytes `text` starts with, up to [`LOOK`] and one more,
+/// are of the kind `part`.
+fn bytes_of(text: impl Iterator<Item = u8>, part: fn(u8) -> bool) -> usize {
+    text.take(LOOK + 1).take_while(|b| part(*b)).count()
+}
+
+/// Whether `c` is one of a control sequence's numbers and marks: from space
+/// to `?`.
+fn mark(c: u32) -> bool {
+    (0x20..=0x3f).contains(&c)
+}
+
+/// Whether `c` is an intermediate of a sequence ESC opens: from space to `/`.
+fn intermediate(c: u32) -> bool {
+    (0x20..=0x2f).contains(&c)
+}
+
+/// Places where a word may start though a word's character stands before
+/// them: where something was taken out of a text and what stood on either
+/// side came together. In order, as places of the whole text; a line reads
+/// them from its offset.
+#[derive(Clone, Copy, Default)]
+struct Joins<'a> {
+    places: &'a [usize],
+    offset: usize,
+    /// The line's long runs of marks, read once for it ([`Runs`]).
+    runs: Option<&'a Runs>,
+}
+
+impl<'a> Joins<'a> {
+    /// The same places, read by the line that starts at `offset`.
+    fn of_line(self, offset: usize) -> Self {
+        Self {
+            offset,
+            runs: None,
+            ..self
+        }
+    }
+
+    /// The same places, with `runs` read for the line.
+    fn with_runs(self, runs: &'a Runs) -> Self {
+        Self {
+            runs: Some(runs),
+            ..self
+        }
+    }
+
+    /// The places inside `r` of the line, after its start: none when `r`
+    /// is empty, though a join stands at its start, as one may at a `=` with
+    /// no name before it.
+    fn inside(self, r: Range<usize>) -> impl Iterator<Item = usize> + 'a {
+        let places: &'a [usize] = self.places;
+        let offset = self.offset;
+        let from = places.partition_point(|p| *p <= offset + r.start);
+        let to = places.partition_point(|p| *p < offset + r.end).max(from);
+        places[from..to].iter().map(move |p| p - offset)
+    }
+
+    /// Whether one stands at `i` of the line.
+    fn at(self, i: usize) -> bool {
+        self.places.binary_search(&(self.offset + i)).is_ok()
+    }
+}
+
+/// How long the `%` is that `before` ends with, as it stands or encoded
+/// again as `%25` once or a few times, as an address encoded twice or more
+/// writes it.
+fn percent(before: &str) -> Option<usize> {
+    let mut rest = before;
+    for _ in 0..=PERCENT_DEPTH {
+        if rest.ends_with('%') {
+            return Some(before.len() - rest.len() + 1);
+        }
+        rest = rest.strip_suffix("25")?;
+    }
+    None
+}
+
+/// How long the backslash is that `before` ends with: as it stands, or as
+/// an address writes it, `%5C` encoded again or not ([`percent`]).
+fn backslash(before: &str) -> Option<usize> {
+    if before.ends_with('\\') {
+        return Some(1);
+    }
+    let rest = before
+        .strip_suffix("5C")
+        .or_else(|| before.strip_suffix("5c"))?;
+    percent(rest).map(|n| n + 2)
+}
+
+/// Whether `pair` is two hex digits of quoted-printable, in either case.
+/// Two small letters are not: after `=` they start a word as often as not
+/// (`office=desk`), and quoted-printable writes capitals; every character
+/// below 0x80 holds a digit in its pair.
+fn quoted_printable(pair: &[u8]) -> bool {
+    pair.len() == 2
+        && pair.iter().all(u8::is_ascii_hexdigit)
+        && !pair.iter().all(u8::is_ascii_lowercase)
+}
+
+/// Each reading of the last character `before` ends with: the character,
+/// and how many bytes it takes there. As it stands, and as a program
+/// writes it:
+///
+/// - a backslash ([`backslash`]) and a letter of [`LETTERS`] that stands
+///   for one, one to three octal digits, `x` and two hex digits, `u` and
+///   four, `U` and eight, `x` or `u` and one to six between braces, `c`
+///   and a character, as `\c[` writes ESC, or `N` and a name between
+///   braces ([`named`]);
+/// - `^` and a character, as `cat -v` and `less` write a control character;
+/// - `%`, encoded again or not ([`percent`]), and two hex digits, or `u` and
+///   four;
+/// - `=` and two hex digits ([`quoted_printable`]);
+/// - `&#x` and hex digits or `&#` and decimal ones, and `;`, as HTML writes
+///   them, with up to [`LOOK`] digits, zeros before the value counted.
+///
+/// Hex digits count in either case. Every rule that asks which character a
+/// text ends with asks it here, so ESC, `[` and the marks of a sequence are
+/// known in any of these forms and in any mix of them ([`cuts_written`]),
+/// within the bounds that keep the reading linear: [`PERCENT_DEPTH`],
+/// [`LOOK`] and [`WRITTEN`]. Marks as they stand are read without a bound
+/// ([`after_sequence`]).
+fn written_last(before: &str) -> Readings {
+    let b = before.as_bytes();
+    let n = b.len();
+    // The byte `k` from the end, the last being 1.
+    let at = |k: usize| n.checked_sub(k).map(|i| b[i]);
+    // The value of the digits from `from` to `to`, all of them of `radix`.
+    let digits = |from: usize, to: usize, radix: u32| {
+        let d = before.get(from..to).filter(|d| !d.is_empty())?;
+        if !d.bytes().all(|x| char::from(x).is_digit(radix)) {
+            return None;
+        }
+        u32::from_str_radix(d, radix).ok()
+    };
+    let mut out = Readings::default();
+    let Some(last) = before.chars().next_back() else {
+        return out;
+    };
+    out.push((u32::from(last), last.len_utf8()));
+    // Every other form ends in a letter, a digit, `}` or `;`, or has `c` or
+    // `^` before its last character.
+    if !(b[n - 1].is_ascii_alphanumeric() || matches!(b[n - 1], b'}' | b';'))
+        && !matches!(at(2), Some(b'c' | b'^'))
+    {
+        return out;
+    }
+    // What may follow a backslash, as its value and length, kept with the
+    // backslash before it.
+    let mut body = |v: u32, len: usize| {
+        if let Some(k) = backslash(&before[..n - len]) {
+            out.push((v, len + k));
+        }
+    };
+    if let Some(v) = at(1).and_then(letter_value) {
+        body(v, 1);
+    }
+    for k in 1..=3.min(n) {
+        if let Some(v) = digits(n - k, n, 8) {
+            body(v, k);
+        }
+    }
+    for (lead, len) in [(b'x', 2), (b'u', 4), (b'U', 8)] {
+        if at(len + 1) == Some(lead)
+            && let Some(v) = digits(n - len, n, 16)
+        {
+            body(v, len + 1);
+        }
+    }
+    if at(1) == Some(b'}') {
+        for len in 1..=6 {
+            if at(len + 2) == Some(b'{')
+                && matches!(at(len + 3), Some(b'x' | b'u'))
+                && let Some(v) = digits(n - 1 - len, n - 1, 16)
+            {
+                body(v, len + 3);
+            }
+        }
+    }
+    if at(1) == Some(b'}') {
+        named(before, &mut body);
+    }
+    if at(2) == Some(b'c')
+        && let Some(c) = at(1).filter(u8::is_ascii)
+    {
+        body(u32::from(c & 0x1f), 2);
+    }
+    if at(2) == Some(b'^')
+        && let Some(c) = at(1).filter(|c| (b'@'..=b'_').contains(c) || *c == b'?')
+    {
+        out.push((u32::from(c ^ 0x40), 2));
+    }
+    if let Some(v) = n.checked_sub(2).and_then(|f| digits(f, n, 16)) {
+        if let Some(k) = percent(&before[..n - 2]) {
+            out.push((v, k + 2));
+        }
+        if at(3) == Some(b'=') && quoted_printable(&b[n - 2..]) {
+            out.push((v, 3));
+        }
+    }
+    if matches!(at(5), Some(b'u' | b'U'))
+        && let Some(v) = digits(n - 4, n, 16)
+        && let Some(k) = percent(&before[..n - 5])
+    {
+        out.push((v, k + 5));
+    }
+    if at(1) == Some(b';') {
+        // The digits, with as many zeros before them as [`LOOK`] holds.
+        let len = bytes_of(b[..n - 1].iter().rev().copied(), |d| d.is_ascii_hexdigit());
+        let value = |radix: u32| {
+            let d = &before[n - 1 - len..n - 1];
+            let d = d.trim_start_matches('0');
+            if d.is_empty() {
+                return digits(n - 1 - len, n - 1, radix);
+            }
+            (d.len() <= 7).then(|| digits(n - 1 - d.len(), n - 1, radix))?
+        };
+        if (1..=LOOK).contains(&len) {
+            if at(len + 2) == Some(b'#')
+                && at(len + 3) == Some(b'&')
+                && let Some(v) = value(10)
+            {
+                out.push((v, len + 3));
+            }
+            if matches!(at(len + 2), Some(b'x' | b'X'))
+                && at(len + 3) == Some(b'#')
+                && at(len + 4) == Some(b'&')
+                && let Some(v) = value(16)
+            {
+                out.push((v, len + 4));
+            }
+        }
+    }
+    out
+}
+
+/// The names that a backslash, `N` and braces give a character by, as
+/// Python and Perl write it (`\N{ESC}`), in any case, with the values of
+/// those the rules ask for: ESC, `[` and [`CSI`]. `U+` and hex digits name
+/// any.
+const CHARACTER_NAMES: &[(&str, u32)] = &[
+    ("ESC", ESC),
+    ("ESCAPE", ESC),
+    ("LEFT SQUARE BRACKET", OPEN),
+    ("CSI", CSI),
+    ("CONTROL SEQUENCE INTRODUCER", CSI),
 ];
 
-/// Where the text after an escape starts, when `word`, a word of `line`,
-/// begins with the end of one: a backslash and one of `nrtbf0`, `\u` or `\x`
-/// and its hex digits, or `%` and two. An escape that ends in any other
-/// character, as `\"` and `\u{7f}` do, ends no word's first letters, so what
-/// follows it starts a word as it is.
-fn after_escape(line: &str, word: &Range<usize>) -> Option<usize> {
-    let before = &line[..word.start];
-    let text = line[word.clone()].as_bytes();
+/// The character `before` ends with as `N` and its name between braces
+/// ([`CHARACTER_NAMES`]) write it, handed to `body` as its value and its
+/// length without the backslash.
+fn named(before: &str, body: &mut impl FnMut(u32, usize)) {
+    let Some(inner) = before.strip_suffix('}') else {
+        return;
+    };
+    let Some(open) = inner
+        .bytes()
+        .rev()
+        .take(LOOK)
+        .position(|c| c == b'{')
+        .map(|k| inner.len() - 1 - k)
+    else {
+        return;
+    };
+    if !inner[..open].ends_with('N') {
+        return;
+    }
+    let name = &inner[open + 1..];
+    let len = name.len() + 3;
+    if let Some(hex) = name.strip_prefix("U+").or_else(|| name.strip_prefix("u+"))
+        && (1..=6).contains(&hex.len())
+        && hex.bytes().all(|d| d.is_ascii_hexdigit())
+        && let Ok(v) = u32::from_str_radix(hex, 16)
+    {
+        body(v, len);
+    }
+    for (known, v) in CHARACTER_NAMES {
+        if name.eq_ignore_ascii_case(known) {
+            body(*v, len);
+        }
+    }
+}
+
+/// The readings [`written_last`] gives, kept without the heap, for it is
+/// asked at almost every place of a line. Its forms give 33 at the most.
+struct Readings {
+    all: [(u32, usize); 40],
+    len: usize,
+}
+
+impl Default for Readings {
+    fn default() -> Self {
+        Self {
+            all: [(0, 0); 40],
+            len: 0,
+        }
+    }
+}
+
+impl Readings {
+    fn push(&mut self, reading: (u32, usize)) {
+        self.all[self.len] = reading;
+        self.len += 1;
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.all[..self.len].iter().copied()
+    }
+}
+
+/// Whether `before` ends with the character `c`, in any written form
+/// ([`written_last`]).
+fn ends_with_written(before: &str, c: u32) -> bool {
+    written_last(before).iter().any(|(v, _)| v == c)
+}
+
+/// Each place `before` may be cut at so that what follows the cut is
+/// characters of the kind `part` alone, each as it stands or written
+/// ([`written_last`]), in any mix: its end first, then further back. A
+/// written character may itself end in one of the kind as it stands, as
+/// `\133` and `&#91;` end in `3` and `;`, so both readings are followed
+/// and none is eaten before it is read. Read up to `reach` bytes back, at
+/// most twice [`LOOK`], and through [`WRITTEN`] characters written otherwise
+/// than as they stand.
+fn cuts_written(before: &str, part: fn(u32) -> bool, reach: usize) -> impl Iterator<Item = &str> {
+    let reach = reach.min(2 * LOOK);
+    // The fewest written characters a cut so many bytes back is reached
+    // through; a written one may end up to [`LOOK`] past `reach`, as a trim
+    // could.
+    let mut written = [u8::MAX; 3 * LOOK + 1];
+    written[0] = 0;
+    let b = before.as_bytes();
+    for back in 0..reach {
+        let w = written[back];
+        if w == u8::MAX || back > b.len() {
+            continue;
+        }
+        let at = b.len() - back;
+        // The kinds asked are ASCII: those as they stand are bytes.
+        if at > 0 && part(u32::from(b[at - 1])) {
+            written[back + 1] = written[back + 1].min(w);
+        }
+        if usize::from(w) < WRITTEN {
+            for (_, len) in written_last(&before[..at])
+                .iter()
+                .filter(|(v, len)| *len > 1 && part(*v))
+            {
+                if let Some(slot) = written[..=reach + LOOK].get_mut(back + len) {
+                    *slot = (*slot).min(w + 1);
+                }
+            }
+        }
+    }
+    (0..written.len())
+        .filter(move |back| written[*back] != u8::MAX && *back <= before.len())
+        .map(move |back| &before[..before.len() - back])
+}
+
+/// How long each escape is that ends at the start of `line[at..end]`, part
+/// of a word, with what stands before `at`, and whether a model key does
+/// not count after it. An escape ends in a letter or a digit, which would else
+/// count as the first of the word after it:
+///
+/// - a backslash, written or encoded ([`backslash`]), and one of
+///   [`LETTERS`], one to three octal digits, `u` and four hex digits, `U`
+///   and eight, or `x` and two;
+/// - `%`, encoded again or not ([`percent`]), and two hex digits, or `u` and
+///   four; the `25`s that encode it again may stand after the `%` too, up to
+///   [`PERCENT_DEPTH`] in all, and are then one escape with the digits;
+/// - `=` and two hex digits ([`quoted_printable`]);
+/// - the end of a terminal's control sequence ([`after_sequence`]), or of a
+///   sequence ESC opens without one ([`after_final`]);
+/// - underscores, up to [`LOOK`]: a token's prefix behind `_` starts a word.
+///
+/// An escape that ends in any other character, as `\"` and `\u{7f}` do, ends
+/// no word's first letters, so what follows it starts a word as it is.
+fn escapes_at(line: &str, at: usize, end: usize, runs: &Runs) -> Vec<(usize, bool)> {
+    let before = &line[..at];
+    let word = &line[at..end];
+    let text = word.as_bytes();
     let hex = |from: usize, to: usize| {
         text.get(from..to)
             .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
     };
-    let len = if before.ends_with('\\') {
-        match text.first()? {
-            b'n' | b'r' | b't' | b'b' | b'f' | b'0' => 1,
-            b'u' if hex(1, 5) => 5,
-            b'x' if hex(1, 3) => 3,
-            _ => return None,
+    let mut out = Vec::new();
+    let underscores = bytes_of(text.iter().copied(), |b| b == b'_');
+    if (1..=LOOK).contains(&underscores) {
+        out.push((underscores, false));
+    }
+    if backslash(before).is_some() {
+        let octal = text
+            .iter()
+            .take(3)
+            .take_while(|b| (b'0'..=b'7').contains(*b))
+            .count();
+        out.extend((1..=octal).map(|n| (n, false)));
+        let len = match text.first() {
+            Some(b) if LETTERS.contains(b) => 1,
+            Some(b'u') if hex(1, 5) => 5,
+            Some(b'U') if hex(1, 9) => 9,
+            Some(b'x') if hex(1, 3) => 3,
+            _ => 0,
+        };
+        if len > 0 {
+            out.push((len, false));
         }
-    } else if before.ends_with('%') && hex(0, 2) {
-        2
-    } else {
-        return None;
-    };
-    Some(word.start + len)
+    }
+    if let Some(k) = percent(before) {
+        // How often the `%` is encoded again after it, within the depth
+        // that is left after those before it.
+        let again = (0..PERCENT_DEPTH - (k - 1) / 2)
+            .take_while(|j| text.get(2 * j..2 * j + 2) == Some(b"25".as_slice()))
+            .count();
+        for a in [0, again].into_iter().take(1 + usize::from(again > 0)) {
+            if hex(2 * a, 2 * a + 2) {
+                out.push((2 * a + 2, false));
+            }
+            if matches!(text.get(2 * a), Some(b'u' | b'U')) && hex(2 * a + 1, 2 * a + 5) {
+                out.push((2 * a + 5, false));
+            }
+        }
+    }
+    if before.ends_with('=') && text.get(..2).is_some_and(quoted_printable) {
+        out.push((2, false));
+    }
+    out.extend(after_sequence(line, at, end, runs));
+    out.extend(after_final(before, text));
+    out
 }
 
-/// Where the text after a terminal's sequence starts, when `word` begins with
-/// the end of one: `ESC [`, any of the characters from space to `?`, which
-/// are its numbers and marks, and a letter. Digits, `-` and `.` are such
-/// marks and a word's characters too, so the word may begin with several.
-fn after_sequence(line: &str, word: &Range<usize>) -> Option<usize> {
-    let mark = |c: char| matches!(c, ' '..='?');
-    let text = &line[word.clone()];
-    let marks = text.find(|c| !mark(c))?;
-    if !text[marks..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+/// The end of a terminal's control sequence that the word `line[at..end]`
+/// begins with: any of the characters from space to `?`, which are its
+/// numbers and marks, and a letter, after an opening: ESC and `[`, or the
+/// one character [`CSI`], each as it stands or written ([`written_last`]).
+/// Digits, `-` and `.` are such marks and a word's characters too, so the
+/// word may begin with several. A `[` whose ESC is gone opens one too, but
+/// a model key does not count after it: `sk-` ends words a person writes
+/// (`[32mrisk-free`), where the other shapes' prefixes start none.
+///
+/// Marks as they stand are read however many there are, before the word
+/// and in it, each run once for the line ([`Runs`]). Before the run that
+/// stands right before the word, the marks are read up to [`LOOK`] bytes and
+/// through [`WRITTEN`] written ones ([`cuts_written`]).
+fn after_sequence(line: &str, at: usize, end: usize, runs: &Runs) -> Option<(usize, bool)> {
+    let marks = runs.end(line, at).min(end) - at;
+    if !line[at + marks..end].starts_with(|c: char| c.is_ascii_alphabetic()) {
         return None;
     }
-    let sequence = line[..word.start]
-        .trim_end_matches(mark)
-        .strip_suffix('[')?;
-    ESC.iter()
-        .any(|esc| sequence.ends_with(esc))
-        .then_some(word.start + marks + 1)
+    let start = runs.start(line, at);
+    let found = if at - start <= LOOK {
+        opening(line, start, at)
+    } else {
+        runs.opened(line, at)
+    };
+    found.map(|bare| (marks + 1, bare))
 }
 
-/// `word` as a secret may stand in it: from its own start, and from behind an
-/// escape or a terminal's sequence that it begins with.
-fn starts(line: &str, word: Range<usize>) -> impl Iterator<Item = Range<usize>> {
-    let behind = [after_escape(line, &word), after_sequence(line, &word)];
-    std::iter::once(word.start)
-        .chain(behind.into_iter().flatten())
-        .map(move |start| start..word.end)
+/// The opening of a sequence ([`opens`]) that a cut of `line[..at]` ends
+/// with, where `line[start..at]` is marks as they stand, [`LOOK`] or fewer:
+/// the cuts are read back through the run and up to [`LOOK`] bytes before
+/// it, a whole opening first.
+fn opening(line: &str, start: usize, at: usize) -> Option<bool> {
+    cuts_written(&line[..at], mark, at - start + LOOK)
+        .filter_map(opens)
+        .min()
+}
+
+/// Whether `before` ends with the opening of a control sequence: `None`
+/// when not, `false` when it is ESC and `[` or the one character [`CSI`],
+/// and `true` when it is a `[` whose ESC is gone. Each as it stands or
+/// written ([`written_last`]).
+fn opens(before: &str) -> Option<bool> {
+    if ends_with_written(before, CSI) {
+        return Some(false);
+    }
+    written_last(before)
+        .iter()
+        .filter(|(v, _)| *v == OPEN)
+        .map(|(_, len)| !ends_with_written(&before[..before.len() - len], ESC))
+        .min()
+}
+
+/// A run of a sequence's marks longer than [`LOOK`]; the opening that its
+/// first [`LOOK`] marks and what stands before them end with
+/// ([`opening`]), the same for each place further in; and the first places
+/// further in, counted from the line's start, where an opening written in
+/// marks alone ends ([`opens`]): one whole, and one whose ESC is gone.
+#[derive(Clone)]
+struct Run {
+    span: Range<usize>,
+    near: Option<bool>,
+    whole: Option<usize>,
+    bare: Option<usize>,
+}
+
+/// The runs of a sequence's marks longer than [`LOOK`] in one line, each
+/// read once when a place first asks about it and kept for the next, in
+/// order; a shorter run is read where it is asked about. So a line of long
+/// runs, or one run the whole line long with a word's start or a join at
+/// each place, costs its length.
+#[derive(Default)]
+struct Runs {
+    /// Keyed by the end of each run: a run is found, and a new one kept,
+    /// at the cost of the logarithm of how many are kept.
+    long: std::cell::RefCell<std::collections::BTreeMap<usize, Run>>,
+}
+
+impl Runs {
+    /// Where the run of marks that ends at `at` of `line` starts.
+    fn start(&self, line: &str, at: usize) -> usize {
+        let back = bytes_of(line.as_bytes()[..at].iter().rev().copied(), is_mark);
+        if back <= LOOK {
+            at - back
+        } else {
+            self.run(line, at - 1).span.start
+        }
+    }
+
+    /// Where the run of marks that starts at `at` of `line` ends.
+    fn end(&self, line: &str, at: usize) -> usize {
+        let ahead = bytes_of(line.as_bytes()[at..].iter().copied(), is_mark);
+        if ahead <= LOOK {
+            at + ahead
+        } else {
+            self.run(line, at).span.end
+        }
+    }
+
+    /// The opening that a cut of `line[..at]` ends with, where more than
+    /// [`LOOK`] marks of a long run stand right before `at`, as [`opens`]
+    /// says it: one whole first.
+    fn opened(&self, line: &str, at: usize) -> Option<bool> {
+        let run = self.run(line, at - 1);
+        let by = |end: Option<usize>| end.is_some_and(|e| e <= at);
+        let inside = if by(run.whole) {
+            Some(false)
+        } else {
+            by(run.bare).then_some(true)
+        };
+        run.near.into_iter().chain(inside).min()
+    }
+
+    /// The long run of marks that holds the byte `i` of `line`.
+    fn run(&self, line: &str, i: usize) -> Run {
+        let mut long = self.long.borrow_mut();
+        if let Some((_, run)) = long
+            .range(i + 1..)
+            .next()
+            .filter(|(_, r)| r.span.contains(&i))
+        {
+            return run.clone();
+        }
+        let b = line.as_bytes();
+        let start = i - b[..i].iter().rev().take_while(|c| is_mark(**c)).count();
+        let end = i + b[i..].iter().take_while(|c| is_mark(**c)).count();
+        let near = start + LOOK;
+        let mut run = Run {
+            span: start..end,
+            near: opening(line, start, near),
+            whole: None,
+            bare: None,
+        };
+        for cut in near..=end {
+            match opens(&line[..cut]) {
+                Some(false) if run.whole.is_none() => run.whole = Some(cut),
+                Some(true) if run.bare.is_none() => run.bare = Some(cut),
+                _ => {}
+            }
+        }
+        long.insert(run.span.end, run.clone());
+        run
+    }
+}
+
+/// Whether the byte `b` is one of a sequence's marks ([`mark`]).
+fn is_mark(b: u8) -> bool {
+    mark(u32::from(b))
+}
+
+/// The last character of a sequence that ESC opens without `[`: ESC, any
+/// of the characters from space to `/`, and the one that ends it, as `ESC (
+/// B` and `ESC M` have it, each but the last as it stands or written
+/// ([`written_last`]).
+fn after_final(before: &str, text: &[u8]) -> Option<(usize, bool)> {
+    if !(0x30..=0x7e).contains(text.first()?) {
+        return None;
+    }
+    cuts_written(before, intermediate, LOOK)
+        .any(|opened| ends_with_written(opened, ESC))
+        .then_some((1, false))
+}
+
+/// The places in the word `word` of `line` where a secret may start: its
+/// start and each join inside it, and behind each escape that begins at one
+/// of those, one after another ([`escapes_at`]), in order. The second of
+/// each says a model key does not count there.
+fn behind(line: &str, word: Range<usize>, joins: Joins) -> Vec<(usize, bool)> {
+    let own = Runs::default();
+    let runs = joins.runs.unwrap_or(&own);
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    let seeds = std::iter::once(word.start).chain(
+        joins
+            .inside(word.clone())
+            .filter(|p| line.is_char_boundary(*p)),
+    );
+    for seed in seeds {
+        let first = out.len();
+        out.push((seed, false));
+        let mut next = first;
+        while next < out.len() && out.len() - first < PLACES {
+            let (at, no_key) = out[next];
+            next += 1;
+            for (len, only) in escapes_at(line, at, word.end, runs) {
+                out.push((at + len, no_key || only));
+            }
+        }
+    }
+    // Where a place is reached twice, the reading open to every shape wins.
+    out.sort_unstable();
+    out.dedup_by_key(|(at, _)| *at);
+    out
+}
+
+/// Whether a word starts at `i` of `line`, for a name, a flag or `Bearer`:
+/// no word's character stands before it, a join stands there, or an escape
+/// ends there that a short word before it begins with ([`behind`]).
+fn starts_word(line: &str, i: usize, joins: Joins) -> bool {
+    let back = bytes_of(line.as_bytes()[..i].iter().rev().copied(), |b| {
+        is_word(char::from(b))
+    });
+    if back == 0 || joins.at(i) {
+        return true;
+    }
+    back <= LOOK
+        && behind(line, i - back..i, joins)
+            .iter()
+            .any(|(at, _)| *at == i)
 }
 
 /// What follows the name of an ssh key type of OpenSSH's own, such as
@@ -582,42 +1366,127 @@ fn starts(line: &str, word: Range<usize>) -> impl Iterator<Item = Range<usize>> 
 const SSH_KEY_TYPE: &str = "@openssh.com";
 const SSH_SECURITY_KEY: &str = "sk-";
 
+/// How many characters of the kind `part` `rest` starts with, in bytes.
+fn run(rest: &str, part: fn(char) -> bool) -> usize {
+    rest.find(|c| !part(c)).unwrap_or(rest.len())
+}
+
+/// How far the run of name characters `rest` starts with reaches, without
+/// the dots at its end.
+fn whole(rest: &str) -> usize {
+    rest[..run(rest, is_name)].trim_end_matches('.').len()
+}
+
+/// How far a run of characters of one kind reaches from a place, kept for
+/// the next place asked inside the same run. Places asked in order then read
+/// each character once, so a line of repeated prefixes costs its length.
+struct Reach {
+    part: fn(char) -> bool,
+    run: Range<usize>,
+    trimmed: usize,
+}
+
+impl Reach {
+    fn new(part: fn(char) -> bool) -> Self {
+        Self {
+            part,
+            run: 0..0,
+            trimmed: 0,
+        }
+    }
+
+    /// How far the run reaches from `from` of `text`, and how far without
+    /// the dots at its end.
+    fn from(&mut self, text: &str, from: usize) -> (usize, usize) {
+        if !self.run.contains(&from) {
+            let end = from + run(&text[from..], self.part);
+            self.run = from..end;
+            self.trimmed = from + text[from..end].trim_end_matches('.').len();
+        }
+        (self.run.end - from, self.trimmed.saturating_sub(from))
+    }
+}
+
+/// The first place at or after one asked where a character of a kind
+/// stands, or the end, kept for the next ask. Asked in order, each
+/// character is read once, however much the stretches asked about overlap.
+struct Next {
+    kind: fn(char) -> bool,
+    from: usize,
+    at: usize,
+}
+
+impl Next {
+    fn new(kind: fn(char) -> bool) -> Self {
+        Self {
+            kind,
+            from: usize::MAX,
+            at: 0,
+        }
+    }
+
+    /// The first place at or after `from` of `text` where one stands.
+    fn after(&mut self, text: &str, from: usize) -> usize {
+        if !(self.from <= from && from <= self.at) {
+            self.at = text[from..]
+                .find(self.kind)
+                .map_or(text.len(), |j| from + j);
+            self.from = from;
+        }
+        self.at
+    }
+}
+
 /// How much of `rest`, the text after a token's `prefix`, is the token's:
-/// the word there, when it is `min` long or more. An App's token runs on
-/// over dots to the last character that is none, so a JWT in it goes whole,
-/// also one cut off in any of its parts, and the full stop after it stays.
-/// It counts too when its first word is short and all of it is as long as
-/// the host's pattern asks. In the older form, which holds no dot, it ends at
-/// its word: `.txt` after it is text. A word that holds `eyJ`, how a JWT
-/// starts, is not read as that form, whatever its length.
-fn token_len(prefix: &str, rest: &str, min: usize) -> Option<usize> {
-    let run = |part: fn(char) -> bool| rest.find(|c| !part(c)).unwrap_or(rest.len());
-    let word = run(is_word);
+/// the `word` there, when it is `min` long or more. An App's token runs on
+/// over dots to the last character that is none ([`whole`], asked only
+/// for it), so a JWT in it goes whole, also one cut off in any of its parts,
+/// and the full stop after it stays. It counts too when its first word is
+/// short and all of it is as long as the host's pattern asks. In the older
+/// form, which holds no dot, it ends at its word: `.txt` after it is text. A
+/// word that holds `eyJ`, how a JWT starts, is not read as that form,
+/// whatever its length.
+fn token_len(
+    prefix: &str,
+    rest: &str,
+    word: usize,
+    whole: impl FnOnce() -> usize,
+    min: usize,
+) -> Option<usize> {
     let older = word == APP_TOKEN_LEN
         && rest[..word].bytes().all(|b| b.is_ascii_alphanumeric())
         && !rest[..word].contains("eyJ");
     if prefix != APP_TOKEN || older {
         return (word >= min).then_some(word);
     }
-    let whole = rest[..run(is_name)].trim_end_matches('.').len();
+    let whole = whole();
     (word >= min || whole >= APP_TOKEN_LEN).then_some(whole)
 }
 
 /// Words in a known token shape, whole, an App's token with the dots in it.
-/// A word starts after an escape too ([`starts`]).
-fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
-    words(line, is_word)
-        .into_iter()
-        .flat_map(|r| starts(line, r))
-        .filter(|r| {
-            !(line[r.clone()].starts_with(SSH_SECURITY_KEY)
-                && line[r.end..].starts_with(SSH_KEY_TYPE))
-        })
-        .filter_map(|r| {
-            let (shape, len) = token_at(&line[r.start..], prefixes())?;
-            Some((shape, r.start..r.start + len))
-        })
-        .collect()
+/// A word starts behind an escape and at a join too ([`behind`]).
+fn tokens(line: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
+    let mut out = Vec::new();
+    // Where the tokens found so far end. A token read from a place before
+    // that is inside one found and would end no later, so it is not read:
+    // a line of repeated prefixes is read once.
+    let mut covered = 0;
+    for word in words(line, is_word) {
+        for (start, no_key) in behind(line, word.clone(), joins) {
+            if start < covered
+                || (line[start..].starts_with(SSH_SECURITY_KEY)
+                    && line[word.end..].starts_with(SSH_KEY_TYPE))
+            {
+                continue;
+            }
+            let rows = prefixes().filter(|(_, _, shape)| !no_key || *shape != Shape::ModelKey);
+            if let Some((shape, len)) = token_at(&line[start..], rows) {
+                out.push((shape, start..start + len));
+                covered = covered.max(start + len);
+            }
+        }
+    }
+    out
 }
 
 /// The token `text` starts with, by the `rows` of prefixes, and its length.
@@ -629,7 +1498,8 @@ fn token_at(
     rows: impl Iterator<Item = (&'static str, usize, Shape)>,
 ) -> Option<(Shape, usize)> {
     rows.filter_map(|(prefix, min, shape)| {
-        let len = token_len(prefix, text.strip_prefix(prefix)?, min)?;
+        let rest = text.strip_prefix(prefix)?;
+        let len = token_len(prefix, rest, run(rest, is_word), || whole(rest), min)?;
         Some((shape, prefix.len() + len))
     })
     .reduce(|best, next| if next.1 > best.1 { next } else { best })
@@ -641,25 +1511,68 @@ fn token_at(
 /// whose parts after the head are all lowercase is a name (a host, a path
 /// of crates), not a token: base64 of JSON text carries digits and capitals
 /// in most of its parts. The head is not its own witness for the reading,
-/// for `eyJ` carries a capital of its own.
-fn jwts(line: &str) -> Vec<Range<usize>> {
-    words(line, |c| is_word(c) || c == '.')
-        .into_iter()
-        .flat_map(|r| starts(line, r))
-        .filter_map(|r| {
-            let run = line[r.clone()].trim_end_matches('.');
-            let parts: Vec<&str> = run.split('.').collect();
-            let jwt = parts.len() >= 3
-                && parts[0].starts_with("eyJ")
-                && parts[0].len() >= JWT_HEAD_MIN
-                && parts.iter().all(|p| !p.is_empty())
-                && parts[1..].iter().any(|p| {
-                    p.bytes()
-                        .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-                });
-            jwt.then(|| r.start..r.start + run.len())
-        })
-        .collect()
+/// for `eyJ` carries a capital of its own. A token starts behind an escape
+/// and at a join too ([`behind`]).
+fn jwts(line: &str, joins: Joins) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    for word in words(line, |c| is_word(c) || c == '.') {
+        let end = word.start + line[word.clone()].trim_end_matches('.').len();
+        let mut parts = None;
+        for (start, _) in behind(line, word.clone(), joins) {
+            // A join may stand among the dots the run ends with, past its end.
+            if start >= end || !line[start..end].starts_with("eyJ") {
+                continue;
+            }
+            let parts = parts.get_or_insert_with(|| Parts::of(line, word.start..end));
+            // Any later start is inside this token and ends where it does.
+            if parts.jwt_from(start) {
+                out.push(start..end);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The dots of a dotted run, and what [`jwts`] asks of the parts after each,
+/// read once, so that each place in the run is asked in a few steps.
+struct Parts {
+    dots: Vec<usize>,
+    /// The last dot with an empty part after it.
+    empty: Option<usize>,
+    /// The last place of a digit or a capital.
+    witness: Option<usize>,
+}
+
+impl Parts {
+    /// The parts of `run` of `line`, which ends in no dot.
+    fn of(line: &str, run: Range<usize>) -> Self {
+        let bytes = line.as_bytes();
+        let dots: Vec<usize> = run.clone().filter(|i| bytes[*i] == b'.').collect();
+        let empty = dots.windows(2).rposition(|w| w[1] == w[0] + 1);
+        let witness = run
+            .rev()
+            .find(|i| bytes[*i].is_ascii_digit() || bytes[*i].is_ascii_uppercase());
+        Self {
+            dots,
+            empty,
+            witness,
+        }
+    }
+
+    /// Whether the run from `start`, which begins `eyJ`, is a JWT: a head of
+    /// [`JWT_HEAD_MIN`] or more, two dots or more after it, no part empty,
+    /// and a digit or a capital in a part after the head.
+    fn jwt_from(&self, start: usize) -> bool {
+        let k = self.dots.partition_point(|d| *d < start);
+        let Some(head_end) = self.dots.get(k) else {
+            return false;
+        };
+        self.dots.len() - k >= 2
+            && head_end - start >= JWT_HEAD_MIN
+            && self.empty.is_none_or(|e| e < k)
+            && self.witness.is_some_and(|w| w > *head_end)
+    }
 }
 
 /// The private key blocks of `text`. A block runs from `-----BEGIN` to the

@@ -184,6 +184,14 @@ impl Cause {
             _ => Cause::Other,
         })
     }
+
+    /// Whether the cause is a refusal of the ask and no failure of the
+    /// way out: the App is not installed on the project, or may not do
+    /// this. A call that failed for one ends `Forbidden`, and asking
+    /// again changes nothing until a person acts.
+    pub fn refuses(self) -> bool {
+        matches!(self, Cause::NotInstalled | Cause::NotAllowed)
+    }
 }
 
 impl fmt::Display for Cause {

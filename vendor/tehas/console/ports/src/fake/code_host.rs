@@ -155,12 +155,17 @@ fn blob(files: &dyn Blobs, sum: &Sum) -> Got<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write_out(bytes: &[u8], limit: u64, into: &mut dyn std::io::Write) -> Did {
-    if bytes.len() as u64 > limit {
+/// A file into a sink, at most `limit` bytes of it: one past that is too
+/// large, and its beginning stays written, as a host that streams the file
+/// leaves it. Who holds the sink throws it away with the failed call.
+pub(super) fn write_out(bytes: &[u8], limit: u64, into: &mut dyn std::io::Write) -> Did {
+    let most = usize::try_from(limit).unwrap_or(usize::MAX);
+    into.write_all(&bytes[..bytes.len().min(most)])
+        .map_err(|_| Outcome::Unread(Unread::Malformed))?;
+    if bytes.len() > most {
         return Err(Outcome::Unread(Unread::TooLarge));
     }
-    into.write_all(bytes)
-        .map_err(|_| Outcome::Unread(Unread::Malformed))
+    Ok(())
 }
 
 /// Two messages compare as bytes once white space at the end of each is

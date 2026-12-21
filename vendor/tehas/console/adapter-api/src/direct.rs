@@ -1,18 +1,21 @@
 //! The lender of a caller on the direct path (spec 10.3, 10.4): it lends
 //! what the caller's own lender lends and names the addresses of the
 //! entry's hosts, so the host dials without looking anything up. The
-//! host resolves nothing itself; this is where the names are asked,
-//! once per call, of the system's resolver, all at once. A name that
-//! has not answered by the call's bound is left out, and the request
-//! the host holds to it fails as the service being unavailable.
+//! host resolves nothing itself; this is where the names are asked of
+//! the system's resolver, all at once. The site asks at each call, or
+//! once for the handles and the call of a view with a deadline
+//! (`names`). A name that has not answered by the call's bound is left
+//! out, and the request the host holds to it fails as the service being
+//! unavailable.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tehas_ports as p;
 
+use crate::names::{self, Resolve, Resolved};
 use crate::site::Lender;
 
 /// The most time one call spends asking the resolver, whatever the
@@ -28,15 +31,29 @@ const HTTPS_PORT: u16 = 443;
 pub struct Direct {
     hosts: Vec<String>,
     inner: Option<Arc<dyn Lender>>,
+    resolve: Resolve,
 }
 
 /// The direct lender: it lends what `inner` lends and names each of
-/// `hosts`' addresses, asked of the system's resolver per call, all at
-/// once, at most [`RESOLVE_MAX`] in all. A name that does not resolve
-/// is left out. Every host goes with every call, since a hop may lead
-/// to a file host of the entry.
+/// `hosts`' addresses, asked of the system's resolver, all at once, at
+/// most [`RESOLVE_MAX`] a question. A name that does not resolve is left
+/// out. Every host goes with every call, since a hop may lead to a file
+/// host of the entry.
 pub fn direct(hosts: Vec<String>, inner: Option<Arc<dyn Lender>>) -> Arc<dyn Lender> {
-    Arc::new(Direct { hosts, inner })
+    over(hosts, inner, names::system(HTTPS_PORT))
+}
+
+/// [`direct`] over the resolver `resolve`: a law gives its own.
+pub fn over(
+    hosts: Vec<String>,
+    inner: Option<Arc<dyn Lender>>,
+    resolve: Resolve,
+) -> Arc<dyn Lender> {
+    Arc::new(Direct {
+        hosts,
+        inner,
+        resolve,
+    })
 }
 
 /// The lender of a direct path caller over its entry read: `Ok(hosts)` wraps
@@ -66,8 +83,20 @@ impl Lender for Direct {
     }
 
     fn resolved(&self, within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
+        self.ask(self.hosts.iter().collect(), within)
+    }
+
+    fn missing(&self, got: &Resolved, within: Option<Duration>) -> Resolved {
+        let silent = |host: &&String| !got.iter().any(|(name, _)| name == *host);
+        self.ask(self.hosts.iter().filter(silent).collect(), within)
+    }
+}
+
+impl Direct {
+    /// The addresses of `hosts`, in their order, those with none left out.
+    fn ask(&self, hosts: Vec<&String>, within: Option<Duration>) -> Resolved {
         let left = within.unwrap_or(RESOLVE_MAX).min(RESOLVE_MAX);
-        if left.is_zero() || self.hosts.is_empty() {
+        if left.is_zero() || hosts.is_empty() {
             return Vec::new();
         }
         // One question per host, all at once, each on a thread of its
@@ -75,11 +104,11 @@ impl Lender for Direct {
         // answer by the bound is left out. A thread that cannot be made
         // leaves its name out too.
         let (tx, rx) = mpsc::channel();
-        for (at, host) in self.hosts.iter().enumerate() {
-            let tx = tx.clone();
-            let host = host.clone();
+        for (at, host) in hosts.iter().enumerate() {
+            let (tx, resolve) = (tx.clone(), self.resolve.clone());
+            let host = host.to_string();
             let _ = std::thread::Builder::new().spawn(move || {
-                let _ = tx.send((at, lookup(&host)));
+                let _ = tx.send((at, resolve(&host)));
             });
         }
         drop(tx);
@@ -98,19 +127,9 @@ impl Lender for Direct {
         got.sort_by_key(|(at, _)| *at);
         got.into_iter()
             .filter(|(_, addrs)| !addrs.is_empty())
-            .map(|(at, addrs)| (self.hosts[at].clone(), addrs))
+            .map(|(at, addrs)| (hosts[at].clone(), addrs))
             .collect()
     }
-}
-
-/// The addresses one name answers at the port the direct path dials:
-/// empty where the name resolves to nothing, and where it does not
-/// resolve at all.
-fn lookup(host: &str) -> Vec<IpAddr> {
-    (host, HTTPS_PORT)
-        .to_socket_addrs()
-        .map(|addrs| addrs.map(|a| a.ip()).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -229,6 +248,28 @@ mod tests {
             ["the entry names no origin"],
             "its own line is said"
         );
+    }
+
+    /// The names an earlier answer lacks are asked, and those alone.
+    #[test]
+    fn the_direct_lender_asks_again_for_what_is_missing_alone() {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let at: IpAddr = "192.0.2.7".parse().expect("an address");
+        let resolve: Resolve = {
+            let asked = asked.clone();
+            Arc::new(move |name| {
+                asked.lock().unwrap().push(name.to_string());
+                vec![at]
+            })
+        };
+        let hosts = ["a.example", "b.example"].map(str::to_string).to_vec();
+        let keys = over(hosts, None, resolve);
+        let got = vec![("a.example".to_string(), vec![at])];
+        let more = keys.missing(&got, None);
+        assert_eq!(more, vec![("b.example".to_string(), vec![at])]);
+        assert_eq!(*asked.lock().unwrap(), ["b.example"]);
+        assert!(keys.missing(&[got, more].concat(), None).is_empty());
+        assert_eq!(asked.lock().unwrap().len(), 1, "nothing lacks, none asked");
     }
 
     /// A call past its time asks nothing: the lender waits no longer

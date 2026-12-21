@@ -6951,6 +6951,14 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
     if to.is_none() && !installed.is_empty() && older(&newest, &installed) {
         target = installed.clone();
     }
+    // --to was held to this before; a host that runs from a checkout can be
+    // sent below 2.2 by the newest release too.
+    if target != installed && crate::github::names_upstream() {
+        if let Some(words) = super::way::back(&target, super::way::running(host)) {
+            tell(&words);
+            return 78;
+        }
+    }
     // The prereleases of a version are read as that version's notes, so only
     // the one moved to or from is shown.
     let list: Vec<Published> = list
@@ -7038,7 +7046,8 @@ const UPDATE_GO: &str = r##"pub(crate) fn go(site: Releases, host: &Host, to: Op
             unread.join(", ")
         ));
     }
-    match super::judge::judge(host, &tree, &target) {
+    match super::way::whole(&tree, &target).and_then(|()| super::judge::judge(host, &tree, &target))
+    {
         Ok(moves) => moves.iter().for_each(|line| say(line)),
         Err((rc, words)) => {
             tell(&words);
@@ -7138,7 +7147,9 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 /// return of the unpack, the `switch` and the `last_three` beside it live
 /// in that file too; the update enters the module through mod.rs, whose
 /// `prepare` runs `leftover`, which reads through steps.rs, before it
-/// calls `go`, and goes on after the answer through run.rs, which runs
+/// calls `go`, and whose `pass` refuses a named `--to` below v2.2 while
+/// instance.env names an upstream, which way.rs answers and a tag at or
+/// past v2.2 never meets, and goes on after the answer through run.rs, which runs
 /// the release's install.sh over the tree `go` names, and finish.rs,
 /// whose finisher prunes the history the answer leaves. One changed byte
 /// in any file of the folder, most of them outside the pinned `go`, can
@@ -7148,7 +7159,7 @@ fn rust_fn<'t>(source: &'t str, header: &str, name: &str) -> &'t str {
 const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "adapter.rs",
-        "c6911f338dc58ec62eec666d8e16a64813bf6c6dc877e43ca11dcf4baba4ea9d",
+        "a73f3f4165abe3bf764ecd2e83bcebe534fbb8e1275696102f1f1853a01d9c7a",
     ),
     (
         "assets.rs",
@@ -7156,11 +7167,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "carry.rs",
-        "77066fec7c9941e9cc35863dd69a57d3462025222d5e95b163194dcf40ea414b",
+        "48c90a79f9b750ad3da559f8f06677ba59d82831e33899156d2d2807e870c37a",
     ),
     (
         "checkout.rs",
-        "690797671da6c6742699502ba5d6787b53902b923b8db6ff01bfa3a15965a303",
+        "492a39fd6f57eb6a08ce2c14ffffcb1bd2182e680b360db50451dd3d2f09bdb6",
     ),
     (
         "entry.rs",
@@ -7176,11 +7187,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "finish.rs",
-        "d1e9593393a63762b300c5172b4a87f521ef973e932fdae4f210ff76939ad6e4",
+        "280a9ba76832ca6104fe6fa077f6edd016167c2fa35f2738e7a79065415fdff4",
     ),
     (
         "host.rs",
-        "37f094fd6f73005a9b3de5c29eaba9ff786bc21e1a7bfb4c29f3108c811287af",
+        "becf0bcd7c74c8156f6602d39ead25e6e767793208e6a3aa61975532f6dcd87a",
     ),
     (
         "judge.rs",
@@ -7200,7 +7211,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "bb438e02f0fe8ee57ce71d6f6f891bc91b00d9b4a1cc98fc735830770a7d60ff",
+        "0814da42b3d5daceffa28be6fe77ec3060842645475efb43c1ab1074655774c0",
     ),
     (
         "pages.rs",
@@ -7220,11 +7231,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "rehearsal.rs",
-        "965150d9d03003c0e803dcaf20ad3314c63be8f43033b99e78102fccb6f4db59",
+        "ce92f4ec3bc3f4c94b08866699709a8fe0f291f2558323cf22ae7e6a3a592846",
     ),
     (
         "release.rs",
-        "990fb214dc5785d5c46e1433b4ffcc82e963b87efad170d5c406ea8e264e14ed",
+        "a9c041ac9ffba03872cde3b57935eadcd0a36bbe5e064daa047b10556979ef71",
     ),
     (
         "report.rs",
@@ -7232,11 +7243,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "retired.list",
-        "f72ecd858de0b8248288ef5dea7d7a08d7f8ca24a2d39836ff56604509b146a6",
+        "e7251681004955cebd7aebda4b59761a745153d04614e2288a0e494fd9fc5c6d",
     ),
     (
         "root.rs",
-        "3c6654a521c235038231610312378848ef09ab0113d24576f575044d0c6addd3",
+        "1c481781fda28f5a282a24822ec45df3f35e61d188e3ca57d491ccc36069420b",
     ),
     (
         "run.rs",
@@ -7265,6 +7276,10 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     (
         "wait.rs",
         "c028591ed20a5ec8723d0145d22f32d9469c53f49a56d2bd5a0b2fe3212dd6f1",
+    ),
+    (
+        "way.rs",
+        "4e54168e96b2b547c1b065864dbefe6e67fc147f06486a5c90e66da12ed9baa1",
     ),
 ];
 
@@ -7398,6 +7413,7 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
     for owed in [
         "instance_follow().and_then(|f| follow_refusal(&f, &target))",
         "bring(site, host, &target, &tree, arch)",
+        "super::way::whole(&tree, &target)",
         "super::judge::judge(host, &tree, &target)",
         "switch(host, &target)",
     ] {
@@ -7409,6 +7425,33 @@ fn a_same_tag_update_at_the_vendored_tag_keeps_the_running_release() {
             "the same-tag answer comes after {owed}, so a rerun can reach it: {tag}"
         );
     }
+    // The one refusal that stands before the answer, of a target below
+    // v2.2 while instance.env names an upstream, is asked only of a target
+    // that is not the version installed, so a rerun at its own tag never
+    // reaches it.
+    let back = "if target != installed && crate::github::names_upstream() {\n        \
+                if let Some(words) = super::way::back(&target, super::way::running(host)) {";
+    assert!(
+        go.contains(back),
+        "go asks the way back of a target that is the version installed: {tag}"
+    );
+    // mod.rs asks the same of a named --to before `go`, whatever is
+    // installed, but `back` answers None for every version at or past
+    // v2.2, so a same-tag update at the vendored tag is never refused there.
+    let way = include_str!("../../../../vendor/tehas/console/ops/src/update/way.rs");
+    assert!(
+        way.contains("const WHOLE_SINCE: &str = \"v2.2.0\";")
+            && way.contains("if !below(to) {\n        return None;\n    }"),
+        "the way back refuses a version at or past v2.2: {tag}"
+    );
+    let line = tag.strip_prefix('v').and_then(|t| {
+        let mut n = t.split(['.', '-']).map(str::parse::<u32>);
+        Some((n.next()?.ok()?, n.next()?.ok()?))
+    });
+    assert!(
+        line.is_some_and(|line| line >= (2, 2)),
+        "the vendored tag {tag} is below v2.2, where the way back refuses an update that names an upstream"
+    );
     // The unpack's early return: a version whose VERSION names the tag is
     // whole already, and is never fetched or unpacked again.
     assert!(

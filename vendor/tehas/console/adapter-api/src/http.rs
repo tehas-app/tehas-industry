@@ -1897,7 +1897,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                     // no budget header, the sink road alike: what
                     // streamed stays written, and the plugin never
                     // waits on a denial.
-                    if matches!(c, Cause::NotInstalled | Cause::NotAllowed) {
+                    if c.refuses() {
                         incoming = wire::Incoming {
                             status: DENIED,
                             headers: Vec::new(),

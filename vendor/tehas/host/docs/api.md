@@ -169,15 +169,15 @@ this release, and a factory that has to work names no upstream.
 | --- | --- |
 | `last.at` | The second the poll ended, Unix seconds. Its age is `ageMin`, so a program never subtracts two times |
 | `last.wallMs`, `last.cpuMs` | The wall time of the poll, and its CPU time with that of the commands it waited for, both in milliseconds |
-| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
+| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the tidy at its end are in it, and those of the other commands it runs are not. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
 | `last.gh` | The old name of `calls`: the same figure under the word the record carried before 2.2, printed beside it. The name stays through 2.x |
 | `last.adapter` | The calls the poll made through the adapter. Its `calls` figure counts those calls too, as before |
-| `last.writes` | The writes the host's `gh` shim logged while the poll ran, or `null` on a host with no write log, which is a host with no GitHub App. `null` is not 0 |
-| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no write log, as `writes` is |
+| `last.writes` | The writes of the poll that the site took, the ones of its tidy among them, or `null` for a poll of an older tehas that kept no count. `null` is not 0 |
+| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no count, as `writes` is |
 | `last.starts` | The cycles that poll started, 0 when it started none; `null` when the row keeps no answer, which is a poll of an older tehas and is not 0 |
 | `last.ageMin` | Whole minutes since the poll ended, counted from the second `tehas api` asked the store, and 0 for a poll that has not ended |
 | `hour.polls`, `hour.cpuMs` | How many polls ended in the last hour and their CPU time added up, both 0 when none did |
-| `hour.writes` | Their writes added up, or `null` when none of them had a write log |
+| `hour.writes` | Their writes added up, or `null` when none of them has a count |
 
 It reads the instance settings, `~/tehas/docs/version.txt`, which
 `install.sh` writes, and the state store, which it reads the way `tehas
@@ -698,27 +698,24 @@ Approves an open issue for a start, from the host, in place of a
 needs no GitHub login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
 poll's reads ask, to refuse a number that is no open issue, and to bind the
-title and text the approval covers. Without the adapter host the read is at
-least three calls one after another, each held to 20 seconds, and a call
-that runs over its 20 seconds is given 5 more to stop, so a read where
-GitHub hangs can take 75 seconds or more before the command says it had no
-answer. Where the instance has an adapter host, the read goes to the
-operator's host, as the poll's reads do; each call there is held to the
-operator host's own limit for one request, 20 seconds by default, not to
-the bound of the direct path. The command takes the adapter host's socket
-directory from `TEHAS_ADAPTER_SOCK_DIR` in its environment when it names
-one, and otherwise from the drop in the plugin part leaves for the
-dispatcher's unit,
+title and text the approval covers. The read goes to the operator site of
+the instance's adapter host, as the poll's reads do, and the host holds each
+call to its own limit for one request, 20 seconds. The command takes the adapter
+host's socket directory from `TEHAS_ADAPTER_SOCK_DIR` in its environment
+when it names one, and otherwise from the drop in the plugin part leaves
+for the dispatcher's unit,
 `~/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf`;
 where that drop in is there and names no usable directory the command
 refuses by name and records nothing. The operator's road is taken only
 where the adapter host is installed and on for the instance's home, the
-half the poll's callers gate on too: without the installed program the
-read goes to GitHub directly whatever the drop in names. A host that has
-neither reads GitHub directly, as the poll does: `libexec/tehas-adapter`
-is in every release install and is no evidence of an adapter host on its own.
-Where the read has no site, the command names that and records nothing; it
-never asks GitHub another way.
+half the poll's callers gate on too. `libexec/tehas-adapter` is in every
+release install and is no evidence of an adapter host on its own: the drop
+in is the witness. Where the read has no site, the command
+names that, records nothing and ends 1; it never asks GitHub another way.
+The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
@@ -866,7 +863,8 @@ choices for them. Read only: it reads the state store and nothing else.
 Tested only, not yet seen on a host.
 
 A planning question offers its options, numbered from 1 as its comment lists
-them, and then the end of the session. A stop offers the choices it was asked
+them, and the end of the session after them; a refine draft's **File as a new
+issue and close this one** stands after the end, as `option:4`. A stop offers the choices it was asked
 with. A stop asked before the store kept its choices (schema 25) lists all
 three, and the poll refuses an answer its comment does not offer. A reply in
 words (`tehas answer --text`) is not listed: a planning question always
