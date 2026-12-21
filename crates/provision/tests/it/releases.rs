@@ -691,7 +691,7 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap());
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "github::a_stranger_asks_git", "--nocapture"])
+        .args(["--exact", "releases::a_stranger_asks_git", "--nocapture"])
         .env("PATH", path)
         .env(SAW, &saw)
         .envs(env.iter().copied())
