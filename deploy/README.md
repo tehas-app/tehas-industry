@@ -308,7 +308,7 @@ unit gets the layers it needs from systemd, decrypted for it alone, and
 nothing else on the host reads them in plain text.
 
 ```
-sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
+sudo industry secrets set INDUSTRY_ADAPTER_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
 sudo industry secrets unset GH_CYCLE_TOKEN
 sudo industry secrets list
