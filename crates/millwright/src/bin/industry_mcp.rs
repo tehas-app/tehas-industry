@@ -54,7 +54,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 status gives: health, free, waiting, queued; when /mcp
                 refuses, the same lines from the health page after that
                 `source` line. No stopped lines: which issues are stopped
-                is read from GitHub's labels, not from the factory
+                is read from the issues' labels, not from the factory
   refused       `refused <n>` for each issue named whose newest work run
                 was a start the factory refused before any step; an issue
                 whose run cannot be read says `not read <n>`, never

@@ -952,7 +952,7 @@ fn chain_says_which_read_github_refused() {
     assert_eq!((o.code, o.out.as_str()), (2, ""));
     assert!(
         o.err
-            .contains("millwright: t1: chain #10: GitHub not read (epic): #10: "),
+            .contains("millwright: t1: chain #10: the adapter was not read (epic): #10: "),
         "{}",
         o.err
     );
@@ -970,7 +970,7 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
     assert_eq!(o.code, 2, "GitHub not read");
     assert!(
         o.err
-            .contains("industry-millwright: o/r: overlap: GitHub not read"),
+            .contains("industry-millwright: o/r: overlap: the adapter was not read"),
         "{}",
         o.err
     );

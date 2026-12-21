@@ -2407,11 +2407,11 @@ async fn an_app_account_read_by_a_later_sync_reaches_the_sites() {
     let held = retracted();
     let said = served.stop().await;
     assert!(
-        said.contains("the App's bot account could not be read"),
+        said.contains("the adapter's app's bot account could not be read"),
         "the start's read failed: {said}"
     );
     assert!(
-        said.contains("acme-web: the App's bot account was read"),
+        said.contains("acme-web: the adapter's app's bot account was read"),
         "a sync read it: {said}"
     );
     assert!(held, "the App's own link still stands: {said}");
@@ -2528,7 +2528,7 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     let logins = logins();
     let said = served.stop().await;
     assert!(
-        said.contains("the App's bot account could not be read"),
+        said.contains("the adapter's app's bot account could not be read"),
         "the start's read failed: {said}"
     );
     let row = |n: u64| {

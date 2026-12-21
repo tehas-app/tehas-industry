@@ -95,7 +95,7 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("no runtime to read GitHub on: {e}"))
+        .map_err(|e| format!("no runtime to read the adapter on: {e}"))
 }
 
 /// Says what a verb's handles met, once, on stderr, each line after

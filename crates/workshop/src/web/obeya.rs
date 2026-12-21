@@ -2034,7 +2034,7 @@ impl App {
                 Speaker::Operator,
             ));
         }
-        eprintln!("industry-workshop: {f}: the App marked #{n} as a problem for {login}");
+        eprintln!("industry-workshop: {f}: the adapter's app marked #{n} as a problem for {login}");
         true
     }
 

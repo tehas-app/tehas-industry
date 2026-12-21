@@ -142,7 +142,7 @@ fn asks_back(answer: &str) -> Option<&'static str> {
 /// without it nothing can say whether an ask is live, so the verb stops.
 fn repo(s: &Settings) -> Result<&str, Stop> {
     s.repo.as_deref().ok_or_else(|| {
-        Stop::setting("MW_REPO is not set; an ask's issue is read on GitHub before it is shown")
+        Stop::setting("MW_REPO is not set; an ask's issue is read before it is shown")
     })
 }
 
@@ -290,7 +290,7 @@ impl Sorted {
             return Ok(out);
         }
         let mut stop = Stop::failed(format!(
-            "{} of the asks could not be read on GitHub, so they are named, not shown as live",
+            "{} of the asks could not be read, so they are named, not shown as live",
             self.unread
         ));
         stop.out = out;

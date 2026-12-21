@@ -691,7 +691,7 @@ async fn chain_reads_past_a_reference_that_is_not_a_part() {
             "#791 cited: a pull request (merged), not a part  braces",
             "trail/pi#1896 elsewhere: open in another repository, not this factory's to start  ask",
             "#2457 not found: no issue or pull request has this number",
-            "no/no#1 not found: GitHub shows no such repository to this token",
+            "no/no#1 not found: the code host shows no such repository to this token",
             "head: #11 ",
         ]
     );

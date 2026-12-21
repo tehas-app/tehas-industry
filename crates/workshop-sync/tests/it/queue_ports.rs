@@ -856,9 +856,11 @@ fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
 }
 
 /// Industry's own pages, logs and debug output (`Speaker::Operator`) say
-/// what they said before `Speaker` was: each variant's words pinned.
+/// these words, each variant's pinned: a signed-out read names the
+/// adapter's app, and every other variant says what it said before
+/// `Speaker` was.
 #[test]
-fn the_operator_words_of_a_failed_read_are_as_they_were() {
+fn the_operator_words_of_a_failed_read_are_pinned() {
     let said: Vec<String> = every_outcome()
         .iter()
         .map(|o| open_work::outcome_clause(o, Speaker::Operator))
@@ -866,7 +868,7 @@ fn the_operator_words_of_a_failed_read_are_as_they_were() {
     let mut want = vec![
         "GitHub has no such project",
         "GitHub does not allow it",
-        "GitHub no longer takes the App's token",
+        "GitHub no longer takes the adapter's app's token",
         "GitHub's rate limit for this app is spent until 16:00 UTC",
     ];
     want.extend(["GitHub could not be reached"; 8]);

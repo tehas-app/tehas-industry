@@ -199,7 +199,7 @@ fn changed(was: &Ticket, now_is: &Ticket, at: i64) -> HistoryRow {
         (_, Ticket::Held(h)) => (Source::Person(h.by.clone()), format!("{} held this", h.by)),
         (Ticket::Waits(_), _) => (Source::Factory, "what it waited on closed".to_owned()),
         (_, Ticket::Waits(_)) => (Source::Factory, "it waits on other tickets".to_owned()),
-        _ => (Source::Factory, "it changed on GitHub".to_owned()),
+        _ => (Source::Factory, "it changed on the code host".to_owned()),
     };
     HistoryRow {
         at,

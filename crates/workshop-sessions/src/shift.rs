@@ -161,7 +161,7 @@ const HANDOVER_PROMPT: &str = "Your shift is ending and a fresh agent takes over
 Do not start a pass or anything else. First record anything lasting in the memory: it does \
 not belong in a handover.
 
-Then reply with your handover. Give only what the memory and GitHub do not already hold:
+Then reply with your handover. Give only what the memory and the code host do not already hold:
 
 - what is in progress, what you are waiting for, and what you meant to do next;
 - what the administrator has been told or asked and has not answered, so it is not said again;
