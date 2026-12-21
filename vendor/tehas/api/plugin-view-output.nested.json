@@ -1,0 +1,14 @@
+{
+  "type": "output",
+  "v": 1,
+  "run": {
+    "id": "20261207T101500Z-4",
+    "at": "2026-12-07T10:15:04Z"
+  },
+  "files": {
+    "summary.json": "{\"load\": 0.42}",
+    "sub/a.json": "Nested in a folder.",
+    "sub/deep/b.txt": "Two folders deep."
+  },
+  "next": "3c5b7d9f1e2a4b6c8d0f2e4a6b8c0d1f"
+}

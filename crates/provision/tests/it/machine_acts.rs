@@ -34,10 +34,10 @@ impl Runner for Port {
     }
 }
 
-const ON: &str = "wizard";
+const ON: &str = "obeya";
 
-fn wizard() -> Target {
-    Target::Service(Service::Wizard)
+fn obeya() -> Target {
+    Target::Service(Service::Obeya)
 }
 
 const ISOLATED: Nic = Nic {
@@ -72,20 +72,20 @@ fn spec() -> MachineSpec {
 fn a_service_container_is_launched_from_its_spec_once() {
     let p = Port(FakeMachines::new());
     let make = [Step::machine(
-        "make the container wizard",
+        "make the container obeya",
         ON,
         MachineAct::Launch(spec()),
     )];
     assert_eq!(
         run(&p, &make),
-        (Ok(()), vec!["make the container wizard".to_owned()])
+        (Ok(()), vec!["make the container obeya".to_owned()])
     );
-    assert_eq!(p.0.calls(), [Call::Launch(wizard(), spec())]);
+    assert_eq!(p.0.calls(), [Call::Launch(obeya(), spec())]);
     assert_eq!(
         run(&p, &make),
         (
             Ok(()),
-            vec!["make the container wizard: already done".to_owned()]
+            vec!["make the container obeya: already done".to_owned()]
         )
     );
 }
@@ -93,7 +93,7 @@ fn a_service_container_is_launched_from_its_spec_once() {
 #[test]
 fn a_device_is_set_unless_it_has_the_settings_already() {
     let p = Port(FakeMachines::new());
-    p.0.machine(&wizard(), Presence::Running);
+    p.0.machine(&obeya(), Presence::Running);
     let steps = [
         Step::machine("own device", ON, MachineAct::SetNic(ISOLATED)).unless_nic(ON, None),
         Step::machine("isolate it", ON, MachineAct::SetNic(ISOLATED))
@@ -103,7 +103,7 @@ fn a_device_is_set_unless_it_has_the_settings_already() {
     let (done, said) = run(&p, &steps);
     assert_eq!(done, Ok(()));
     assert_eq!(said, ["own device", "isolate it: already done", "pin it"]);
-    assert!(p.0.calls().contains(&Call::SetNic(wizard(), PINNED)));
+    assert!(p.0.calls().contains(&Call::SetNic(obeya(), PINNED)));
     let (_, said) = run(&p, &steps);
     assert_eq!(
         said,
@@ -118,10 +118,10 @@ fn a_device_is_set_unless_it_has_the_settings_already() {
 #[test]
 fn a_file_is_put_from_its_body_which_no_step_shows() {
     let p = Port(FakeMachines::new());
-    p.0.machine(&wizard(), Presence::Running);
+    p.0.machine(&obeya(), Presence::Running);
     let to = PutFile {
-        path: provision::GuestPath::new("/etc/industry-wizard/key.env").unwrap(),
-        owner: Owner::Group(UserName::new("wizard").unwrap()),
+        path: provision::GuestPath::new("/etc/tehas-obeya/key.env").unwrap(),
+        owner: Owner::Group(UserName::new("obeya").unwrap()),
         mode: Mode::new(0o640).unwrap(),
     };
     let step = Step::machine(
@@ -134,24 +134,24 @@ fn a_file_is_put_from_its_body_which_no_step_shows() {
     );
     assert!(!format!("{step:?}").contains("a-secret"), "{step:?}");
     assert_eq!(run(&p, &[step]), (Ok(()), vec!["write the key".to_owned()]));
-    assert_eq!(p.0.calls(), [Call::Put(wizard(), to.clone(), 13)]);
+    assert_eq!(p.0.calls(), [Call::Put(obeya(), to.clone(), 13)]);
     assert_eq!(
         p.0.bodies(),
-        [(wizard(), to.path, b"KEY=a-secret\n".to_vec())]
+        [(obeya(), to.path, b"KEY=a-secret\n".to_vec())]
     );
 }
 
 #[test]
 fn a_program_is_put_in_place_and_said_as_two_steps() {
     let dir = testing::TestDir::new("provision-machine-acts");
-    let from = dir.join("industry-wizard");
+    let from = dir.join("tehas-obeya");
     std::fs::write(&from, "the program").unwrap();
     let p = Port(FakeMachines::new());
-    p.0.machine(&wizard(), Presence::Running);
+    p.0.machine(&obeya(), Presence::Running);
     let from = provision::HostPath::new(Path::new(&from)).unwrap();
-    let name = ProgramName::new("industry-wizard").unwrap();
+    let name = ProgramName::new("tehas-obeya").unwrap();
     let step = Step::machine(
-        "push industry-wizard",
+        "push tehas-obeya",
         ON,
         MachineAct::InstallProgram {
             from: from.clone(),
@@ -163,12 +163,12 @@ fn a_program_is_put_in_place_and_said_as_two_steps() {
         (
             Ok(()),
             vec![
-                "push industry-wizard".to_owned(),
-                "put industry-wizard in place".to_owned()
+                "push tehas-obeya".to_owned(),
+                "put tehas-obeya in place".to_owned()
             ]
         )
     );
-    assert_eq!(p.0.calls(), [Call::InstallProgram(wizard(), from, name)]);
+    assert_eq!(p.0.calls(), [Call::InstallProgram(obeya(), from, name)]);
 }
 
 #[test]
@@ -187,5 +187,5 @@ fn a_put_on_a_container_that_is_not_there_fails_in_the_step_s_words() {
         },
     );
     let (done, _) = run(&p, &[step]);
-    assert_eq!(done, Err("write the key: wizard: not found".to_owned()));
+    assert_eq!(done, Err("write the key: obeya: not found".to_owned()));
 }

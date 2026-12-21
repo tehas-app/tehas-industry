@@ -173,6 +173,38 @@ impl fmt::Display for Tag {
     }
 }
 
+/// A release tag as tehas names its tags: [`Tag::parse`]'s shape with the
+/// `v`, `vX.Y.Z` or `vX.Y.Z-(alpha|beta|rc).N`. None for anything else.
+pub fn release_tag(s: &str) -> Option<Tag> {
+    s.starts_with('v').then(|| Tag::parse(s)).flatten()
+}
+
+/// The newest final release among `tags`, as it is written there: by
+/// [`Tag`]'s order, wanting the `v` ([`release_tag`]). A prerelease, or a
+/// tag of any other shape, is not one.
+pub fn newest_final<'a>(tags: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    tags.into_iter()
+        .filter_map(|t| release_tag(t).filter(|g| g.pre.is_none()).map(|g| (g, t)))
+        .max()
+        .map(|(_, t)| t)
+}
+
+/// The first `vX.Y.Z` in `text`, as it is written there and as its
+/// [`Version`]: a `v` and the three numbers after it, whatever comes before
+/// or after them, so `v1.2.3-rc.1` and `v1.2.3.4` give `v1.2.3`. A number
+/// with a leading zero is no version.
+pub fn version_in(text: &str) -> Option<(&str, Version)> {
+    text.match_indices('v').find_map(|(i, _)| {
+        let rest = &text[i + 1..];
+        let run = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .map_or(rest, |end| &rest[..end]);
+        let len = run.split('.').take(3).map(str::len).sum::<usize>() + 2;
+        let written = text.get(i..i + 1 + len)?;
+        Version::parse(written).map(|v| (written, v))
+    })
+}
+
 /// A release tag as a factory's settings name one: `vX.Y.Z`, with an
 /// optional `-pre.release` part. It wants the `v`, and takes any pre-release
 /// words, where [`Tag::parse`] takes only alpha, beta and rc.

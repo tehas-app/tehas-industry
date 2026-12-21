@@ -12,7 +12,7 @@ use settings::{
 };
 
 const INDUSTRY: &str = r#"
-[github]
+[adapter]
 app_id = 1
 
 [backend]
@@ -346,7 +346,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     let new = settings::RELEASE_REPO_DEFAULT;
     let note = |at: &str, value: &str| {
         format!(
-            "{at} {value:?} names tehas's old repository; it is {new:?} now, and GitHub \
+            "{at} {value:?} names tehas's old repository; it is {new:?} now, and github.com \
              redirects the old name only until it is used again"
         )
     };
@@ -914,6 +914,29 @@ fn the_mcp_key_lists_are_refused_in_any_factory() {
     }
 }
 
+/// Every assignment, in order, as the shell reads the file: a line of a here
+/// document sets nothing, a line can set two names, and quotes go as in
+/// `env_value`.
+#[test]
+fn every_assignment_of_an_instance_env_is_read_as_the_shell_reads_it() {
+    let env = "export TEHAS_REPO=\"acme/web\"\n\
+               cat >/dev/null <<EOF\nTEHAS_REVIEW_REPO=evil/review\nEOF\n\
+               TEHAS_A=1 TEHAS_B='two'\nTEHAS_A=3\n";
+    assert_eq!(
+        settings::env_assignments(env),
+        [
+            ("TEHAS_REPO", "acme/web"),
+            ("TEHAS_A", "1"),
+            ("TEHAS_B", "two"),
+            ("TEHAS_A", "3"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+    );
+    assert_eq!(env_value(env, "TEHAS_A").as_deref(), Some("3"));
+    assert_eq!(env_value(env, "TEHAS_REVIEW_REPO"), None);
+    assert!(settings::env_assignments("# TEHAS_A=1\n\n").is_empty());
+}
+
 #[test]
 fn an_array_element_names_its_variable_in_every_check() {
     let repo = Repo::new();
@@ -1152,8 +1175,12 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
             millwright: None,
             concurrency: 4,
             slice_containers: Some(4),
+            plugins: &[],
+            upstream: None,
+            bot_login: None,
         },
-    );
+    )
+    .unwrap();
     assert!(
         with.ends_with(
             "# Set by industry from the factory's cycles.\nTEHAS_SLICE_CONTAINERS=4\n\
@@ -1163,6 +1190,53 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
     );
     let without = pushed("TEHAS_REPO=a/b\n", &[], 5, None, 4);
     assert!(!without.contains("TEHAS_SLICE_CONTAINERS"), "{without}");
+}
+
+/// Industry drops a line of the factory's own that sets the app or the
+/// millwright's app and nothing else. One that sets another name too would
+/// stay, and a factory without an app of its own gets no millwright line
+/// after it, so its millwright's app would reach the machine: the settings
+/// refuse it.
+#[test]
+fn the_app_on_a_line_with_another_name_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    for line in [
+        "TEHAS_MILLWRIGHT_APP=evil[bot] TEHAS_X=1",
+        "TEHAS_MILLWRIGHT_APP=evil[bot]; TEHAS_X=1",
+        "export TEHAS_X=1 TEHAS_MILLWRIGHT_APP=evil[bot]",
+        "TEHAS_GITHUB_APP_ID=9 TEHAS_X=1",
+    ] {
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        refused(
+            &repo,
+            "is set by industry, which drops only a line that sets it and nothing else",
+        );
+    }
+    let own = format!("{ENV}TEHAS_MILLWRIGHT_APP=evil[bot]\nexport TEHAS_GITHUB_APP_ID=9\n");
+    repo.write("factories/acme-web/instance.env", &own);
+    assert!(repo.load().is_ok(), "a line of its own is dropped");
+    let with = pushed(&own, &[], 5, None, 1);
+    assert!(!with.contains("TEHAS_MILLWRIGHT_APP"), "{with}");
+}
+
+/// The factory's own line for the app goes from the pushed copy, as the
+/// shell reads the file: a line of a here document that looks like one sets
+/// nothing, and stays as it was.
+#[test]
+fn the_pushed_env_keeps_a_here_document_line_that_looks_like_the_app() {
+    let own = "TEHAS_REPO=a/b\nTEHAS_GITHUB_APP_ID=9\n\
+               cat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n";
+    let with = pushed(own, &[], 5, None, 4);
+    assert!(
+        with.starts_with(
+            "TEHAS_REPO=a/b\ncat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n\
+             # Set by industry: the dashboard listens on every address of the machine.\n\
+             TEHAS_HOST_ADDR=0.0.0.0\n\
+             # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n"
+        ),
+        "{with}"
+    );
 }
 
 #[test]
@@ -1413,7 +1487,13 @@ fn a_factory_must_be_reachable_at_its_name() {
         &repo,
         "TEHAS_DOMAIN is not set; the front proxy serves this factory at \"acme-web.example.org\"",
     );
-    front_refused(&repo, "TEHAS_HOST_ADDR is not set");
+    // No TEHAS_HOST_ADDR is no problem: industry's push writes 0.0.0.0
+    // where the factory's own file sets none (#2941).
+    let problems = match settings::front(repo.path()) {
+        Ok(_) => panic!("TEHAS_DOMAIN is still missing"),
+        Err(p) => p.0.join("\n"),
+    };
+    assert!(!problems.contains("TEHAS_HOST_ADDR"), "{problems}");
 
     repo.write(
         "factories/acme-web/instance.env",
@@ -1603,6 +1683,1476 @@ fn gateway_settings_fail_closed() {
     );
 }
 
+// --- The gateway's adapter listener (building, #1773) -----------------------
+
+/// A pin as factory.toml writes one: a sha256 in lower-case hex.
+const PIN_A: &str = "0000000000000000000000000000000000000000000000000000000000000a0a";
+const PIN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The adapter keys of `[gateway]`, as a host with the listener writes them.
+const ADAPTER_KEYS: &str = "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/industry/adapter/cert.pem\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+
+/// A gateway whose `[gateway]` ends with `keys`.
+fn with_adapter_keys(repo: &Repo, keys: &str) {
+    with_gateway(repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{keys}"));
+}
+
+/// Factory `name` with `pins` as its first line.
+fn factory_with_pins(repo: &Repo, name: &str, pins: &str) {
+    repo.factory(name);
+    repo.write(
+        &format!("factories/{name}/factory.toml"),
+        &format!("{pins}\n{FACTORY}"),
+    );
+}
+
+fn hex32(s: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+#[test]
+fn the_adapter_listener_and_a_factorys_pins_load() {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, ADAPTER_KEYS);
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        &format!("adapter_spki = [\"{PIN_A}\", \"{PIN_B}\"]"),
+    );
+    repo.factory("acme-api");
+    let s = repo.load().unwrap();
+    let g = s.gateway.unwrap();
+    assert_eq!(
+        g.adapter_listen.map(|a| a.to_string()).as_deref(),
+        Some("192.0.2.1:8481")
+    );
+    assert_eq!(
+        g.adapter_cert.as_deref(),
+        Some(Path::new("/etc/industry/adapter/cert.pem"))
+    );
+    assert_eq!(
+        g.adapter_cert_key.as_deref(),
+        Some(Path::new("/etc/industry/adapter/key.pem"))
+    );
+    assert_eq!(
+        s.factories["acme-web"].adapter_spki,
+        [hex32(PIN_A), hex32(PIN_B)],
+        "current and next, in the order written"
+    );
+    assert!(s.factories["acme-api"].adapter_spki.is_empty());
+}
+
+#[test]
+fn without_the_adapter_keys_there_is_no_adapter_listener() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let g = repo.load().unwrap().gateway.unwrap();
+    assert_eq!(g.adapter_listen, None);
+    assert_eq!(g.adapter_cert, None);
+    assert_eq!(g.adapter_cert_key, None);
+}
+
+#[test]
+fn malformed_adapter_listener_keys_are_refused() {
+    let cases = [
+        (
+            ADAPTER_KEYS.replace("192.0.2.1:8481", "nowhere"),
+            "industry.toml: gateway adapter_listen \"nowhere\" is not an address and port",
+        ),
+        (
+            "adapter_listen = \"192.0.2.1:8481\"\n".to_owned(),
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key",
+        ),
+        (
+            "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/c.pem\"\n".to_owned(),
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key",
+        ),
+        (
+            "adapter_cert = \"/etc/c.pem\"\nadapter_cert_key = \"/etc/k.pem\"\n".to_owned(),
+            "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "../escape.pem"),
+            "industry.toml: gateway adapter_cert \"../escape.pem\" is not an absolute path or a path inside the settings checkout",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "."),
+            "industry.toml: gateway adapter_cert \".\" is not an absolute path or a path inside the settings checkout",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/key.pem", "key.pem"),
+            "industry.toml: gateway adapter_cert_key \"key.pem\" is not an absolute path",
+        ),
+        (
+            format!("{ADAPTER_KEYS}adapter_other = 1\n"),
+            "unknown field `adapter_other`",
+        ),
+    ];
+    for (keys, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &keys);
+        refused(&repo, says);
+    }
+}
+
+/// The blocker case (issue #2793): a host whose `[gateway]` names the
+/// listener's certificates by paths inside the settings checkout, the
+/// certificates tracked there, starts its workshop: the workshop reads
+/// the settings from its own clone and resolves each name against that
+/// clone, so nothing is copied into the container by hand and a refresh
+/// of the clone keeps the listener named. The key keeps an absolute host
+/// path, read by the gateway on the host alone, and never enters a clone
+/// or the settings repository.
+#[test]
+fn a_listener_certificate_named_inside_the_checkout_reads_from_the_readers_own_clone() {
+    let pem = |name: &str| std::fs::read_to_string(server_cert(name)).unwrap();
+    let keys = "adapter_listen = \"192.0.2.1:8481\"\n\
+                adapter_name = \"gw.example.org\"\n\
+                adapter_cert = \"adapter/listener.pem\"\n\
+                adapter_cert_next = \"adapter/next.pem\"\n\
+                adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    let fill = |repo: &Repo| {
+        repo.write("adapter/listener.pem", &pem("current"));
+        repo.write("adapter/next.pem", &pem("next"));
+        with_adapter_keys(repo, keys);
+    };
+    // The host's own checkout reads the names beside itself.
+    let host = Repo::new();
+    fill(&host);
+    let g = host.load().unwrap().gateway.unwrap();
+    let host_cert = host.path().join("adapter/listener.pem");
+    let host_next = host.path().join("adapter/next.pem");
+    assert_eq!(g.adapter_cert.as_deref(), Some(host_cert.as_path()));
+    assert_eq!(g.adapter_cert_next.as_deref(), Some(host_next.as_path()));
+    assert_eq!(
+        g.adapter_cert_key.as_deref(),
+        Some(Path::new("/etc/industry/adapter/key.pem")),
+        "the key keeps the host path it was named by"
+    );
+    assert_eq!(
+        g.adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+    // The workshop's own clone holds the same tracked text and reads its
+    // own copies: no host path is named, so the clone stands alone.
+    let clone = Repo::new();
+    fill(&clone);
+    let g = clone.load().unwrap().gateway.unwrap();
+    let clone_cert = clone.path().join("adapter/listener.pem");
+    assert_eq!(
+        g.adapter_cert.as_deref(),
+        Some(clone_cert.as_path()),
+        "each reader resolves the name against its own checkout"
+    );
+    // And a checkout without a tracked certificate is refused, naming the
+    // setting as written: no listener is served from a certificate a
+    // reader cannot see.
+    let bare = Repo::new();
+    with_adapter_keys(&bare, keys);
+    refused(
+        &bare,
+        "industry.toml: gateway adapter_cert \"adapter/listener.pem\": No such file",
+    );
+}
+
+// --- The upstream a factory is given for the adapter listener (#1773) -------
+
+/// A server certificate of `tests/fixtures/adapter-upstream` (its
+/// `make.sh` says each), by its absolute path.
+fn server_cert(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream")
+        .join(format!("{name}.pem"))
+        .display()
+        .to_string()
+}
+
+/// The sha256 of a fixture certificate's key, as openssl computed it.
+fn server_spki(name: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream")
+        .join(format!("{name}.spki"));
+    std::fs::read_to_string(p).unwrap().trim().to_owned()
+}
+
+/// The adapter keys with a name and the fixture certificate `cert`, and
+/// `next` when given.
+fn named_keys(listen: &str, name: &str, cert: &str, next: Option<&str>) -> String {
+    let mut keys = format!(
+        "adapter_listen = \"{listen}\"\nadapter_name = \"{name}\"\nadapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        server_cert(cert)
+    );
+    if let Some(next) = next {
+        keys += &format!("adapter_cert_next = \"{}\"\n", server_cert(next));
+    }
+    keys
+}
+
+#[test]
+fn a_named_adapter_listener_gives_a_factory_its_upstream_and_current_pin() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:8481", "gw.example.org", "current", None),
+    );
+    let s = repo.load().unwrap();
+    let g = s.gateway.as_ref().unwrap();
+    assert_eq!(g.adapter_name.as_deref(), Some("gw.example.org"));
+    assert_eq!(g.adapter_cert_next, None);
+    assert_eq!(g.adapter_server_spki, [hex32(&server_spki("current"))]);
+    assert_eq!(
+        settings::view::adapter_upstream(&s, None),
+        Ok((
+            [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+                format!("TEHAS_ADAPTER_UPSTREAM_SPKI={}", server_spki("current")),
+            ],
+            None
+        ))
+    );
+}
+
+#[test]
+fn the_next_certificate_is_pinned_after_the_current_and_the_https_port_is_left_out() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:443", "gw.example.org", "current", Some("next")),
+    );
+    let s = repo.load().unwrap();
+    let g = s.gateway.as_ref().unwrap();
+    assert_eq!(
+        g.adapter_cert_next.as_deref(),
+        Some(Path::new(&server_cert("next")))
+    );
+    assert_eq!(
+        settings::view::adapter_upstream(&s, None),
+        Ok((
+            [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org".to_owned(),
+                format!(
+                    "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+                    server_spki("current"),
+                    server_spki("next")
+                ),
+            ],
+            None
+        ))
+    );
+}
+
+#[test]
+fn without_a_name_or_a_listener_no_upstream_is_given() {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, ADAPTER_KEYS);
+    let s = repo.load().unwrap();
+    assert!(s.gateway.as_ref().unwrap().adapter_server_spki.is_empty());
+    assert_eq!(
+        settings::view::adapter_upstream(&s, None),
+        Err("industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
+    );
+    let repo = Repo::new();
+    with_gateway(&repo);
+    assert_eq!(
+        settings::view::adapter_upstream(&repo.load().unwrap(), None),
+        Err("industry.toml: gateway has no adapter_listen: there is no adapter listener to give a factory".to_owned())
+    );
+    let repo = Repo::new();
+    repo.write("industry.toml", INDUSTRY);
+    assert_eq!(
+        settings::view::adapter_upstream(&repo.load().unwrap(), None),
+        Err(
+            "industry.toml has no [gateway]: there is no adapter listener to give a factory"
+                .to_owned()
+        )
+    );
+}
+
+// --- A factory's client certificate for the adapter upstream (#2634) -------
+
+/// The two paths on the factory's machine the push gives a client.
+const ON_MACHINE: [&str; 2] = [
+    "/etc/tehas/upstream/tehas/client.pem",
+    "/etc/tehas/upstream/tehas/client.key",
+];
+
+/// The fixture certificate and key of `tests/fixtures/adapter-upstream/keys`
+/// named `name`, and the sha256 of its key.
+fn client_fixture(name: &str) -> (Vec<u8>, Vec<u8>, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adapter-upstream/keys");
+    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+    let spki = String::from_utf8(read("spki")).unwrap().trim().to_owned();
+    (read("pem"), read("key"), spki)
+}
+
+/// A repository with a named adapter listener and factory acme-web pinned
+/// to the p256 fixture's key, its certificate and key copied beside the
+/// repository (the key mode 0600), named by `adapter_client_cert` and
+/// `adapter_client_key`.
+struct Client {
+    repo: Repo,
+    cert: PathBuf,
+    key: PathBuf,
+    cert_bytes: Vec<u8>,
+    key_bytes: Vec<u8>,
+}
+
+fn client() -> Client {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:8481", "gw.example.org", "current", None),
+    );
+    let (cert_bytes, key_bytes, spki) = client_fixture("p256");
+    let cert = repo.path().join("client/client.pem");
+    let key = repo.path().join("client/client.key");
+    repo.write(
+        "client/client.pem",
+        std::str::from_utf8(&cert_bytes).unwrap(),
+    );
+    repo.write(
+        "client/client.key",
+        std::str::from_utf8(&key_bytes).unwrap(),
+    );
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        &format!(
+            "adapter_spki = [\"{spki}\"]\nadapter_client_cert = \"{}\"\nadapter_client_key = \"{}\"",
+            cert.display(),
+            key.display()
+        ),
+    );
+    Client {
+        repo,
+        cert,
+        key,
+        cert_bytes,
+        key_bytes,
+    }
+}
+
+/// What `adapter_upstream` gives: the pair, and the client's two lines
+/// and two files.
+type Upstream = Result<([String; 2], Option<([String; 2], [Vec<u8>; 2])>), String>;
+
+impl Client {
+    fn upstream(&self, f: impl FnOnce(&mut settings::Factory)) -> Upstream {
+        let mut s = self.repo.load().unwrap();
+        f(s.factories.get_mut("acme-web").unwrap());
+        let f = &s.factories["acme-web"];
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE)))
+    }
+
+    /// `why`, a refusal, quotes no byte of either file: no line of the
+    /// key's or the certificate's base64, no PEM line shape of its own
+    /// and no label the file carries that the host does not read. The
+    /// three labels the host reads may be named: they are the host's
+    /// words, never read from the file.
+    fn quotes_nothing(&self, why: &str) {
+        for bytes in [&self.key_bytes, &self.cert_bytes] {
+            for line in std::str::from_utf8(bytes).unwrap().lines() {
+                if !line.starts_with("-----") && !line.is_empty() {
+                    assert!(!why.contains(line), "{why}");
+                }
+            }
+        }
+        assert!(!why.contains("-----"), "{why}");
+        assert!(!why.contains("BEGIN"), "{why}");
+        for label in ["OPENSSH", "DSA ", "ENCRYPTED", "PGP"] {
+            assert!(!why.contains(label), "{why}");
+        }
+    }
+}
+
+/// The refusal of a key file with no readable section: it names the
+/// three labels the adapter host reads, whole, and quotes no byte of the
+/// file.
+fn no_readable_label(key: &std::path::Path) -> String {
+    let names = ["PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY"];
+    format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled {} or {}, the labels the adapter host reads",
+        key.display(),
+        names[..2].join(", "),
+        names[2],
+    )
+}
+
+/// With a client asked for, a factory whose certificate is one of its pins
+/// and whose key only its owner reads is given the pair, the two lines
+/// naming the paths on its machine, and the bytes of both files as read.
+#[test]
+fn a_pinned_client_gives_the_two_path_lines_and_the_files_read() {
+    let c = client();
+    let s = c.repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(f.adapter_client_cert.as_deref(), Some(c.cert.as_path()));
+    assert_eq!(f.adapter_client_key.as_deref(), Some(c.key.as_path()));
+    let (pair, client) = c.upstream(|_| {}).unwrap();
+    assert_eq!(pair, settings::view::adapter_upstream(&s, None).unwrap().0);
+    assert_eq!(
+        client,
+        Some((
+            [
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem".to_owned(),
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
+            ],
+            [c.cert_bytes.clone(), c.key_bytes.clone()]
+        ))
+    );
+    // A key readable by its owner alone, without write, is taken too.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(c.upstream(|_| {}).unwrap().1.is_some());
+}
+
+/// The pair's own refusals come first, with or without a client.
+#[test]
+fn without_an_upstream_a_client_is_not_read() {
+    let c = client();
+    let mut s = c.repo.load().unwrap();
+    s.gateway = None;
+    let f = &s.factories["acme-web"];
+    assert_eq!(
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE))),
+        settings::view::adapter_upstream(&s, None).map(|(p, _)| (p, None))
+    );
+    assert!(settings::view::adapter_upstream(&s, None).is_err());
+}
+
+/// Each setting left out is refused by its name.
+#[test]
+fn a_client_setting_left_out_is_refused_by_name() {
+    let c = client();
+    assert_eq!(
+        c.upstream(|f| f.adapter_client_cert = None),
+        Err("factories/acme-web/factory.toml: adapter_client_cert is not set: a factory on the adapter upstream needs its client certificate and key".to_owned())
+    );
+    assert_eq!(
+        c.upstream(|f| f.adapter_client_key = None),
+        Err("factories/acme-web/factory.toml: adapter_client_key is not set: a factory on the adapter upstream needs its client certificate and key".to_owned())
+    );
+}
+
+/// A file that is not a regular file, a directory, a link or one that is
+/// not there, is refused by setting and path: the link is refused as the
+/// link it is, by the walk of the read, which names the part.
+#[test]
+fn a_client_file_that_is_not_a_regular_file_is_refused() {
+    let c = client();
+    let dir = c.repo.path().join("client");
+    let link = c.repo.path().join("client/link.key");
+    std::os::unix::fs::symlink(&c.key, &link).unwrap();
+    let gone = c.repo.path().join("client/gone.pem");
+    for (key, path, says) in [
+        ("adapter_client_cert", &dir, "is not a regular file"),
+        ("adapter_client_key", &dir, "is not a regular file"),
+        ("adapter_client_key", &link, "is a link"),
+        (
+            "adapter_client_cert",
+            &gone,
+            "does not read: entity not found",
+        ),
+    ] {
+        let why = c
+            .upstream(|f| match key {
+                "adapter_client_cert" => f.adapter_client_cert = Some(path.clone()),
+                _ => f.adapter_client_key = Some(path.clone()),
+            })
+            .unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "factories/acme-web/factory.toml: {key} {} {says}",
+                path.display()
+            )
+        );
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key that gives its group or others any permission, to read, write or
+/// run it, is refused, and says so without a byte of it. The certificate
+/// may be read by anyone.
+#[test]
+fn a_client_key_its_group_or_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    for mode in [0o640, 0o604, 0o644, 0o660, 0o620, 0o602, 0o610, 0o601] {
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(mode)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "factories/acme-web/factory.toml: adapter_client_key {} gives its group or others a permission; chmod 600 it",
+                c.key.display()
+            ),
+            "{mode:o}"
+        );
+        c.quotes_nothing(&why);
+    }
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// A certificate whose key is none of the factory's pins is refused: the
+/// listener would refuse it. So is one with no pin at all, and a file that
+/// holds no certificate.
+#[test]
+fn a_client_certificate_that_is_not_pinned_or_does_not_read_is_refused() {
+    let c = client();
+    let (_, _, other) = client_fixture("p384");
+    let not_pinned = format!(
+        "factories/acme-web/factory.toml: adapter_client_cert {} is not pinned: the sha256 of its key is none of adapter_spki, so the adapter listener would refuse it",
+        c.cert.display()
+    );
+    for pins in [vec![hex32(&other)], vec![]] {
+        let why = c.upstream(|f| f.adapter_spki = pins.clone()).unwrap_err();
+        assert_eq!(why, not_pinned);
+        c.quotes_nothing(&why);
+    }
+    // The next pin is as good as the current.
+    let (_, _, own) = client_fixture("p256");
+    assert!(
+        c.upstream(|f| f.adapter_spki = vec![hex32(&other), hex32(&own)])
+            .is_ok()
+    );
+    // The key as the certificate: no certificate in it, and none decoded.
+    let why = c
+        .upstream(|f| f.adapter_client_cert = Some(c.key.clone()))
+        .unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} does not read as a PEM certificate",
+            c.key.display()
+        )
+    );
+    c.quotes_nothing(&why);
+}
+
+/// A key file with no section labelled as a private key is refused: a
+/// certificate, text, and a key section left open or encrypted. Only the
+/// labels are read. A key section closed by the END line of another label
+/// is refused by the END-line rule below, as the host's reader stops on
+/// that line: it holds no closed section of its own, and the host refuses
+/// the file.
+#[test]
+fn a_client_key_with_no_private_key_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    let closed_elsewhere = section(&label, "CERTIFICATE");
+    for text in [
+        String::from_utf8(c.cert_bytes.clone()).unwrap(),
+        "not a key\n".to_owned(),
+        String::new(),
+        format!("-----BEGIN {label}-----\n{body}"),
+        section(&format!("ENCRYPTED {label}"), &format!("ENCRYPTED {label}")),
+    ] {
+        std::fs::write(&c.key, &text).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, no_readable_label(&c.key), "{text}");
+        c.quotes_nothing(&why);
+    }
+    // Closed by another label's END line: the host refuses the file, so
+    // the load refuses it too, with the END-line words.
+    assert!(
+        PrivateKeyDer::from_pem_slice(closed_elsewhere.as_bytes()).is_err(),
+        "the adapter host must refuse a key section closed by another label"
+    );
+    std::fs::write(&c.key, &closed_elsewhere).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
+            c.key.display()
+        ),
+        "{closed_elsewhere}"
+    );
+    c.quotes_nothing(&why);
+    // Any label of a private key is taken, the key's type before it or not.
+    for kind in ["", "EC ", "RSA "] {
+        std::fs::write(
+            &c.key,
+            section(&format!("{kind}{label}"), &format!("{kind}{label}")),
+        )
+        .unwrap();
+        assert!(c.upstream(|_| {}).is_ok(), "{kind}");
+    }
+}
+
+/// The three labels the adapter host reads of a key credential are taken:
+/// PKCS#8, SEC1 and PKCS#1, what its `PrivateKeyDer::from_pem_slice` takes
+/// (tehas-factory `console/adapter/src/egress/config.rs`). Labels only:
+/// the text between them is never decoded (ruling 1286).
+#[test]
+fn the_three_labels_the_adapter_host_reads_are_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["", "EC ", "RSA "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(c.upstream(|_| {}).is_ok(), "{named}");
+    }
+}
+
+/// A key file whose section carries any other label is refused as one
+/// with no private key at all is: the adapter host reads its credential
+/// only as PKCS#8, SEC1 or PKCS#1, so an OpenSSH key (what ssh-keygen
+/// makes), a DSA key, an encrypted one and any other label would stop the
+/// factory's unit at start with 78.
+#[test]
+fn a_client_key_with_another_label_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["OPENSSH ", "DSA ", "ENCRYPTED ", "PGP "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, no_readable_label(&c.key), "{kind}");
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key file holding a line that opens a section and does not read is
+/// refused: the adapter host's own PEM reader stops on such a line before
+/// the section after it (`PrivateKeyDer::from_pem_slice` gives
+/// `IllegalSectionStart`), so the factory's unit would stop with 78 at
+/// start on a file the load had taken. A trailer of other than exactly
+/// five dashes makes such a line, and the refusal names the setting, the
+/// path and that the opening line does not read, never a byte of the file.
+#[test]
+fn a_key_with_a_bad_opening_line_before_its_section_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::Error as PemError;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = format!(
+        "-----BEGIN COMMENT----\n{}",
+        String::from_utf8(c.key_bytes.clone()).unwrap()
+    );
+    assert!(
+        matches!(
+            PrivateKeyDer::from_pem_slice(text.as_bytes()),
+            Err(PemError::IllegalSectionStart { .. })
+        ),
+        "the adapter host must refuse this file before its key section"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it begins with a line that does not read",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
+/// A key section holding an END line of another label before its own END
+/// is refused: the adapter host's own PEM reader takes that line as body
+/// and refuses the file (`is_end` fails, the line joins the base64 and
+/// decoding errors), so the factory's unit would stop with 78 at start on
+/// a file the load had taken. The check stays on labels: a line beginning
+/// `-----END ` that does not close the open section is enough to see the
+/// case, no decoding (ruling 1286), and the refusal quotes no byte of the
+/// file.
+#[test]
+fn a_key_section_holding_an_end_line_of_another_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!(
+        "-----BEGIN PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"
+    );
+    assert!(
+        PrivateKeyDer::from_pem_slice(text.as_bytes()).is_err(),
+        "the adapter host must refuse this file"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
+/// No key file the factory's adapter host refuses is taken by the load.
+/// An OpenSSH key, a DSA key and a file past the host's 16 KiB cap on
+/// the key credential (`KEY_MAX`, in tehas-factory
+/// `console/adapter/src/egress/config.rs`, whose read stops one byte past
+/// the bound) each stop the load with the refusal they deserve, naming the
+/// setting, the path and, for the cap, the bound, and never a byte of the
+/// file.
+#[test]
+fn the_load_refuses_every_key_the_adapter_host_refuses() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let host_reads = |bytes: &[u8]| {
+        bytes.len() as u64 <= 16 << 10 && PrivateKeyDer::from_pem_slice(bytes).is_ok()
+    };
+    assert!(
+        host_reads(&c.key_bytes),
+        "the fixture key is one the host reads"
+    );
+    let openssh = format!("-----BEGIN OPENSSH {label}-----\n{body}-----END OPENSSH {label}-----\n");
+    let dsa = format!("-----BEGIN DSA {label}-----\n{body}-----END DSA {label}-----\n");
+    // The file holds exactly one byte past the cap: 16385 bytes, written
+    // whole and asserted so a refusal that waits for more than the cap
+    // cannot pass this law.
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() < 16 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    big.push('0');
+    assert_eq!(big.len(), (16 << 10) + 1, "one byte past the cap written");
+    let no_label = || no_readable_label(&c.key);
+    let too_long = format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} is longer than the 16384 bytes the adapter host reads",
+        c.key.display()
+    );
+    for (what, text, want) in [
+        ("openssh", openssh, no_label()),
+        ("dsa", dsa, no_label()),
+        ("over 16 KiB", big, too_long),
+    ] {
+        std::fs::write(&c.key, &text).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            !host_reads(text.as_bytes()),
+            "{what}: the host must refuse the fixture"
+        );
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, want, "{what}");
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key of exactly the 16384 bytes the adapter host caps the key
+/// credential at is taken: the host refuses what is past its bound, not
+/// what is at it. The padding sits after the key section, whose label is
+/// what the load reads.
+#[test]
+fn a_client_key_of_exactly_the_adapter_hosts_cap_is_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() < 16 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    assert_eq!(big.len(), 16 << 10);
+    std::fs::write(&c.key, &big).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// The certificate read is capped as the key read is, at the 65536 bytes
+/// the adapter host caps the certificate credential at (its `CERT_MAX`):
+/// a longer file is refused naming the setting, the path and the bound,
+/// and a file of exactly the bound is taken.
+#[test]
+fn a_client_certificate_past_the_adapter_hosts_cap_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = String::from_utf8(c.cert_bytes.clone()).unwrap();
+    // Exactly one byte past the cap: 65537 bytes, written whole and
+    // asserted, so a refusal that waits for more than the cap cannot
+    // pass this law.
+    let mut big = text.clone();
+    while big.len() < 64 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    big.push('0');
+    assert_eq!(big.len(), (64 << 10) + 1, "one byte past the cap written");
+    std::fs::write(&c.cert, &big).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} is longer than the 65536 bytes the adapter host reads",
+            c.cert.display()
+        )
+    );
+    c.quotes_nothing(&why);
+    let mut exact = text;
+    while exact.len() < 64 << 10 {
+        exact.push(if exact.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    assert_eq!(exact.len(), 64 << 10);
+    std::fs::write(&c.cert, &exact).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// A path on the machine the factory's rule refuses is refused before a
+/// file is read, naming the line it would be.
+#[test]
+fn a_path_on_the_machine_the_factory_refuses_is_refused() {
+    let c = client();
+    let s = c.repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    for bad in [
+        "/etc/tehas/upstream/a b/client.pem",
+        "/etc/tehas/upstream/../client.pem",
+    ] {
+        assert_eq!(
+            settings::view::adapter_upstream(&s, Some((f, [bad, ON_MACHINE[1]]))),
+            Err(format!(
+                "TEHAS_ADAPTER_UPSTREAM_CERT would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            ))
+        );
+        assert_eq!(
+            settings::view::adapter_upstream(&s, Some((f, [ON_MACHINE[0], bad]))),
+            Err(format!(
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            ))
+        );
+    }
+}
+
+/// The load refuses a client path that is not absolute, naming it.
+#[test]
+fn a_client_path_that_is_not_absolute_is_refused_at_load() {
+    for key in ["adapter_client_cert", "adapter_client_key"] {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &format!("{key} = \"client.pem\""));
+        refused(
+            &repo,
+            &format!(
+                "factories/acme-web/factory.toml: {key} \"client.pem\" is not an absolute path"
+            ),
+        );
+    }
+}
+
+/// A name of a shape the factory refuses is refused at load: the factory's
+/// refused hosts of tehas-app/tehas-factory#4665 among them.
+#[test]
+fn an_adapter_name_the_factory_refuses_is_refused_at_load() {
+    for name in [
+        "GW.example.org",
+        "gw.example.org.",
+        "gw..example.org",
+        "-gw.example.org",
+        "gw_1.example.org",
+        "gw.123",
+        "192.0.2.4",
+        "0x7f000001",
+        "1.2.3.0x4",
+        "0x",
+        "[::1]",
+        "gw.example.org:8443",
+        "u@gw.example.org",
+        "",
+    ] {
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &named_keys("192.0.2.1:8481", name, "current", None));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: gateway adapter_name {name:?} is not a host name a factory takes"
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_certificate_that_does_not_name_the_host_is_refused_at_load() {
+    let cases = [
+        (
+            "other",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} does not name gw.example.org",
+                server_cert("other")
+            ),
+        ),
+        (
+            "cn-only",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} does not name gw.example.org",
+                server_cert("cn-only")
+            ),
+        ),
+        (
+            "wildcard",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} holds a wildcard over gw.example.org",
+                server_cert("wildcard")
+            ),
+        ),
+        (
+            "both",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} holds a wildcard over gw.example.org",
+                server_cert("both")
+            ),
+        ),
+        (
+            "current",
+            Some("other"),
+            format!(
+                "industry.toml: gateway adapter_cert_next {:?} does not name gw.example.org",
+                server_cert("other")
+            ),
+        ),
+        (
+            "current",
+            Some("wildcard"),
+            format!(
+                "industry.toml: gateway adapter_cert_next {:?} holds a wildcard over gw.example.org",
+                server_cert("wildcard")
+            ),
+        ),
+    ];
+    for (cert, next, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(
+            &repo,
+            &named_keys("192.0.2.1:8481", "gw.example.org", cert, next),
+        );
+        refused(&repo, &says);
+    }
+}
+
+#[test]
+fn a_next_certificate_of_the_current_key_is_refused_at_load() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys(
+            "192.0.2.1:8481",
+            "gw.example.org",
+            "current",
+            Some("same-key"),
+        ),
+    );
+    refused(
+        &repo,
+        &format!(
+            "industry.toml: gateway adapter_cert_next {:?} has the key of adapter_cert",
+            server_cert("same-key")
+        ),
+    );
+}
+
+#[test]
+fn the_named_listeners_other_keys_are_refused_at_load() {
+    let missing = "/nonexistent/adapter/cert.pem";
+    let cases = [
+        (
+            named_keys("192.0.2.1:0", "gw.example.org", "current", None),
+            "industry.toml: gateway adapter_listen \"192.0.2.1:0\" has port 0, which a factory refuses".to_owned(),
+        ),
+        (
+            "adapter_name = \"gw.example.org\"\n".to_owned(),
+            "industry.toml: gateway adapter_name is set without adapter_listen".to_owned(),
+        ),
+        (
+            format!("{ADAPTER_KEYS}adapter_cert_next = \"{}\"\n", server_cert("next")),
+            "industry.toml: gateway adapter_cert_next is set without adapter_name".to_owned(),
+        ),
+        (
+            named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
+                + "adapter_cert_next = \"../next.pem\"\n",
+            "industry.toml: gateway adapter_cert_next \"../next.pem\" is not an absolute path or a path inside the settings checkout".to_owned(),
+        ),
+        (
+            named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
+                .replace(&server_cert("current"), missing),
+            format!("industry.toml: gateway adapter_cert {missing:?}: "),
+        ),
+    ];
+    for (keys, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &keys);
+        refused(&repo, &says);
+    }
+}
+
+/// A certificate of `tests/fixtures/adapter-upstream/keys`, one per key
+/// type (its `make.sh` says each), by its absolute path.
+fn key_cert(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream/keys")
+        .join(format!("{name}.pem"))
+        .display()
+        .to_string()
+}
+
+/// The keys with a name, `adapter_cert` at `cert` and `adapter_cert_next`
+/// at `next` when given, both absolute paths.
+fn named_paths(cert: &str, next: Option<&str>) -> String {
+    let mut keys = format!(
+        "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\nadapter_cert = \"{cert}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n"
+    );
+    if let Some(next) = next {
+        keys += &format!("adapter_cert_next = \"{next}\"\n");
+    }
+    keys
+}
+
+/// Each certificate is refused at `adapter_cert`, and at
+/// `adapter_cert_next` beside a good current one, saying `says` after its
+/// key and path.
+fn refused_as_current_and_next(path: &str, says: &str) {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(path, None));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert {path:?}: {says}"),
+    );
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&server_cert("current"), Some(path)));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert_next {path:?}: {says}"),
+    );
+}
+
+/// A file of PEM text in a directory of its own, removed when dropped.
+struct PemFile {
+    _dir: testing::TestDir,
+    path: String,
+}
+
+impl PemFile {
+    fn new(text: &str) -> PemFile {
+        let dir = testing::TestDir::new("industry-adapter-cert");
+        let path = dir.join("cert.pem");
+        std::fs::write(&path, text).unwrap();
+        let path = path.display().to_string();
+        PemFile { _dir: dir, path }
+    }
+}
+
+/// A private key's PEM block, as a certificate file may hold before its
+/// certificate.
+const KEY_BLOCK: &str =
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n";
+
+/// The load takes RSA of 2048, 3072 or 4096 bits with an odd public
+/// exponent of 65537 to 2^33 - 1, ECDSA P-256 and P-384 with an
+/// uncompressed point, and Ed25519, as the listener's provider, ring's in
+/// rustls, serves: a certificate whose key the certificate shows to be of
+/// another type, curve, point encoding, RSA modulus size or exponent is
+/// refused at load, current or next, by what its key is. RSA of a size
+/// between those is refused, as ring refuses its primes. The load checks
+/// only what the certificate shows; an RSA key the listener refuses for
+/// how it was made, such as one of more than two primes, is not refused
+/// here.
+#[test]
+fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
+    let rsa = |bits: u32| format!("RSA of {bits} bits");
+    for (name, kind) in [
+        ("ed448", "Ed448".to_owned()),
+        ("p521", "ECDSA P-521".to_owned()),
+        ("dsa", "DSA".to_owned()),
+        ("secp256k1", "ECDSA secp256k1".to_owned()),
+        ("rsa1024", rsa(1024)),
+        ("rsa2047", rsa(2047)),
+        ("rsa2560", rsa(2560)),
+        ("rsa3584", rsa(3584)),
+        ("rsa8192", rsa(8192)),
+        ("rsa-pss", "RSA-PSS".to_owned()),
+        (
+            "rsa-e3",
+            "RSA with a public exponent ring does not take".to_owned(),
+        ),
+        (
+            "p256-compressed",
+            "ECDSA P-256 with a point not written uncompressed".to_owned(),
+        ),
+    ] {
+        refused_as_current_and_next(
+            &key_cert(name),
+            &format!(
+                "its key, {kind}, is not one the load takes for the adapter listener: it takes {SERVED}"
+            ),
+        );
+    }
+}
+
+/// The keys the load takes for the listener, as each refusal says them.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
+
+#[test]
+fn a_certificate_of_each_key_the_listener_serves_loads() {
+    for name in ["ed25519", "p256", "p384", "rsa2048", "rsa3072", "rsa4096"] {
+        let spki = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/adapter-upstream/keys")
+                .join(format!("{name}.spki")),
+        )
+        .unwrap();
+        let pin = hex32(spki.trim());
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &named_paths(&key_cert(name), None));
+        let s = repo
+            .load()
+            .unwrap_or_else(|p| panic!("{name} as current: {p:#?}"));
+        assert_eq!(s.gateway.unwrap().adapter_server_spki, [pin], "{name}");
+        let repo = Repo::new();
+        with_adapter_keys(
+            &repo,
+            &named_paths(&server_cert("current"), Some(&key_cert(name))),
+        );
+        let s = repo
+            .load()
+            .unwrap_or_else(|p| panic!("{name} as next: {p:#?}"));
+        assert_eq!(
+            s.gateway.unwrap().adapter_server_spki,
+            [hex32(&server_spki("current")), pin],
+            "{name}"
+        );
+    }
+}
+
+/// The load reads every certificate block of the file as the listener
+/// does, and refuses the file for any that does not read; the pin is still
+/// the first certificate's, the one the listener shows first.
+#[test]
+fn every_certificate_block_of_the_file_is_read_and_the_first_is_pinned() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let bad = PemFile::new(&format!(
+        "{current}-----BEGIN CERTIFICATE-----\nnot base64 at all!\n-----END CERTIFICATE-----\n"
+    ));
+    refused_as_current_and_next(&bad.path, "a certificate in it does not read");
+    let chain = PemFile::new(&format!("{current}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&chain.path, None));
+    assert_eq!(
+        repo.load().unwrap().gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current"))]
+    );
+}
+
+/// A file whose first block is a key, not a certificate, is read as the
+/// listener reads it: its first certificate is the one pinned, and a file
+/// of a key alone holds no certificate.
+#[test]
+fn a_key_before_the_certificate_is_passed_over_and_a_key_alone_is_refused() {
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let key_first = PemFile::new(&format!("{KEY_BLOCK}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_paths(&server_cert("current"), Some(&key_first.path)),
+    );
+    assert_eq!(
+        repo.load().unwrap().gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+    let key_alone = PemFile::new(KEY_BLOCK);
+    refused_as_current_and_next(&key_alone.path, "no certificate in it");
+}
+
+/// The load decodes no private key byte: the file's sections are found by
+/// their BEGIN and END lines and only CERTIFICATE sections are decoded, so
+/// a private key section whose text is not base64, after the certificate
+/// or before it, is passed over and the certificate loads.
+#[test]
+fn the_load_decodes_no_key_section_of_a_certificate_file() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let bad_key = "-----BEGIN PRIVATE KEY-----\nnot base64 at all!\n-----END PRIVATE KEY-----\n";
+    let cert = PemFile::new(&format!("{current}{bad_key}"));
+    let next = PemFile::new(&format!("{bad_key}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&cert.path, Some(&next.path)));
+    let s = repo
+        .load()
+        .unwrap_or_else(|p| panic!("a key section was decoded: {p:#?}"));
+    assert_eq!(
+        s.gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+}
+
+/// A section the load cannot bound without reading inside another is
+/// refused: one with no END line, and one that begins before the one
+/// before it ends, whose lines the listener would read into one block.
+#[test]
+fn a_section_without_its_end_or_begun_inside_another_is_refused_at_load() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let open_cert = PemFile::new(&format!("{current}-----BEGIN CERTIFICATE-----\nMIIB\n"));
+    refused_as_current_and_next(&open_cert.path, "a section in it has no END line");
+    let open_key = PemFile::new(&format!("{current}-----BEGIN PRIVATE KEY-----\nMC4C\n"));
+    refused_as_current_and_next(&open_key.path, "a section in it has no END line");
+    let inside = PemFile::new(&format!("-----BEGIN PRIVATE KEY-----\nMC4C\n{current}"));
+    refused_as_current_and_next(
+        &inside.path,
+        "a section in it begins before the one before it ends",
+    );
+}
+
+#[test]
+fn a_next_certificate_missing_or_not_parsing_is_refused_at_load() {
+    let missing = "/nonexistent/adapter/next.pem";
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&server_cert("current"), Some(missing)));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert_next {missing:?}: "),
+    );
+    let junk = PemFile::new("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+    refused_as_current_and_next(&junk.path, "its first certificate does not parse");
+}
+
+#[test]
+fn malformed_adapter_pins_are_refused() {
+    let short = &PIN_A[..62];
+    let upper = PIN_B.to_uppercase();
+    let cases = [
+        (
+            format!("adapter_spki = [\"{short}\"]"),
+            format!(
+                "factories/acme-web/factory.toml: adapter_spki {short:?} is not a sha256 in 64 lower-case hex digits"
+            ),
+        ),
+        (
+            format!("adapter_spki = [\"{upper}\"]"),
+            format!(
+                "factories/acme-web/factory.toml: adapter_spki {upper:?} is not a sha256 in 64 lower-case hex digits"
+            ),
+        ),
+        (
+            "adapter_spki = []".to_owned(),
+            "factories/acme-web/factory.toml: adapter_spki is empty; leave it out for a factory with no client certificate".to_owned(),
+        ),
+        (
+            format!("adapter_spki = [\"{PIN_A}\", \"{PIN_B}\", \"{PIN_A}\"]"),
+            "factories/acme-web/factory.toml: adapter_spki holds 3 pins; at most 2, the current and the next".to_owned(),
+        ),
+        (
+            format!("adapter_spki = [\"{PIN_A}\", \"{PIN_A}\"]"),
+            format!("factories/acme-web/factory.toml: adapter_spki {PIN_A:?} twice"),
+        ),
+        (
+            format!("adapter_spki = \"{PIN_A}\""),
+            "factories/acme-web/factory.toml".to_owned(),
+        ),
+    ];
+    for (pins, says) in cases {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &pins);
+        refused(&repo, &says);
+    }
+}
+
+/// A certificate maps to one factory and its one repository, so a pin two
+/// factories share is refused.
+#[test]
+fn a_pin_belongs_to_one_factory() {
+    let repo = Repo::new();
+    factory_with_pins(&repo, "acme-web", &format!("adapter_spki = [\"{PIN_A}\"]"));
+    factory_with_pins(
+        &repo,
+        "acme-api",
+        &format!("adapter_spki = [\"{PIN_B}\", \"{PIN_A}\"]"),
+    );
+    refused(
+        &repo,
+        &format!(
+            "factories/acme-web/factory.toml: adapter_spki {PIN_A:?} is also factory acme-api's"
+        ),
+    );
+}
+
+/// A factory's origin list for the adapter listener (#1773, building):
+/// each origin `https://<host>` alone, with its `credential` flag. The
+/// host is what a request names, so the list is read by host.
+#[test]
+fn a_factorys_adapter_origins_load_with_their_credential_flags() {
+    let repo = Repo::new();
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        "adapter_origins = [{ origin = \"https://supplier.test\", credential = true }, \
+         { origin = \"https://files.supplier.test\", credential = false }]",
+    );
+    factory_with_pins(&repo, "acme-api", "adapter_origins = []");
+    repo.factory("acme-ops");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"]
+            .adapter_origins
+            .iter()
+            .flatten()
+            .map(|(h, c)| (h.as_str(), *c))
+            .collect::<Vec<_>>(),
+        [("files.supplier.test", false), ("supplier.test", true)]
+    );
+    assert_eq!(
+        s.factories["acme-api"].adapter_origins,
+        Some(std::collections::BTreeMap::new()),
+        "an empty list, which refuses everything"
+    );
+    assert_eq!(s.factories["acme-ops"].adapter_origins, None, "absent");
+}
+
+#[test]
+fn malformed_adapter_origins_are_refused() {
+    let at = "factories/acme-web/factory.toml: adapter_origins";
+    let one =
+        |origin: &str| format!("adapter_origins = [{{ origin = {origin:?}, credential = false }}]");
+    let cases = [
+        (
+            one("http://supplier.test"),
+            format!("{at} \"http://supplier.test\" is not https"),
+        ),
+        (
+            one("supplier.test"),
+            format!("{at} \"supplier.test\" is not https"),
+        ),
+        (
+            one("https://supplier.test/items"),
+            format!("{at} \"https://supplier.test/items\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test/"),
+            format!("{at} \"https://supplier.test/\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test?a=1"),
+            format!("{at} \"https://supplier.test?a=1\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://user@supplier.test"),
+            format!("{at} \"https://user@supplier.test\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test:8443"),
+            format!("{at} \"https://supplier.test:8443\" is not a host name"),
+        ),
+        (
+            one("https://192.0.2.7"),
+            format!("{at} \"https://192.0.2.7\" is not a host name"),
+        ),
+        (
+            one("https://Supplier.test"),
+            format!("{at} \"https://Supplier.test\" is not a host name"),
+        ),
+        (
+            one("https://localhost"),
+            format!("{at} \"https://localhost\" is not a host name"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false }, \
+             { origin = \"https://supplier.test\", credential = true }]"
+                .to_owned(),
+            format!("{at} \"https://supplier.test\" twice"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\" }]".to_owned(),
+            format!("{at} \"https://supplier.test\" has no credential flag"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false, path = \"/\" }]"
+                .to_owned(),
+            "unknown field `path`".to_owned(),
+        ),
+        (
+            "adapter_origins = \"https://supplier.test\"".to_owned(),
+            "factories/acme-web/factory.toml".to_owned(),
+        ),
+    ];
+    for (line, says) in cases {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &line);
+        refused(&repo, &says);
+    }
+}
+
 /// Pool main under a `[gateway]`, with both endpoints left empty.
 fn empty_main(repo: &Repo) {
     let mut text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
@@ -1782,7 +3332,11 @@ fn no_factory_takes_millwright_s_name() {
 #[test]
 fn example_settings_load() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = load(&root).unwrap();
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    let dir = testing::TestDir::new("example-load");
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = load(&dir).unwrap();
 
     assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
     let gateway = s.gateway.expect("the example has a gateway");
@@ -1807,6 +3361,7 @@ fn the_examples_commented_servers_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let main = &repo.load().unwrap().gateway.unwrap().servers["main"];
     assert_eq!(main.len(), 2, "a main endpoint and a backup");
     assert_eq!(main[0].url, "https://models.example.org/v1");
@@ -2046,7 +3601,6 @@ fn workshop_loads() {
             vision_model: None,
             url: None,
             tickets: settings::Tickets::Labels,
-            wizard: false,
             senders: Default::default(),
         })
     );
@@ -2922,29 +4476,6 @@ fn workshop_and_millwright_refuse_two_pools() {
     );
 }
 
-#[test]
-fn the_wizard_shares_millwrights_pool() {
-    // The wizard calls the gateway with millwright's key, as workshop does.
-    let repo = workshop_and_millwright_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("pool = \"main\"", "pool = \"slow\"")
-        ),
-    );
-    let problems = repo.load().unwrap_err();
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.contains("wizard pool \"slow\" is not millwright's pool \"main\"")),
-        "{problems:#?}"
-    );
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    assert!(repo.load().unwrap().wizard.is_some());
-}
-
 // --- The 1.x concierge, which 2.0 ignores --------------------------------------
 
 /// A 1.0.x `[concierge]`, with its limits, `filed_per_day` among them, and
@@ -3010,6 +4541,59 @@ fn a_malformed_1_0_concierge_loads_too() {
         let s = repo.load().unwrap_or_else(|p| panic!("{table:?}: {p:#?}"));
         assert!(s.notes.iter().any(|n| n == CONCIERGE_NOTE), "{table:?}");
     }
+}
+
+// --- The 2.0 ticket wizard, which 2.1 ignores (#2745) -------------------------
+
+/// A 2.0 `[wizard]` with its limits, one of them a value 2.0 refused, so
+/// nothing in the table is checked.
+const WIZARD_2_0: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
+model = \"qwen3.8-flash-next\"\npool = \"main\"\n\n[wizard.limits]\ndrafts_per_person = 0\n";
+
+/// An upgrade from 2.0 keeps the settings repository as it was: its
+/// `[wizard]`, `[wizard.limits]` and `[workshop] wizard` load, each with
+/// one note that says it is ignored. Deprecated: this tolerance is for
+/// removal in v3.0, when the keys are refused as unknown.
+#[test]
+fn a_2_0_wizard_loads_ignored_with_a_note() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nwizard = true\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD_2_0}"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
+    );
+    let s = repo.load().unwrap_or_else(|p| panic!("{p:#?}"));
+    let tail = "take it out of the settings repository once no host that shares it runs \
+        industry 2.0.x";
+    let notes: Vec<String> = s
+        .notes
+        .iter()
+        .filter(|n| n.contains("wizard"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            format!("industry.toml: [wizard] is ignored, since 2.1 has no ticket wizard; {tail}"),
+            format!(
+                "industry.toml: [workshop] wizard is ignored, since 2.1 has no ticket wizard; \
+                 {tail}"
+            ),
+            format!(
+                "factories/acme-web/factory.toml: [workshop] wizard is ignored, since 2.1 has no \
+                 ticket wizard; {tail}"
+            ),
+        ],
+        "{:#?}",
+        s.notes
+    );
+    assert!(!s.features().contains(&"wizard"), "{:?}", s.features());
 }
 
 #[test]
@@ -3244,6 +4828,7 @@ fn the_examples_commented_archive_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let a = repo.load().unwrap().archive.unwrap();
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
@@ -3264,6 +4849,7 @@ fn the_examples_commented_skills_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let s = repo.load().unwrap();
     assert_eq!(
         s.skills,
@@ -3364,7 +4950,7 @@ fn a_skills_repo_that_is_not_owner_and_name_is_refused() {
         &repo,
         "repo = \"https://github.com/acme/skills\"\nref = \"v1.0.0\"\n",
     );
-    refused(&repo, "repo is not owner/name on GitHub");
+    refused(&repo, "repo is not owner/name");
 }
 
 #[test]
@@ -3586,6 +5172,32 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
     assert_eq!(said.len(), 1, "{problems:#?}");
 }
 
+/// Each annex of the registry has a view site, `<annex>-view`, where the
+/// workshop serves its embedded plugin files (#2528): no factory may take
+/// that name, said in the sentence every other site name of industry's is
+/// refused with, and the load refuses such a factory alike.
+#[test]
+fn no_factory_may_take_an_annex_view_name() {
+    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    assert_eq!(VIEW_LABEL, "-view");
+    for entry in REGISTRY {
+        let name = format!("{}{VIEW_LABEL}", entry.name);
+        assert_eq!(
+            settings::reserved_factory_name(&name),
+            Some(format!(
+                "{name}.<domain> is industry's own name; pick another project name"
+            )),
+            "{name}"
+        );
+        let repo = Repo::new();
+        repo.factory(&name);
+        refused(&repo, &format!("{name}.<domain> is industry's own name"));
+    }
+    // Only the registry's annexes: another name of the same shape is a
+    // factory's to take.
+    assert_eq!(settings::reserved_factory_name("acme-view"), None);
+}
+
 #[test]
 fn no_factory_may_be_called_obeya() {
     let repo = Repo::new();
@@ -3593,11 +5205,16 @@ fn no_factory_may_be_called_obeya() {
     refused(&repo, "obeya.<domain> is industry's own name");
 }
 
+/// The 2.0 ticket wizard's container may still be on a host upgraded from
+/// 2.0, so its name stays held. Deprecated: for removal in v3.0 (#2745).
 #[test]
 fn no_factory_may_be_called_wizard() {
     let repo = Repo::new();
     repo.factory("wizard");
-    refused(&repo, "wizard.<domain> is industry's own name");
+    refused(
+        &repo,
+        "wizard was the 2.0 ticket wizard's name, and its container may still hold it",
+    );
 }
 
 #[test]
@@ -3821,58 +5438,6 @@ fn milestones_kept_by_industry_need_managed_tickets() {
     );
 }
 
-// --- Ticket wizard: `wizard` (spec 2026-11-06-ticket-wizard.md) --------------
-
-const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
-model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-
-/// `workshop_repo` with `[wizard]` and the wizard on for every factory.
-fn wizard_repo() -> Repo {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = true\n",
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    repo
-}
-
-#[test]
-fn wizard_is_off_when_unset() {
-    let s = workshop_repo().load().unwrap();
-    assert!(!s.workshop.as_ref().unwrap().wizard);
-    assert!(!s.wizard("acme-web"));
-    assert_eq!(s.wizard, None);
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    assert!(!repo.load().unwrap().wizard("acme-web"));
-}
-
-#[test]
-fn wizard_loads_with_the_default_limits() {
-    let s = wizard_repo().load().unwrap();
-    assert!(s.wizard("acme-web"));
-    assert_eq!(
-        s.wizard,
-        Some(settings::Wizard {
-            listen: "0.0.0.0:8492".parse().unwrap(),
-            url: "http://wizard.tehas".to_owned(),
-            model: "qwen3.8-flash-next".to_owned(),
-            pool: "main".to_owned(),
-            limits: settings::WizardLimits {
-                messages_per_10_minutes: 20,
-                drafts_per_person: 10,
-                filed_per_person_per_day: 5,
-                tokens_per_factory_per_day: 2_000_000,
-                messages_per_draft: 80,
-                tokens_per_draft: 200_000,
-            },
-        })
-    );
-}
-
 // --- Obeya: annex `obeya` (tehas-obeya's spec 2026-11-18-obeya.md, #2263) ----
 
 /// Obeya's entry: the registry's url and listen, then its plant table, last
@@ -3887,19 +5452,30 @@ model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 /// The sentence that refuses 2.0's section, naming the guide a host on
 /// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade, and where people use \
+Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
 (deploy/README.md, \"Obeya from 2.0\")";
 
-/// The sentence that refuses 2.0's flag in industry.toml.
+/// The sentence that refuses 2.0's flag in industry.toml. It names its own
+/// file in the false case, so its `delete it` is never read as advice for
+/// a factory's line, which is a different thing (#2443).
 const FLAG_2_0_SAYS: &str = "industry.toml: [workshop] obeya is not read since 2.1: \
-where it was true, write annexes = [\"obeya\"]; where it was false, delete it; \
-a host on 2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+where it was true, write annexes = [\"obeya\"]; where it was false, delete it from \
+industry.toml; a host on 2.0 takes it out before the upgrade \
+(deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in acme-web's factory.toml: there
 /// a false flag is an empty list, as a factory with no list takes
 /// industry.toml's.
 const FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-web/factory.toml: [workshop] obeya is \
 not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
+write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
+takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// The same sentence for the fixtures' acme-api, whose flag is false
+/// (`on-2.0` and `off` of "Obeya from 2.0").
+const HOP_FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-api/factory.toml: [workshop] obeya \
+is not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
 write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
 
@@ -3932,7 +5508,6 @@ fn obeya_is_off_when_unset() {
 fn obeya_loads_with_the_defaults() {
     let s = obeya_repo().load().unwrap();
     assert!(s.obeya("acme-web"));
-    assert!(!s.wizard("acme-web"));
     assert!(s.obeya_on());
     assert!(s.features().contains(&"obeya"));
     assert_eq!(
@@ -4020,6 +5595,33 @@ fn the_2_0_workshop_obeya_flag_is_refused_in_a_factory_toml() {
         let s = settings::load_each(repo.path()).unwrap();
         assert!(s.refused.contains_key("acme-web"), "{:?}", s.refused);
     }
+}
+
+/// One run names every 2.0 Obeya line, in industry.toml and in each
+/// factory.toml (#2443): the check reads the factories even when
+/// industry.toml still holds 2.0's names, so the operator takes them all
+/// out before running the check again, as `industry help` promises that
+/// every problem is listed. The sentences come in file order: the two of
+/// industry.toml, then each factory's in name order.
+#[test]
+fn one_run_names_the_2_0_obeya_lines_of_every_file() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA_2_0}"));
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = true\n",
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, FACTORY_FLAG_2_0_SAYS]
+    );
 }
 
 /// The view holds what Obeya's container reads beside its section: the
@@ -4135,23 +5737,31 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
 
 /// One state of deploy/README.md, "Obeya from 2.0", as a settings
 /// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
-/// industry.toml's flag, acme-api off by its own), `off` after step 1,
-/// `out` after step 2 and `on-2.1` after step 4. The gate's hop step
-/// holds the same trees to the released 2.0 program.
+/// industry.toml's flag, acme-api off by its own), `out` as the guide's
+/// step 1 leaves it, `on-2.1` after the guide's step 2, and
+/// `off` a 2.0 host with Obeya off everywhere and `[obeya]` kept. The
+/// gate's hop step holds the same trees to the released 2.0 program.
 fn hop(state: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/obeya-from-2.0")
         .join(state)
 }
 
-/// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
-/// kept): 2.1 refuses both with the sentences that name the guide, so a
-/// host on 2.0 that upgrades too early is told where to read.
+/// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
+/// 2.1 refuses both with the sentences that name the guide, so a tree
+/// that still holds 2.0's names is told where to read whenever 2.1 is
+/// given it. The two files' lines are named in the one run
+/// (#2443): acme-api holds its own 2.0 flag in both states, and its
+/// sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
         let problems = load(&hop(state)).unwrap_err().0;
-        assert_eq!(problems, [OBEYA_2_0_SAYS, FLAG_2_0_SAYS], "{state}");
+        assert_eq!(
+            problems,
+            [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, HOP_FACTORY_FLAG_2_0_SAYS],
+            "{state}"
+        );
         for p in &problems {
             assert!(p.ends_with("(deploy/README.md, \"Obeya from 2.0\")"), "{p}");
         }
@@ -4193,9 +5803,10 @@ fn the_refusals_name_a_heading_of_the_deploy_guide() {
     }
 }
 
-/// After step 2, with 2.0's names out, 2.1 loads the settings as they are:
-/// Obeya off, no annex listed for any factory. So the upgrade, run by
-/// 2.0, passes its check, and a rollback to 2.0 reads them too.
+/// The form the guide's step 1 leaves, with 2.0's names taken out by
+/// hand: 2.1 loads the settings as they are, Obeya off, no annex listed
+/// for any factory. So the copy 2.0's program hands over passes the new
+/// release's check, and a rollback to 2.0 reads the checkout too.
 #[test]
 fn obeya_taken_out_loads_with_obeya_off() {
     let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
@@ -4207,7 +5818,8 @@ fn obeya_taken_out_loads_with_obeya_off() {
     }
 }
 
-/// After step 4, 2.1's names give Obeya what 2.0's meant on the same host:
+/// After the guide's step 2, 2.1's names give Obeya what 2.0's meant on the
+/// same host:
 /// the section, written out here as 2.0 loaded it, and acme-web alone,
 /// as acme-api's `obeya = false` became `annexes = []`.
 #[test]
@@ -4542,38 +6154,6 @@ fn obeya_shares_millwrights_pool() {
     assert!(repo.load().unwrap().obeya_on());
 }
 
-#[test]
-fn obeya_and_the_wizard_need_their_own_origins() {
-    let repo = obeya_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas")
-        ),
-    );
-    refused(
-        &repo,
-        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is the wizard's",
-    );
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    let s = repo.load().unwrap();
-    assert!(s.obeya_on() && s.wizard.is_some());
-    // The wizard's host on another port is still the wizard's host.
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas:8080")
-        ),
-    );
-    refused(
-        &repo,
-        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
-    );
-}
-
 /// `obeya_repo` with Obeya's entry written as `obeya`.
 fn obeya_repo_with(obeya: &str) -> Repo {
     let repo = obeya_repo();
@@ -4824,149 +6404,6 @@ fn a_bad_roll_value_stops_loading_and_names_the_fix() {
 }
 
 #[test]
-fn a_wizard_section_sets_its_limits() {
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[wizard.limits]\nmessages_per_draft = 40\ntokens_per_draft = 100000\n"),
-    );
-    let limits = repo.load().unwrap().wizard.unwrap().limits;
-    assert_eq!(limits.messages_per_draft, 40);
-    assert_eq!(limits.tokens_per_draft, 100_000);
-    assert_eq!(limits.drafts_per_person, 10);
-}
-
-#[test]
-fn a_wizard_value_of_yes_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = \"yes\"\n",
-    );
-    refused(&repo, "expected a boolean");
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = \"yes\"\n"),
-    );
-    refused(&repo, "expected a boolean");
-}
-
-#[test]
-fn a_factory_turns_its_wizard_off() {
-    let repo = wizard_repo();
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = false\n"),
-    );
-    let s = repo.load().unwrap();
-    assert!(!s.wizard("acme-web"));
-    assert!(s.wizard("acme-api"));
-}
-
-#[test]
-fn a_factory_turns_its_wizard_on_alone() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
-    );
-    let s = repo.load().unwrap();
-    assert!(s.wizard("acme-web"));
-    assert!(!s.wizard("acme-api"));
-}
-
-#[test]
-fn wizard_on_without_a_wizard_section_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nwizard = true\n",
-    );
-    refused(
-        &repo,
-        "wizard is on for acme-web, and industry.toml has no [wizard]",
-    );
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nwizard = true\n"),
-    );
-    refused(
-        &repo,
-        "wizard is on for acme-web, and industry.toml has no [wizard]",
-    );
-}
-
-#[test]
-fn a_wizard_without_workshop_stops_loading() {
-    let repo = Repo::new();
-    with_gateway(&repo);
-    repo.write("models.json", WORKSHOP_MODELS);
-    repo.factory("acme-web");
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    refused(&repo, "industry.toml: [wizard] needs a [workshop]");
-}
-
-#[test]
-fn a_bad_wizard_section_stops_loading() {
-    for (from, to, says) in [
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"http://wizard.tehas/\"",
-            "industry.toml: wizard url \"http://wizard.tehas/\" is not an origin",
-        ),
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"http://wizard.tehas:80\"",
-            "industry.toml: wizard url \"http://wizard.tehas:80\" names its scheme's default port",
-        ),
-        (
-            "url = \"http://wizard.tehas\"",
-            "url = \"https://wizard.tehas:443\"",
-            "industry.toml: wizard url \"https://wizard.tehas:443\" names its scheme's default port",
-        ),
-        (
-            "listen = \"0.0.0.0:8492\"",
-            "listen = \"wizard\"",
-            "industry.toml: wizard listen \"wizard\" is not an address and port",
-        ),
-    ] {
-        let repo = wizard_repo();
-        rewrite_industry(&repo, from, to);
-        refused(&repo, says);
-    }
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let at = text.rfind("model = \"qwen3.8-flash-next\"").unwrap();
-    let mut text = text;
-    text.replace_range(at.., "model = \"nope\"\npool = \"main\"\n");
-    repo.write("industry.toml", &text);
-    refused(
-        &repo,
-        "industry.toml: wizard model \"nope\" is not a model in models.json",
-    );
-    let repo = wizard_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[wizard.limits]\ndrafts_per_person = 0\n"),
-    );
-    refused(
-        &repo,
-        "industry.toml: wizard limit drafts_per_person 0 lets no one in",
-    );
-}
-
-#[test]
 fn a_bad_release_setting_stops_loading() {
     for (release, why) in [
         (
@@ -5137,13 +6574,6 @@ fn workshop_is_on_while_the_workshop_field_is_some() {
     feature_follows_its_field(workshop_repo().load().unwrap(), "workshop", |s| {
         s.workshop = None
     });
-}
-
-#[test]
-fn wizard_is_on_while_the_wizard_field_is_some() {
-    let s = wizard_repo().load().unwrap();
-    assert!(s.features().contains(&"workshop"), "{:?}", s.features());
-    feature_follows_its_field(s, "wizard", |s| s.wizard = None);
 }
 
 #[test]
@@ -5446,6 +6876,7 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(
@@ -5838,14 +7269,14 @@ fn a_1_0_engineer_section_is_ignored_with_a_note() {
     }
 }
 
-// --- One GitHub App: `[github]` ----------------------------------------------
+// --- One GitHub App: `[adapter]` ----------------------------------------------
 
 #[test]
 fn github_section_reads_app_id() {
     let repo = Repo::new();
     repo.factory("acme-web");
     let s = repo.load().unwrap();
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
     assert_eq!(settings::GITHUB_APP_KEY, "INDUSTRY_GITHUB_APP_KEY");
     assert_eq!(settings::GITHUB_CLIENT_ID, "INDUSTRY_GITHUB_CLIENT_ID");
     assert_eq!(
@@ -5855,7 +7286,7 @@ fn github_section_reads_app_id() {
     assert!(s.notes.is_empty(), "{:?}", s.notes);
 
     rewrite_industry(&repo, "app_id = 1", "app_id = 0");
-    refused(&repo, "github app_id 0 is not an ID");
+    refused(&repo, "[adapter] app_id 0 is not an ID");
     rewrite_industry(&repo, "app_id = 0", "app_id = 1\nextra = 2");
     refused(&repo, "unknown field");
 }
@@ -5864,25 +7295,25 @@ fn github_section_reads_app_id() {
 fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
-    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&repo, "[adapter]\napp_id = 1\n", "");
     let s = repo
         .load()
-        .expect("a missing [github] is no load error, as in 1.0");
+        .expect("a missing [adapter] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+    let warn = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // [github] app_id is the one place: the refusal names the setup.
+    // [adapter] app_id is the one place: the refusal names the settings repository.
     let e = settings::app_id(&s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    assert!(e.contains("settings repository"), "{e}");
     assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
-    rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&bare, "[adapter]\napp_id = 1\n", "");
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
@@ -5956,10 +7387,403 @@ fn app_key_reads_the_apps_name_alone() {
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
         "new"
     );
+    // A host with neither spelling is a fresh one: the refusal names the
+    // new spelling alone, the one 2.3 keeps reading.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
+    );
+}
+
+// --- The carry of old public names (2.2 reads, 2.3 stops) --------------------
+
+/// The settings file's table row of the carry table, `(kind, old, new)`.
+/// The laws of the carry read their names from the table they prove, never
+/// from a copy of them.
+fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .expect("the carry table carries the settings file's table row")
+}
+
+/// The notice line the carry table gives for the settings' table row, with
+/// the load's own prefix: the one line a person sees when a file still uses
+/// the old name.
+fn carry_note(file: &str) -> String {
+    let (kind, old, _) = carried_table_row();
+    format!(
+        "{file}: {}",
+        settings::carry::notice(kind, old).expect("the row has its notice")
+    )
+}
+
+/// One law per row of the carry table, driven by the table itself: each
+/// carried old name answers with its new one, and its notice is the one
+/// line the release that still reads it says. A name the table does not
+/// carry is no old name at all.
+#[test]
+fn every_carried_name_answers_with_its_new_one_and_its_notice() {
+    assert!(!settings::carry::CARRY.is_empty(), "the table carries rows");
+    for (kind, old, new) in settings::carry::CARRY {
+        assert_eq!(settings::carry::current(kind, old), Some(*new), "{old}");
+        let n = settings::carry::notice(kind, old).expect("a carried name has its notice");
+        assert_eq!(
+            n,
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                settings::carry::DEPRECATED_IN,
+                settings::carry::REMOVED_IN
+            ),
+            "{old}"
+        );
+        // The new name is not itself an old name, and other kinds read
+        // nothing from the row.
+        assert_eq!(settings::carry::current(kind, new), None, "{new}");
+        assert!(settings::carry::notice("word", old).is_none(), "{old}");
+    }
+}
+
+/// The settings file's carried table row: an industry.toml that still holds
+/// the table under its old name reads as the same settings under the new
+/// one, byte-equal apart from the one notice line.
+#[test]
+fn a_carried_github_section_reads_as_adapter_and_says_so() {
+    let now = Repo::new();
+    now.factory("acme-web");
+    let now = now.load().unwrap();
+    assert!(now.notes.is_empty(), "{:?}", now.notes);
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    rewrite_industry(
+        &repo,
+        &format!("{new}\napp_id = 1\n"),
+        &format!("{old}\napp_id = 1\n"),
+    );
+    let carried = repo.load().unwrap();
+    // The same input, the same answers: every field of the settings, and
+    // the ID the commands act as.
+    assert_eq!(carried.github, now.github);
+    assert_eq!(settings::app_id(&carried).unwrap(), 1);
+    assert_eq!(
+        carried.notes.len(),
+        now.notes.len() + 1,
+        "{:?}",
+        carried.notes
+    );
+    assert!(
+        carried
+            .notes
+            .iter()
+            .any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        carried.notes
+    );
+    // The table under its new name says nothing: it is not deprecated.
+    let clean = Repo::new();
+    clean.factory("acme-web");
+    assert!(
+        !clean
+            .load()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.contains("deprecated")),
+        "the new name is no notice's subject"
+    );
+}
+
+/// Both tables at once: the load takes the new name's table, the new name
+/// wins, and the old one is still said as deprecated.
+#[test]
+fn both_tables_stand_with_the_new_name_winning_and_the_old_still_said() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.0.join("industry.toml")).unwrap();
+    let (_, old, _) = carried_table_row();
+    repo.write("industry.toml", &format!("{text}\n{old}\napp_id = 2\n"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
+    assert!(
+        s.notes.iter().any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// A factory's carried table in its `factory.toml`, the same row of the
+/// carry table read at the factory's file.
+#[test]
+fn a_carried_factory_github_section_reads_as_adapter_and_says_so() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, _) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n{old}\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!((app.app_id, app.login().as_str()), (77, "acme-web[bot]"));
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// Both tables stand in one factory's `factory.toml`, with different IDs:
+/// the new name's table wins and the old one is still said as deprecated,
+/// the way the host's own file is said, as the App's secrets answer their
+/// two spellings.
+#[test]
+fn a_factory_holding_both_tables_reads_the_new_one_and_says_the_old() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n{new}\napp_id = 78\nslug = \"acme-web\"\n\n{old}\napp_id = 77\nslug = \"acme-web\"\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!(
+        (app.app_id, app.login().as_str()),
+        (78, "acme-web[bot]"),
+        "the new name wins"
+    );
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "the old table is still said: {:?}",
+        s.notes
+    );
+}
+
+/// The workshop pull's verb row of the carry table, `(kind, old, new)`,
+/// read the way every law of the carry reads its names: from the table it
+/// proves, never from a copy of them.
+fn carried_verb_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "state")
+        .expect("the carry table carries the workshop pull's verb row")
+}
+
+/// A unit of an older release still calls the settings pull by its old
+/// verb: the carry answers that verb with the new one, and the notice it
+/// answers with names the old verb, the new one and the release the old
+/// one leaves in. The unit of this release calls the new verb alone: the
+/// service containers' unit laws hold that.
+#[test]
+fn the_old_pull_verb_is_answered_through_the_carry() {
+    let (kind, old, new) = carried_verb_row();
+    assert_eq!(
+        settings::carry::current(kind, old),
+        Some(new),
+        "the old verb answers with the new one"
+    );
+    let n = settings::carry::notice(kind, old).expect("the verb row has its notice");
+    assert!(n.contains(old), "{n}: the notice names the old verb");
+    assert!(n.contains(new), "{n}: and the new one it became");
+    assert!(
+        n.contains(settings::carry::REMOVED_IN),
+        "{n}: and the release it leaves in"
+    );
+}
+
+/// The owner-held App secrets stand in one place: the five pairs, each old
+/// spelling beside its new one. A pair nothing reads today still stands
+/// there, so its reader finds the pair, the notice and the removal date.
+#[test]
+fn the_five_secret_pairs_stand_in_one_place() {
+    assert_eq!(
+        settings::APP_SECRET_PAIRS,
+        [
+            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
+            (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
+            (
+                "INDUSTRY_GITHUB_APP_INSTALLATION",
+                settings::ADAPTER_APP_INSTALLATION
+            ),
+            (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
+            (
+                settings::GITHUB_CLIENT_SECRET,
+                settings::ADAPTER_CLIENT_SECRET
+            ),
+        ],
+        "every pair old-then-new, in the one table"
+    );
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert!(
+            settings::APP_SECRET_PAIRS.contains(&(old, new)),
+            "{new} answers to {old} in the table"
+        );
+    }
+}
+
+/// The contract's block of the names that leave in 2.3 and the tables of
+/// the code cannot part: every old name the carry and the secret pairs hold
+/// stands in the block with its backticks, and every backticked name of the
+/// block is an old name of the tables, a new name they give, or the ending
+/// the secrets' new names share. The block also says the rule that holds for
+/// every other name.
+#[test]
+fn the_contract_and_the_carry_tables_cannot_part() {
+    let page = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/contract.md"
+    ))
+    .expect("the contract stands in the repository");
+    let block = page
+        .split_once("**What 2.2 renames.**")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
+        .expect("the contract holds the block of the names that leave in 2.3");
+    let olds: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, old, _)| *old)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+        .chain(settings::GONE.iter().map(|(_, old)| *old))
+        .collect();
+    for old in &olds {
+        assert!(
+            block.contains(&format!("`{old}`")),
+            "the block does not name `{old}`"
+        );
+    }
+    let news: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, _, new)| *new)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
+        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
+        .collect();
+    let mut rest = block;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find('`') else { break };
+        let name = &after[..b];
+        assert!(
+            olds.contains(&name) || news.contains(&name),
+            "the block names `{name}`, which no table of the code holds"
+        );
+        rest = &after[b + 1..];
+    }
+    assert!(
+        block.contains("within 2.x a name is only added"),
+        "the block keeps the rule for every other name"
+    );
+}
+
+/// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
+/// both spellings, the new name winning when both are set. A value of spaces
+/// only is unset, as the load has always read it.
+#[test]
+fn app_secrets_read_both_spellings_and_the_new_name_wins() {
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert_ne!(new, old, "a pair holds two spellings");
+        assert_eq!(
+            settings::app_secret("INDUSTRY_GATEWAY_KEY_X=a\n", which),
+            None
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
+            Some("old"),
+            "the old spelling still speaks until 2.3"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{new}=new\n"), which).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n{new}=new\n"), which).as_deref(),
+            Some("new"),
+            "the new name wins"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=  \n{new}= \n"), which),
+            None,
+            "a value of spaces only is unset, both spellings"
+        );
+    }
+    // The key's pair is what `app_key` reads; where the old spelling speaks
+    // it goes on with its notice, and a host with neither is refused under
+    // the new spelling alone, the one 2.3 keeps reading.
+    assert_eq!(
+        settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
+        "new"
+    );
+    assert_eq!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=only-new\n").unwrap(),
+        "only-new"
+    );
+    assert!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=  \nINDUSTRY_GITHUB_APP_KEY=old\n").unwrap()
+            == "old",
+        "a new name of spaces only does not hide the old one"
+    );
+    let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+}
+
+/// The same pair read from files: the file of the new name under the folder
+/// wins over the old one's, and a folder with neither is a fresh host's,
+/// refused with the new name alone.
+#[test]
+fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
+    let dir = testing::TestDir::new("settings-app-secret-files");
+    let [new, old] = settings::AppSecret::Key.names();
+    let put = |name: &str, value: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, value).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    };
+    let rm = |name: &str| {
+        let _ = std::fs::remove_file(dir.path().join(name));
+    };
+    rm(new);
+    rm(old);
+    let e = settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap_err();
+    assert!(e.contains(new), "neither file: the new name is said: {e}");
+    put(old, "old\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old",
+        "the file's trailing newline is trimmed, as the load reads it"
+    );
+    put(new, "new\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "new"
+    );
+    rm(new);
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old"
     );
 }
 
@@ -5972,7 +7796,11 @@ const ENV_NO_MODEL: &str =
 /// A gateway on ROLE_MODELS, `extra` added to industry.toml, and factory
 /// acme-web on industry's models with an instance.env that names no model.
 fn roles_repo(extra: &str) -> Repo {
-    let repo = Repo::new();
+    roles_repo_in(Repo::new(), extra)
+}
+
+/// [`roles_repo`] in `repo`.
+fn roles_repo_in(repo: Repo, extra: &str) -> Repo {
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{extra}"));
@@ -6093,6 +7921,163 @@ fn models_need_a_gateway() {
     );
 }
 
+/// A models.json whose line 3 holds `value` where a list of models
+/// stands, so the reader's error quotes it. Each `before` is JSON's own
+/// writing of what stands before the token: nothing, a line end and a
+/// colour code, which the reader's error writes out again.
+fn models_of_the_wrong_shape(value: &str) -> Vec<String> {
+    ["", r"x\n", r"\u001b[31m"]
+        .iter()
+        .map(|before| {
+            format!(
+                "{{\"providers\": {{\n\"fleet\": {{\"baseUrl\": \"http://x/v1\", \"apiKey\": \"$TEHAS_MODEL_KEY_GATEWAY\",\n\"models\": \"{before}{value}\"}}\n}}}}\n"
+            )
+        })
+        .collect()
+}
+
+/// A factory's own models.json that its model lines cannot read is
+/// refused with the reader's error, the token in it hidden and the line's
+/// number still said. The load refuses a token in the file before this
+/// reads it, so here the file changes after the load.
+#[test]
+fn a_factory_models_json_of_the_wrong_shape_gives_no_lines_and_no_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::HostToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for text in models_of_the_wrong_shape(&sample.value) {
+        let repo = roles_repo("\n[models]\ndefault = \"coder\"\n");
+        repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+        repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+        );
+        let s = repo.load().unwrap();
+        repo.write("factories/acme-web/models.json", &text);
+        let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+        assert!(
+            e.contains("models.json: ") && e.contains("line 3"),
+            "{text:?}: {e}"
+        );
+        shown.extend(sample.shows_in(&e).then_some(e));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}
+
+/// The corpus's secrets that stand in words around them: a name's value,
+/// what follows `Bearer`, a header's value and a link's password, each
+/// also with the digits of its value taken out, and then in lower case,
+/// as letters alone after a name in lower case pass the load's look for a
+/// secret. Each comes with its whole text as JSON writes it inside a
+/// string.
+fn worded_secrets() -> Vec<(redact::Sample, String)> {
+    let worded = redact::secret_samples().into_iter().filter(|s| {
+        matches!(
+            s.shape,
+            redact::Shape::NamedValue
+                | redact::Shape::Bearer
+                | redact::Shape::Authorization
+                | redact::Shape::UrlPassword
+        )
+    });
+    let mut out = Vec::new();
+    for s in worded {
+        let letters: String = s.value.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let lettered = redact::Sample {
+            shape: s.shape,
+            text: s.text.replace(&s.value, &letters),
+            value: letters,
+        };
+        let lowered = redact::Sample {
+            shape: s.shape,
+            text: lettered.text.to_lowercase(),
+            value: lettered.value.to_lowercase(),
+        };
+        for s in [s, lettered, lowered] {
+            let written = serde_json::to_string(&s.text).unwrap();
+            let inside = written[1..written.len() - 1].to_owned();
+            if !out.iter().any(|(_, w)| *w == inside) {
+                out.push((s, inside));
+            }
+        }
+    }
+    out
+}
+
+/// Industry's own models.json, which the gateway reads, of the wrong
+/// shape: the load refuses it with the reader's error, which quotes the
+/// string it stopped at. A secret in it is hidden, and the line's number
+/// is still said.
+#[test]
+fn the_gateways_models_json_of_the_wrong_shape_is_said_without_its_secret() {
+    // Those the load's look passes reach the gateway's reader: a name's
+    // value and a bearer's token among them.
+    let passed: Vec<_> = worded_secrets()
+        .into_iter()
+        .filter(|(s, _)| redact::holds_secret(&s.text).is_none())
+        .collect();
+    for shape in [redact::Shape::NamedValue, redact::Shape::Bearer] {
+        assert!(
+            passed.iter().any(|(s, _)| s.shape == shape),
+            "no {shape:?} passes the load's look"
+        );
+    }
+    let mut shown = Vec::new();
+    for (sample, inside) in passed {
+        for text in models_of_the_wrong_shape(&inside) {
+            let repo = roles_repo("");
+            repo.write("models.json", &text);
+            let problems = repo.load().err().unwrap_or_default();
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.starts_with("models.json: ") && p.contains("line 3")),
+                "{text:?}: {problems:#?}"
+            );
+            shown.extend(problems.into_iter().filter(|p| sample.shows_in(p)));
+        }
+    }
+    assert!(shown.is_empty(), "a secret shows in {shown:#?}");
+}
+
+/// A reader's error names the file by its whole path, as it stands, even
+/// where a folder's name looks like a secret: only the error is masked.
+#[test]
+fn a_models_json_of_the_wrong_shape_is_named_by_its_whole_path() {
+    let (folder, _) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| {
+            s.shape == redact::Shape::NamedValue && !s.text.contains([' ', '"', '\\', '/'])
+        })
+        .expect("the corpus has a name's value in one word");
+    assert_ne!(redact::mask(&folder.text), folder.text, "it looks secret");
+    let repo = roles_repo_in(
+        Repo(testing::TestDir::new(&folder.text)),
+        "\n[models]\ndefault = \"coder\"\n",
+    );
+    repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let (sample, inside) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| s.shape == redact::Shape::Bearer)
+        .expect("the corpus has a bearer's token");
+    let text = models_of_the_wrong_shape(&inside).remove(0);
+    repo.write("factories/acme-web/models.json", &text);
+    let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+    let path = repo.path().join("factories/acme-web/models.json");
+    assert!(e.starts_with(&format!("{}: ", path.display())), "{e}");
+    assert!(e.contains("line 3"), "{e}");
+    assert!(!sample.shows_in(&e), "{e}");
+}
+
 #[test]
 fn a_factory_with_its_own_models_takes_only_its_own_keys() {
     let repo = roles_repo("\n[models]\ndefault = \"coder\"\n");
@@ -6184,6 +8169,23 @@ fn every_model_a_factory_runs_on_needs_a_server_of_its_pool() {
     );
 }
 
+/// The models an instance.env names are read as the shell reads the file:
+/// a line of a here document names none.
+#[test]
+fn a_here_document_line_names_no_model_a_server_must_serve() {
+    let repo = roles_repo("");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}cat >/dev/null <<EOF\nPI_ENSEMBLE_MODEL_OPS=large-model\nEOF\n"),
+    );
+    serving(
+        &repo,
+        ", models = [\"small-model\"]",
+        ", models = [\"coder\"]",
+    );
+    repo.load().unwrap();
+}
+
 #[test]
 fn server_models_fail_closed() {
     let repo = roles_repo("");
@@ -6210,7 +8212,7 @@ fn the_workshops_models_need_a_server_too() {
     );
 }
 
-// --- A factory's own app: `[github]` in factory.toml -------------------------
+// --- A factory's own app: `[adapter]` in factory.toml -------------------------
 
 #[test]
 fn a_factory_may_name_an_app_of_its_own() {
@@ -6219,7 +8221,7 @@ fn a_factory_may_name_an_app_of_its_own() {
     assert_eq!(repo.load().unwrap().factories["acme-web"].app, None);
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let app = repo.load().unwrap().factories["acme-web"]
         .app
@@ -6235,15 +8237,18 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
     let github = |lines: &str| {
         repo.write(
             "factories/acme-web/factory.toml",
-            &format!("{FACTORY}\n[github]\n{lines}"),
+            &format!("{FACTORY}\n[adapter]\n{lines}"),
         );
     };
     github("app_id = 0\nslug = \"acme-web\"\n");
-    refused(&repo, "acme-web/factory.toml: github app_id 0 is not an ID");
+    refused(
+        &repo,
+        "acme-web/factory.toml: [adapter] app_id 0 is not an ID",
+    );
     github("app_id = 1\nslug = \"acme-web\"\n");
-    refused(&repo, "github app_id 1 is industry's own app");
+    refused(&repo, "[adapter] app_id 1 is industry's own app");
     github("app_id = 77\nslug = \"acme web\"\n");
-    refused(&repo, "github slug \"acme web\" is not an app's slug");
+    refused(&repo, "[adapter] slug \"acme web\" is not an app's slug");
     github("app_id = 77\n");
     refused(&repo, "slug");
     github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");
@@ -6267,7 +8272,7 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
     repo.factory("acme-web").factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let s = repo.load().unwrap();
     assert_eq!(s.bot_of("acme-web", "acme-industry[bot]"), "acme-web[bot]");
@@ -6479,12 +8484,20 @@ fn pushed(
             millwright,
             concurrency,
             slice_containers: None,
+            plugins: &[],
+            upstream: None,
+            bot_login: None,
         },
     )
+    .unwrap()
 }
 
 /// The app lines for app 5, and the size's lines for `n` cycles.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n";
+/// The line industry writes for a factory whose own file sets no
+/// TEHAS_HOST_ADDR (#2941).
+const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
+                          TEHAS_HOST_ADDR=0.0.0.0\n";
 fn size_lines(n: u32) -> String {
     format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
 }
@@ -6495,15 +8508,18 @@ fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
     let text = format!("{ENV}TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n");
     assert_eq!(
         pushed(&text, &[], 5, None, 1),
-        format!("{ENV}{ID_LINES}{}", size_lines(1))
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("", &[], 5, None, 1),
-        format!("{ID_LINES}{}", size_lines(1))
+        format!("{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("TEHAS_REPO=acme/web", &[], 5, None, 3),
-        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3)),
+        format!(
+            "TEHAS_REPO=acme/web\n{HOST_LINES}{ID_LINES}{}",
+            size_lines(3)
+        ),
         "a last line with no newline gets one"
     );
 }
@@ -6514,7 +8530,7 @@ fn a_factory_with_its_own_app_trusts_industrys_as_its_millwright() {
     assert_eq!(
         pushed(&text, &[], 77, Some("acme-industry[bot]"), 1),
         format!(
-            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+            "{ENV}{HOST_LINES}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
              # Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
             size_lines(1)
@@ -6535,7 +8551,7 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
         format!(
             "TEHAS_REPO=acme/web\n# Set by industry from [models].\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=coder\nPI_ENSEMBLE_SUBAGENT_PROVIDER=big\n\
-             {ID_LINES}# Set by industry: its millwright, industry's app.\n\
+             {HOST_LINES}{ID_LINES}# Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=i[bot]\n{}",
             size_lines(2)
         )
@@ -6543,6 +8559,44 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
     // Whatever the factory's copy says, the size's line is the last.
     let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], 5, None, 3);
     assert!(sized.ends_with("TEHAS_MAX_CYCLES=3\n"), "{sized}");
+}
+
+/// A factory whose own file sets no TEHAS_HOST_ADDR gets 0.0.0.0, so the
+/// host's front proxy reaches its dashboard; a value of its own goes in
+/// byte for byte, and industry adds no line beside it (#2941). A comment
+/// that names it sets nothing, and a line outside a comment that names it
+/// is the factory's hand, which industry leaves alone.
+#[test]
+fn the_push_writes_the_host_address_only_where_the_factory_sets_none() {
+    let added = pushed(ENV, &[], 5, None, 1);
+    assert_eq!(
+        added,
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(added.matches("TEHAS_HOST_ADDR=").count(), 1, "{added}");
+
+    for own in [
+        "TEHAS_HOST_ADDR=0.0.0.0\n",
+        "TEHAS_HOST_ADDR=203.0.113.3\n",
+        "export TEHAS_HOST_ADDR=\"::\"\n",
+        "TEHAS_HOST_ADDR=\n",
+        "TEHAS_HOST_ADDR='127.0.0.1' # kept on purpose\n",
+        "eval \"TEHAS_HOST_ADDR=192.0.2.1\"\n",
+    ] {
+        let text = format!("{ENV}{own}");
+        let with = pushed(&text, &[], 5, None, 1);
+        assert_eq!(
+            with,
+            format!("{text}{ID_LINES}{}", size_lines(1)),
+            "the factory's own line as it is, and nothing added"
+        );
+    }
+
+    let commented = format!("{ENV}# TEHAS_HOST_ADDR=127.0.0.1\n");
+    assert_eq!(
+        pushed(&commented, &[], 5, None, 1),
+        format!("{commented}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
 }
 
 #[test]
@@ -6642,7 +8696,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
     assert_eq!(settings::view::acting_app_id(&s, &f), Ok(1));
-    f.app = Some(settings::FactoryGithub {
+    f.app = Some(settings::FactoryAdapter {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
@@ -6651,7 +8705,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     s.github = None;
     assert_eq!(
         settings::view::acting_app_id(&s, &f),
-        Err(settings::NO_GITHUB.to_owned())
+        Err(settings::NO_ADAPTER.to_owned())
     );
 }
 
@@ -6697,6 +8751,44 @@ fn the_registry_reads_a_full_annex() {
     assert_eq!((r.tag.as_str(), r.key.as_str()), ("v1.2.3", "obeya.pub"));
     assert_eq!(a.limits.messages_per_10_minutes, 40);
     assert_eq!(a.limits.tokens_per_person_per_day, 2_000_000);
+}
+
+/// The pins of industry.toml's text alone (#2528): the tag each annex's
+/// release names, read from the text given and no other file, so a bad
+/// factory file does not change them; a text the load refuses pins
+/// nothing.
+#[test]
+fn the_pins_are_read_from_the_industry_text_alone() {
+    let repo = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let pins = annex::pins(&text).expect("the text pins");
+    assert_eq!(
+        pins.into_iter().collect::<Vec<_>>(),
+        [("obeya".to_owned(), "v1.2.3".to_owned())]
+    );
+    // No release: no pin.
+    let bare = annex_repo("https://obeya.acme.test", "");
+    let text = std::fs::read_to_string(bare.path().join("industry.toml")).unwrap();
+    assert!(annex::pins(&text).unwrap().is_empty());
+    // Refused: not toml, an unknown key, an unknown annex, a tag that is
+    // not a release tag.
+    for bad in [
+        "[annex.obeya\n".to_owned(),
+        "nonsense = 1\n".to_owned(),
+        "[annex.yokoten]\nurl = \"https://y.test\"\n".to_owned(),
+    ] {
+        assert!(annex::pins(&bad).is_err(), "{bad}");
+    }
+    let latest = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"latest\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(latest.path().join("industry.toml")).unwrap();
+    let why = annex::pins(&text).unwrap_err();
+    assert!(why.contains("is not a release tag"), "{why}");
 }
 
 #[test]
@@ -6778,6 +8870,22 @@ fn an_annex_name_must_be_kebab_case() {
     refused(
         &repo,
         "annex \"Obeya\" is not a name (lowercase letters, digits and -)",
+    );
+}
+
+/// The word `annex` is reserved and can never be an annex name: a plugin
+/// manifest names its annex in `requires.annex`, so an annex of that name
+/// could not be told from the field (plugin standard std4, section 11).
+#[test]
+fn the_word_annex_is_reserved_as_an_annex_name() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.annex]\nurl = \"https://annex.acme.test\"\n"),
+    );
+    refused(
+        &repo,
+        "annex \"annex\" is reserved: a plugin manifest names its annex in requires.annex",
     );
 }
 
@@ -6898,7 +9006,7 @@ fn a_factory_may_turn_its_sandbox_off() {
 #[test]
 fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
     // Off where nothing is on says nothing wrong; on where industry has
-    // no [sandbox] is a sandbox no one runs, refused as the wizard's is.
+    // no [sandbox] is a sandbox no one runs, refused.
     let repo = Repo::new();
     repo.factory("acme-web");
     factory_sandbox(&repo, "acme-web", "enabled = false");
@@ -6987,4 +9095,1502 @@ fn no_factory_may_take_the_front_doors_name() {
         &repo,
         "factories/sandbox: sandbox.<domain> is industry's own name; pick another project name",
     );
+}
+
+// --- The plugins industry offers (#1758) --------------------------------------
+
+/// A good `[[plugin]]` entry with `key` written as `value` instead.
+fn plugin_entry(key: &str, value: &str) -> String {
+    let mut entry = [
+        ("name", "review".to_owned()),
+        (
+            "repo",
+            "https://github.com/tehas-app/tehas-plugin-review".to_owned(),
+        ),
+        (
+            "commit",
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        ),
+        (
+            "ceiling",
+            "view menu history record keep model:2000000".to_owned(),
+        ),
+    ];
+    for (k, v) in entry.iter_mut() {
+        if *k == key {
+            *v = value.to_owned();
+        }
+    }
+    let lines: String = entry
+        .iter()
+        .map(|(k, v)| format!("{k} = {v:?}\n"))
+        .collect();
+    format!("\n[[plugin]]\n{lines}")
+}
+
+#[test]
+fn a_good_plugin_list_loads() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let second = plugin_entry("name", "floorplan2");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}{second}", plugin_entry("", "")),
+    );
+    repo.load().unwrap();
+}
+
+/// A malformed entry stops the load, naming the entry and the key and
+/// never the value (spec `2026-12-07-plugin-page.md`, "The available
+/// list").
+#[test]
+fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
+    for (key, value, says) in [
+        ("name", "Review", "name is not a plugin name"),
+        ("name", "r", ""),
+        ("name", "pluginname123", "name is not a plugin name"),
+        ("name", "9review", "name is not a plugin name"),
+        (
+            "repo",
+            "http://github.com/a/b",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://user@github.com/a/b",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b?x=1",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b#top",
+            "repo is not an https:// address",
+        ),
+        ("repo", "https:///a/b", "repo is not an https:// address"),
+        ("commit", "v1.0.0", "commit is not a full commit"),
+        (
+            "commit",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "commit is not a full commit",
+        ),
+        ("commit", "0123456789abcdef", "commit is not a full commit"),
+        ("ceiling", "", "ceiling is not grant words"),
+        ("ceiling", "view  menu", "ceiling is not grant words"),
+        ("ceiling", "view menu view", "ceiling is not grant words"),
+        ("ceiling", "view\tmenu", "ceiling is not grant words"),
+        // A word is a grant word's shape, so a ceiling written into a
+        // sourced instance.env can never run or quote anything there.
+        ("ceiling", "view $(x)", "ceiling is not grant words"),
+        ("ceiling", "view `x`", "ceiling is not grant words"),
+        ("ceiling", "view \"menu\"", "ceiling is not grant words"),
+        ("ceiling", "view 'menu'", "ceiling is not grant words"),
+        ("ceiling", "view;menu", "ceiling is not grant words"),
+        ("ceiling", "view ;", "ceiling is not grant words"),
+        ("ceiling", "view $HOME", "ceiling is not grant words"),
+        ("ceiling", "View", "ceiling is not grant words"),
+        ("ceiling", ":view", "ceiling is not grant words"),
+        (
+            "ceiling",
+            "view model:2000000 hook:after:change.offered clock:mon-fri@06:00,07:30 skill:make-a-plugin",
+            "",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}", plugin_entry(key, value)),
+        );
+        if says.is_empty() {
+            repo.load().unwrap();
+            continue;
+        }
+        let problems = repo.load().err().unwrap_or_default();
+        let found: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.starts_with("industry.toml: [[plugin]] entry 1: ") && p.contains(says))
+            .collect();
+        assert_eq!(found.len(), 1, "{key} = {value:?}: {problems:#?}");
+        if !value.is_empty() {
+            assert!(!found[0].contains(value), "{found:?} says the value");
+        }
+    }
+}
+
+/// The factory's own `plugins` rule reads each entry as its load will: the
+/// address holds letters, digits and `._~/-` and nothing else, and none of
+/// the secret word names, which would make the plugin's grants line a
+/// setting the factory refuses for a secret. The check says it before
+/// anything is pushed, naming the entry and the key and never a value
+/// (the address shape and the secret word list the library holds in
+/// words, cited to the factory's own: the vendored kit's `plugins` row
+/// carries the rule's name and reason only, #1760).
+#[test]
+fn a_plugin_entry_the_factory_would_refuse_at_its_load_is_refused() {
+    for (key, value, says) in [
+        // An address the factory's rule takes no one of these characters.
+        (
+            "repo",
+            "https://github.com/a/b%20c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b+c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b;c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b:c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b\"c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b$c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b`c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b\\c",
+            "repo is not an https:// address",
+        ),
+        // The factory's rule takes these: a host with a port, and a path
+        // of letters, digits and `._~/-`.
+        ("repo", "https://git.example.com:8080/org/repo_v2.git", ""),
+        // The names the factory refuses as secret words of a setting's
+        // name, the whole list of it.
+        ("name", "key", "name is one of the words"),
+        ("name", "keys", "name is one of the words"),
+        ("name", "token", "name is one of the words"),
+        ("name", "tokens", "name is one of the words"),
+        ("name", "secret", "name is one of the words"),
+        ("name", "secrets", "name is one of the words"),
+        ("name", "private", "name is one of the words"),
+        ("name", "privates", "name is one of the words"),
+        ("name", "password", "name is one of the words"),
+        ("name", "passwords", "name is one of the words"),
+        ("name", "passwd", "name is one of the words"),
+        ("name", "passwds", "name is one of the words"),
+        // A name that only holds one of the words is the factory's to take.
+        ("name", "keystone", ""),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}", plugin_entry(key, value)),
+        );
+        if says.is_empty() {
+            repo.load()
+                .unwrap_or_else(|p| panic!("refused {key} = {value:?}: {p:#?}"));
+            continue;
+        }
+        let problems = repo.load().err().unwrap_or_default();
+        let found: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.starts_with("industry.toml: [[plugin]] entry 1: ") && p.contains(says))
+            .collect();
+        assert_eq!(found.len(), 1, "{key} = {value:?}: {problems:#?}");
+        assert!(!found[0].contains(value), "{found:?} says the value");
+    }
+}
+
+/// A password in a repository address is a secret, and the secret check
+/// refuses it before the list's own check says anything.
+#[test]
+fn a_plugin_repo_with_a_password_is_refused_as_a_secret() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}{}",
+            plugin_entry("repo", "https://user:pw@github.com/a/b")
+        ),
+    );
+    refused(&repo, "plugin[0].repo holds what looks like a secret");
+}
+
+#[test]
+fn a_plugin_listed_twice_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let again = plugin_entry("commit", "89abcdef0123456789abcdef0123456789abcdef");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}{again}", plugin_entry("", "")),
+    );
+    refused(
+        &repo,
+        "industry.toml: [[plugin]] entry 2: name is an earlier entry's too; list each plugin once",
+    );
+}
+
+#[test]
+fn a_plugin_entry_with_an_unknown_key_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}grants = \"view\"\n", plugin_entry("", "")),
+    );
+    refused(&repo, "grants");
+}
+
+/// A factory's plugin lines are industry's to write from its list and
+/// record, so the factory's own `instance.env` may not, exported or not;
+/// tehas's other plugin settings stay the factory's.
+#[test]
+fn a_hand_written_plugin_line_is_refused() {
+    for line in [
+        "TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"",
+        "export TEHAS_PLUGINS=",
+        "TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"",
+        "TEHAS_PLUGIN_ORIGINS_REVIEW=https://example.com",
+        "TEHAS_PLUGINS_OFF=review",
+        "export TEHAS_PLUGINS_OFF=\"review floorplan\"",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        let name = line
+            .trim_start_matches("export ")
+            .split('=')
+            .next()
+            .unwrap_or_default();
+        refused_in(
+            &repo,
+            "factories/acme-web/instance.env: ",
+            &format!(
+                "{name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+            ),
+        );
+    }
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_PLUGIN=on\nTEHAS_PLUGIN_LIMITS=\"memory=2 cpus=2 disk=4\"\n"),
+    );
+    repo.load().unwrap();
+}
+
+/// The adapter upstream's four names, each with a value the refusal must
+/// never show (#1773).
+const UPSTREAM_LINES: [(&str, &str); 4] = [
+    ("TEHAS_ADAPTER_UPSTREAM", "https://hand.example.org:9443"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "abababababababababababababababababababababababababababababababab",
+    ),
+    ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/tehas/hand-cert.pem"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        "/home/tehas/hand-key.pem",
+    ),
+];
+
+/// What the refusal of a factory's own upstream line says after its name.
+const UPSTREAM_REFUSED: &str =
+    "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
+
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str = "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
+/// The refusal of one refused name of the adapter upstream's five.
+fn refused_says(name: &str) -> String {
+    let tail = if name == "TEHAS_BOT_LOGIN" {
+        BOT_LOGIN_REFUSED
+    } else {
+        UPSTREAM_REFUSED
+    };
+    format!("{name} {tail}")
+}
+
+/// A factory's own instance.env may not set any of the adapter upstream's
+/// names, exported or not: the load refuses it, naming the line and never
+/// its value, so every command stops with 78 before it touches a machine,
+/// and the pushed copy is refused too, so no caller writes it.
+#[test]
+fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
+    for (name, value) in UPSTREAM_LINES {
+        for line in [
+            format!("{name}={value}"),
+            format!("export {name}=\"{value}\""),
+        ] {
+            let text = format!("{ENV}{line}\n");
+            let repo = Repo::new();
+            repo.factory("acme-web");
+            repo.write("factories/acme-web/instance.env", &text);
+            let says = format!("{name} {UPSTREAM_REFUSED}");
+            refused_in(&repo, "factories/acme-web/instance.env: ", &says);
+            let problems = repo.load().err().unwrap();
+            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+            let pushed = settings::view::instance_env(
+                &text,
+                &settings::view::Pushed {
+                    models: &[],
+                    app_id: 5,
+                    millwright: None,
+                    concurrency: 1,
+                    slice_containers: None,
+                    plugins: &[],
+                    upstream: None,
+                    bot_login: None,
+                },
+            );
+            assert_eq!(pushed, Err(says));
+        }
+    }
+    // A name that only begins alike is the factory's.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_ADAPTER=1\nTEHAS_ADAPTER_UP=1\n"),
+    );
+    repo.load().unwrap();
+}
+
+/// The four lines industry gives beside a factory's own file in the laws
+/// below.
+fn industry_pair() -> [String; 4] {
+    [
+        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+        format!(
+            "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+            "11".repeat(32),
+            "22".repeat(32)
+        ),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
+    ]
+}
+
+/// The push of `text` as a factory's own instance.env beside `upstream`
+/// and, when given, the login the gateway's minted tokens act as.
+fn push_upstream(
+    text: &str,
+    upstream: Option<&[String; 4]>,
+    bot_login: Option<&str>,
+) -> Result<String, String> {
+    settings::view::instance_env(
+        text,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+            upstream,
+            bot_login,
+        },
+    )
+}
+
+/// The value the laws below write after a refused name: no refusal may
+/// show any part of it.
+const HAND_VALUES: [&str; 4] = [
+    "evil.example.org",
+    "hand.pem",
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "s3cret",
+];
+
+/// Each line of `lines`, as a factory's own instance.env, is refused by
+/// the load and by the push alike, naming exactly `names` and none of
+/// [`HAND_VALUES`]; and the factory's file without it is pushed with
+/// industry's pair where industry writes it.
+fn refused_by_the_load_and_the_push(lines: &[(String, &[&str])]) {
+    let pair = industry_pair();
+    for (line, names) in lines {
+        let text = format!("{ENV}{line}\n");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        let problems = repo.load().err().unwrap_or_default();
+        let says: Vec<String> = names.iter().map(|name| refused_says(name)).collect();
+        let said: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.contains(UPSTREAM_REFUSED) || p.contains(BOT_LOGIN_REFUSED))
+            .collect();
+        let want: Vec<String> = says
+            .iter()
+            .map(|s| format!("factories/acme-web/instance.env: {s}"))
+            .collect();
+        assert_eq!(
+            said,
+            want.iter().collect::<Vec<_>>(),
+            "{line:?}: {problems:#?}"
+        );
+        let push = push_upstream(&text, Some(&pair), None);
+        assert_eq!(push, Err(says.join("\n")), "{line:?}");
+        for value in HAND_VALUES {
+            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+            assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
+        }
+    }
+    let out = push_upstream(ENV, Some(&pair), None).unwrap();
+    assert!(
+        out.contains("TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"),
+        "{out}"
+    );
+    assert!(out.contains("TEHAS_ADAPTER_UPSTREAM_SPKI=\""), "{out}");
+}
+
+/// A plain assignment of an upstream name is refused, a carriage return
+/// or a backslash newline inside the line included.
+#[test]
+fn an_assignment_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "TEHAS_ADAPTER_UPSTREAM=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM=https://evil.example.org\r".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM\\\n=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+    ]);
+}
+
+/// An export of an upstream name is refused, with a value or without, the
+/// assignment quoted or not.
+#[test]
+fn an_export_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "export \"TEHAS_ADAPTER_UPSTREAM=https://evil.example.org\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "export TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "export TEHAS_ADAPTER_UPSTREAM_SPKI".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ]);
+}
+
+/// A declare or a typeset of an upstream name is refused, whatever its
+/// options.
+#[test]
+fn a_declare_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "declare -x \"TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "declare -rx TEHAS_ADAPTER_UPSTREAM=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "typeset -r TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT_KEY"],
+        ),
+    ]);
+}
+
+/// A readonly of an upstream name is refused: it is the spelling that
+/// would keep the factory's own upstream and pin past industry's quoted
+/// pair when the file is sourced.
+#[test]
+fn a_readonly_of_an_upstream_name_is_refused() {
+    let evil_pin = HAND_VALUES[2];
+    refused_by_the_load_and_the_push(&[
+        (
+            format!(
+                "readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}"
+            ),
+            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "readonly \"TEHAS_ADAPTER_UPSTREAM_CERT\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+    ]);
+}
+
+/// An eval whose text names an upstream name is refused, an assignment or
+/// a readonly inside it.
+#[test]
+fn an_eval_of_an_upstream_name_is_refused() {
+    let evil_pin = HAND_VALUES[2];
+    refused_by_the_load_and_the_push(&[
+        (
+            "eval 'TEHAS_ADAPTER_UPSTREAM=https://evil.example.org'".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            format!(
+                "eval 'readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}'"
+            ),
+            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ]);
+}
+
+/// Any word that holds an upstream name once quotes are taken out is
+/// refused, whatever command it is given to, or none: a name split by
+/// quotes, a default expansion, `read` and `printf -v`, a value, a comment
+/// and a line of a here document.
+#[test]
+fn any_word_holding_an_upstream_name_after_quote_removal_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "export TEHAS_ADAPTER_UPSTREA\"\"M=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "export TEHAS_ADAPTER_'UPSTREAM'_CERT=/home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            ": ${TEHAS_ADAPTER_UPSTREAM_CERT:=/home/tehas/hand.pem}".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "read -r TEHAS_ADAPTER_UPSTREAM_CERT <<< /home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "printf -v TEHAS_ADAPTER_UPSTREAM_CERT %s /home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "NOTE=TEHAS_ADAPTER_UPSTREAM".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "# TEHAS_ADAPTER_UPSTREAM_SPKI is industry's".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "cat >/dev/null <<'EOF'\nTEHAS_ADAPTER_UPSTREAM_SPKI=x\nEOF".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ]);
+}
+
+/// The refusal names only the upstream name it matched, the longest of
+/// the four that the text holds there, and never the text after it: a
+/// value glued to the name, by quotes or by name characters, stays out.
+#[test]
+fn a_refusal_names_only_the_name_it_matched() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "X=\"TEHAS_ADAPTER_UPSTREAM\"'s3cret123'".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "FOO=TEHAS_ADAPTER_UPSTREAM_s3cretTok".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_SPKIs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEYs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT_KEY"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_CERTs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+    ]);
+}
+
+/// Out of scope by the threat model, as the factory's own checks of this
+/// file say (tehas-factory `console/ops/src/config.rs`): instance.env is
+/// the operator's own code, and the refusal guards against a mistake, not
+/// against a file crafted to pass it. A name the shell builds from pieces
+/// the text does not hold whole, a backslash inside it, an ANSI-C string
+/// or a variable, is not refused, by the load or by the push. The
+/// contract says so; this law keeps the code and the contract agreed.
+#[test]
+fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
+    let pair = industry_pair();
+    for line in [
+        "readonly TEHAS_ADAPTER_UPSTREA\\M=https://evil.example.org",
+        "eval $'readonly TEHAS_ADAPTER_UPSTRE\\x41M=https://evil.example.org'",
+        "p=TEHAS_ADAPTER_; readonly ${p}UPSTREAM=https://evil.example.org",
+    ] {
+        let text = format!("{ENV}{line}\n");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        assert!(repo.load().is_ok(), "{line:?}");
+        assert!(push_upstream(&text, Some(&pair), None).is_ok(), "{line:?}");
+    }
+}
+
+/// The login the gateway's minted tokens act as is industry's to write
+/// too, as the fifth line of the adapter upstream's block: a factory's
+/// own `instance.env` that sets `TEHAS_BOT_LOGIN` is refused by the load
+/// and by the push alike, by name and never by value, in every plain
+/// spelling the four are refused in: an assignment, an `export` with or
+/// without quotes, and a comment holding the name.
+#[test]
+fn a_hand_written_bot_login_line_is_refused_by_name() {
+    refused_by_the_load_and_the_push(&[
+        ("TEHAS_BOT_LOGIN=hand[bot]".to_owned(), &["TEHAS_BOT_LOGIN"]),
+        (
+            "export TEHAS_BOT_LOGIN=hand[bot]".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "export \"TEHAS_BOT_LOGIN=hand[bot]\"".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+        (
+            "# TEHAS_BOT_LOGIN is industry's fifth line".to_owned(),
+            &["TEHAS_BOT_LOGIN"],
+        ),
+    ]);
+}
+
+/// The refusal reads the factory's own text, never what the push writes:
+/// with the line open for industry and a factory text that holds no
+/// `TEHAS_BOT_LOGIN` of its own, the pushed file still carries industry's
+/// fifth line, byte for byte as before, and no refusal stops that push.
+#[test]
+fn industry_writes_the_fifth_line_its_own_refusal_never_reads() {
+    let out = push_upstream(ENV, Some(&industry_pair()), Some("acme-industry[bot]")).unwrap();
+    assert!(
+        out.contains("\nTEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n"),
+        "{out}"
+    );
+    assert!(!out.contains("take it out"), "{out}");
+}
+
+/// What the refusal of a line the push would join to another says after
+/// its number.
+const JOINED: &str = "ends in a backslash, and the push, which takes out carriage returns and the lines industry sets, would join it to a line it does not go on to here; take the backslash out";
+
+/// The refusal sees what the push writes, not only the factory's own text.
+/// The push takes the carriage return off each line and drops a line that
+/// sets only the app, so a line ending in a backslash and a carriage
+/// return, a dropped app line and the rest of a name would give the pushed
+/// file a plain backslash newline spelling of an upstream name that the
+/// own text does not hold. The load and the push refuse it, naming the
+/// name the pushed text holds and the line the push would join.
+#[test]
+fn an_upstream_name_the_push_would_splice_from_the_factory_s_lines_is_refused() {
+    let pin = HAND_VALUES[2];
+    let text = format!(
+        "{ENV}readonly TEHAS_ADAPTER_UP\\\r\nTEHAS_GITHUB_APP_ID=5\nSTREAM=https://evil.example.org\n\
+readonly TEHAS_ADAPTER_UP\\\r\nTEHAS_GITHUB_APP_ID=5\nSTREAM_SPKI={pin}\n"
+    );
+    let first = ENV.lines().count() + 1;
+    let says = vec![
+        format!("TEHAS_ADAPTER_UPSTREAM {UPSTREAM_REFUSED}"),
+        format!("TEHAS_ADAPTER_UPSTREAM_SPKI {UPSTREAM_REFUSED}"),
+        format!("line {first} {JOINED}"),
+        format!("line {} {JOINED}", first + 3),
+    ];
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/instance.env", &text);
+    let problems = repo.load().err().unwrap_or_default();
+    for want in &says {
+        let want = format!("factories/acme-web/instance.env: {want}");
+        assert!(problems.contains(&want), "{want:?}: {problems:#?}");
+    }
+    let push = push_upstream(&text, Some(&industry_pair()), None);
+    assert_eq!(push, Err(says.join("\n")));
+    for value in HAND_VALUES {
+        assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+        assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
+    }
+}
+
+/// No rewrite of the push joins two lines the factory's own text keeps
+/// apart. A line whose last backslash the push would make go on to another
+/// line is refused by the load and the push, naming its number, with no
+/// upstream name in it too: one ending in a backslash and a carriage
+/// return, before a line the push drops or before any other, and the last
+/// line of the text, after which the push writes industry's lines. A
+/// backslash newline the own text goes on with to its next line, and an
+/// escaped backslash, pass.
+#[test]
+fn a_line_the_push_would_join_to_another_is_refused() {
+    let first = ENV.lines().count() + 1;
+    for (lines, joined) in [
+        ("X=a\\\r\nTEHAS_GITHUB_APP_ID=5\nY=b\n", first),
+        ("X=a\\\r\nY=b\n", first),
+        ("Y=b\nX=a\\\n", first + 1),
+        ("Y=b\nX=a\\", first + 1),
+    ] {
+        let text = format!("{ENV}{lines}");
+        let says = format!("line {joined} {JOINED}");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        let problems = repo.load().err().unwrap_or_default();
+        assert_eq!(
+            problems,
+            vec![format!("factories/acme-web/instance.env: {says}")],
+            "{lines:?}"
+        );
+        assert_eq!(push_upstream(&text, None, None), Err(says), "{lines:?}");
+    }
+    for lines in ["X=a\\\nb\nY=c\n", "X=a\\\\\r\nTEHAS_GITHUB_APP_ID=5\nY=b\n"] {
+        let text = format!("{ENV}{lines}");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        assert!(repo.load().is_ok(), "{lines:?}");
+        assert!(push_upstream(&text, None, None).is_ok(), "{lines:?}");
+    }
+}
+
+/// The file is read as the shell reads it (#2029): a name set twice is
+/// said once, and a line of a here document sets nothing.
+#[test]
+fn a_plugin_line_is_read_by_the_shell_grammar() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_PLUGINS=\nexport TEHAS_PLUGINS=\n"),
+    );
+    let problems = repo.load().err().unwrap_or_default();
+    let said = problems
+        .iter()
+        .filter(|p| p.contains("TEHAS_PLUGINS is industry's to write"))
+        .count();
+    assert_eq!(said, 1, "{problems:#?}");
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}cat >/dev/null <<'EOF'\nTEHAS_PLUGINS=\nEOF\n"),
+    );
+    repo.load().unwrap();
+}
+
+// --- The plugin lines industry pushes (#1760) --------------------------------
+
+const C1: &str = "0123456789abcdef0123456789abcdef01234567";
+const C2: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const REVIEW: &str = "https://github.com/tehas-app/tehas-plugin-review";
+const FLOOR: &str = "https://github.com/tehas-app/tehas-plugin-floorplan";
+
+/// A `[[plugin]]` entry as written.
+fn plugin(name: &str, repo: &str, commit: &str, ceiling: &str) -> String {
+    format!(
+        "\n[[plugin]]\nname = {name:?}\nrepo = {repo:?}\ncommit = {commit:?}\nceiling = {ceiling:?}\n"
+    )
+}
+
+/// The list of two: review at C1 and floorplan at C2.
+fn two_plugins(repo: &Repo) {
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}{}{}",
+            plugin("review", REVIEW, C1, "view menu model:2000000"),
+            plugin("floorplan", FLOOR, C2, "view")
+        ),
+    );
+}
+
+/// `n` plugins named p0 to p(n-1), each at C1.
+fn many_plugins(n: usize) -> String {
+    (0..n)
+        .map(|i| plugin(&format!("p{i}"), REVIEW, C1, "view"))
+        .collect()
+}
+
+fn state(
+    on: &[&str],
+    grants: &[(&str, &[&str])],
+    origins: &[(&str, &[&str])],
+) -> settings::PluginState {
+    settings::PluginState {
+        on: on.iter().map(|s| (*s).to_owned()).collect(),
+        grants: grants
+            .iter()
+            .map(|(n, w)| ((*n).to_owned(), w.iter().map(|w| (*w).to_owned()).collect()))
+            .collect(),
+        origins: origins
+            .iter()
+            .map(|(n, o)| ((*n).to_owned(), o.iter().map(|o| (*o).to_owned()).collect()))
+            .collect(),
+    }
+}
+
+/// The whole available list is the first line: every `<name>=<url>@<commit>`
+/// entry, one space apart (tehas's `plugins` rule), then the names this
+/// factory leaves off, then the grants and the origins the record holds at
+/// each pin (spec `2026-12-07-plugin-page.md`, "What each factory runs").
+#[test]
+fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &["view", "model:2000000"])],
+        &[("review", &["https://api.example", "https://cdn.example"])],
+    );
+    assert_eq!(
+        s.plugin_lines(f, &st).unwrap(),
+        vec![
+            (
+                "TEHAS_PLUGINS".to_owned(),
+                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
+            ),
+            ("TEHAS_PLUGINS_OFF".to_owned(), "floorplan".to_owned()),
+            (
+                "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+                format!("{C1} view model:2000000"),
+            ),
+            (
+                "TEHAS_PLUGIN_ORIGINS_REVIEW".to_owned(),
+                "https://api.example https://cdn.example".to_owned(),
+            ),
+        ]
+    );
+}
+
+/// A listed plugin reaches every factory off and ungranted: the default
+/// state names the whole list off and writes no grants or origins line.
+#[test]
+fn a_listed_plugin_reaches_every_factory_off_and_ungranted() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(
+        s.plugin_lines(f, &Default::default()).unwrap(),
+        vec![
+            (
+                "TEHAS_PLUGINS".to_owned(),
+                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
+            ),
+            (
+                "TEHAS_PLUGINS_OFF".to_owned(),
+                "review floorplan".to_owned()
+            ),
+        ]
+    );
+}
+
+/// An industry with no list pushes no plugin lines at all.
+#[test]
+fn an_empty_list_writes_no_plugin_lines() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(s.plugin_lines(f, &Default::default()).unwrap(), Vec::new());
+}
+
+/// A grant record with no words still names the commit, so the plugin runs
+/// the bytes it was approved for with nothing granted; an origin set with no
+/// words writes no line, and the factory's own rule holds (plugin spec v2,
+/// 5.1: with no origin line the plugin keeps its vetted origins).
+#[test]
+fn a_grant_record_with_no_words_names_only_the_commit() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &[]), ("floorplan", &[])],
+        &[("floorplan", &[])],
+    );
+    let lines = s.plugin_lines(f, &st).unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "TEHAS_PLUGINS",
+                &format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}")[..]
+            ),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+            ("TEHAS_PLUGIN_GRANTS_REVIEW", C1),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C2),
+        ]
+    );
+}
+
+/// A word or origin that could run or quote something in the sourced
+/// `instance.env` is refused before it is written, as the ceiling's words
+/// are at the load (#1760's build note): the record is written by a page
+/// industry must not trust for this.
+#[test]
+fn a_record_word_that_could_run_in_the_sourced_file_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    for (what, st) in [
+        (
+            "grant word",
+            state(&["review"], &[("review", &["view;rm -rf"])], &[]),
+        ),
+        (
+            "grant word",
+            state(&["review"], &[("review", &["$(x)"])], &[]),
+        ),
+        (
+            "origin",
+            state(&[], &[], &[("review", &["https://a.example; rm"])]),
+        ),
+        (
+            "origin",
+            state(&[], &[], &[("review", &["https://a.example $(x)"])]),
+        ),
+        ("origin", state(&[], &[], &[("review", &["two words"])])),
+    ] {
+        let e = s.plugin_lines(f, &st).err().unwrap_or_default();
+        assert!(
+            !e.is_empty(),
+            "accepted a {what} that could run in the sourced file"
+        );
+    }
+}
+
+/// The pushed copy carries the block, and the size's line stays the last:
+/// tehas sources the file as shell, so the last line wins.
+#[test]
+fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
+    let lines = [
+        ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}")),
+        (
+            "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+            format!("{C1} view"),
+        ),
+    ];
+    let out = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &lines,
+            upstream: None,
+            bot_login: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        out.contains(
+            "# Set by industry from its plugin list and the record.\n\
+             TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
+             TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n"
+        ),
+        "{out}"
+    );
+    assert!(out.ends_with("TEHAS_MAX_CYCLES=1\n"), "{out}");
+    assert!(!out.contains("TEHAS_ADAPTER_UPSTREAM"), "{out}");
+    // The upstream's block comes after the plugin block, set by industry
+    // and quoted as it is, and the size's line stays the last (#1773).
+    let upstream = [
+        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+        format!("TEHAS_ADAPTER_UPSTREAM_SPKI={PIN_NOW} {PIN_NEXT}"),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
+    ];
+    let both = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &lines,
+            upstream: Some(&upstream),
+            bot_login: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        both.ends_with(&format!(
+            "# Set by industry from its plugin list and the record.\n\
+             TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
+             TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
+             # Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
+        )),
+        "{both}"
+    );
+    // The app it acts as stays written on the upstream path: the factory
+    // still requires it.
+    assert!(both.contains("\nTEHAS_GITHUB_APP_ID=5\n"), "{both}");
+    // No lines, no block: what a factory without a list gets is what it got.
+    let plain = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+            upstream: None,
+            bot_login: None,
+        },
+    )
+    .unwrap();
+    assert!(!plain.contains("plugin"), "{plain}");
+}
+
+/// A login given beside the four lines joins the adapter upstream's block
+/// as its fifth: written quoted after the client key pair, under the
+/// comment that names the login, and sourcing it as shell gives that login
+/// alone and runs nothing. With no login the block is the four lines, byte
+/// for byte, and the push is Ok. With no upstream there is no fifth line
+/// whatever the login holds, and no login, however shaped, stops that
+/// push: the line is written only with the four.
+#[test]
+fn a_login_joins_the_block_and_no_upstream_writes_none_of_it() {
+    let pair = industry_pair();
+    let four = push_upstream(ENV, Some(&pair), None).unwrap();
+    assert!(
+        four.ends_with(&format!(
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"{}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{}\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
+            ON_MACHINE[0], ON_MACHINE[1]
+        )),
+        "{four}"
+    );
+    let five = push_upstream(ENV, Some(&pair), Some("acme-industry[bot]")).unwrap();
+    assert!(
+        five.ends_with(&format!(
+            "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"{}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{}\"\n\
+             TEHAS_BOT_LOGIN=\"acme-industry[bot]\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n",
+            ON_MACHINE[0], ON_MACHINE[1]
+        )),
+        "{five}"
+    );
+    let (stderr, values) = sourced(&five, &["TEHAS_BOT_LOGIN"]);
+    assert_eq!(stderr, "", "{stderr}");
+    assert_eq!(values, ["acme-industry[bot]"], "{values:?}");
+    for login in ["acme-industry[bot]", "no shape at all"] {
+        let out = push_upstream(ENV, None, Some(login)).unwrap();
+        assert!(!out.contains("TEHAS_BOT_LOGIN"), "{out}");
+    }
+}
+
+/// A login a mint cannot act as stops the push that writes the block,
+/// naming the login: the line reaches no factory in a shape the gateway
+/// never answers.
+#[test]
+fn a_login_that_is_not_a_bot_stops_the_push_and_names_it() {
+    let pair = industry_pair();
+    for login in [
+        "acme-industry",   // a slug with no [bot]
+        "[bot]",           // a [bot] with no slug
+        "-acme[bot]",      // a slug that begins with a hyphen
+        "acme-[bot]",      // a slug that ends with one
+        "a--b[bot]",       // a slug with a doubled hyphen
+        "no shape at all", // not a login of any shape
+    ] {
+        let e = push_upstream(ENV, Some(&pair), Some(login))
+            .err()
+            .unwrap_or_else(|| panic!("took {login:?} as a login a mint acts as"));
+        assert!(e.contains(login), "{login:?}: {e}");
+        assert!(e.contains("mint"), "{login:?}: {e}");
+    }
+    // The shape a mint answers stands: the same push that takes this one
+    // writes the fifth line.
+    push_upstream(ENV, Some(&pair), Some("acme-web-app[bot]")).unwrap();
+}
+
+/// Two pins in the shape the factory's rule takes, for the block laws.
+const PIN_NOW: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const PIN_NEXT: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// `text` sourced by `sh` with no PATH and an empty environment, then the
+/// values of `names` printed one a line: what the shell's stderr said, and
+/// the values. A line that would run a command says so on stderr.
+fn sourced(text: &str, names: &[&str]) -> (String, Vec<String>) {
+    let dir = testing::TestDir::new("settings-sourced");
+    let file = dir.join("instance.env");
+    std::fs::write(&file, text).unwrap();
+    let print: String = names
+        .iter()
+        .map(|n| format!("printf '%s\\n' \"${n}\"; "))
+        .collect();
+    let out = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .arg("-c")
+        .arg(format!(". \"$1\" && {print}"))
+        .arg("sh")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    (
+        String::from_utf8(out.stderr).unwrap(),
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The pushed copy with the upstream of a gateway whose listener is on
+/// `listen` with the current and the next certificate, and the paths of a
+/// client on the machine.
+fn pushed_upstream(listen: &str) -> String {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys(listen, "gw.example.org", "current", Some("next")),
+    );
+    let s = repo.load().unwrap();
+    let [address, pins] = settings::view::adapter_upstream(&s, None).unwrap().0;
+    let upstream = [
+        address,
+        pins,
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
+    ];
+    settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+            upstream: Some(&upstream),
+            bot_login: None,
+        },
+    )
+    .unwrap()
+}
+
+/// A current and a next pin are written quoted, so tehas, which sources
+/// the file as shell, reads both pins in the one setting, and the line
+/// runs nothing: unquoted, the shell would take the next pin for a
+/// command to run with the current one in its environment.
+#[test]
+fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
+    let out = pushed_upstream("192.0.2.1:8481");
+    let (stderr, values) = sourced(
+        &out,
+        &[
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ],
+    );
+    assert_eq!(stderr, "", "the sourced file ran something");
+    assert_eq!(
+        values,
+        [
+            "https://gw.example.org:8481".to_owned(),
+            format!("{} {}", server_spki("current"), server_spki("next")),
+            ON_MACHINE[0].to_owned(),
+            ON_MACHINE[1].to_owned(),
+        ]
+    );
+}
+
+/// A listener on 443 is named with no port, as the factory reads an https
+/// address; any other port is named after the host.
+#[test]
+fn the_upstream_names_a_port_other_than_443_and_leaves_443_out() {
+    for (listen, want) in [
+        ("192.0.2.1:443", "https://gw.example.org"),
+        ("192.0.2.1:8481", "https://gw.example.org:8481"),
+    ] {
+        let out = pushed_upstream(listen);
+        let (stderr, values) = sourced(&out, &["TEHAS_ADAPTER_UPSTREAM"]);
+        assert_eq!(stderr, "");
+        assert_eq!(values, [want], "{out}");
+        assert!(
+            out.contains(&format!("\nTEHAS_ADAPTER_UPSTREAM=\"{want}\"\n")),
+            "{out}"
+        );
+    }
+}
+
+/// The list is industry's, but its size is the factory's bound: tehas
+/// loads the list only up to its own `TEHAS_PLUGINS_MAX` (tehas-factory#4436),
+/// so `settings check` refuses a longer one before anything is pushed, and
+/// refuses a value the factory's own load would refuse rather than let the
+/// factory stop there (spec, "What each factory runs": the cap comes as no
+/// surprise). The bound is the whole number of the factory's `count` rule,
+/// the default of the rule's row, and nothing industry invents: the row
+/// holds no bound of its own, so a number above the default is taken.
+#[test]
+fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
+    for (max, n, says) in [
+        (Some("2"), 2, ""),
+        (Some("1"), 2, "more than this factory's TEHAS_PLUGINS_MAX=1"),
+        (
+            Some("42"),
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42",
+        ),
+        (None, 42, ""),
+        (
+            None,
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42, its default",
+        ),
+        // A bound above the default is the factory's to give.
+        (
+            Some("101"),
+            102,
+            "more than this factory's TEHAS_PLUGINS_MAX=101",
+        ),
+        (Some("200"), 1, ""),
+        // tehas's load parses the value and falls back to the row's
+        // default, so an empty line behaves as if it were not there.
+        (
+            Some(""),
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42",
+        ),
+        (
+            Some("0"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("042"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("-1"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("x"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("10000000000"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected at most 9 digits",
+        ),
+        // The factory's count rule takes digits and nothing else, so a
+        // padded value is refused, not trimmed into a bound.
+        (
+            Some("\" 5\""),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("\"5 \""),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}{}", many_plugins(n)));
+        if let Some(max) = max {
+            repo.write(
+                "factories/acme-web/instance.env",
+                &format!("{ENV}TEHAS_PLUGINS_MAX={max}\n"),
+            );
+        }
+        if says.is_empty() {
+            repo.load()
+                .unwrap_or_else(|p| panic!("{max:?} with {n}: {p:#?}"));
+            continue;
+        }
+        refused(&repo, says);
+    }
+}
+
+/// The plugin rows of the vendored kit's `api/settings-rules.json`: the
+/// signed kit at its pin carries them, so the fixture the alpha
+/// kit needed is gone and this seam reads the kit's file (#1760). The
+/// pushed lines must hold the shapes these rules check, since the factory
+/// loads the file industry writes.
+fn factory_rules() -> Vec<(String, String, String, String)> {
+    let doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../vendor/tehas/api/settings-rules.json"
+    ))
+    .expect("the kit's settings rules");
+    doc["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_owned(),
+                s["rule"].as_str().unwrap().to_owned(),
+                s["default"].as_str().unwrap_or_default().to_owned(),
+                s["reason"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn is_plugin_word(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=12).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn is_full_commit(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The lines the push writes hold the shapes the factory's own rules
+/// check at load (tehas-factory#4436, plugin spec v2 parts 1 and 4): each
+/// `TEHAS_PLUGINS` entry is `<name>=<url>@<commit>`, the off list names
+/// plugins, the grants line is the commit then the words, and the
+/// `TEHAS_PLUGINS_MAX` the refusal test assumes is the rule's default.
+#[test]
+fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
+    let rules = factory_rules();
+    let rule = |name: &str| -> (String, String) {
+        rules
+            .iter()
+            .find(|(n, _, _, _)| n == name)
+            .map(|(_, r, d, _)| (r.clone(), d.clone()))
+            .unwrap_or_else(|| panic!("the kit lost {name}"))
+    };
+    assert_eq!(rule("TEHAS_PLUGINS").0, "plugins");
+    assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
+    assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
+    // The origins row is still the kit's placeholder: rule `one-word`,
+    // marked building in the signed beta.3 kit, which settles nothing
+    // here. The operator spec 5.1 makes the value a list of exact origins
+    // parted by single spaces, which is what industry writes; the two
+    // readings agree for one origin only, and the join stays open until
+    // the release candidate (#1760).
+    assert_eq!(rule("TEHAS_PLUGIN_ORIGINS_<NAME>").0, "one-word");
+    // The refusal test's 42 is the rule's own default, and its reason the
+    // factory's count rule's; the row itself bounds nothing.
+    assert_eq!(rule("TEHAS_PLUGINS_MAX").1, "42");
+    assert_eq!(
+        rule("TEHAS_PLUGINS_MAX").0,
+        "count",
+        "the row left the count rule"
+    );
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &["view", "model:2000000"])],
+        &[("review", &["https://api.example"])],
+    );
+    let lines: Vec<(String, String)> = s.plugin_lines(f, &st).unwrap().into_iter().collect();
+    // Every line this state asks for is written, and none is empty: a
+    // missing line fails here, never passes the shape checks below.
+    let get = |k: &str| -> String {
+        let v = lines
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("the push wrote no {k}: {lines:?}"));
+        assert!(!v.is_empty(), "the push wrote {k} empty");
+        v
+    };
+    let plugins = get("TEHAS_PLUGINS");
+    assert!(!plugins.contains("  "));
+    for entry in plugins.split(' ') {
+        let (name, rest) = entry.split_once('=').unwrap_or_default();
+        let (url, commit) = rest.rsplit_once('@').unwrap_or_default();
+        assert!(is_plugin_word(name), "{name}");
+        assert!(url.starts_with("https://"), "{url}");
+        assert!(is_full_commit(commit), "{commit}");
+    }
+    for name in get("TEHAS_PLUGINS_OFF")
+        .split(' ')
+        .filter(|s| !s.is_empty())
+    {
+        assert!(is_plugin_word(name), "{name}");
+    }
+    let grants = get("TEHAS_PLUGIN_GRANTS_REVIEW");
+    let mut words = grants.split(' ');
+    assert!(is_full_commit(words.next().unwrap()), "grants commit");
+    for w in words.filter(|w| !w.is_empty()) {
+        assert!(
+            !w.bytes().any(|b| b"\"`$; \\".contains(&b)),
+            "{w:?} could run in the sourced file"
+        );
+    }
+    for o in get("TEHAS_PLUGIN_ORIGINS_REVIEW")
+        .split(' ')
+        .filter(|s| !s.is_empty())
+    {
+        assert!(
+            !o.contains('*') && !o.bytes().any(|b| b"\"`$; \\".contains(&b)),
+            "{o:?} is not an exact origin word"
+        );
+    }
 }

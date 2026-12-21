@@ -1,0 +1,19 @@
+name = "binary"
+version = "1"
+use = "a Rust program's command line under std5 C10: its C10 test, and main.rs for a new program"
+key = "name"
+
+# The checks std5 C10 names, run on the built program. Generated: a
+# program's spec says what to check, and the test follows the jig.
+[[output]]
+kind = "generated"
+path = "{{ tests }}/c10_{{ name | snake }}.rs"
+template = "c10_test.rs.j2"
+comment = "//"
+
+# A new program's main.rs with the C10 command line. Written once, then
+# the author's; left alone where the file exists.
+[[output]]
+kind = "scaffold"
+path = "{{ main }}"
+template = "main.rs.j2"

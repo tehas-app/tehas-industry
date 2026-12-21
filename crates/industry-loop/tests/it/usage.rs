@@ -524,6 +524,7 @@ fn factory(name: &str) -> industry_loop::status::Factory {
         versions: None,
         alerts: Vec::new(),
         refreshes: Default::default(),
+        adapter: Default::default(),
     }
 }
 

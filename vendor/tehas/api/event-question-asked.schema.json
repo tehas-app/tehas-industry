@@ -63,6 +63,10 @@
           }
         }
       }
+    },
+    "workOrder": {
+      "description": "The work order it serves, given by the program that ordered the work, by work-order.schema.json; left out when there is none. Feature work-orders, still being built: nothing fills it yet.",
+      "$ref": "work-order.schema.json"
     }
   }
 }

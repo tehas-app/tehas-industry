@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-check.schema.json",
+  "title": "tehas plugin check --json",
+  "description": "What tehas plugin check <dir> --json prints, version 1: the plugin folder on this machine, its manifest, its skills' text and its dist/ held to the rules the check applies, with no settings, no git and no network. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it. name and dist_sha256 are null when the manifest cannot be read; asks holds the manifest's asks, empty then too; refusals holds each rule the folder breaks and is empty when it keeps them all; left holds each check the command cannot do itself, in its own words. console/ops/src/plugin/check.rs holds what the command prints to the samples beside this file.",
+  "type": "object",
+  "required": [
+    "api",
+    "dir",
+    "name",
+    "asks",
+    "manifest_sha256",
+    "dist_sha256",
+    "refusals",
+    "left"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1,
+      "description": "The version of this answer."
+    },
+    "dir": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The folder as it was given."
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-z][a-z0-9]{0,11}$",
+      "description": "The plugin's name from its manifest; null when the manifest cannot be read."
+    },
+    "asks": {
+      "type": "array",
+      "description": "The manifest's asks, in the manifest's order; empty when the manifest cannot be read.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The sha256 of the manifest file."
+    },
+    "dist_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The sha256 of dist/, as the vetting of it keeps it; null when the manifest cannot be read."
+    },
+    "refusals": {
+      "type": "array",
+      "description": "Each rule the folder breaks, one entry per rule; empty when it keeps them all.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "left": {
+      "type": "array",
+      "description": "Each check the command cannot do itself, in the words of the answer.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "description": "The code of check.rs and vet.rs sets name and dist_sha256 together or leaves both null, and prints no asks without a manifest it read: the ties of that, so the answer says what the code does.",
+      "if": {
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dist_sha256": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "name": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "dist_sha256": {
+            "type": "null"
+          },
+          "asks": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

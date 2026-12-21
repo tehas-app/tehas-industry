@@ -48,8 +48,8 @@ impl<T> Whole<T> {
 
 /// The first n of a list in the site's order, or the newest n, each item
 /// whole. `more` is true exactly when the site holds more than n; a site
-/// that cannot tell answers `Unread(Inconsistent)`, never a guess. Read with
-/// `Window::Whole` or `Depth::All`, `more` is false.
+/// that cannot tell answers `unread` of `inconsistent`, never a guess. Read
+/// with the whole window or depth all, `more` is false.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Took<T> {
@@ -104,10 +104,10 @@ pub enum Outcome {
     Unread(Unread),
 }
 
-/// How a conditional write lost. `Gone` only for the thing a conditional
+/// How a conditional write lost. `gone` only for the thing a conditional
 /// write named (the comment, the branch), deleted between the read and the
 /// write. A write to a thing that was never there, or is not visible, is
-/// `NotFound`.
+/// `not-found`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lost {
     /// It changed since it was read.
@@ -171,7 +171,7 @@ pub enum Passing {
     /// The site answered, readably, that the work the call asked about
     /// ended in error by the site's own word: a check run or a job that
     /// errored on the site's side. Not a fault of the answer, which reads
-    /// whole: an answer that does not parse is `Unread(Malformed)`.
+    /// whole: an answer that does not parse is `unread` of `malformed`.
     Broken,
 }
 
@@ -197,9 +197,9 @@ pub enum Unread {
     /// An item too large to give whole.
     TooLarge,
     /// An answer that does not parse, or was cut off in transit. Never
-    /// `Unavailable`: it fails closed.
+    /// `unavailable`: it fails closed.
     Malformed,
-    /// A reason this copy does not know. Handled as any `Unread`.
+    /// A reason this copy does not know. Handled as any `unread`.
     #[serde(other)]
     Unknown,
 }

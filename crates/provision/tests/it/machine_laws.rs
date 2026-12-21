@@ -427,8 +427,8 @@ fn a_boot_is_scripted() {
 #[test]
 fn a_machine_is_found_by_its_name() {
     assert_eq!(
-        Target::of("wizard").unwrap(),
-        Target::Service(Service::Wizard)
+        Target::of(Service::Workshop.name()).unwrap(),
+        Target::Service(Service::Workshop)
     );
     assert_eq!(
         Target::of(Service::Obeya.name()).unwrap(),

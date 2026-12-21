@@ -384,13 +384,13 @@ fn the_head_is_text_and_links_only_to_github() {
 }
 
 #[test]
-fn github_urls_are_issues_pulls_and_their_comments() {
+fn item_urls_are_issues_pulls_and_their_comments() {
     for ok in [
         "https://github.com/acme/acme-web/issues/398",
         "https://github.com/acme/acme.web_2/pull/1",
         "https://github.com/acme/acme-web/issues/398#issuecomment-12",
     ] {
-        assert!(workshop::github_url(ok), "{ok}");
+        assert!(workshop::item_url(ok), "{ok}");
     }
     for bad in [
         "http://github.com/acme/acme-web/issues/398",
@@ -401,7 +401,52 @@ fn github_urls_are_issues_pulls_and_their_comments() {
         "https://github.com/acme/acme-web/issues/1#a b",
         "https://github.com/acme/acme-web/issues/1?x=1",
     ] {
-        assert!(!workshop::github_url(bad), "{bad}");
+        assert!(!workshop::item_url(bad), "{bad}");
+    }
+}
+
+#[test]
+fn an_item_url_is_its_plain_page_or_one_comment_on_it() {
+    for ok in [
+        "https://github.com/Acme/Acme-Web/pull/398",
+        "https://github.com/acme/acme-web/pull/398#discussion_r12",
+    ] {
+        assert!(workshop::item_url(ok), "{ok}");
+    }
+    for bad in [
+        "https://github.com/acme/acme-web/issues/398/",
+        "https://github.com/acme/acme-web/pull/398/files",
+        "https://github.com/acme/acme-web/Pull/398",
+        "https://github.com/acme/acme-web/Issues/398",
+        "https://GitHub.com/acme/acme-web/issues/398",
+        "https://github.com:443/acme/acme-web/issues/398",
+        "https://user:token@github.com/acme/acme-web/issues/398",
+        "https://gitlab.com/acme/acme-web/issues/398",
+        "https://github.com/acme",
+        "https://github.com/acme%20x/acme-web/issues/398",
+        "https://github.com/acme@x/acme-web/issues/398",
+        "https://github.com/acme/acme<b>web/issues/398",
+        "https://github.com/acme/acme-web/issues/398#a#b",
+        "https://github.com/acme/acme-web/issues/398#a.b",
+        " https://github.com/acme/acme-web/issues/398",
+        "https://github.com/acme/acme-web/issues/398\n",
+    ] {
+        assert!(!workshop::item_url(bad), "{bad:?}");
+    }
+}
+
+/// The number and the names follow the rule of the ports' reader: from 1, no
+/// leading zero, at most 64 bits, and no owner or repository of dots alone.
+#[test]
+fn an_item_url_takes_no_odd_number_and_no_dot_names() {
+    for bad in [
+        "https://github.com/acme/acme-web/pull/0",
+        "https://github.com/acme/acme-web/issues/0398",
+        "https://github.com/acme/acme-web/issues/123456789012345678901234567890",
+        "https://github.com/../acme-web/issues/1",
+        "https://github.com/acme/./pull/1",
+    ] {
+        assert!(!workshop::item_url(bad), "{bad}");
     }
 }
 
@@ -577,10 +622,9 @@ fn the_box_takes_files_only_when_the_assistant_answers() {
     );
 }
 
-/// A ticket the wizard filed: Withdraw and "Change it" offered or not.
-fn walk(may: bool) -> Value {
+/// A ticket no one works on yet, whose chat may hold proposed changes.
+fn idle() -> Value {
     with(json!({
-        "walk": {"may_withdraw": may, "may_change": may},
         "state": {"says": "Not assigned", "tone": "idle"},
     }))
 }
@@ -664,80 +708,25 @@ fn the_quick_actions_press_and_hold_asks_why() {
     );
 }
 
+/// A proposed change is not saved from this page: one saved elsewhere
+/// says so, and the rest cannot be pressed.
 #[test]
-fn withdraw_and_change_come_with_their_forms_only_when_offered() {
-    let html = chat_of(&walk(true));
-    assert!(
-        html.contains("data-kind=\"change\" data-open=\"change\""),
-        "{html}"
-    );
-    assert!(
-        html.contains("data-kind=\"withdraw\" data-open=\"withdraw\""),
-        "{html}"
-    );
-    assert!(
-        html.contains("<form class=\"tk-reason tk-walk\" data-form=\"withdraw\" hidden>"),
-        "{html}"
-    );
-    assert!(
-        html.contains("<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden>"),
-        "{html}"
-    );
-    assert!(
-        html.contains("data-change=\"What should change in #398?\""),
-        "{html}"
-    );
-    // The dock's opening is there, hidden, with what it offers.
-    let opening = html
-        .split("tk-opening")
-        .nth(1)
-        .unwrap()
-        .split("</div></div>")
-        .next()
-        .unwrap();
-    assert!(
-        opening.starts_with("\" hidden><p>Filed as #398. Nothing is being worked on yet.</p>"),
-        "{opening}"
-    );
-    for b in ["Ask for a blueprint", "Change it", "Withdraw"] {
-        assert!(
-            opening.contains(&format!(">{b}</button>")),
-            "{b}: {opening}"
-        );
-    }
-    let none = chat_of(&walk(false));
-    assert!(
-        !none.contains("data-open=\"withdraw\"") && !none.contains("data-open=\"change\""),
-        "{none}"
-    );
-    assert!(none.contains(">Ask for a blueprint</button>"), "{none}");
-}
-
-#[test]
-fn a_proposed_change_saves_only_while_offered_and_once() {
-    let mut v = walk(true);
-    v["chat"] = json!([edit(21, false)]);
-    let html = chat_of(&v);
-    assert!(
-        html.contains(
-            "<button type=\"button\" class=\"tk-choice\" data-save=\"21\">Save to GitHub</button>"
-        ),
-        "{html}"
-    );
-    let mut v = walk(false);
+fn a_proposed_change_cannot_be_saved_from_the_page() {
+    let mut v = idle();
     v["chat"] = json!([edit(21, true), edit(22, false)]);
     let html = chat_of(&v);
-    assert_eq!(html.matches("data-save=").count(), 1, "{html}");
+    assert_eq!(html.matches("Save to GitHub</button>").count(), 1, "{html}");
     assert!(
-        html.contains("data-save=\"22\" disabled title=\"It cannot be changed now.\""),
+        html.contains("disabled title=\"It cannot be changed now.\">Save to GitHub</button>"),
         "{html}"
     );
+    assert!(!html.contains("data-save="), "{html}");
     assert!(html.contains("Saved to GitHub."), "{html}");
 }
 
 #[test]
 fn a_shaped_change_names_its_plugins_in_its_head_and_shows_the_whole_text() {
-    let mut v = walk(true);
+    let mut v = idle();
     let mut shaped = edit(21, false);
     shaped["shaped_with"] = json!(["Spec interview", "Style"]);
     v["chat"] = json!([shaped, edit(22, false)]);
@@ -914,15 +903,8 @@ fn page_views() -> Vec<(&'static str, Value)> {
         ("assistant", assistant()),
         ("attached", attached()),
         ("labels", with(json!({"managed": false, "actions": []}))),
-        ("walk", walk(true)),
-        ("walk_none", walk(false)),
-        ("walk_proposed", {
-            let mut v = walk(true);
-            v["chat"].as_array_mut().unwrap().push(edit(21, false));
-            v
-        }),
         ("edits_saved", {
-            let mut v = walk(false);
+            let mut v = idle();
             v["chat"] = json!([edit(21, true), edit(22, false)]);
             v
         }),

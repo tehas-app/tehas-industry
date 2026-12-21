@@ -6,8 +6,11 @@ use std::collections::BTreeSet;
 
 use millwright::check::{self, Decision, Precedent};
 use millwright::facts::{self, Factory, Facts, Read, Skip};
-use millwright::marker::Action;
+use millwright::marker::{self, Action};
 use millwright::{markers, question_of, render};
+use tehas_ports::{
+    BlueprintNo, Marker, MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker, Sha256,
+};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -55,6 +58,49 @@ fn park(issue: u64, sig: &str, provider: bool) -> String {
     )
 }
 
+/// The park's typed marker: what a site's read gives the comment that
+/// carries it, the words beside it being what a person sees.
+fn park_marker(issue: u64, sig: &str, provider: bool) -> Marker {
+    let mut p = ParkMarker::new(
+        BlueprintNo::new(issue).expect("a blueprint number"),
+        Sha256::new(sig).expect("a park signature"),
+    );
+    p.step = tehas_ports::MarkerWord::new("gate").expect("a word");
+    p.kind = tehas_ports::MarkerWord::new("test").expect("a word");
+    p.provider = provider;
+    Marker::Park(p)
+}
+
+/// The factory's bot's park comment: its words, and its park marker as the
+/// site's read gives it.
+fn bot_park(id: u64, minute: u32, issue: u64, sig: &str, provider: bool) -> Comment {
+    let body = park(issue, sig, provider);
+    item::marked(&body, &[park_marker(issue, sig, provider)]);
+    said(id, "acme-bot", minute, &body)
+}
+
+/// A millwright decision's typed marker on issue 7.
+fn millwright_mark(action: MillwrightAction) -> Marker {
+    Marker::Millwright(MillwrightMarker::new(
+        BlueprintNo::new(7).expect("a blueprint number"),
+        action,
+    ))
+}
+
+/// Each label a fixture pushes, as the site that owns the words names the
+/// mark the rules read (the rule of the host, #3325).
+fn ready_word() -> String {
+    item::word(&facts::APPROVE)
+}
+
+fn refine_word() -> String {
+    item::word(&facts::ASK_REFINE)
+}
+
+fn escalated_word() -> String {
+    item::word(&facts::LEFT_TO_PERSON)
+}
+
 /// Issue 7: alice approved it at :01, the cycle parked at :10.
 fn parked() -> Issue {
     Issue {
@@ -62,10 +108,10 @@ fn parked() -> Issue {
         open: true,
         title: "Add the export button".into(),
         body: "Add a button that exports the table as CSV.".into(),
-        labels: vec![facts::PARKED.into()],
+        labels: vec![item::word(&facts::NEEDS_PERSON)],
         edited_at: None,
-        events: vec![labeled(facts::READY, "alice", 1)],
-        comments: vec![said(100, "acme-bot", 10, &park(7, SIG_A, false))],
+        events: vec![labeled(&ready_word(), "alice", 1)],
+        comments: vec![bot_park(100, 10, 7, SIG_A, false)],
     }
 }
 
@@ -91,12 +137,9 @@ fn mine(issue: u64, action: Action, minute: u32, id: u64, extra: &Decision) -> C
     let mut d = extra.clone();
     d.issue = issue;
     d.action = action;
-    said(
-        id,
-        "acme-millwright",
-        minute,
-        &item::written(&d, "acme/web", "m", "alice"),
-    )
+    let body = item::written(&d, "m", "alice");
+    item::marked(&body, &markers(&d).expect("the decision's markers"));
+    said(id, "acme-millwright", minute, &body)
 }
 
 fn decision(action: Action) -> Decision {
@@ -119,70 +162,29 @@ fn decision(action: Action) -> Decision {
 // --- Markers -----------------------------------------------------------------
 
 #[test]
-fn a_park_marker_is_read_only_for_its_issue_and_in_its_exact_form() {
-    let p = item::park_of(&park(7, SIG_A, true), 7).unwrap();
+fn a_park_of_another_issue_is_none_of_this_one() {
+    // A park marker carries its issue as a value: the rules' reader finds
+    // it on its own issue and says nothing on another.
+    let p = park(7, SIG_A, true);
+    item::marked(&p, &[park_marker(7, SIG_A, true)]);
     assert_eq!(
-        (p.step.as_str(), p.kind.as_str(), p.provider),
-        ("gate", "test", true)
+        marker::park_sig(&item::given(&p), 7).as_deref(),
+        Some(SIG_A)
     );
-    assert_eq!(p.sig, SIG_A);
-    assert_eq!(item::park_of(&park(7, SIG_A, false), 8), None);
-    for bad in [
-        "<!-- tehas:park issue=7 step=gate kind=test provider=2 sig=aaaa -->".to_owned(),
-        format!("<!-- tehas:park issue=7 step=Gate kind=test provider=0 sig={SIG_A} -->"),
-        format!("<!-- tehas:park issue=7 step=gate kind=test provider=2 sig={SIG_A} -->"),
-        format!("<!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} extra -->"),
-    ] {
-        assert_eq!(item::park_of(&bad, 7), None, "{bad}");
-    }
-    // The adapter's reader takes a wrapped marker wherever it stands
-    // outside a quote and code, where 1.0 took one on a line of its own.
-    let inline =
-        format!("text <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
-    assert!(item::park_of(&inline, 7).is_some());
-    let quoted =
-        format!("> <!-- tehas:park issue=7 step=gate kind=test provider=0 sig={SIG_A} -->");
-    assert_eq!(item::park_of(&quoted, 7), None);
-    let empty = format!("<!-- tehas:park issue=7 step= kind= provider=0 sig={SIG_A} -->");
-    assert_eq!(item::park_of(&empty, 7).unwrap().step, "");
+    assert_eq!(marker::park_sig(&item::given(&p), 8), None);
 }
 
 #[test]
-fn millwright_s_marker_reads_as_its_decision_on_its_issue() {
-    // As 1.0 wrote it, read by the adapter's reader of markers.
-    assert_eq!(
-        item::line(7, Action::Ask),
-        "<!-- tehas:millwright issue=7 action=ask -->"
-    );
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->\ntext", 7),
-        Some(Action::Ask)
-    );
-    // A marker of another issue is none of this one's.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=ask -->", 8),
-        None
-    );
-    // The reader takes no line to be the decision's: one further down
-    // reads too, and only millwright's own comments are read for it.
-    assert_eq!(
-        item::decision_of("hi\n<!-- tehas:millwright issue=7 action=retry -->", 7),
-        Some(Action::Retry)
-    );
-    // A word not of the row does not read; another kind is not millwright's.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=merge -->", 7),
-        None
-    );
-    assert_eq!(
-        item::decision_of("<!-- tehas:other issue=7 action=ask -->", 7),
-        None
-    );
-    // An older comment's `change` was a start.
-    assert_eq!(
-        item::decision_of("<!-- tehas:millwright issue=7 action=change -->", 7),
-        Some(Action::Retry)
-    );
+fn a_millwright_marker_of_another_issue_and_the_older_change_word() {
+    // The decision is millwright's on its own issue and on no other; the
+    // older word `change` was a start, and this is where it counts as one.
+    let ask = format!("note\n{}", item::line(7, Action::Ask));
+    item::marked(&ask, &[millwright_mark(MillwrightAction::Ask)]);
+    assert_eq!(item::decision_of(&ask, 7), Some(Action::Ask));
+    assert_eq!(item::decision_of(&ask, 8), None);
+    let start = "older\n<!-- tehas:millwright issue=7 action=change -->";
+    item::marked(start, &[millwright_mark(MillwrightAction::Change)]);
+    assert_eq!(item::decision_of(start, 7), Some(Action::Retry));
 }
 
 #[test]
@@ -199,11 +201,12 @@ fn a_comment_carries_the_marker_tehas_reads_beside_its_words() {
         let d = decision(a);
         let markers = markers(&d).expect("markers");
         assert_eq!(millwright::marker::decision(&markers, 7), Some(a));
+        item::marked(&item::written(&d, "m", "alice"), &markers);
         assert_eq!(
-            item::decision_of(&item::written(&d, "acme/web", "m", "alice"), 7),
+            item::decision_of(&item::written(&d, "m", "alice"), 7),
             Some(a)
         );
-        let body = render(&d, "acme/web", "m", "alice");
+        let body = render(&d, "m", "alice");
         assert!(body.contains("**Precedent:** #3"));
         assert!(!body.contains("<!--"), "the words hold no marker: {body}");
     }
@@ -214,7 +217,7 @@ fn the_model_s_text_pings_nobody_and_hides_nothing() {
     let mut d = decision(Action::Person);
     d.why = "Ask @alice <!-- hidden -->".into();
     d.note = Some("Tell @bob.".into());
-    let body = render(&d, "acme/web", "m", "alice");
+    let body = render(&d, "m", "alice");
     assert!(!body.contains("@alice") && !body.contains("@bob"));
     assert!(body.contains("@\u{200b}alice"));
     assert_eq!(
@@ -248,7 +251,7 @@ fn rendered_with(text: &str) -> Vec<String> {
     ask.options = vec![text.into(), "No.".into()];
     [person, ask]
         .iter()
-        .map(|d| render(d, "acme/web", "m", "alice"))
+        .map(|d| render(d, "m", "alice"))
         .collect()
 }
 
@@ -259,7 +262,7 @@ fn rendered_with(text: &str) -> Vec<String> {
 fn the_model_s_text_holds_no_secret() {
     for s in redact::secret_samples() {
         for body in rendered_with(&s.text) {
-            assert!(!body.contains(&s.value), "{:?}: {body}", s.shape);
+            assert!(!s.shows_in(&body), "{:?}: {body}", s.shape);
             assert!(body.contains(redact::HIDDEN), "{:?}: {body}", s.shape);
         }
     }
@@ -277,7 +280,7 @@ fn the_model_s_plain_text_stays_as_it_was() {
 
 #[test]
 fn a_question_is_read_back_from_the_comment() {
-    let body = render(&decision(Action::Ask), "acme/web", "m", "alice");
+    let body = render(&decision(Action::Ask), "m", "alice");
     assert_eq!(
         question_of(&body).as_deref(),
         Some("Should the export include hidden columns?")
@@ -286,14 +289,22 @@ fn a_question_is_read_back_from_the_comment() {
 }
 
 #[test]
-fn a_precedent_comment_links_to_it() {
+fn a_precedent_with_a_comment_shows_as_its_issue_alone() {
     let mut d = decision(Action::Retry);
-    d.precedent = vec![Precedent {
-        issue: 3,
-        comment: Some("55".into()),
-    }];
-    let body = render(&d, "acme/web", "m", "alice");
-    assert!(body.contains("https://github.com/acme/web/issues/3#issuecomment-55"));
+    d.precedent = vec![
+        Precedent {
+            issue: 3,
+            comment: Some("55".into()),
+        },
+        Precedent {
+            issue: 4,
+            comment: None,
+        },
+    ];
+    let body = render(&d, "m", "alice");
+    assert!(body.contains("**Precedent:** #3, #4\n"));
+    assert!(!body.contains("issuecomment"));
+    assert!(!body.contains("https://"));
 }
 
 // --- Facts -------------------------------------------------------------------
@@ -313,7 +324,7 @@ fn issues_not_parked_or_busy_are_not_millwright_s() {
     // Number 1 is the old control issue's: it is millwright's like any parked issue.
     let mut i = parked();
     i.number = 1;
-    i.comments = vec![said(100, "acme-bot", 10, &park(1, SIG_A, false))];
+    i.comments = vec![bot_park(100, 10, 1, SIG_A, false)];
     let f = decide(&i);
     assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
     let mut i = parked();
@@ -322,19 +333,21 @@ fn issues_not_parked_or_busy_are_not_millwright_s() {
     let mut i = parked();
     i.open = false;
     assert_eq!(skip(&i), Skip::NotParked);
-    for busy in facts::BUSY {
+    // Each busy mark, pushed on as the label the site names it with: the
+    // word to mark map is the site's, as the host builds it at the open.
+    for busy in facts::BUSY.iter() {
         let mut i = parked();
-        i.labels.push(github_client::ports::label_of(&busy));
-        assert_eq!(skip(&i), Skip::Busy(busy));
+        i.labels.push(item::word(busy));
+        assert_eq!(skip(&i), Skip::Busy(busy.clone()));
     }
 }
 
 #[test]
 fn an_issue_no_allowed_person_approved_is_not_millwright_s() {
     let mut i = parked();
-    i.events = vec![labeled(facts::READY, "mallory", 1)];
+    i.events = vec![labeled(&ready_word(), "mallory", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
-    i.events = vec![labeled(facts::READY, "acme-millwright", 1)];
+    i.events = vec![labeled(&ready_word(), "acme-millwright", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
     i.events.clear();
     assert_eq!(skip(&i), Skip::NotApproved);
@@ -352,7 +365,7 @@ fn a_body_edited_since_the_approval_breaks_the_grant() {
 /// Issue 7 as alice asked for a refine of it at :01, and the session parked.
 fn refined() -> Issue {
     let mut i = parked();
-    i.events = vec![labeled(facts::REFINE, "alice", 1)];
+    i.events = vec![labeled(&refine_word(), "alice", 1)];
     i
 }
 
@@ -368,9 +381,9 @@ fn a_person_s_refine_approves_the_issue_for_a_note_or_a_question() {
 #[test]
 fn a_refine_from_outside_the_allowed_list_approves_nothing() {
     let mut i = refined();
-    i.events = vec![labeled(facts::REFINE, "mallory", 1)];
+    i.events = vec![labeled(&refine_word(), "mallory", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
-    i.events = vec![labeled(facts::REFINE, "acme-millwright", 1)];
+    i.events = vec![labeled(&refine_word(), "acme-millwright", 1)];
     assert_eq!(skip(&i), Skip::NotApproved);
 }
 
@@ -386,18 +399,18 @@ fn a_body_edited_since_the_refine_breaks_the_grant() {
 #[test]
 fn a_pending_refine_is_busy() {
     let mut i = refined();
-    i.labels.push(facts::REFINE.into());
+    i.labels.push(refine_word());
     assert_eq!(skip(&i), Skip::Busy(facts::ASK_REFINE));
 }
 
 #[test]
 fn the_newest_approval_decides_between_ready_and_refine() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.events.push(labeled(facts::REFINE, "alice", 20));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
+    i.events.push(labeled(&refine_word(), "alice", 20));
     let f = decide(&i);
     assert_eq!((f.approval.as_str(), f.starts), (facts::REFINE, 0));
-    i.events.push(labeled(facts::READY, "alice", 40));
+    i.events.push(labeled(&ready_word(), "alice", 40));
     let f = decide(&i);
     assert_eq!(f.approval, facts::READY);
     assert!(f.actions.contains(&Action::Retry));
@@ -447,11 +460,10 @@ fn a_rename_counts_only_from_outside_the_allowed_list() {
 #[test]
 fn after_one_start_a_plain_retry_is_no_longer_allowed() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
     i.comments
         .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
     let f = decide(&i);
     assert_eq!(f.starts, 1);
     assert_eq!(f.actions, [Action::Person, Action::Ask]);
@@ -460,12 +472,10 @@ fn after_one_start_a_plain_retry_is_no_longer_allowed() {
 #[test]
 fn at_the_limit_only_a_person_decides() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.events.push(labeled(facts::READY, "acme-millwright", 32));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
-    i.comments
-        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 32));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
+    i.comments.push(bot_park(103, 50, 7, SIG_A, false));
     let f = decide(&i);
     assert_eq!(f.actions, [Action::Person]);
     assert!(f.only_person.unwrap().contains("the limit"));
@@ -474,20 +484,18 @@ fn at_the_limit_only_a_person_decides() {
 #[test]
 fn a_person_s_new_approval_counts_the_starts_from_none() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.events.push(labeled(facts::READY, "acme-millwright", 32));
-    i.events.push(labeled(facts::READY, "alice", 40));
-    i.comments
-        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 32));
+    i.events.push(labeled(&ready_word(), "alice", 40));
+    i.comments.push(bot_park(103, 50, 7, SIG_A, false));
     assert_eq!(decide(&i).starts, 0);
 }
 
 #[test]
 fn two_parks_the_same_way_in_a_row_are_a_person_s() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "alice", 15));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_A, false)));
+    i.events.push(labeled(&ready_word(), "alice", 15));
+    i.comments.push(bot_park(102, 30, 7, SIG_A, false));
     let f = decide(&i);
     assert_eq!(f.actions, [Action::Person]);
     assert_eq!(
@@ -500,8 +508,8 @@ fn two_parks_the_same_way_in_a_row_are_a_person_s() {
 fn a_provider_outage_is_never_the_same_way() {
     let mut i = parked();
     i.comments = vec![
-        said(100, "acme-bot", 10, &park(7, SIG_A, true)),
-        said(102, "acme-bot", 30, &park(7, SIG_A, true)),
+        bot_park(100, 10, 7, SIG_A, true),
+        bot_park(102, 30, 7, SIG_A, true),
     ];
     let f = decide(&i);
     assert!(f.outage);
@@ -511,7 +519,9 @@ fn a_provider_outage_is_never_the_same_way() {
 #[test]
 fn only_the_bot_s_park_markers_count() {
     let mut i = parked();
-    i.comments = vec![said(100, "mallory", 10, &park(7, SIG_A, false))];
+    let body = park(7, SIG_A, false);
+    item::marked(&body, &[park_marker(7, SIG_A, false)]);
+    i.comments = vec![said(100, "mallory", 10, &body)];
     let f = decide(&i);
     assert!(f.parks.is_empty());
     assert_eq!(f.script_question.as_deref(), Some(facts::NO_PARK_QUESTION));
@@ -524,9 +534,9 @@ fn only_the_bot_s_park_markers_count() {
 fn the_facts_name_the_person_whose_approval_a_start_carries_out() {
     let mut i = parked();
     assert_eq!(decide(&i).approved_by, "alice");
-    i.events.push(labeled(facts::READY, "dave", 5));
+    i.events.push(labeled(&ready_word(), "dave", 5));
     assert_eq!(decide(&i).approved_by, "alice");
-    i.events.push(labeled(facts::READY, "carol", 6));
+    i.events.push(labeled(&ready_word(), "carol", 6));
     assert_eq!(decide(&i).approved_by, "carol");
 }
 
@@ -537,16 +547,14 @@ fn a_host_start_counts_by_millwright_s_decision() {
     let mut i = parked();
     i.comments
         .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
     let f = decide(&i);
     assert_eq!(f.starts, 1);
     assert_eq!(f.actions, [Action::Person, Action::Ask]);
 
     i.comments
         .push(mine(7, Action::Retry, 32, 103, &decision(Action::Retry)));
-    i.comments
-        .push(said(104, "acme-bot", 50, &park(7, SIG_A, false)));
+    i.comments.push(bot_park(104, 50, 7, SIG_A, false));
     let f = decide(&i);
     assert_eq!(f.starts, 2);
     assert_eq!(f.actions, [Action::Person]);
@@ -558,17 +566,15 @@ fn a_host_start_counts_by_millwright_s_decision() {
 #[test]
 fn a_decision_and_its_label_are_one_start() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
     i.comments
         .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
     assert_eq!(decide(&i).starts, 1);
     assert_eq!(decide(&i).starts, 1);
 
-    i.events.push(labeled(facts::READY, "alice", 40));
-    i.comments
-        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    i.events.push(labeled(&ready_word(), "alice", 40));
+    i.comments.push(bot_park(103, 50, 7, SIG_A, false));
     assert_eq!(decide(&i).starts, 0);
 }
 
@@ -577,7 +583,7 @@ fn a_decision_and_its_label_are_one_start() {
 #[test]
 fn the_comment_names_the_host_start_and_the_approving_person() {
     let d = decision(Action::Retry);
-    let host = render(&d, "acme/web", "m", "alice");
+    let host = render(&d, "m", "alice");
     assert!(
         host.contains("`tehas start`, for `alice`'s approval"),
         "{host}"
@@ -589,7 +595,7 @@ fn the_comment_names_the_host_start_and_the_approving_person() {
         Some(Action::Retry)
     );
     // A login is shown as text: it pings nobody and closes no code span.
-    let odd = render(&d, "acme/web", "m", "@al`ice");
+    let odd = render(&d, "m", "@al`ice");
     assert!(odd.contains("for `@\u{200b}alice`'s approval"), "{odd}");
 }
 
@@ -604,24 +610,24 @@ fn a_retry_since_the_park_is_decided_until_the_next_park() {
 #[test]
 fn an_escalated_issue_waits_until_a_person_hands_it_back() {
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     i.comments
         .push(mine(7, Action::Person, 12, 101, &decision(Action::Person)));
     assert_eq!(skip(&i), Skip::Waiting);
-    i.labels.retain(|l| l != facts::ESCALATED);
+    i.labels.retain(|l| *l != escalated_word());
     decide(&i);
 }
 
 #[test]
 fn an_answer_after_the_ask_is_read_even_with_the_escalation_label_on() {
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     i.comments
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
     i.comments.push(said(102, "carol", 15, "Start it again."));
     let x = decide_with(&i, &BTreeSet::from(["carol".to_owned()]));
     assert_eq!(x.answer.unwrap().by, "carol");
-    assert!(i.labels.iter().any(|l| l == facts::ESCALATED));
+    assert!(i.labels.iter().any(|l| *l == escalated_word()));
 }
 
 /// One rule for "the same account": an App is `<slug>[bot]` in REST and
@@ -635,9 +641,9 @@ fn the_bot_and_millwright_are_known_by_either_spelling() {
         ..factory()
     };
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     i.comments[0].author = "ACME-bot".into();
-    i.events.push(labeled(facts::READY, "acme-millwright", 11));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 11));
     i.comments
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
     i.comments
@@ -666,7 +672,7 @@ fn the_bot_and_millwright_are_known_by_either_spelling() {
 #[test]
 fn an_issue_a_person_escalated_is_not_read() {
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     assert_eq!(skip(&i), Skip::Waiting);
 }
 
@@ -680,7 +686,7 @@ fn the_label_from_before_the_rename_no_longer_escalates() {
 #[test]
 fn a_question_waits_for_an_answer_from_a_writer() {
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     i.comments
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
     assert_eq!(skip(&i), Skip::Waiting);
@@ -722,20 +728,18 @@ fn a_question_waits_for_an_answer_from_a_writer() {
 #[test]
 fn an_older_change_still_counts_as_a_start() {
     let mut i = parked();
-    i.comments.push(said(
-        101,
-        "acme-millwright",
-        12,
-        "<!-- tehas:millwright issue=7 action=change -->\nWork differently.",
-    ));
+    let body = "Work differently.";
+    item::marked(body, &[millwright_mark(MillwrightAction::Change)]);
+    i.comments.push(said(101, "acme-millwright", 12, body));
     assert_eq!(skip(&i), Skip::Decided);
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
     let f = decide(&i);
     assert_eq!(f.starts, 1);
     assert_eq!(f.actions, [Action::Person, Action::Ask]);
+    // The marker the site's read gives reads as the start it was: `change`
+    // was a start, and fewer starts would let more through.
     assert_eq!(
-        item::decision_of(&i.comments[1].body, 7),
+        millwright::marker::decision(&item::given(body), 7),
         Some(Action::Retry)
     );
 }
@@ -764,48 +768,50 @@ fn the_script_s_question_is_known_by_its_asked_line() {
     i.comments.clear();
     let d = check::script_ask(&decide(&i)).unwrap();
     assert_eq!(d.asked, Some(facts::NO_PARK_KEY));
-    let markers = markers(&d).expect("markers");
+    let ms = markers(&d).expect("markers");
     assert_eq!(
-        millwright::marker::asked(&markers).as_deref(),
+        millwright::marker::asked(&ms).as_deref(),
         Some(facts::NO_PARK_KEY)
     );
-    // Written as 1.0 wrote it, on the comment's last line, and read back.
-    let body = item::written(&d, "acme/web", "m", "alice");
+    // Written as 1.0 wrote it, on the comment's last line; the mark the
+    // site's read gives the comment is what knows the question as asked.
+    let body = item::written(&d, "m", "alice");
     assert!(
         body.ends_with("\n<!-- tehas:millwright asked=no-park -->"),
         "{body}"
     );
+    item::marked(&body, &ms);
     assert_eq!(
-        item::asked_of(&body, 7).as_deref(),
+        millwright::marker::asked(&item::given(&body)).as_deref(),
         Some(facts::NO_PARK_KEY)
     );
 
-    // Other words, the same line: asked already.
+    // Other words, the same mark: asked already.
     let reworded = body.replace("Should it start the issue again", "Should it go again");
+    item::marked(&reworded, &ms);
     i.comments.push(said(101, "acme-millwright", 12, &reworded));
     assert_eq!(decide(&i).script_question, None);
 
-    // The refine question in its words of before, with no line: asked too.
+    // The refine question in its words of before, with no asked mark:
+    // asked too, by the words it was asked in.
     let mut r = refined();
     r.comments.clear();
     let old = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
     let mut before = check::script_ask(&decide(&r)).unwrap();
     before.question = old.into();
     before.asked = None;
-    r.comments.push(said(
-        101,
-        "acme-millwright",
-        12,
-        &item::written(&before, "acme/web", "m", "alice"),
-    ));
+    let before_body = item::written(&before, "m", "alice");
+    item::marked(&before_body, &markers(&before).expect("markers"));
+    r.comments
+        .push(said(101, "acme-millwright", 12, &before_body));
     assert_eq!(decide(&r).script_question, None);
 
-    // A model's own question carries no line, and is not the script's.
+    // A model's own question carries no asked mark, and is not the script's.
     let mut j = parked();
     j.comments.clear();
     j.comments
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
-    assert!(item::asked_of(&j.comments[0].body, 7).is_none());
+    assert!(millwright::marker::asked(&item::given(&j.comments[0].body)).is_none());
     assert!(decide(&j).script_question.is_some());
 }
 
@@ -890,7 +896,7 @@ fn an_issue_is_not_its_own_precedent() {
 #[test]
 fn a_retry_after_an_outage_needs_no_precedent() {
     let mut i = parked();
-    i.comments = vec![said(100, "acme-bot", 10, &park(7, SIG_A, true))];
+    i.comments = vec![bot_park(100, 10, 7, SIG_A, true)];
     let f = decide(&i);
     let d = checked(
         r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Outage."}]}"#,
@@ -902,9 +908,8 @@ fn a_retry_after_an_outage_needs_no_precedent() {
 #[test]
 fn a_choice_outside_the_allowed_actions_goes_to_a_person_with_the_reason() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme-millwright", 12));
-    i.comments
-        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
+    i.comments.push(bot_park(102, 30, 7, SIG_B, false));
     let f = decide(&i);
     let d = checked(
         r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
@@ -978,7 +983,7 @@ fn a_question_needs_two_to_five_answers() {
 #[test]
 fn an_answer_is_precedent_for_its_own_issue() {
     let mut i = parked();
-    i.labels.push(facts::ESCALATED.into());
+    i.labels.push(escalated_word());
     i.comments
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
     i.comments
@@ -1030,7 +1035,7 @@ fn a_run_carries_out_at_most_five() {
         .map(|n| {
             let mut i = parked();
             i.number = n;
-            i.comments = vec![said(100 + n, "acme-bot", 10, &park(n, SIG_A, false))];
+            i.comments = vec![bot_park(100 + n, 10, n, SIG_A, false)];
             decide(&i)
         })
         .collect();
@@ -1068,38 +1073,60 @@ fn decide_as_one(issue: &Issue) -> Read {
 
 #[test]
 fn is_millwrights_is_any_marker_of_millwright_s() {
-    let d = item::written(&decision(Action::Retry), "acme/web", "m", "alice");
+    let d = item::written(&decision(Action::Retry), "m", "alice");
+    item::marked(&d, &[millwright_mark(MillwrightAction::Retry)]);
     assert!(item::is_millwrights(&d, 7));
+    item::marked(
+        &format!("note\n{}", item::line(7, Action::Ask)),
+        &[millwright_mark(MillwrightAction::Ask)],
+    );
     assert!(item::is_millwrights(
         &format!("note\n{}", item::line(7, Action::Ask)),
         7
     ));
+    item::marked(&park(7, SIG_A, false), &[park_marker(7, SIG_A, false)]);
     assert!(!item::is_millwrights(&park(7, SIG_A, false), 7));
     // One of millwright's that does not read is still millwright's.
+    item::marked(
+        "text <!-- tehas:millwright issue=7 -->",
+        &[Marker::Unreadable {
+            kind: MarkerKind::Millwright,
+        }],
+    );
     assert!(item::is_millwrights(
         "text <!-- tehas:millwright issue=7 -->",
         7
     ));
     // Its words with no wrapper are no marker of anyone's.
+    item::marked(
+        "text tehas:millwright issue=7",
+        &[Marker::Bare {
+            kind: MarkerKind::Millwright,
+            read: None,
+        }],
+    );
     assert!(!item::is_millwrights("text tehas:millwright issue=7", 7));
 }
 
 #[test]
 fn one_login_split_by_marker() {
     let mut i = parked();
+    let quoted = format!(
+        "{}\n{}",
+        item::line(7, Action::Retry),
+        park(7, SIG_B, false)
+    );
+    item::marked(
+        &quoted,
+        &[
+            millwright_mark(MillwrightAction::Retry),
+            park_marker(7, SIG_B, false),
+        ],
+    );
     i.comments = vec![
         said(100, "acme[bot]", 10, &park(7, SIG_A, false)),
         // Millwright's comment quotes the park marker line; it stays millwright's.
-        said(
-            101,
-            "acme[bot]",
-            11,
-            &format!(
-                "{}\n{}",
-                item::line(7, Action::Retry),
-                park(7, SIG_B, false)
-            ),
-        ),
+        said(101, "acme[bot]", 11, &quoted),
     ];
     // The factory's park is the only park, and millwright's comment is its
     // own decision, so the issue is decided.
@@ -1117,16 +1144,19 @@ fn one_login_split_by_marker() {
 #[test]
 fn one_login_millwright_comment_is_not_a_park() {
     let mut i = parked();
-    i.comments = vec![said(
-        101,
-        "acme[bot]",
-        11,
-        &format!(
-            "{}\n{}",
-            item::line(7, Action::Person),
-            park(7, SIG_B, false)
-        ),
-    )];
+    let body = format!(
+        "{}\n{}",
+        item::line(7, Action::Person),
+        park(7, SIG_B, false)
+    );
+    item::marked(
+        &body,
+        &[
+            millwright_mark(MillwrightAction::Person),
+            park_marker(7, SIG_B, false),
+        ],
+    );
+    i.comments = vec![said(101, "acme[bot]", 11, &body)];
     let Read::Decide(x) = decide_as_one(&i) else {
         panic!("decided")
     };
@@ -1136,18 +1166,21 @@ fn one_login_millwright_comment_is_not_a_park() {
 #[test]
 fn others_are_others() {
     let mut i = parked();
+    let quoted = format!(
+        "{}\n{}",
+        item::line(7, Action::Retry),
+        park(7, SIG_B, false)
+    );
+    item::marked(
+        &quoted,
+        &[
+            millwright_mark(MillwrightAction::Retry),
+            park_marker(7, SIG_B, false),
+        ],
+    );
     i.comments = vec![
         said(100, "acme[bot]", 10, &park(7, SIG_A, false)),
-        said(
-            101,
-            "mallory",
-            11,
-            &format!(
-                "{}\n{}",
-                item::line(7, Action::Retry),
-                park(7, SIG_B, false)
-            ),
-        ),
+        said(101, "mallory", 11, &quoted),
     ];
     let Read::Decide(x) = decide_as_one(&i) else {
         panic!("decided")
@@ -1163,14 +1196,14 @@ fn others_are_others() {
 #[test]
 fn ready_by_the_app_counts() {
     let mut i = parked();
-    i.events.push(labeled(facts::READY, "acme[bot]", 12));
+    i.events.push(labeled(&ready_word(), "acme[bot]", 12));
     let Read::Decide(x) = decide_as_one(&i) else {
         panic!("decided")
     };
     assert_eq!(x.starts, 1);
     // Someone else's tehas:ready after the approval is not millwright's.
     let mut j = parked();
-    j.events.push(labeled(facts::READY, "mallory", 12));
+    j.events.push(labeled(&ready_word(), "mallory", 12));
     let Read::Decide(y) = decide_as_one(&j) else {
         panic!("decided")
     };

@@ -26,9 +26,11 @@
       "latest": null,
       "behind": null
     },
-    "rukas": {
-      "image": null,
+    "harness": {
+      "name": null,
       "version": null,
+      "commit": null,
+      "image": null,
       "latest": null,
       "behind": null
     },
@@ -43,6 +45,7 @@
   "stopped": [],
   "completed": [],
   "noResources": false,
+  "queueTime": "2026-10-17T13:59:40Z",
   "starts": [
     {
       "issue": 7,

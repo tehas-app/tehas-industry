@@ -7,11 +7,12 @@ use std::sync::Mutex;
 
 use factory_api::factory::Output;
 use industry_loop::{
-    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, LivenessReading, Probe, RESTART_WINDOW,
-    RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show,
-    step, verdicts,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, Probe, RESTART_WINDOW, RESTARTS,
+    Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show, step,
+    verdicts,
 };
 use testing::TestDir;
+use wire::Beat;
 
 /// What workshop's session writes; `crates/workshop/tests` checks the writer
 /// against the same file.
@@ -309,6 +310,9 @@ fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Sett
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     if workshop {
         let toml = repo.join("industry.toml");
         let mut text = std::fs::read_to_string(&toml).unwrap().replace(
@@ -389,6 +393,16 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
             vec!["cat", "/var/lib/industry-workshop/liveness/acme-web.json"],
         ]
     );
+    // The check asks what systemd says of each unit, never who runs it: the
+    // workshop's unit starts as root and becomes the workshop's user itself,
+    // naming no User=, and this check reads it exactly as one that systemd
+    // starts as a user.
+    for asked in fake.asked.lock().unwrap().iter() {
+        assert!(
+            !asked.iter().any(|w| w.contains("User")),
+            "the check asked who runs a unit: {asked:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -155,6 +155,11 @@
             "type": "integer",
             "minimum": 1
           },
+          "workOrder": {
+            "description": "The work order a work line's cycle served, given by the program that ordered the work, as api/work-order.schema.json says; left out when there is none. Feature work-orders, still being built: nothing fills it yet.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
           "by": {
             "type": "string",
             "minLength": 1,

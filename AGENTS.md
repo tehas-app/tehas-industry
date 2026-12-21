@@ -45,7 +45,11 @@ steps, in order:
    request was opened, stop and ask the owner. Tag only the bump's merge
    commit, once main is green on it, with an annotated tag. A release run
    that fails with `cargo: command not found`, or a job with no steps, is
-   the runner, not the code: rerun it once.
+   the runner, not the code: rerun it once. The tag of a candidate or a
+   final runs the Kani proofs first, and nothing is published without them.
+   When a proof is red, cure the code and tag the next candidate; a tag is
+   never moved. When the job waits or runs out of time, look at its runner,
+   then rerun the failed job.
 4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
    or `industry factory upgrade` on a host.
 5. **Re-read the pull request before every push.** After any long local step
@@ -59,6 +63,17 @@ writing. Without that, the steps hold.
 Every pull request passes `scripts/verify.sh` before it opens, including a
 version bump and one that changes only documentation. The gate also checks
 names and vendored files, which a docs-only change can break.
+
+## The changelog
+
+A change people notice gets an entry, but not in `CHANGELOG.md`, where two
+open pull requests conflict. Add
+`changelog.d/<issue>.md`, or with no issue the branch's name with each `/`
+a `-`, under `### Changes` or `### Known issues`,
+or `### Adopter action` when a host's owner has something to do, as in tehas-factory.
+The pull request that opens a release runs `python3 -I
+scripts/collect_changelog.py`, which moves the entries under
+`## Unreleased` and removes their files.
 
 ## Questions about a factory
 
@@ -88,11 +103,10 @@ never name it or quote its runs in a public repository.
 - The factory's files come into this repository one way only: `cargo xtask
   tehas pull` writes them to `vendor/tehas/` with a manifest naming where
   they are from. `pull <tag>` takes a signed tehas release. `pull --commit
-  <sha>` takes one commit on tehas's `refactor/coding-standard-v2`,
-  unsigned, by its full sha, and is for industry's
-  `refactor/coding-standard-v2` only, while nothing is tagged from the v2
-  branches: the vendored job (`check --base`) takes it only on a pull
-  request into that branch, and is red on a pull request into main or a
+  <sha>` takes one commit on tehas's `v22_riphub`, unsigned, by its full
+  sha, and is for industry's `v22_riphub` only, while nothing is tagged
+  from those branches: the vendored job (`check --base`) takes it only on
+  a pull request into that branch, and is red on a pull request into main or a
   push to main while the folder is a commit pin. At the trio the pin moves
   to tehas's signed v2.0.0 tag before the merge into main. Never edit that
   folder by hand. The tests read the samples there,
@@ -115,13 +129,14 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 ## Coding standard
 
 `.tehas/tehas.toml`'s `[standard] version` says which standard this repository
-follows (`std4` since 2026-12-08; `v3` since the 2.1 beta; `v2` since
-2.0.0-alpha.1; see
+follows (`std4` since 2.1; `v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
 (tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
-`std4/coding.md`). v2 is about where knowledge lives, not the code style,
-which stays as "Style" says. v3 keeps those rules and adds the rules for
-what a browser runs. The rules in short:
+`std4/coding.md`). std4 is about where knowledge lives, not the code
+style, which stays as "Style" says. It keeps the rules v3 adds for what a
+browser runs, and it is "v3 with stronger proof: property tests for every
+model (R13), the Rust proofs before a release candidate as well as a
+final, and decisions with weight made in proved Rust". The rules in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -140,7 +155,10 @@ what a browser runs. The rules in short:
 - R12 every module a person writes is type-checked by one pinned checker
   in strict mode, escape hatches counted and ratcheting down;
 - R13 the front end keeps a pure model too: no DOM, clock, network or
-  storage inside one;
+  storage inside one, and each model has tests "and property tests,
+  pinned, with a small number of cases on each pull request and a larger
+  number in the release gate; an older module without one is a
+  departure";
 - R14 a plugin uses the host's surfaces, never its own copies;
 - R15 the prototype is the oracle (a SHOULD, with the oracle kit in
   `prototype/oracle/`);
@@ -206,12 +224,12 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop and the wizard are served by names
-that hold a hash of their bytes, from the generated
-`src/assets.rs` in each of those crates. After changing a file in their
-`assets/` folders, run `cargo xtask web`; the gate fails while a generated
-file is stale. Pages name a script or style by its constant
-there, never by a fixed path. The servers send those files gzip,
+The scripts and styles of the workshop are served by names that hold a
+hash of their bytes, from the generated `src/assets.rs` of the crate.
+After changing a file in its `assets/` folder, run `cargo xtask web`; the
+gate fails while the generated file is stale. Pages name a script or
+style by its constant there, never by a fixed path. The server sends
+those files gzip,
 compressed once, through `site::gzip`.
 
 Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks

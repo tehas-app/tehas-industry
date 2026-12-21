@@ -1,0 +1,28 @@
+[fields.slug]
+type = "ident"
+doc = "the file name after the date, kebab-case"
+
+[fields.kind]
+type = "enum"
+values = ["plan", "spec"]
+doc = "docs/plans/ or docs/specs/"
+
+[fields.date]
+type = "date"
+doc = "the day it is written; never changed after"
+
+[fields.title]
+type = "string"
+doc = "the heading"
+
+[fields.status]
+type = "enum"
+values = ["draft", "accepted", "building"]
+default = "draft"
+doc = "the first status (std5 repository §2.3); later ones are edits by hand"
+
+[fields.issue]
+type = "string"
+optional = true
+doc = "the issue it answers, such as #4860"
+example = "#4860"

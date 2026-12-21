@@ -23,16 +23,47 @@ impl Checkout {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
         let from = format!("release_repo = {:?}", "tehas-app/tehas-factory");
+        // The vendored kit opens the adapter upstream, so an upgrade is
+        // asked for the upstream before a tag is read: the checkout names
+        // the gateway's adapter listener, with the certificate of the
+        // settings tests copied into the tree for the load to read its pins.
+        let cert = repo.join("adapter-cert.pem");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
+            &cert,
+        )
+        .unwrap();
+        // The factory's own client certificate and key, so an upgrade on
+        // the upstream's path does not stop on their absence: the settings'
+        // p256 pair, whose public key the pin names (#2634).
+        let keys = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/keys");
+        let client_cert = repo.join("client.pem");
+        let client_key = repo.join("client.key");
+        std::fs::copy(keys.join("p256.pem"), &client_cert).unwrap();
+        std::fs::copy(keys.join("p256.key"), &client_key).unwrap();
+        std::fs::set_permissions(&client_key, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[adapter]\napp_id = 123456\n\n\
+                 [backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
-                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
+                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
+                 [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
+                 adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+                 adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+                cert.display()
             ),
         )
         .unwrap();
-        std::fs::write(dir.join("factory.toml"), factory_toml(tag)).unwrap();
+        std::fs::write(
+            repo.join("models.json"),
+            r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("factory.toml"), factory_toml(&repo, tag)).unwrap();
         std::fs::write(
             dir.join("instance.env"),
             "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
@@ -60,32 +91,130 @@ impl Checkout {
         self.root.join("journal")
     }
 
+    /// Where the fake `runuser` writes one line per call.
+    fn runuser_log(&self) -> PathBuf {
+        self.root.join("runuser-log")
+    }
+
+    /// The lines the fake `runuser` wrote: empty when it never ran.
+    fn runuser_log_lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.runuser_log())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Where the fake `id` writes one line per call.
+    fn id_log(&self) -> PathBuf {
+        self.root.join("id-log")
+    }
+
+    /// The lines the fake `id` wrote.
+    fn id_log_lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.id_log())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Where the client files of `release` are.
+    fn client_dir(&self) -> PathBuf {
+        self.repo.clone()
+    }
+
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
     }
 }
 
+/// The App key as the boot secret holds it: the provision fixture, in the
+/// base64 an env line takes.
 fn key_line() -> String {
     use base64::Engine;
-    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let pem = include_str!("../../../provision/fixtures/test-app-key.pem");
     format!(
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(pem)
     )
 }
 
-fn factory_toml(tag: &str) -> String {
-    format!("tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n")
+/// The sha256 of the client certificate's subject public key, as the
+/// settings' p256 fixture holds it (`keys/p256.spki`).
+const CLIENT_SPKI: &str = "20b8d2e92fb4d45260518d3822246adad9202019a60c2a3d5efdabd337a51a93";
+
+/// What `factories/a/factory.toml` says for a factory at `tag`, its client
+/// files the ones `release` copies under `root`.
+fn factory_toml(root: &Path, tag: &str) -> String {
+    format!(
+        "tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n\
+         adapter_spki = [\"{CLIENT_SPKI}\"]\n\
+         adapter_client_cert = \"{root}/client.pem\"\nadapter_client_key = \"{root}/client.key\"\n",
+        root = root.display()
+    )
 }
 
-/// Run the command itself against the settings of `d`: its exit code and
-/// its error. A `logger` and an `incus` of the test's come first on the
-/// PATH, so the command writes nothing to the test machine's journal and
-/// touches no machine; what it gave `logger` is in `d.journal_path()`.
+/// The uid of the test's own process, read the way the command reads it.
+fn my_uid() -> u32 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|u| u.split_whitespace().nth(1))
+        .and_then(|u| u.parse().ok())
+        .expect("the test process names its uid")
+}
+
+/// The machine's own `id`, by absolute path, resolved before the fake bin
+/// folder goes first on the PATH: the fakes call it by that path, so they
+/// stay the only fakes on it.
+fn real_id() -> String {
+    let out = process::Command::new("sh")
+        .arg("-c")
+        .arg("command -v id")
+        .output()
+        .unwrap();
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert!(path.starts_with('/'), "the machine has an id: {path:?}");
+    path
+}
+
+/// Run the command itself against the settings of `d`, as its own user:
+/// its exit code and its error. `industry` is answered as the test's own
+/// user, which is what the elevated run of the command becomes on a host.
 fn command(d: &Checkout, tag: &str) -> (i32, String) {
+    run_as(d, tag, my_uid())
+}
+
+/// `command`, with the host's `industry` user holding `industry_uid`: a
+/// law gives the test's own uid when the caller is meant to be that user,
+/// and another uid when it is meant to be a third one.
+///
+/// A `logger`, an `incus`, a `runuser` and an `id` of the test's come
+/// first on the PATH, so the command writes nothing to the test machine's
+/// journal and touches no machine; what it gave `logger` is in
+/// `d.journal_path()`. The `runuser` is honest, as the machine's own one
+/// is: it asks the real `id` who calls it and refuses every caller that is
+/// not root with `runuser: may not be used by non-root users`, its own
+/// user among them, and runs the old line only for a root caller. A fake
+/// that execs the command for any caller hid that every host upgrade
+/// stopped at the check of the settings checkout: the elevated run is the
+/// industry user, and util-linux's runuser grants that user no run, so a
+/// check asking runuser of it stopped every upgrade there (#2710). Each
+/// call is written to `d.runuser_log()`, so a law can see whether runuser
+/// ran at all. The `id` answers `id -u industry`, the one form the check
+/// of the checkout may ask, with `industry_uid`, and execs the machine's
+/// own `id` for anything else; each call is written to `d.id_log()`. Any
+/// line the `runuser` is given other than the host's one line for a run as
+/// a user, `-u <user> -- <cmd>`, is refused with exit 1, so a command that
+/// asked the machine another way fails the law that ran it rather than
+/// passing on a fake that guessed.
+fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
     let bin = d.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    let id = real_id();
     let scripts = [
         (
             "logger",
@@ -97,6 +226,34 @@ fn command(d: &Checkout, tag: &str) -> (i32, String) {
         (
             "incus",
             "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
+        ),
+        (
+            "runuser",
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}' \n\
+                 if [ \"$({id} -u)\" != 0 ]; then\n\
+                 echo 'runuser: may not be used by non-root users' >&2\n\
+                 exit 1\n\
+                 fi\n\
+                 if [ \"$1\" = -u ] && [ \"$3\" = -- ]; then shift 3; exec \"$@\"; fi\n\
+                 echo 'fake runuser: not the line for a run as a user' >&2\n\
+                 exit 1\n",
+                d.runuser_log().display(),
+            ),
+        ),
+        (
+            "id",
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$*\" >> '{}' \n\
+                 if [ \"$#\" -eq 2 ] && [ \"$1\" = -u ] && [ \"$2\" = industry ]; then\n\
+                 echo {industry_uid}\n\
+                 exit 0\n\
+                 fi\n\
+                 exec {id} \"$@\"\n",
+                d.id_log().display(),
+            ),
         ),
     ];
     for (name, text) in scripts {
@@ -142,7 +299,11 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
     let (code, err) = command(&d, "0.9");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v2.30.0"), "nothing was written");
+    assert_eq!(
+        d.factory(),
+        factory_toml(&d.client_dir(), "v2.30.0"),
+        "nothing was written"
+    );
     let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
     let lines: Vec<_> = journal.lines().collect();
     assert_eq!(lines.len(), 2, "{journal}");
@@ -168,7 +329,7 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     // A person's edit that is not committed yet.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml("v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
     )
     .unwrap();
     let (code, err) = command(&d, "v2.31.0");
@@ -176,7 +337,125 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml("v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
         "the edit is left to its author"
+    );
+}
+
+/// The check of the settings checkout runs git itself when the process
+/// already is the industry user: that user is what the elevated run of
+/// `sudo industry factory upgrade` becomes on a host, and the machine's
+/// runuser refuses every caller that is not root, its own user among
+/// them, so a check asking runuser of it stopped every host upgrade. The
+/// fake `runuser` refuses here as util-linux's does, and the fake `id`
+/// makes this process the industry user.
+#[test]
+fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
+    let me = my_uid();
+    let d = Checkout::release("v2.30.0");
+    sh(
+        &d.repo,
+        "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+         && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+    );
+    // A person's edit that is not committed yet: the user's own git sees
+    // it, and the bump is refused as it is on root's line.
+    std::fs::write(
+        d.repo.join("factories/a/factory.toml"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
+    )
+    .unwrap();
+    let (code, err) = run_as(&d, "v2.31.0", me);
+    assert_eq!(code, 78, "{err}");
+    assert!(err.contains("not committed"), "{err}");
+    assert_eq!(
+        d.factory(),
+        factory_toml(&d.client_dir(), "v2.31.9"),
+        "the edit is left to its author"
+    );
+    assert_eq!(
+        d.runuser_log_lines(),
+        Vec::<String>::new(),
+        "the industry user asks runuser for nothing, and gets nothing"
+    );
+
+    // The same file put back as it was committed: the check passes with
+    // the user's own git, and the run goes on until the fake machine
+    // answers it, far from the check.
+    std::fs::write(
+        d.repo.join("factories/a/factory.toml"),
+        factory_toml(&d.client_dir(), "v2.30.0"),
+    )
+    .unwrap();
+    let (code, err) = run_as(&d, "v2.31.0", me);
+    assert_eq!(code, 1, "{err}");
+    assert!(!err.contains("cannot check"), "{err}");
+    assert!(!err.contains("git status"), "{err}");
+    assert!(
+        err.contains("not allowed in this test"),
+        "the run went on to the fake machine: {err}"
+    );
+    assert_eq!(
+        d.runuser_log_lines(),
+        Vec::<String>::new(),
+        "the industry user asks runuser for nothing, and gets nothing"
+    );
+    assert_eq!(
+        d.id_log_lines(),
+        ["-u industry", "-u industry"],
+        "the uid of the user is asked once per run, and in no other form"
+    );
+}
+
+/// A caller that is neither root nor the industry user is refused before
+/// the checkout is read, by name: the check answers whether root may
+/// later act on settings that user can write, so no third process may
+/// drive it. The refusal says who it runs as, who it needs, and how to
+/// run the command.
+#[test]
+fn a_caller_that_is_neither_root_nor_the_industry_user_is_refused_by_name() {
+    let me = my_uid();
+    let d = Checkout::release("v2.30.0");
+    sh(
+        &d.repo,
+        "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+         && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+    );
+    let committed = factory_toml(&d.client_dir(), "v2.30.0");
+    // A dirty checkout first: the refusal may not depend on the
+    // checkout, because it comes before the checkout is read.
+    std::fs::write(
+        d.repo.join("factories/a/factory.toml"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
+    )
+    .unwrap();
+    let (code, err) = run_as(&d, "v2.31.0", me + 1);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains(&me.to_string()), "names who it runs as: {err}");
+    assert!(
+        err.contains("industry"),
+        "names the industry user it needs: {err}"
+    );
+    assert!(
+        err.contains(&(me + 1).to_string()),
+        "names that user's uid: {err}"
+    );
+    assert!(err.contains("sudo"), "says how to run it: {err}");
+    assert!(!err.contains("cannot check"), "{err}");
+    // The same file put back as it was committed: the same refusal, so
+    // nothing of the checkout was read either way.
+    std::fs::write(d.repo.join("factories/a/factory.toml"), committed.as_str()).unwrap();
+    let (code, err2) = run_as(&d, "v2.31.0", me + 1);
+    assert_eq!(code, 1, "{err2}");
+    assert_eq!(err2, err, "dirty and clean give the same refusal");
+    assert_eq!(
+        d.factory(),
+        committed,
+        "no bump was written, dirty or clean"
+    );
+    assert_eq!(
+        d.runuser_log_lines(),
+        Vec::<String>::new(),
+        "no runuser, and no git behind one"
     );
 }

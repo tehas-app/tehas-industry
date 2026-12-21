@@ -7,7 +7,7 @@
 use settings::load;
 
 const INDUSTRY: &str = r#"
-[github]
+[adapter]
 app_id = 1
 
 [backend]
@@ -144,7 +144,7 @@ fn each_sample_as_a_value_is_refused_naming_its_key_and_shape() {
                 "{shape} not in {problems:#?}"
             );
             assert!(
-                problems.iter().all(|p| !p.contains(&sample.value)),
+                problems.iter().all(|p| !sample.shows_in(p)),
                 "the value is printed in {problems:#?}"
             );
         }
@@ -173,11 +173,7 @@ fn a_sample_joined_to_a_word_is_refused_as_the_gate_refuses_it() {
     let joined = joined_samples();
     // The shapes the gate reads inside a word each have a case that the
     // mask's find misses, so the test is not empty.
-    let shapes = [
-        redact::Shape::GithubToken,
-        redact::Shape::GithubFineGrained,
-        redact::Shape::ModelKey,
-    ];
+    let shapes = [redact::Shape::HostToken, redact::Shape::ModelKey];
     for shape in shapes {
         assert!(
             joined
@@ -235,11 +231,11 @@ fn a_joined_token_in_a_comment_or_unquoted_names_its_place() {
 fn a_short_tail_or_an_expansion_after_a_prefix_in_a_word_passes() {
     // Under 20 word characters after the prefix, or the rest read from
     // elsewhere when the file runs: the gate refuses neither.
-    let short = format!("abc_{}{}", redact::GITHUB_PREFIXES[0], "x".repeat(19));
+    let short = format!("abc_{}{}", host_prefix(), "x".repeat(19));
     let lines = [
         format!("NOTE={short}"),
-        format!("NOTE=\"abc_{}${{TEHAS_X}}\"", redact::GITHUB_PREFIXES[0]),
-        format!("NOTE=abc_{}$TEHAS_REST", redact::GITHUB_PREFIXES[3]),
+        format!("NOTE=\"abc_{}${{TEHAS_X}}\"", host_prefix()),
+        format!("NOTE=abc_{}$TEHAS_REST", host_prefix()),
         "NOTE=\"task-${TEHAS_NAME}\"".to_owned(),
     ];
     for line in lines {
@@ -293,7 +289,7 @@ fn ssh_public_keys_are_no_secret() {
 
 #[test]
 fn a_secret_name_is_refused_once_by_its_name() {
-    let token = format!("{}{}", redact::GITHUB_PREFIXES[0], "MadeUp0Tok3n".repeat(3));
+    let token = token();
     let repo = Repo::new();
     repo.write(
         "factories/acme-web/instance.env",
@@ -308,9 +304,14 @@ fn a_secret_name_is_refused_once_by_its_name() {
     );
 }
 
-/// A made-up GitHub token, joined so no file holds one whole.
+/// One of the code host's prefixes, for a test that needs no certain one.
+fn host_prefix() -> &'static str {
+    redact::host_prefixes().next().unwrap()
+}
+
+/// A made-up host token, joined so no file holds one whole.
 fn token() -> String {
-    format!("{}{}", redact::GITHUB_PREFIXES[0], "MadeUp0Tok3n".repeat(3))
+    format!("{}{}", host_prefix(), "MadeUp0Tok3n".repeat(3))
 }
 
 #[test]
@@ -589,7 +590,7 @@ fn a_key_written_twice_in_json_is_checked_at_each_value() {
         repo.write(file, &text);
         let problems = repo.problems();
         let says = format!(
-            "{file}: {place} holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+            "{file}: {place} holds what looks like a secret (HostToken); secrets go in industry's secrets, never in the repository"
         );
         assert!(
             problems.contains(&says),
@@ -615,7 +616,7 @@ fn a_commented_copy_of_a_variable_names_its_line() {
     let problems = repo.problems();
     let at = |place: &str| {
         format!(
-            "factories/acme-web/instance.env: {place} holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+            "factories/acme-web/instance.env: {place} holds what looks like a secret (HostToken); secrets go in industry's secrets, never in the repository"
         )
     };
     assert_eq!(problems, [at("NOTE"), at("line 4")]);
@@ -650,13 +651,13 @@ fn a_token_in_a_comment_or_after_a_secret_name_is_refused() {
             "instance.env",
             format!("{ENV}GH_TOKEN=$TEHAS_X # {token}\n"),
             "line 3",
-            "GithubToken",
+            "HostToken",
         ),
         (
             "instance.env",
             format!("{ENV}GH_TOKEN=\"$TEHAS_X\" {token}\n"),
             "line 3",
-            "GithubToken",
+            "HostToken",
         ),
     ];
     for (file, text, place, shape) in cases {
@@ -689,7 +690,7 @@ fn the_variable_whose_value_holds_the_secret_is_named() {
     assert_eq!(
         repo.problems(),
         [
-            "factories/acme-web/instance.env: NOTE holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+            "factories/acme-web/instance.env: NOTE holds what looks like a secret (HostToken); secrets go in industry's secrets, never in the repository"
         ],
     );
     // A name that looks secret is said by its name, once, and the other
@@ -744,7 +745,7 @@ fn a_key_that_looks_secret_is_refused_by_where_it_stands() {
                 "{shape} not in {problems:#?}"
             );
             assert!(
-                problems.iter().all(|p| !p.contains(&sample.value)),
+                problems.iter().all(|p| !sample.shows_in(p)),
                 "the value is printed in {problems:#?}"
             );
         }
@@ -757,7 +758,7 @@ fn a_key_that_looks_secret_is_refused_by_where_it_stands() {
     assert_eq!(
         problems,
         [
-            "industry.toml: a key at the top holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+            "industry.toml: a key at the top holds what looks like a secret (HostToken); secrets go in industry's secrets, never in the repository"
         ],
     );
 }
@@ -788,7 +789,7 @@ fn a_json_file_that_does_not_parse_is_refused_without_its_text() {
 
 #[test]
 fn a_secret_outside_an_assignment_names_its_line() {
-    let token = format!("{}{}", redact::GITHUB_PREFIXES[3], "MadeUp0Tok3n".repeat(3));
+    let token = token();
     let repo = Repo::new();
     repo.write(
         "factories/acme-web/instance.env",
@@ -798,14 +799,14 @@ fn a_secret_outside_an_assignment_names_its_line() {
     assert_eq!(
         problems,
         [
-            "factories/acme-web/instance.env: line 3 holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+            "factories/acme-web/instance.env: line 3 holds what looks like a secret (HostToken); secrets go in industry's secrets, never in the repository"
         ],
     );
 }
 
 #[test]
 fn a_toml_file_that_does_not_parse_prints_no_secret() {
-    let token = format!("{}{}", redact::GITHUB_PREFIXES[0], "MadeUp0Tok3n".repeat(3));
+    let token = token();
     for file in ["industry.toml", "factories/acme-web/factory.toml"] {
         let repo = Repo::new();
         repo.write(file, &format!("{FACTORY}note = {token}\n"));

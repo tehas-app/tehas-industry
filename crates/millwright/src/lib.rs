@@ -10,7 +10,10 @@
 //! The crate also builds `industry-millwright`, the millwright skill's
 //! helper: the verbs that hold logic for the skill's scripts (`factory`,
 //! `overlap`, `stuck`, `titles`, `stale`, `held`,
-//! `approvals`, `file-issue`, `reserved`, `release`, `audit-agent`), and the
+//! `approvals`, `file-issue`, `reserved`, `release`, `audit-agent`), the
+//! ten neutral item verbs that answer themselves on tehas's ports
+//! (`change`, `issue`, `branch`, `epics`, `list`, `edit`, `comment`,
+//! `mark`, `open`, `close`), and the
 //! memory's verbs,
 //! all of `mw-mem` (`mem`). It starts no cycle;
 //! the factory's dispatcher does.
@@ -25,11 +28,16 @@ mod factory;
 pub mod facts;
 mod file_issue;
 mod hold;
+mod item;
 pub mod marker;
 pub mod mem;
 mod overlap;
 mod pseudonym;
 mod pulls;
+// The `millwright-decisions` and `millwright-inbox` records of `industry-mcp`,
+// read from this crate's own tickets index (#1952). Private, its items named
+// at the root below, so millwright keeps D4's five public modules.
+mod records;
 mod release;
 mod reserved;
 mod run;
@@ -58,18 +66,22 @@ pub use comment::{markers, question_of, render};
 pub use factory::read::{
     Follow, Found as ReadFound, Listed, Part as ReadPart, cycle_lines, cycles, disk_lines, epic,
     eras_report, held, image_eras, last_end, last_runs, line_time, mark_refused, mark_time,
-    mark_words, part_line, references, refused as read_refused, status_lines,
+    mark_words, part_line, refused as read_refused, status_lines,
 };
 pub use factory::{
-    Chain, Env, Next, Park, ParkReads, Sites, SweepReads, chain, park, park_evidence, queued,
-    run as factory_run, stops, sweep,
+    Chain, Env, MCP_STATUS_JSON, Next, Park, ParkReads, Sites, SweepReads, chain, park,
+    park_evidence, queued, run as factory_run, stops, sweep,
 };
 pub use file_issue::{
-    BAD_USAGE, Finding, GH_FAILED, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
+    ADAPTER_FAILED, BAD_USAGE, Finding, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
     Settings as FileIssueSettings, TOKEN, USAGE, Verb, comment, file, parse, refused_in_audit,
     run as file_issue_run, search,
 };
 pub use hold::{line as hold_line, live};
+pub use item::{
+    Call as ItemCall, NOT_READ, Settings as ItemSettings, Verb as ItemVerb, WRITE_FAILED,
+    parse as item_parse, refused_in_audit as item_refused_in_audit, run as item_run,
+};
 pub use overlap::{
     Change, FILES_MAX, Found as OverlapFound, Kind as OverlapKind, LINE_MAX, Line, Running, exit,
     line as overlap_line, meets, overlap, paths, shared,
@@ -77,6 +89,11 @@ pub use overlap::{
 pub use pseudonym::{Places as PseudonymPlaces, run as pseudonym_run};
 pub use pulls::{
     Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, factorys, is_login, keep, stuck_of,
+};
+pub use records::{
+    Citation, Decision, KINDS, Left, PRECEDENTS_MAX, RECORDS_MAX, Records, STOP_LABEL,
+    Said as RecordsSaid, Store, TEXT_MAX, cited, decisions, inbox, is_kind, is_sig, readable,
+    said_text, then,
 };
 pub use release::{
     Closer, Io, Memory, Part as ReleasePart, Stands, TagFacts, TagState, Tracker,
@@ -89,10 +106,10 @@ pub use reserved::{
 pub use run::{DELTA_MAX, HostStart, Report, gateway, run, sync};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
-    say as say_once,
+    say as say_once, set_adapter_rows,
 };
 pub use stale::{
-    Ask, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, Touch, asks,
-    hours, read as stale_read, stale,
+    Ask, AskOutcome, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED,
+    Touch, asks, hours, read as stale_read, stale,
 };
 pub use sweep::run as sweep_run;

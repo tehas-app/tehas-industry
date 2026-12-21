@@ -1,6 +1,8 @@
 {
   "status": 409,
   "body": {
-    "error": "A version bump waits to be released."
+    "type": "urn:tehas:industry:conflict",
+    "title": "A version bump waits to be released.",
+    "status": 409
   }
 }

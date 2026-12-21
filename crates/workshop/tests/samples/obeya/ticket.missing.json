@@ -1,6 +1,8 @@
 {
   "status": 404,
   "body": {
-    "error": "There is nothing here by that name."
+    "type": "urn:tehas:industry:not-found",
+    "title": "There is nothing here by that name.",
+    "status": 404
   }
 }

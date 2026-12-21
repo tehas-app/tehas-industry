@@ -34,9 +34,9 @@
 //!   the pass's environment holds more credentials than any list of them
 //!   (a harness's own messaging token is one), so what is not named stays.
 //! - The network stays, for the agent's model. No forge credential is in
-//!   reach: no `GH_` or `GITHUB_` variable, an empty `gh` configuration, a
-//!   git configuration with no credential helper that sends every push to a
-//!   transport that does not exist, and no SSH agent. The agent's own model
+//!   reach: no `GH_` or `GITHUB_` variable, a git configuration with no
+//!   credential helper that sends every push to a transport that does not
+//!   exist, no login in the empty home, and no SSH agent. The agent's own model
 //!   login is the one credential it may see: [`KEEP_ENV`] names the paths of
 //!   the agent's install and login to show it, read-only, and refuses any
 //!   that is or holds a credential of the pass ([`forbidden`]).
@@ -103,7 +103,7 @@ pub const USAGE: &str = "usage: industry-millwright audit-agent <clone> <brief-f
   login to show it read-only (absolute, or relative to the home); one that
   is or holds ~/.ssh, ~/.config, ~/.gnupg, a secrets folder or a path a
   forge or key variable names is refused. No forge credential: no GH_ or
-  GITHUB_ variable, an empty gh configuration, a git configuration that
+  GITHUB_ variable, no login in the empty home, a git configuration that
   pushes nowhere and has no credential helper, no SSH agent, and neither
   MW_MCP_KEY_FILE nor MW_CHAT_KEY_FILE. MW_AUDIT=1 marks it,
   and file-issue refuses new and comment there. What the agent prints is
@@ -229,12 +229,11 @@ pub fn passed_names(value: Option<&str>) -> Result<Vec<String>, String> {
 }
 
 /// The agent's environment: of `parent`, only what [`PASSED`], `LC_` and
-/// `named` cover and [`dropped`] does not, and the audit's own `gh` and git
+/// `named` cover and [`dropped`] does not, and the audit's own git
 /// configuration.
 pub fn environment(
     parent: impl IntoIterator<Item = (String, String)>,
     named: &[String],
-    gh_dir: &Path,
     git_config: &Path,
 ) -> BTreeMap<String, String> {
     let passed = |k: &str| {
@@ -242,8 +241,6 @@ pub fn environment(
     };
     let mut env: BTreeMap<String, String> = parent.into_iter().filter(|(k, _)| passed(k)).collect();
     for (k, v) in [
-        ("GH_CONFIG_DIR", gh_dir.display().to_string()),
-        ("GH_PROMPT_DISABLED", "1".to_owned()),
         ("GIT_CONFIG_GLOBAL", git_config.display().to_string()),
         ("GIT_CONFIG_NOSYSTEM", "1".to_owned()),
         ("GIT_TERMINAL_PROMPT", "0".to_owned()),
@@ -434,7 +431,15 @@ pub fn bwrap_args(layout: &Layout, look: impl Fn(&Path) -> Option<Kind>) -> Vec<
     a
 }
 
-/// Whether a clone's git configuration carries a credential: a GitHub token
+/// Whether `lower`, a text in lower case, holds one of the code host's token
+/// `prefixes`, which may have capitals of their own. Nothing is asked of
+/// what follows, so a prefix of three letters or so would find itself in a
+/// clean configuration: the vetted list has none that short today.
+fn names_a_token<'a>(lower: &str, mut prefixes: impl Iterator<Item = &'a str>) -> bool {
+    prefixes.any(|p| lower.contains(&p.to_ascii_lowercase()))
+}
+
+/// Whether a clone's git configuration carries a credential: a host token
 /// anywhere, a URL anywhere (a remote's `url` or `pushurl`, an `insteadOf`
 /// section's name) with a password, or an http one with a user, or an extra
 /// header (how `actions/checkout` keeps its token). The clone is shown to
@@ -443,7 +448,7 @@ pub fn bwrap_args(layout: &Layout, look: impl Fn(&Path) -> Option<Kind>) -> Vec<
 /// is one too many, and no prose is refused there.
 pub fn credential_in(git_config: &str) -> bool {
     let lower = git_config.to_ascii_lowercase();
-    if lower.contains("extraheader") || redact::GITHUB_PREFIXES.iter().any(|p| lower.contains(p)) {
+    if lower.contains("extraheader") || names_a_token(&lower, redact::host_prefixes()) {
         return true;
     }
     lower.match_indices("://").any(|(i, _)| {
@@ -698,7 +703,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
     }
     // The git configuration sits in the clone's own git folder, which the
     // agent sees read-only, so nothing is left in the tree and a second
-    // audit of another clone has its own. gh's folder is in the empty home.
+    // audit of another clone has its own.
     let audit_dir = git_dir.join("audit");
     let git_config = audit_dir.join("gitconfig");
     let made =
@@ -710,7 +715,7 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
         );
         return 64;
     }
-    let env = environment(passed, &named, &home.join(".config/gh"), &git_config);
+    let env = environment(passed, &named, &git_config);
     // Pipes, not this process's own output: through /proc/self/fd the agent
     // could reopen a file this writes to (a pass's log) to read it.
     let child = Command::new(BWRAP)
@@ -750,5 +755,18 @@ pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
             eprintln!("industry-millwright: {BWRAP}: {e}");
             127
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every prefix of the list today is lower case, so this one is made up.
+    #[test]
+    fn a_prefix_with_capitals_is_found_in_the_lowered_text() {
+        let made_up = || ["MadeUp_"].into_iter();
+        assert!(names_a_token("url = https://madeup_1@h/r", made_up()));
+        assert!(!names_a_token("url = https://madeup@h/r", made_up()));
     }
 }

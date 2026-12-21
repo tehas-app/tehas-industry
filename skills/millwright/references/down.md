@@ -23,7 +23,7 @@ or the proxy in front of the server. The adapter's sweep then reads the
 health page and says so on a first line, `source health-page (mcp refused:
 <status>)`; `industry status` marks that factory `stops not read`, and a
 factory with no status at all `unreadable`, and exits 1 when it read none.
-Read the stops from GitHub, and say in the report what was not read and why.
+Read the stops from the adapter, and say in the report what was not read and why.
 Do not take a quiet sweep for an industry with nothing to do.
 
 ## Watching between passes

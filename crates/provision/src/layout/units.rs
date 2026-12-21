@@ -1,6 +1,6 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them.
 //! The units inside the containers are each container's own (`workshop`,
-//! `wizard`, `obeya`), so the layout names no container.
+//! `obeya`), so the layout names no container.
 
 use std::path::Path;
 
@@ -72,6 +72,120 @@ const MILLWRIGHT: [(&str, &str); 2] = [
         include_str!("../../../../deploy/system/industry-millwright.timer"),
     ),
 ];
+
+/// The adapter host's unit, one instance per row, as `deploy/system/`
+/// holds it with its `@…@` marks. `init --units-only` renders it once per
+/// row; nothing else reads the template.
+pub const ADAPTER_TEMPLATE: &str =
+    include_str!("../../../../deploy/system/industry-adapter@.service");
+
+/// The unit name of the adapter host of one row.
+pub fn adapter_unit_name(id: &str) -> String {
+    format!("industry-adapter@{id}.service")
+}
+
+/// The files of `deploy/system/` that `init` never writes under their own
+/// name: the adapter host's unit reaches a host as one rendered instance
+/// per row (`adapter_unit`), so its bare template name stands in
+/// `deploy/system/` and in this list and not in the list of `units`. The
+/// law in `tests/it/units.rs` reads the two lists as one: a file in neither
+/// would sit in the repository and never be installed, and a name in one
+/// list alone stops the law.
+pub const INSTANCE_ONLY: [&str; 1] = ["industry-adapter@.service"];
+
+/// The drop-in that says again, after a container image's own drop-in,
+/// what the image's generator undoes for every service. Its name sorts
+/// after `zzz-lxc-service.conf`.
+pub const ADAPTER_DROPIN_NAME: &str = "zzzz-tehas.conf";
+
+/// What the adapter host's drop-in says: its two credentials and the four
+/// protections a container image's drop-in turns off.
+pub fn adapter_dropin(id: &str) -> String {
+    format!(
+        "# Written by industry init --units-only, beside the unit: the generator \
+         # of a container image writes service.d/zzz-lxc-service.conf for every \
+         # service and undoes these lines, and a line in the unit loses to it. \
+         # This name sorts after that one, and on a plain host it says what the \
+         # unit says. An edit here is lost.\n\
+         [Service]\n\
+         LoadCredential=upstream-cert:/etc/industry/adapter/{id}/client.pem\n\
+         LoadCredential=upstream-key:/etc/industry/adapter/{id}/client.key\n\
+         NoNewPrivileges=yes\n\
+         ProtectProc=invisible\n\
+         ProtectKernelTunables=yes\n\
+         ProtectControlGroups=yes\n"
+    )
+}
+
+/// What one row's adapter unit is rendered from: the row and its host, the
+/// pinned program it runs, and the listener it reaches.
+#[derive(Clone, Copy, Debug)]
+pub struct AdapterSpec<'a> {
+    pub id: &'a str,
+    pub repo: &'a str,
+    pub lib: &'a str,
+    pub tag: &'a str,
+    pub login_uid: u32,
+    pub listener: &'a str,
+    pub pins: &'a [String],
+    pub listener_addresses: &'a [String],
+    pub extra_env: &'a [String],
+    pub extra_paths: &'a [String],
+}
+
+/// One row's adapter unit as `init --units-only` renders it: the template
+/// with its marks filled, and the lines root adds for the settings
+/// repository's row and a container row. Returns the unit's file name, its
+/// text, and the drop-in's file name and text.
+pub fn adapter_unit(spec: &AdapterSpec<'_>) -> Vec<(String, String)> {
+    let AdapterSpec {
+        id,
+        repo,
+        lib,
+        tag,
+        login_uid,
+        listener,
+        pins,
+        listener_addresses,
+        extra_env,
+        extra_paths,
+    } = *spec;
+    let env: String = extra_env
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<Vec<_>>()
+        .join("");
+    let paths: String = extra_paths
+        .iter()
+        .map(|p| format!("ReadWritePaths={p}\n"))
+        .collect::<Vec<_>>()
+        .join("");
+    let text = ADAPTER_TEMPLATE
+        .replace("@REPO@", repo)
+        .replace("@ID@", id)
+        .replace("@LIB@", lib)
+        .replace("@TAG@", tag)
+        .replace("@UID@", &login_uid.to_string())
+        .replace("@LISTENER@", listener)
+        .replace("@PINS@", &pins.join(" "))
+        .replace("@LISTENER_ADDRESSES@", &listener_addresses.join(" "))
+        .replace("@EXTRA_ENV@\n", &env)
+        .replace("@EXTRA_PATHS@\n", &paths);
+    // The credential host is no repository's host: it stands without the
+    // repository its host would speak for.
+    let text = if repo.is_empty() {
+        text.replace("Environment=TEHAS_REPO=\n", "")
+    } else {
+        text
+    };
+    vec![
+        (adapter_unit_name(id), text),
+        (
+            format!("{}.d/{}", adapter_unit_name(id), ADAPTER_DROPIN_NAME),
+            adapter_dropin(id),
+        ),
+    ]
+}
 
 /// Every unit as (file name, contents). `settings` is the directory with
 /// `industry.toml`, inside the checkout or the checkout itself. With

@@ -8,7 +8,6 @@
   "body": {
     "type": "urn:tehas:industry:not-a-pool-path",
     "title": "not a pool's /v1 path",
-    "status": 404,
-    "error": "not a pool's /v1 path"
+    "status": 404
   }
 }

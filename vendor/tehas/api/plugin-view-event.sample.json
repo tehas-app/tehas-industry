@@ -1,0 +1,7 @@
+{
+  "type": "event",
+  "v": 1,
+  "id": "s1",
+  "name": "board.updated",
+  "data": "{\"title\":\"Weekly board\"}"
+}

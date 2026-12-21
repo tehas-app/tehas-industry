@@ -5,11 +5,10 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
-/// The most items a caller takes. More than this is `Unread(Cut)`, but
-/// for a delta (`Tickets::delta`, `Blueprints::delta`, `CodeHost::delta`):
-/// past the bound a delta answers a page of its first changes, oldest
-/// first, at most `bound` and never none, with `more` and a `next` that
-/// resumes after them.
+/// The most items a caller takes. More than this is `unread` of `cut`, but
+/// for the delta read of tickets, blueprints or changes: past the bound a
+/// delta answers a page of its first changes, oldest first, at most `bound`
+/// and never none, with `more` and a `next` that resumes after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Bound(NonZeroU32);
@@ -35,10 +34,10 @@ impl From<NonZeroU32> for Bound {
 /// How much of a list of events a caller takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Window {
-    /// Every event, paged whole, or `Unread(Cut)` past the bound.
+    /// Every event, paged whole, or `unread` of `cut` past the bound.
     Whole(Bound),
-    /// The newest n, oldest first, each whole, answered as `Took` with
-    /// `more`. More events than n is not a fault: a stale read wants the
+    /// The newest n, oldest first, each whole, answered whole with `more`.
+    /// More events than n is not a fault: a stale read wants the
     /// last 50 of a busy change, a queue read the last 100 of a ticket's
     /// marks.
     Last(NonZeroU32),
@@ -53,8 +52,8 @@ pub const ALL_MAX: Bound = Bound(NonZeroU32::new(1000).unwrap());
 /// longer list is `Unread(Cut)`, as a bound is.
 pub const OPEN_PULLS_PAGES_MAX: u32 = 50;
 
-/// How much of a ticket or a blueprint a read takes: its notes, and a
-/// ticket's history (`Depth::notes`, `Depth::history`).
+/// How much of a ticket or a blueprint a read takes: how many notes, and
+/// what window of a ticket's history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Depth {
     /// The last `notes` notes, text cut to the adapter's bound. No history:
@@ -64,14 +63,15 @@ pub enum Depth {
         notes: u8,
     },
     /// The newest `notes` notes, oldest first, each with its text whole,
-    /// answered as `Took` with `more`. A note too large to give whole makes
-    /// the read `Unread(TooLarge)`, never a cut text. A ticket's history is
+    /// answered whole with `more`. A note too large to give whole makes the
+    /// read `unread` of `too-large`, never a cut text. A ticket's history is
     /// its newest `notes` events, with `more`.
     Last {
         /// How many notes.
         notes: NonZeroU32,
     },
-    /// Every note and event, paged whole, or `Unread(Cut)` past `ALL_MAX`.
+    /// Every note and event, paged whole, or `unread` of `cut` past the largest
+    /// bound.
     All,
 }
 

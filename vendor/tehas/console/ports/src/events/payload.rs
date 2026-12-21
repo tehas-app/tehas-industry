@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::words::key_of;
 use super::{rfc3339, CycleId, End, Event, How, Key, LimitState, Name, Payload, QuestionChoice};
 use super::{QuestionNo, RunnerWord, Stop};
+use crate::WorkOrderId;
 use crate::{Account, Act, At, BlueprintNo, ChangeNo, CloseReason, Login, QuestionKind, TicketKey};
 
 /// A cycle's start is on record. Witness: `running[]` of `status --json`.
@@ -27,6 +28,11 @@ pub struct CycleStarted {
     /// Who started it, left out for a cycle run by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Login>,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -37,7 +43,8 @@ new!(
         how: How
     },
     ticket,
-    by
+    by,
+    work_order
 );
 
 /// A cycle's history line is written. Witness: a work line of
@@ -81,6 +88,11 @@ pub struct CycleEnded {
     /// The change the line names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<ChangeNo>,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -97,7 +109,8 @@ new!(
     status,
     parked,
     signalled,
-    change
+    change,
+    work_order
 );
 
 /// A cycle's history line says it parked. Witness: such a work line.
@@ -140,6 +153,11 @@ pub struct CycleParked {
     /// The change the line names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<ChangeNo>,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -157,7 +175,8 @@ new!(
     failure_cause,
     provider,
     repeat,
-    change
+    change,
+    work_order
 );
 
 /// A question is recorded. Witness: `tehas question --json --after <id>`.
@@ -181,6 +200,11 @@ pub struct QuestionAsked {
     /// none on a planning question the issue no longer waits on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<QuestionChoice>,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -191,7 +215,8 @@ new!(
         asked_at: At
     },
     cycle,
-    choices
+    choices,
+    work_order
 );
 
 /// A cycle left a change for review. Witness: a work line with `change`,
@@ -211,15 +236,23 @@ pub struct ChangeOffered {
     /// The end's time, the line's `ended`.
     #[serde(with = "rfc3339")]
     pub at: At,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
-new!(ChangeOffered {
-    change: ChangeNo,
-    blueprint: BlueprintNo,
-    cycle: CycleId,
-    end: End,
-    at: At
-});
+new!(
+    ChangeOffered {
+        change: ChangeNo,
+        blueprint: BlueprintNo,
+        cycle: CycleId,
+        end: End,
+        at: At
+    },
+    work_order
+);
 
 /// An allowed account's act is recorded. Witness: the act in the tickets
 /// port's history.
@@ -280,6 +313,11 @@ pub struct ChangeMerged {
     /// When.
     #[serde(with = "rfc3339")]
     pub at: At,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -287,7 +325,8 @@ new!(
         change: ChangeNo,
         at: At
     },
-    blueprint
+    blueprint,
+    work_order
 );
 
 /// `tehas limit --json` without `api`, after a write that changed the

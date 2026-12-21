@@ -37,12 +37,20 @@
     "cycle-ids",
     "questions",
     "events",
-    "config-set"
+    "config-set",
+    "plugins",
+    "adapter",
+    "adapter-upstream",
+    "adapter-upstream-login"
   ],
   "flags": {
     "lean": false,
     "plugins": false,
-    "adapter": false
+    "adapter": true,
+    "adapter-upstream": true,
+    "work-orders": false,
+    "remote-runner": false,
+    "adapter-egress": false
   },
   "millwright": null,
   "poll": {
@@ -50,7 +58,9 @@
       "at": 1761400000,
       "wallMs": 24000,
       "cpuMs": 3100,
+      "calls": 3,
       "gh": 3,
+      "adapter": 2,
       "writes": null,
       "starts": 0,
       "kinds": null,
@@ -62,5 +72,8 @@
       "writes": null
     }
   },
-  "store": "8f14e45fceea167a5a36dedd4bea2543"
+  "store": "8f14e45fceea167a5a36dedd4bea2543",
+  "project": {
+    "recorded": false
+  }
 }

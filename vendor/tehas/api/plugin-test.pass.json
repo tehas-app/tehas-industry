@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "tests": [
+    {"file": "dist/test/map.wasm", "cases": [{"name": "draws the map"}, {"name": "keeps the old map"}]}
+  ],
+  "passed": 2,
+  "failed": 0
+}

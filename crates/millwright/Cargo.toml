@@ -10,11 +10,20 @@ publish.workspace = true
 name = "industry-millwright"
 path = "src/main.rs"
 
+# Calls a factory's read-only MCP server, and answers millwright's two
+# verbs from this crate's own tickets index.
+[[bin]]
+name = "industry-mcp"
+path = "src/bin/industry_mcp.rs"
+
 [dependencies]
+# The skills commit's git words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
+port-site = { path = "../port-site" }
 net = { path = "../net" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
@@ -25,10 +34,18 @@ settings = { path = "../settings" }
 sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
-github-client = { path = "../github-client" }
+mcp = { path = "../mcp" }
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# The test host: `Hosts` serves a child run of the millwright its laws aim
+# at over the rows file the seam names.
+port-site = { path = "../port-site", features = ["testing"] }
+# The fake chat that industry-mcp's `chat-send` tests post to.
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

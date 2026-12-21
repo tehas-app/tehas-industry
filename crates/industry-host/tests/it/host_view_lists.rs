@@ -57,7 +57,13 @@ fn lists() -> GuestPath {
 /// The example settings: no `[workshop]`, so nothing asks.
 fn example() -> settings::Settings {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    settings::load(&root).unwrap()
+    let dir = testing::TestDir::new("host-view-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
+    s
 }
 
 /// The example settings with a workshop: the poll runs, so the file is
@@ -77,7 +83,6 @@ fn with_workshop() -> settings::Settings {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     });
     s
@@ -214,7 +219,11 @@ fn kept_text_that_hides_on_the_host_says_unreadable() {
 /// host's layout, not the workshop's directory.
 #[test]
 fn the_units_and_the_read_name_one_state() {
-    let units = service_containers::workshop::workshop_units("/etc/industry", "http://127.0.0.1:1");
+    let units = service_containers::workshop::workshop_units(
+        "/etc/industry",
+        "http://127.0.0.1:1",
+        "https://code.example",
+    );
     let unit = units
         .iter()
         .find(|(name, _)| name == "industry-workshop.service")
@@ -238,6 +247,21 @@ fn the_units_and_the_read_name_one_state() {
         state,
         service_containers::workshop::STATE,
         "the poll's directory parted from the reader's: {started}"
+    );
+    // The workshop starts as root and becomes the user itself, so systemd
+    // must set no User= for it, and the ExecStart names the one keys folder
+    // the puts write into beside that state. This reader needs neither: it
+    // reads the ExecStart's --state alone.
+    assert!(
+        !unit.contains("User="),
+        "systemd would set the user, and serve could never read the sign-in folder: {unit}"
+    );
+    assert!(
+        started.contains(&format!(
+            "--keys {} --user millwright",
+            service_containers::workshop::KEYS
+        )),
+        "the sign-in folder parted from the one the puts write: {started}"
     );
     // The loop keeps its state under the host's own, filled by provision
     // from the host's layout: the same placeholder word, a different

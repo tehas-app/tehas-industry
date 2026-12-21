@@ -38,17 +38,14 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{App, Sender, person_key};
-use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
+use workshop::web::{App, Sender};
+use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
-    made_up_sign_ins,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item};
 
 const CHAT: &str = "chat.example.org";
 const INDUSTRY: &str = LANDING;
@@ -138,8 +135,6 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
-    /// The made-up GitHub app sites, kept while the sign-in arms answer.
-    _sign_dirs: Vec<TestDir>,
     addr: SocketAddr,
     /// The landing site's cookie of the test person.
     cookie: String,
@@ -153,7 +148,6 @@ struct Rig {
     /// signed-in person trades and the one asked with no session.
     pass_state: String,
     pass_state_out: String,
-    wizard_session: String,
     obeya_session: String,
     /// A second Obeya frame session, ended by the sign-out case.
     obeya_session2: String,
@@ -165,8 +159,7 @@ struct Rig {
     host_code: String,
     chat_nonce: String,
     chat_code: String,
-    /// Frame codes kept until a take case trades one.
-    wiz_code: String,
+    /// A frame code kept until a take case trades it.
     obeya_code: String,
 }
 
@@ -191,10 +184,6 @@ impl Rig {
             .with_host_sites(true),
         );
         app.sign_in_with(Arc::clone(&auth));
-        app.wizard_with(
-            WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
-                .with_factories([FACTORY.to_owned()]),
-        );
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
@@ -213,9 +202,10 @@ impl Rig {
             1_762_000_000,
         )
         .unwrap();
+        let person = Person::new(PERSON.into(), "gho_secret".into());
         let world = tehas_ports::fake::World::new()
             .private()
-            .person(person_key(PERSON).as_str(), PERSON);
+            .person(person.key(), PERSON);
         world.clone().ticket(1, |t| t.title("Add the snapshot"));
         world.clone().ticket(42, |t| t.title("The host's ticket"));
         app.keep_tickets(
@@ -230,16 +220,12 @@ impl Rig {
                 FACTORY.to_owned(),
                 Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
             )]),
-            None,
         );
-        // The sign-in arms answer against a made-up GitHub app, as web.rs
-        // does: the token exchange points at a closed port, so GitHub is
-        // never reached and a callback cannot finish here.
-        let (sign_sites, people, sign_dirs) = made_up_sign_ins(&[LANDING_ORIGIN, CHAT_ORIGIN]);
-        app.sign_in_sites(sign_sites, people);
-        let id = auth
-            .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
-            .unwrap();
+        // The sign-in goes through the home row's credential host since
+        // I-P15b: the rig names its client id, as web.rs does, and the
+        // authorize link is the shipped reach table's (tehas-app/tehas-industry#2926).
+        app.sign_in_via("client-id".into());
+        let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{SESSION}={id}");
         let out_cookie = format!(
             "{SESSION}={}",
@@ -259,16 +245,6 @@ impl Rig {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(app.clone().serve(listener));
-        let wizard_session = frame_session(
-            addr,
-            &cookie,
-            WIZARD,
-            "/wizard/take",
-            "x-industry-wizard",
-            WIZARD_KEY,
-        )
-        .await
-        .expect("the wizard's frame session");
         let obeya_session = frame_session(
             addr,
             &cookie,
@@ -299,7 +275,6 @@ impl Rig {
         let host_cookie3 = take_hand_off(addr, HOST_SITE, &nonce, &code).await;
         let (host_nonce, host_code) = hand_off(addr, &cookie, HOST_SITE, "/ticket/42").await;
         let (chat_nonce, chat_code) = hand_off(addr, &cookie, CHAT, "/nonsense").await;
-        let wiz_code = fresh_code(addr, &cookie, WIZARD).await;
         let obeya_code = fresh_code(addr, &cookie, OBEYA).await;
         // Two host-site hand-off states kept for the pass cases: the one
         // the signed-in person trades for the take link, and the one asked
@@ -310,7 +285,6 @@ impl Rig {
         let pass_state_out = hand_off_state(addr, HOST_SITE, "/ticket/42").await;
         Rig {
             _dir: dir,
-            _sign_dirs: sign_dirs,
             addr,
             cookie,
             out_cookie,
@@ -318,7 +292,6 @@ impl Rig {
             host_cookie3,
             pass_state,
             pass_state_out,
-            wizard_session,
             obeya_session,
             obeya_session2,
             host_cookie,
@@ -326,19 +299,17 @@ impl Rig {
             host_code,
             chat_nonce,
             chat_code,
-            wiz_code,
             obeya_code,
         }
     }
 
-    /// One request with the table's headers. `%COOKIE`, `%WIZARD`,
-    /// `%OBEYA` and `%OBEYA2` stand for the rig's own sign-in and frame
+    /// One request with the table's headers. `%COOKIE`, `%OBEYA` and
+    /// `%OBEYA2` stand for the rig's own sign-in and frame
     /// sessions, `%OUT` and `%OUT2` for the sign-out persons' landing
     /// sessions, `%HOST` and `%HOST3` for its host site's sessions,
     /// `%HOSTNONCE` and `%CHATNONCE` for a hand-off's nonce cookie.
     /// `%ETAG:<path>` stands for the entity tag that asset answers with.
-    /// A path or body naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE`,
-    /// `%OBEYACODE`, `%STATE` or `%STATE2` carries a one-use value kept
+    /// A path or body naming `%HOSTCODE`, `%CHATCODE`, `%OBEYACODE`, `%STATE` or `%STATE2` carries a one-use value kept
     /// for its case alone.
     async fn send(&self, c: &Case) -> Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
@@ -355,7 +326,6 @@ impl Rig {
                 "%COOKIE" => self.cookie.clone(),
                 "%OUT" => self.out_cookie.clone(),
                 "%OUT2" => self.out2_cookie.clone(),
-                "%WIZARD" => self.wizard_session.clone(),
                 "%OBEYA" => self.obeya_session.clone(),
                 "%OBEYA2" => self.obeya_session2.clone(),
                 "%HOST" => self.host_cookie.clone(),
@@ -393,7 +363,6 @@ impl Rig {
     fn expand(&self, s: &str) -> String {
         s.replace("%HOSTCODE", &self.host_code)
             .replace("%CHATCODE", &self.chat_code)
-            .replace("%WIZCODE", &self.wiz_code)
             .replace("%OBEYACODE", &self.obeya_code)
             // `%STATE2` first: `%STATE` is its prefix, and the shorter
             // name must not eat the longer one's marker.
@@ -503,7 +472,7 @@ fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
 }
 
 /// `origin`'s frame session: the code from `/auth/frame`, then its take.
-/// `header` names the program: `x-industry-wizard` or `x-industry-annex-key`.
+/// `header` names the program's key header: `x-industry-annex-key`.
 async fn frame_session(
     addr: SocketAddr,
     cookie: &str,
@@ -717,6 +686,11 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
                 .and_then(|(_, r)| r.split_once("</title>"))
                 .map(|(t, _)| t.to_owned())
                 .unwrap_or_else(|| "<no title>".to_owned());
+            // The foot names the release (assets/shell-foot.html), so the
+            // length is taken with it at one stand-in: a page that changes
+            // still fails here, a new version alone does not.
+            let foot = format!("tehas industry v{}", workshop::pages::VERSION);
+            let text = text.replace(&foot, "tehas industry v<version>");
             format!("<html title={title} len={}>", text.len())
         } else {
             text
@@ -932,6 +906,28 @@ fn recorded() -> Vec<Record> {
     serde_json::from_value(fixture("route-snapshots.json")).expect("the route snapshot fixture")
 }
 
+/// The answers that moved because something is CUT for now, not because
+/// the record was wrong. Their old records stay in the fixture: a
+/// missing sign-in recorded as right would hide its return. The law
+/// asks that exactly these differ today — a case that differs and is
+/// not here is red, and one that stands here and answers as recorded
+/// again is red too, so it leaves this list in the head that cures it.
+/// Each row names the issue that brings its answer back.
+const CUT_CASES: &[(&str, &str)] = &[
+    // The releases view, its JSON and their gates follow their
+    // repository since the owner's ruling on tehas-app/tehas-industry#2943:
+    // a public repository opens them on GitHub's own word, and the rig
+    // has no GitHub read to ask it with yet. The word comes when the
+    // workshop tests stand on FakeSite (tehas-app/tehas-industry#2921).
+    ("factory releases page", "tehas-app/tehas-industry#2921"),
+    ("factory releases gate", "tehas-app/tehas-industry#2921"),
+    ("factory releases.json", "tehas-app/tehas-industry#2921"),
+    (
+        "factory releases empty name gate",
+        "tehas-app/tehas-industry#2921",
+    ),
+];
+
 /// The route table as it answers today, pinned case by case. A route that
 /// changes its status, its meaning-carrying headers or its body fails here,
 /// so the move to another HTTP framework cannot change one in silence.
@@ -952,7 +948,16 @@ async fn every_route_answers_as_recorded() {
             headers: rec.headers.clone(),
             body: rec.body.clone(),
         };
-        assert_eq!(got, want, "the case {}", c.name);
+        if CUT_CASES.iter().any(|(n, _)| *n == c.name) {
+            assert_ne!(
+                got, want,
+                "the case {} answers as recorded again: its cure has come, \
+                 so it must leave the cut list",
+                c.name
+            );
+        } else {
+            assert_eq!(got, want, "the case {}", c.name);
+        }
         names.push(c.name.to_owned());
     }
     for rec in &records {
@@ -962,6 +967,61 @@ async fn every_route_answers_as_recorded() {
             rec.name
         );
     }
+    for (name, cure) in CUT_CASES {
+        assert!(
+            names.iter().any(|n| n == name),
+            "the cut case {name} (its cure {cure}) is not in the table",
+        );
+    }
+}
+
+/// The one error shape (#2093): every refusal a program reads is
+/// `application/problem+json`, its title the sentence the route said
+/// before, its status the answer's, its type a named kind. The sentence
+/// is said once, with no `error` beside it (#2187). A page, a host that names
+/// no site and a HEAD keep their plain "Not found."; a call path's 404 is
+/// a problem too.
+#[test]
+fn every_refusal_a_program_reads_is_a_problem() {
+    let mut problems = 0;
+    for rec in recorded() {
+        if rec.status < 400 {
+            continue;
+        }
+        let kind = rec
+            .headers
+            .iter()
+            .find(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        let path = cases()
+            .into_iter()
+            .find(|c| c.name == rec.name)
+            .map(|c| c.path.to_owned())
+            .unwrap_or_default();
+        let call = path.starts_with("/api/") || path.split('/').any(|s| s.ends_with(".json"));
+        if kind.starts_with("text/plain") && !call {
+            continue;
+        }
+        assert_eq!(kind, "application/problem+json", "the case {}", rec.name);
+        let body: Value = serde_json::from_str(&rec.body)
+            .unwrap_or_else(|e| panic!("the case {}: {e}", rec.name));
+        assert_eq!(body["status"], rec.status, "the case {}", rec.name);
+        let title = body["title"].as_str().unwrap_or_default();
+        assert!(!title.is_empty(), "the case {} has no title", rec.name);
+        assert_eq!(body.get("error"), None, "the case {}", rec.name);
+        let named = body["type"].as_str().unwrap_or_default();
+        let word = named.rsplit(':').next().unwrap_or_default();
+        assert!(
+            !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            "the case {}: {named}",
+            rec.name
+        );
+        problems += 1;
+    }
+    // 64 when the ticket wizard's cases went (#2745); 77 before, 69 JSON
+    // refusals and 8 call paths' 404s.
+    assert!(problems >= 64, "{problems} problems");
 }
 
 /// Prints one JSON line per case, the shape of the fixture. Run with
@@ -993,11 +1053,6 @@ async fn dump_the_route_table() {
 /// and the shared facets.
 fn cases() -> Vec<Case> {
     const COOKIE: &[(&str, &str)] = &[("cookie", "%COOKIE")];
-    const WZ: &[(&str, &str)] = &[("x-industry-wizard", WIZARD_KEY)];
-    const WZS: &[(&str, &str)] = &[
-        ("x-industry-wizard", WIZARD_KEY),
-        ("x-industry-session", "%WIZARD"),
-    ];
     const OB: &[(&str, &str)] = &[
         ("x-industry-annex", "obeya"),
         ("x-industry-annex-key", OBEYA_KEY),
@@ -1030,14 +1085,6 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
-            "chat ticket page framed",
-            "GET",
-            CHAT,
-            "/acme-web/ticket/1?frame=1",
-            COOKIE,
-            None,
-        ),
-        case(
             "chat api ticket",
             "GET",
             CHAT,
@@ -1066,22 +1113,6 @@ fn cases() -> Vec<Case> {
             "POST",
             CHAT,
             "/api/acme-web/ticket/1/act",
-            COOKIE,
-            empty(),
-        ),
-        case(
-            "chat ticket withdraw",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/withdraw",
-            COOKIE,
-            empty(),
-        ),
-        case(
-            "chat ticket change",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/change",
             COOKIE,
             empty(),
         ),
@@ -1191,8 +1222,7 @@ fn cases() -> Vec<Case> {
         ),
         case("chat not found", "GET", CHAT, "/nonsense", COOKIE, None),
         // The millwright's path: with no viewer header, and only from this
-        // machine, the queue moves without a session. And the framed page
-        // with no session, which the frame exemption leaves to the gate.
+        // machine, the queue moves without a session.
         case(
             "chat queue millwright",
             "POST",
@@ -1200,14 +1230,6 @@ fn cases() -> Vec<Case> {
             "/api/acme-web/queue",
             &[],
             empty(),
-        ),
-        case(
-            "chat ticket page framed no cookie",
-            "GET",
-            CHAT,
-            "/acme-web/ticket/1?frame=1",
-            &[],
-            None,
         ),
         case(
             "chat post messages too big",
@@ -1303,14 +1325,6 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
-            "shell ticket page framed",
-            "GET",
-            INDUSTRY,
-            "/f/acme-web/t/1?frame=1",
-            COOKIE,
-            None,
-        ),
-        case(
             "shell ticket api gate",
             "GET",
             INDUSTRY,
@@ -1336,7 +1350,8 @@ fn cases() -> Vec<Case> {
         ),
         // The gate's own answers for the landing routes, signed out
         // (#2090, the middleware step): what the gate returns before the
-        // arm, and the releases routes it exempts.
+        // arm, and the releases routes, which the read gate of #2943 hands
+        // to the sign-in's gate when the repository is private.
         case("landing page gate", "GET", INDUSTRY, "/", &[], None),
         case(
             "landing usage.json gate",
@@ -1473,7 +1488,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             COOKIE,
@@ -1568,7 +1583,7 @@ fn cases() -> Vec<Case> {
             "auth frame bad challenge",
             "GET",
             INDUSTRY,
-            &format!("/auth/frame?origin={}&challenge=zz", form(WIZARD)),
+            &format!("/auth/frame?origin={}&challenge=zz", form(OBEYA)),
             COOKIE,
             None,
         ),
@@ -1578,7 +1593,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             &[],
@@ -1611,7 +1626,7 @@ fn cases() -> Vec<Case> {
             CHAT,
             &format!(
                 "/auth/frame?origin={}&challenge={}",
-                form(WIZARD),
+                form(OBEYA),
                 challenge(VERIFIER)
             ),
             COOKIE,
@@ -1625,112 +1640,6 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             "/auth/signin",
             &[],
-            None,
-        ),
-        // The wizard's service: the key first, then the session.
-        case(
-            "wizard no key",
-            "GET",
-            INDUSTRY,
-            "/wizard/serves",
-            &[],
-            None,
-        ),
-        case("wizard serves", "GET", INDUSTRY, "/wizard/serves", WZ, None),
-        case(
-            "wizard skills",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-web&chat=wizard",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard skills bad chat",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-web&chat=nonsense",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard skills not served",
-            "GET",
-            INDUSTRY,
-            "/wizard/skills?factory=acme-api&chat=wizard",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard take bad body",
-            "POST",
-            INDUSTRY,
-            "/wizard/take",
-            WZ,
-            Some(json!({"code": "short", "verifier": VERIFIER})),
-        ),
-        case(
-            "wizard take",
-            "POST",
-            INDUSTRY,
-            "/wizard/take",
-            WZ,
-            Some(json!({"code": "%WIZCODE", "verifier": VERIFIER})),
-        ),
-        case(
-            "wizard token",
-            "POST",
-            INDUSTRY,
-            "/wizard/token",
-            WZS,
-            Some(json!({"factory": "acme-web"})),
-        ),
-        case(
-            "wizard who",
-            "GET",
-            INDUSTRY,
-            "/wizard/who?factory=acme-web",
-            WZS,
-            None,
-        ),
-        case(
-            "wizard no session",
-            "GET",
-            INDUSTRY,
-            "/wizard/who",
-            WZ,
-            None,
-        ),
-        case(
-            "wizard file",
-            "POST",
-            INDUSTRY,
-            "/wizard/file",
-            WZS,
-            Some(json!({"factory": "acme-web", "title": "Snap", "text": "A case"})),
-        ),
-        case(
-            "wizard withdraw",
-            "POST",
-            INDUSTRY,
-            "/wizard/withdraw",
-            WZS,
-            Some(json!({"factory": "acme-web", "issue": 1})),
-        ),
-        case(
-            "wizard change",
-            "POST",
-            INDUSTRY,
-            "/wizard/change",
-            WZS,
-            Some(json!({"factory": "acme-web", "issue": 1})),
-        ),
-        case(
-            "wizard unknown",
-            "GET",
-            INDUSTRY,
-            "/wizard/nonsense",
-            WZS,
             None,
         ),
         // Obeya's service: the key first, then the session.
@@ -2135,22 +2044,6 @@ fn cases() -> Vec<Case> {
             "POST",
             HOST_SITE,
             "/api/ticket/42/act",
-            HOSTW,
-            empty(),
-        ),
-        case(
-            "host ticket withdraw",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/withdraw",
-            HOSTW,
-            empty(),
-        ),
-        case(
-            "host ticket change",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/change",
             HOSTW,
             empty(),
         ),

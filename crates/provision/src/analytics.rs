@@ -22,6 +22,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::archive;
 use crate::create::Runner;
 
 /// The feature a factory's `tehas api --json` names when it has the command.
@@ -75,7 +76,11 @@ fn safe(project: &str) -> &str {
 
 /// What the job keeps of `project`'s copies: `<archive>/analytics/<project>.json`.
 pub fn state_path(dir: &Path, project: &str) -> PathBuf {
-    analytics_dir(dir).join(format!("{}.json", safe(project)))
+    analytics_dir(dir).join(state_name(project))
+}
+
+fn state_name(project: &str) -> String {
+    format!("{}.json", safe(project))
 }
 
 /// The name a copy fetched at `at` waits under: the time is ten digits, so
@@ -98,8 +103,8 @@ pub fn pending_at(project: &str, name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The waiting copies of `project`, oldest first. A directory not there yet
-/// holds none.
+/// The waiting copies of `project`, oldest first, each a plain file. A
+/// directory not there yet holds none.
 pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String> {
     let at = pending_dir(dir);
     let entries = match std::fs::read_dir(&at) {
@@ -111,7 +116,11 @@ pub fn pending(dir: &Path, project: &str) -> Result<Vec<(u64, PathBuf)>, String>
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", at.display()))?;
         let name = entry.file_name();
-        if let Some(t) = name.to_str().and_then(|n| pending_at(project, n)) {
+        let plain = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", at.display()))?
+            .is_file();
+        if plain && let Some(t) = name.to_str().and_then(|n| pending_at(project, n)) {
             out.push((t, entry.path()));
         }
     }
@@ -162,14 +171,13 @@ pub fn read_state(dir: &Path, project: &str) -> Result<State, String> {
 pub fn write_state(dir: &Path, project: &str, state: &State) -> Result<(), String> {
     let at = analytics_dir(dir);
     make_dir(&at)?;
-    let path = state_path(dir, project);
     let text = serde_json::to_vec(state).map_err(|e| e.to_string())?;
-    settings::write_atomic(&path, &text, 0o600).map_err(|e| format!("{}: {e}", path.display()))
+    archive::write_in(&at, &state_name(project), &text)
 }
 
 /// Make `path` and put it at the analytics directories' mode.
 pub fn make_dir(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    archive::make_folder(path)?;
     std::fs::set_permissions(path, Permissions::from_mode(DIR_MODE))
         .map_err(|e| format!("{}: {e}", path.display()))
 }

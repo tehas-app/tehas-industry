@@ -65,17 +65,16 @@ impl MachineName {
     }
 }
 
-/// The three service containers, each named by the module that owns it.
-/// 2.0 has no concierge, so the port does not name one either.
+/// The two service containers, each named by the module that owns it.
+/// 2.0 has no concierge and 2.1 no ticket wizard, so the port names neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Service {
     Workshop,
-    Wizard,
     Obeya,
 }
 
 impl Service {
-    const ALL: [Service; 3] = [Service::Workshop, Service::Wizard, Service::Obeya];
+    const ALL: [Service; 2] = [Service::Workshop, Service::Obeya];
 
     /// The service whose container is named `name`.
     pub fn named(name: &str) -> Option<Service> {
@@ -85,7 +84,6 @@ impl Service {
     pub fn name(self) -> &'static str {
         match self {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
-            Service::Wizard => settings::WIZARD_NAME,
             Service::Obeya => settings::view::annex::NAME,
         }
     }
@@ -103,7 +101,7 @@ impl Target {
     /// container's name is always that service, since the host has one
     /// machine of a name, and any other valid name is a factory's machine.
     /// A factory named as a service would be taken for its container; the
-    /// settings refuse the workshop's name, not the wizard's or Obeya's.
+    /// settings refuse the workshop's name, not Obeya's.
     pub fn of(name: &str) -> Result<Target, Invalid> {
         match Service::named(name) {
             Some(s) => Ok(Target::Service(s)),
@@ -286,16 +284,21 @@ impl Image {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameSuffix(String);
 
+/// Whether `name` is lowercase DNS labels joined by dots.
+fn dns_labels(name: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    name.len() <= 253 && name.split('.').all(label)
+}
+
 impl NameSuffix {
     pub fn new(suffix: &str) -> Result<NameSuffix, Invalid> {
-        let label = |l: &str| {
-            (1..=63).contains(&l.len())
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        };
-        if suffix.len() > 253 || !suffix.split('.').all(label) {
+        if !dns_labels(suffix) {
             return Err(Invalid::new(
                 "a name suffix",
                 suffix,
@@ -303,6 +306,28 @@ impl NameSuffix {
             ));
         }
         Ok(NameSuffix(suffix.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The name of a host outside, which a machine is asked to reach: lowercase
+/// DNS labels joined by dots, so it is one plain word of a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostName(String);
+
+impl HostName {
+    pub fn new(name: &str) -> Result<HostName, Invalid> {
+        if !dns_labels(name) {
+            return Err(Invalid::new(
+                "a host's name",
+                name,
+                "is not lowercase DNS labels joined by dots",
+            ));
+        }
+        Ok(HostName(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {

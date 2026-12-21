@@ -290,6 +290,20 @@ fn a_queue_that_did_not_read_keeps_the_last_count() {
     assert_eq!(r.lines.len(), 1);
 }
 
+/// An alert is the same one by its kind and link, and the loop saves both:
+/// a link that differs by one byte from the one 2.1.3 saved would end the
+/// alert and raise it anew. No host is asked for it.
+#[test]
+fn an_alerts_links_are_the_ones_of_2_1_3() {
+    assert_eq!(LINKS.page(), "https://web.example.org/");
+    let bare = Links {
+        domain: None,
+        ..LINKS
+    };
+    assert_eq!(bare.page(), "https://github.com/acme/web");
+    assert_eq!(bare.issue(7), "https://github.com/acme/web/issues/7");
+}
+
 #[test]
 fn held_by_one_when_an_issue_starts_three_times_in_six_hours() {
     let mut r = Run::new(defaults());
@@ -347,6 +361,55 @@ fn held_by_one_when_one_cycle_fills_the_slice_while_work_waits() {
     // The cycle ends: the slice has room again and the alert ends.
     assert!(r.turn(&waiting(3, &[]), T0 + 2 * HOUR).is_empty());
     assert_eq!(r.lines.len(), 2);
+}
+
+/// A running cycle the factory gave no start is one running with no age,
+/// not a status that refuses to read: it counts as running, the rest of
+/// the status keeps deciding, and no start of it was ever read, so it
+/// starts nothing and holds no one up (tehas-industry#2838).
+#[test]
+fn a_cycle_with_no_start_is_running_with_no_age() {
+    let mut r = Run::new(defaults());
+    // One cycle with an age, one with none, and work waiting: the status
+    // reads whole, and with nothing moving the factory still freezes.
+    let stuck = status(|v| {
+        v["demand"] = json!({"waiting": 2});
+        v["running"] = json!([
+            {"issue": 12, "since": at(T0 - HOUR)},
+            {"issue": 13, "since": null},
+        ]);
+    });
+    r.turn(&stuck, T0);
+    assert!(r.turn(&stuck, T0 + 89 * MIN).is_empty());
+    let a = r.turn(&stuck, T0 + 90 * MIN).to_vec();
+    assert_eq!(
+        r.kinds(),
+        [Kind::Frozen],
+        "the ageless cycle kept nothing else from reading"
+    );
+    assert_eq!(a[0].since, T0);
+    // Both cycles are seen, the one with no start among them, and a
+    // start was read for the aged one only.
+    assert_eq!(
+        r.watch.cycles.into_iter().collect::<Vec<_>>(),
+        [(12, Some(T0 - HOUR)), (13, None)]
+    );
+    assert_eq!(r.watch.starts.get(&13), None);
+    // Three cycles of #7 that came and went with no start read are not
+    // three starts: the held-by-one count needs starts it can age.
+    let mut r = Run::new(defaults());
+    let ageless = |v: &mut Value| {
+        v["demand"] = json!({"waiting": 1});
+        v["running"] = json!([{"issue": 7, "since": null}]);
+    };
+    for i in 0..3 {
+        r.turn(&status(ageless), T0 + i * 2 * HOUR);
+        r.turn(&waiting(1, &[]), T0 + i * 2 * HOUR + HOUR);
+    }
+    assert!(
+        r.kinds().is_empty(),
+        "a start that was never read counts as none, not as three"
+    );
 }
 
 #[test]

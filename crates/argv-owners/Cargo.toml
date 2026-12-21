@@ -1,0 +1,11 @@
+[package]
+name = "argv-owners"
+version = "0.1.0"
+description = "The argv owners of systemctl and git: the one place each program's words are written, std only, so every crate may ask them (tehas-industry#1978)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

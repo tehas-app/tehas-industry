@@ -12,6 +12,9 @@ fn bad_source_exits_78() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     let run = |from: &str, factory: &str| {
         process::Command::new(env!("CARGO_BIN_EXE_industry"))
             .args(["factory", "adopt", factory, "--repo"])
@@ -50,6 +53,9 @@ fn the_host_form_parses_and_reaches_adopt() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     // Root's form: explicit --repo, no --secrets. A bad source exits 78 from
     // adopt's own check, which a parse failure (usage) would not.
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))

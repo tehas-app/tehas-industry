@@ -10,12 +10,12 @@
   "views": [
     {
       "id": "map",
-      "entry": "dist/view/map.js",
+      "entry": "dist/view/map.html",
       "open": "dock"
     },
     {
       "id": "map",
-      "entry": "dist/view/other.js",
+      "entry": "dist/view/other.html",
       "open": "page"
     }
   ]

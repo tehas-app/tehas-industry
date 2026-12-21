@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-press.schema.json",
+  "title": "A view's press",
+  "description": "A press of one of the manifest's actions, with the single use nonce the host element issued last on this load. It carries no confirm of its own: a confirm is drawn by the host element in its own page, never by the view. The whole message is at most 65536 bytes as JSON. A message from the view: the element refuses one that does not fit, a field it does not know among them, and answers with an error message (plugin-view-error.schema.json); a type it does not know is refused with the code unknown, never a crash. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "action",
+    "nonce",
+    "args"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "press"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "action": {
+      "type": "string",
+      "pattern": "^[a-z-]{1,16}$",
+      "description": "An id of the manifest's actions."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The nonce of the host element's last output or answer on this load, the next it named. Used once: a second use, or one from another load, is refused with the code nonce."
+    },
+    "args": {
+      "type": "object",
+      "description": "The press's arguments, under the action's own schema in the manifest, which the run that takes the press holds them to."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "press",
+  "v": 1,
+  "action": "refresh",
+  "nonce": "5f0c2a9e4b7d13c86a2e9f01d4b3c7a8",
+  "args": {
+    "window": "7d"
+  }
+}

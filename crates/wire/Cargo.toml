@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
 serde.workspace = true

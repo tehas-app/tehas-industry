@@ -6,8 +6,11 @@
 //! changed files of a refreshed pull request are read only for a
 //! held ticket, and the requests of a sync are pinned (ruling 5); one
 //! ticket that does not read fails alone, never clears the start order
-//! and holds every ticket that names a path; and a spent budget is one
-//! failed sync with the store as it was.
+//! and holds every ticket that names a path; a spent budget is one
+//! failed sync with the store as it was; a failed or cut read is never an
+//! empty queue; a mark written in a pass comes only from a read of that
+//! pass; and one pass asks the board's open work once, at ten and at two
+//! hundred open tickets.
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
@@ -17,10 +20,12 @@ use mcp::FactoryTool;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{At, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole};
+use tehas_ports::{
+    At, ChangeNo, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole,
+};
 use testing::fake_mcp;
 use workshop_sync::Store;
-use workshop_sync::github::{self, QueueSite, Speaker};
+use workshop_sync::open_work::{self, QueueSite, Speaker};
 
 use crate::support::{REPO, queue_item};
 
@@ -74,7 +79,7 @@ fn status() -> Value {
 async fn sync_over(
     site: Arc<dyn Site>,
     refreshes: &BTreeSet<u64>,
-) -> Result<github::SyncReport, String> {
+) -> Result<open_work::SyncReport, String> {
     sync_ordering(site, refreshes, &Orders::default()).await
 }
 
@@ -83,13 +88,13 @@ async fn sync_ordering(
     site: Arc<dyn Site>,
     refreshes: &BTreeSet<u64>,
     orders: &Orders,
-) -> Result<github::SyncReport, String> {
+) -> Result<open_work::SyncReport, String> {
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status()));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let q = QueueSite::new(site, None);
+    let q = QueueSite::new(site);
     let markers: BTreeSet<String> = ["acme-owner".to_owned()].into();
-    github::sync(
+    open_work::sync(
         &q,
         &mcp,
         REPO,
@@ -98,7 +103,7 @@ async fn sync_ordering(
             epics: Vec::new(),
             loose: Vec::new(),
         },
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &BTreeSet::new(),
             markers: &markers,
@@ -119,7 +124,7 @@ fn store() -> (testing::TestDir, Store) {
 }
 
 fn ready() -> Mark {
-    github_client::ports::mark_of(queue::ticket::READY)
+    Mark::Act(tehas_ports::Act::Approve)
 }
 
 /// Ticket #7, approved long ago, then marked and unmarked 101 times each
@@ -148,9 +153,9 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     let world = busy_world();
     let item = queue_item(&world, 7).unwrap();
     assert!(item.ticket.history.more, "the windows hold more");
-    assert!(github::history_cut(&item));
+    assert!(open_work::history_cut(&item));
     assert!(
-        !github::label_events(&item)
+        !open_work::label_events(&item)
             .iter()
             .any(|e| e.label == queue::ticket::READY),
         "the approval is past the window"
@@ -193,7 +198,7 @@ fn a_full_window_that_holds_every_event_since_the_last_sync_is_read() {
     let world = busy_world();
     let item = queue_item(&world, 7).unwrap();
     let view = queue::View::default();
-    let reads = github::ticket_reads(std::slice::from_ref(&item), &view);
+    let reads = open_work::ticket_reads(std::slice::from_ref(&item), &view);
     // The newest of the full windows' oldest events: each window is
     // taken alone.
     let from = reads[0].cut.iter().copied().max().unwrap();
@@ -234,7 +239,7 @@ fn a_full_window_newer_than_what_was_kept_is_unknown_whatever_the_other_reaches(
         t
     });
     let item = queue_item(&world, 8).unwrap();
-    let reads = github::ticket_reads(std::slice::from_ref(&item), &queue::View::default());
+    let reads = open_work::ticket_reads(std::slice::from_ref(&item), &queue::View::default());
     let read = &reads[0];
     let mut cut = read.cut.clone();
     cut.sort_unstable();
@@ -338,7 +343,7 @@ async fn a_ticket_that_does_not_read_holds_every_ticket_that_names_a_path() {
     let held = &report.held[&6];
     assert_eq!((held.with, held.unread), (4, true), "{held:?}");
     assert_eq!(
-        github::overlap_says(held),
+        open_work::overlap_says(held),
         "it changes src/a.rs, and #4 did not read: the queue cannot say whether #4 changes them too or has work running on them"
     );
     assert_eq!(*orders.asked.lock().unwrap(), ["set [7]"]);
@@ -437,11 +442,10 @@ async fn a_sync_reads_files_only_for_a_held_tickets_change() {
     );
 }
 
-/// #1736, failing closed: the board answers `Cut` (a held change past the
-/// files one read takes), so each change's files are read apart; a site
-/// that will not list them (`Refused(Unsupported)`) leaves that change
-/// changing every path, so the ticket that names one is held, and the
-/// files' read never fails. Read, the same change holds nothing.
+/// #1736, failing closed: a site that will not list a change's files
+/// (`Refused(Unsupported)`) leaves that change changing every path, so the
+/// ticket that names one is held, and the files' read never fails. Read, the
+/// same change holds nothing.
 #[tokio::test]
 async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
     let world = World::new();
@@ -454,13 +458,8 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
     world
         .clone()
         .change(20, "work-5", |c| c.closes(5).file("src/b.rs", 1, 1));
-    let cut = |refused: bool| {
-        let faulty = Faulty::new(FakeSite::new(&world))
-            .on(
-                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
-                Fault::Cut,
-            )
-            .times(1);
+    let over = |refused: bool| {
+        let faulty = Faulty::new(FakeSite::new(&world));
         let faulty = match refused {
             true => faulty.on(
                 Op::CodeHost(tehas_ports::fake::CodeHostOp::ChangedFiles),
@@ -472,14 +471,84 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
         site
     };
 
-    let read = sync_over(cut(false), &BTreeSet::from([20])).await.unwrap();
+    let read = sync_over(over(false), &BTreeSet::from([20])).await.unwrap();
     assert!(read.files_unread.is_none(), "{:?}", read.files_unread);
     assert!(read.held.is_empty(), "{:?}", read.held);
     assert!(read.ranked.contains(&6), "{:?}", read.ranked);
 
-    let refused = sync_over(cut(true), &BTreeSet::from([20])).await.unwrap();
+    let refused = sync_over(over(true), &BTreeSet::from([20])).await.unwrap();
     assert!(refused.files_unread.is_none(), "{:?}", refused.files_unread);
     assert_eq!(refused.held[&6].with, 5, "{:?}", refused.held);
+}
+
+/// The files of each refreshed change are read by themselves, over a site
+/// that holds the board's ask of changes by their numbers and sends nothing
+/// (tehas-app/tehas-industry#3113). Two that read hold the tickets that meet
+/// them and no other. One past the bound, or one whose files do not read,
+/// counts as changing every path, alone: the two that read still say what
+/// they change.
+#[tokio::test]
+async fn each_refreshed_changes_files_hold_by_themselves() {
+    let world = World::new();
+    for (n, path) in [(11, "src/a.rs"), (12, "src/b.rs"), (13, "src/c.rs")] {
+        world.clone().ticket(n, |t| {
+            t.title("Next")
+                .text(&format!("Changes `{path}`."))
+                .mark(ready())
+        });
+    }
+    for n in 5..=9 {
+        world
+            .clone()
+            .ticket(n, |t| t.title("Under review").text("Nothing named."));
+    }
+    let change = |n: u64, files: &[String]| {
+        world.clone().change(15 + n, &format!("work-{n}"), |c| {
+            files.iter().fold(c.closes(n), |c, f| c.file(f, 1, 1))
+        });
+    };
+    change(5, &["src/a.rs".to_owned()]);
+    change(6, &["src/b.rs".to_owned()]);
+    let past: Vec<String> = (0..=open_work::FILES_MAX)
+        .map(|n| format!("gen/{n}.rs"))
+        .collect();
+    change(7, &past);
+    change(8, &["docs/x.md".to_owned()]);
+    change(9, &["docs/y.md".to_owned()]);
+    let unread = |no: u64| tehas_ports::Item::Change(ChangeNo::new(no).unwrap());
+    let files = Op::CodeHost(tehas_ports::fake::CodeHostOp::ChangedFiles);
+    let site: Arc<dyn Site> = Arc::new(
+        Faulty::new(FakeSite::new(&world))
+            .on(
+                Op::Board(tehas_ports::fake::BoardOp::OpenChanges),
+                Fault::Refused(Refusal::Unsupported),
+            )
+            .on(files, Fault::Refused(Refusal::Unsupported))
+            .only(unread(23))
+            .on(files, Fault::Malformed)
+            .only(unread(24)),
+    );
+
+    // Each held ticket, with the one it would meet and that one's change.
+    let two = [(11, 5, Some(20)), (12, 6, Some(21))];
+    for (third, says) in [
+        (None, None),
+        (Some(22), Some((13, 7, Some(22)))),
+        (Some(23), Some((13, 8, Some(23)))),
+        (Some(24), Some((13, 9, Some(24)))),
+    ] {
+        let asked: BTreeSet<u64> = [20, 21].into_iter().chain(third).collect();
+        let report = sync_over(Arc::clone(&site), &asked).await.unwrap();
+        assert_eq!(report.files_unread, None, "{third:?}");
+        let held: Vec<_> = report
+            .held
+            .iter()
+            .map(|(n, o)| (*n, o.with, o.refresh))
+            .collect();
+        let want: Vec<_> = two.into_iter().chain(says).collect();
+        assert_eq!(held, want, "{third:?}");
+        assert_eq!(report.ranked.contains(&13), says.is_none(), "{third:?}");
+    }
 }
 
 /// What a sync of two open tickets sends on tehas's fake World, whose board
@@ -488,9 +557,9 @@ async fn a_refused_files_read_holds_as_if_the_change_changes_every_path() {
 /// seen. On GitHub the list is one question a page (the adapter's
 /// `open_work_is_one_question_a_page_each_item_whole`).
 const PLAIN_SENT: u64 = 17;
-/// What reading one refreshed change's files adds: the change's read and
-/// its files, and nothing for a ticket no refresh holds.
-const FILES_SENT: u64 = 2;
+/// What reading one refreshed change's files adds: the read of its files,
+/// and nothing for a ticket no refresh holds.
+const FILES_SENT: u64 = 1;
 
 /// A spent budget fails the read whole, with no order sent and nothing
 /// kept, as a failed 1.x read did; said in our words with its time.
@@ -507,7 +576,7 @@ async fn a_spent_budget_is_one_failed_sync() {
     ));
     let site: Arc<dyn Site> = faulty.clone();
     let err = sync_over(site, &BTreeSet::new()).await.unwrap_err();
-    assert!(github_client::limit::is_spent(&err), "{err}");
+    assert!(queue::is_spent(&err), "{err}");
 }
 
 /// Two Worlds as one site, the way a split setup is one (`Setup::Split`):
@@ -526,6 +595,17 @@ impl TwoFakes {
             tickets: Arc::new(FakeSite::realm(tickets, Realm::Tickets)),
             links: Arc::new(tehas_ports::SameItem),
         }))
+    }
+}
+
+impl TwoFakes {
+    /// The site of the ticket realm, the one whose words `mark_name`
+    /// answers: it reads the names of a text and the pages too.
+    fn tickets_site(&self) -> &dyn Site {
+        match &self.0 {
+            tehas_ports::Setup::One(site) => &**site,
+            tehas_ports::Setup::Split(split) => &*split.tickets,
+        }
     }
 }
 
@@ -598,6 +678,15 @@ impl Site for TwoFakes {
     fn until(&self, until: At) -> Arc<dyn Site> {
         Arc::new(TwoFakes(self.0.until(until)))
     }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.tickets_site().read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.tickets_site().read_page(page)
+    }
 }
 
 /// I4's done test (c): the queue runs with its tickets from one fake and
@@ -655,7 +744,7 @@ async fn a_ticket_with_six_closers_is_unread_with_the_words_of_a_cut_read() {
     assert!(!report.unread.contains_key(&3), "{:?}", report.unread);
     assert!(!report.open.contains_key(&4), "no row for it either");
     assert_eq!(
-        github::outcome_clause(&report.unread[&4], Speaker::Plain),
+        open_work::outcome_clause(&report.unread[&4], Speaker::Plain),
         "more than the read takes"
     );
 }
@@ -671,11 +760,11 @@ fn a_ticket_that_fails_another_way_is_unread_and_a_gone_one_is_not() {
         (key(6), Err(Outcome::NotFound)),
         (key(7), Err(Outcome::Unread(Unread::Malformed))),
     ]);
-    let (read, unread) = github::split_work(&work);
+    let (read, unread) = open_work::split_work(&work);
     assert!(read.is_empty());
     let words: Vec<(u64, String)> = unread
         .iter()
-        .map(|(n, o)| (*n, github::outcome_clause(o, Speaker::Plain)))
+        .map(|(n, o)| (*n, open_work::outcome_clause(o, Speaker::Plain)))
         .collect();
     assert_eq!(
         words,
@@ -734,7 +823,7 @@ fn every_outcome() -> Vec<Outcome> {
     every
 }
 
-/// The words a person reads of a ticket left out (`github::outcome_clause`
+/// The words a person reads of a ticket left out (`open_work::outcome_clause`
 /// with `Speaker::Plain`, Obeya's `left_out[].why`) are plain: for every way
 /// a read can fail, no path, no link, nothing a token could hide in, and
 /// never the code host's product, since Obeya's words are the tracker's
@@ -742,7 +831,7 @@ fn every_outcome() -> Vec<Outcome> {
 #[test]
 fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
     for o in &every_outcome() {
-        let words = github::outcome_clause(o, Speaker::Plain);
+        let words = open_work::outcome_clause(o, Speaker::Plain);
         assert!(!words.to_lowercase().contains("github"), "{o:?}: {words}");
         assert!(!words.is_empty(), "{o:?}");
         assert!(
@@ -767,17 +856,19 @@ fn the_words_of_a_failed_read_carry_no_token_path_or_link() {
 }
 
 /// Industry's own pages, logs and debug output (`Speaker::Operator`) say
-/// what they said before `Speaker` was: each variant's words pinned.
+/// these words, each variant's pinned: a signed-out read names the
+/// adapter's app, and every other variant says what it said before
+/// `Speaker` was.
 #[test]
-fn the_operator_words_of_a_failed_read_are_as_they_were() {
+fn the_operator_words_of_a_failed_read_are_pinned() {
     let said: Vec<String> = every_outcome()
         .iter()
-        .map(|o| github::outcome_clause(o, Speaker::Operator))
+        .map(|o| open_work::outcome_clause(o, Speaker::Operator))
         .collect();
     let mut want = vec![
         "GitHub has no such project",
         "GitHub does not allow it",
-        "GitHub no longer takes the App's token",
+        "GitHub no longer takes the adapter's app's token",
         "GitHub's rate limit for this app is spent until 16:00 UTC",
     ];
     want.extend(["GitHub could not be reached"; 8]);
@@ -786,4 +877,122 @@ fn the_operator_words_of_a_failed_read_are_as_they_were() {
     want.push("more than the read takes");
     want.extend(["GitHub's answer could not be read"; 4]);
     assert_eq!(said, want);
+}
+
+/// A failed or cut read of the open tickets is never an empty queue: the
+/// pass ends with its reason, sends no order, and writes no mark, as if
+/// the sync had not run at all. An empty view would read as "nothing
+/// waits, nothing starts", and a clear of the order would let the factory
+/// start what the queue never saw.
+#[tokio::test]
+async fn a_failed_or_cut_read_is_never_an_empty_queue() {
+    for (fault, why) in [
+        (Fault::Cut, "more than the read takes"),
+        (Fault::Unreachable, "GitHub could not be reached"),
+        (Fault::Malformed, "GitHub's answer could not be read"),
+    ] {
+        let world = World::new();
+        world.clone().ticket(3, |t| t.title("Fine").mark(ready()));
+        let orders = Orders::default();
+        let site: Arc<dyn Site> = Arc::new(
+            Faulty::new(FakeSite::new(&world))
+                .on(Op::Board(tehas_ports::fake::BoardOp::OpenWork), fault),
+        );
+        let err = sync_ordering(site, &BTreeSet::new(), &orders)
+            .await
+            .expect_err("the pass ends with its reason, not an empty queue");
+        assert_eq!(err, format!("the open tickets' read: {why}"));
+        assert!(orders.asked.lock().unwrap().is_empty(), "no order is sent");
+        assert!(world.wrote().is_empty(), "no mark is written");
+    }
+}
+
+/// Nothing is kept between passes, so no mark is written from a read of
+/// the pass before: a mark written in a pass comes only from a read made
+/// in that same pass. The first pass reads two epics and its marks are
+/// refused; both titles then lose their marker and a third epic appears.
+/// The next pass marks only the ticket its own read calls an epic: the two
+/// the earlier pass had read as needing the mark stay unmarked for good.
+#[tokio::test]
+async fn a_mark_written_in_a_pass_comes_only_from_a_read_of_that_pass() {
+    let world = World::new();
+    world
+        .clone()
+        .ticket(40, |t| t.title("Epic: search").text("- #41"));
+    world
+        .clone()
+        .ticket(50, |t| t.title("Epic: extra").text("- #41"));
+    world.clone().ticket(41, |t| t.title("Index").mark(ready()));
+
+    // The pass reads both epics as needing the mark, and the write is
+    // refused: nothing goes on, and the read of this pass is the only one.
+    let refused: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&world)).on(
+        Op::Tickets(TicketsOp::Mark),
+        Fault::Refused(Refusal::ReadOnly),
+    ));
+    let report = sync_over(refused, &BTreeSet::new()).await.unwrap();
+    assert!(report.labelled.is_empty(), "{:?}", report.labelled);
+    assert_eq!(report.unlabelled.len(), 2, "{:?}", report.unlabelled);
+
+    // Both lose their markers, and a new epic appears. What the next pass
+    // marks can only come from what it reads now.
+    world.clone().ticket(40, |t| t.title("Search"));
+    world.clone().ticket(50, |t| t.title("Extra"));
+    world
+        .clone()
+        .ticket(60, |t| t.title("Epic: more").text("- #41"));
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let report = sync_over(site, &BTreeSet::new()).await.unwrap();
+    assert_eq!(report.labelled, [60], "{:?}", report.unlabelled);
+    let marked: Vec<_> = world
+        .wrote()
+        .into_iter()
+        .filter(|w| matches!(w.what, tehas_ports::Write::Mark { .. }))
+        .map(|w| w.what)
+        .collect();
+    assert_eq!(
+        marked,
+        [tehas_ports::Write::Mark {
+            ticket: world.key(60),
+            mark: Mark::Epic,
+        }],
+        "no mark comes from the read of the pass before"
+    );
+}
+
+/// The open tickets of a factory, `n` of them, ready and naming no path:
+/// nothing to hold, nothing to mark, the whole ranking sent.
+fn line(n: u64) -> World {
+    let world = World::new();
+    for i in 1..=n {
+        world
+            .clone()
+            .ticket(i, |t| t.title(&format!("Ticket {i}")).mark(ready()));
+    }
+    world
+}
+
+/// One pass asks the board's open work once, over the fake, for a queue
+/// of ten items and for one of two hundred: pinned so a pass that starts
+/// asking the list again, once per ticket or twice over, is seen on the
+/// pull request. A sync asks its list once and reads each ticket from
+/// it, never a second time from a read of the pass before. What a pass
+/// costs on GitHub is the queue document's pages, not the fake's counts
+/// inside one ticket's read: the page holds twenty-five open issues
+/// whole, so ten tickets ride one request and two hundred ride eight.
+#[tokio::test]
+async fn one_pass_asks_the_board_open_work_once_at_ten_and_two_hundred() {
+    for n in [10u64, 200u64] {
+        let world = line(n);
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&world)));
+        let site: Arc<dyn Site> = faulty.clone();
+        let report = sync_over(site, &BTreeSet::new()).await.unwrap();
+        let asked = faulty.calls(Op::Board(tehas_ports::fake::BoardOp::OpenWork));
+        assert_eq!(
+            asked, 1,
+            "the board open work asks of a pass over {n} tickets"
+        );
+        assert_eq!(report.ranked.len(), n as usize, "{n} rank");
+        assert!(report.labelled.is_empty(), "nothing to mark");
+    }
 }

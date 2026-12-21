@@ -265,9 +265,13 @@ them, the roll, the strays and the refill.
     administrator's bypass. Before it merges it reads the pull request
     again: it must be open, at that head, without conflicts, and `clean`
     in GitHub's `mergeable_state`, so its checks have passed where GitHub
-    reports them. The pass then tags the merge commit as for a merge made
-    on GitHub, records who pressed and who merged, and after a minor
-    closes current and rolls.
+    reports them. It must also be the bump that industry opened: from the
+    branch `release-vX.Y.Z` of the repository itself, not of a fork, into
+    the default branch. The pass then tags the merge commit as for a merge
+    made on GitHub, records who pressed and who merged, and after a minor
+    closes current and rolls. Before it tags, the pass asks too whether the
+    pull request is that bump. Any other is neither merged nor tagged: the
+    pending release is dropped, and the chat says why and what to do next.
   - Each refusal is 409 with `{"error": <the sentence>}`. A person who may
     not read the repository gets 403, as on every route; one GitHub does
     not let merge gets 409, "Your account cannot merge in this

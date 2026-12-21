@@ -1,0 +1,12 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r8",
+  "name": "obeyapanel",
+  "label": "Obeya Panel",
+  "asks": ["product"],
+  "requires": {
+    "tehas": "2.1"
+  },
+  "repo_id": "R_kgDOH3xk7c",
+  "commit": "0123456789abcdef0123456789abcdef01234567"
+}

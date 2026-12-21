@@ -193,7 +193,12 @@ fn the_rest_of_the_file() {
 /// the public fields it needs.
 fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = settings::load(&root).unwrap();
+    let dir = testing::TestDir::new("gateway-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
     s
@@ -226,7 +231,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
-            wizard: None,
             milestones: None,
             release: None,
             alerts: settings::Alerts::default(),
@@ -235,6 +239,10 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             remanufacture: settings::Remanufacture::default(),
             om_outbox: None,
             sandbox: None,
+            adapter_spki: Vec::new(),
+            adapter_client_cert: None,
+            adapter_client_key: None,
+            adapter_origins: None,
             app: None,
         }
     };
@@ -276,13 +284,18 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         )]),
         models: "{}".to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     s.millwright = None;
     s.workshop = None;
     s.notes = Vec::new();
     s.refused = BTreeMap::new();
-    s.github = Some(settings::Github { app_id: 1 });
-    s.wizard = None;
+    s.github = Some(settings::AdapterApp { app_id: 1 });
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();
@@ -440,7 +453,6 @@ fn chat_alone_is_a_gateway_caller() {
         vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
-        wizard: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

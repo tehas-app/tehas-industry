@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-answer.schema.json",
+  "title": "The host's answer",
+  "description": "The answer to one press, sent only to the load that pressed, with its result or a refusal, and the nonce the next press uses. A result is never the shared output other viewers see. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "nonce",
+    "next"
+  ],
+  "properties": {
+    "type": {
+      "const": "answer"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The press's nonce, which this answers."
+    },
+    "result": {
+      "description": "What the press's run returned, any JSON value."
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "text"
+      ],
+      "description": "Why the press did not run or failed, by code: an error message's code and text.",
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z-]{0,31}$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        }
+      }
+    },
+    "next": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The nonce of the next press. It revokes every nonce issued before it on this load."
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "result"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ]
+    },
+    {
+      "not": {
+        "required": [
+          "result",
+          "error"
+        ]
+      }
+    }
+  ]
+}

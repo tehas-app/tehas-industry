@@ -1,0 +1,74 @@
+# tehas-adapter-api, the host side of the adapter's world, `tehas:adapter`
+# in ../../api/adapter (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+# 10.2): the bindings, the crossing of each port type both ways, and a shim
+# that answers the ports' traits over an adapter component's instance. It
+# also owns the wire profile and the socket table (#3325), and holds the
+# caller's side: `Site` over the adapter host's socket of 10.6, so the
+# callers take their ports from the operator's adapter. A library member
+# of the workspace in ../Cargo.toml.
+[package]
+name = "tehas-adapter-api"
+version = "0.1.0"
+edition = "2021"
+# wasmtime 51's own floor.
+rust-version = "1.97"
+publish = false
+
+[features]
+# The component runtime half: the bindings, the crossing, the import
+# check, the shim and the request gate, with the wasmtime, the URL
+# reader and the sums they need. A caller links with `default-features
+# = false` and takes the caller's half alone.
+component = ["dep:url", "dep:wasmtime"]
+default = ["component"]
+# The fuzz surface (#3352): one default-off feature opens the
+# `#[doc(hidden)]` fuzz bodies of src/fuzz.rs, which the fuzz workspace and
+# the fixed-corpus tests drive. It needs no dependency of its own: the
+# request gate is the crate's own. A production build gains no new surface.
+fuzzing = ["component"]
+# The socket laws of the four binaries (#5005): one default-off feature
+# opens the shared port-opening check and its port words in src/sockets.rs,
+# which only the mains' laws of their own sockets read, through the
+# dev-dependency each binary declares. A production build gains no new
+# surface.
+test-ports = []
+# The entry supply of the host's route-words laws (tehas-app/tehas-factory#5608):
+# one default-off feature opens src/shim/law_supply.rs, whose entries the
+# host's laws ride through the dev-dependency the adapter host declares.
+# A production build gains no new surface and none of its expects.
+law-entries = []
+
+[dependencies]
+# The types and traits the world is written from, and the shim answers.
+tehas-ports = { path = "../ports" }
+# The typed values of a call cross as the ports' own serde shapes, written
+# into the wire profile's items (src/typed.rs).
+serde = "1"
+serde_json = "1"
+# The host checks each file a write call was given against its sum before
+# the adapter reads it through `blobs` (src/blobs.rs), and the caller's
+# starter hashes a long repository name to its socket step (src/child.rs,
+# tehas-app/tehas-factory#5615): no longer the component half alone.
+sha2 = "0.10"
+# The caller's connect with a bound (src/caller.rs): std has none for a unix
+# socket.
+rustix = { version = "1", default-features = false, features = ["net", "std"] }
+# The URL of each request `http.request` sends, built from its origin and
+# parsed again before it goes (src/http.rs). The component half alone.
+url = { version = "2", optional = true }
+# The component bindings of api/adapter (src/bindings.rs). Only what
+# bindgen! needs: no compiler, no cache, no WASI. The component half alone.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"], optional = true }
+
+[dev-dependencies]
+# The attach program's own fetch is the caller in front of the shim, over
+# the sockets (tests/attach_laws.rs).
+attach = { path = "../attach" }
+# Compiles the probe component the laws run through (tests/probe): the
+# same wasmtime, with a compiler, for the tests only.
+wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std", "cranelift"] }
+# The probe is written from the WIT: its core module as WAT, wrapped into a
+# component with the world's types, as a component's own build does.
+wat = "1"
+wit-component = { version = "0.263", default-features = false }
+wit-parser = { version = "0.263", default-features = false, features = ["std"] }

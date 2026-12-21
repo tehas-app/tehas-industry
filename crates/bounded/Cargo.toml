@@ -10,5 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+# The real group of this process, which every program starts with.
+nix.workspace = true
+
 [dev-dependencies]
 testing = { path = "../testing" }

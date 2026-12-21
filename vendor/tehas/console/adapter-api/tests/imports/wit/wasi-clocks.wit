@@ -1,0 +1,8 @@
+// The shape of wasi:clocks' name, as small as the check of
+// `tests/laws/imports.rs` needs.
+
+package wasi:clocks@0.2.4;
+
+interface wall-clock {
+  ask: func(n: u32) -> u32;
+}

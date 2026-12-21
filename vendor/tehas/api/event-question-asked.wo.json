@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "event": "question.asked",
+  "data": {
+    "question": 5,
+    "kind": "Park",
+    "blueprint": 12,
+    "cycle": "12-3",
+    "askedAt": "2026-11-22T13:20:00Z",
+    "choices": [
+      {
+        "choice": "retry",
+        "label": "Run the cycle again"
+      }
+    ],
+    "workOrder": "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"
+  },
+  "when": "after",
+  "key": "5",
+  "at": "2026-11-22T13:20:00Z"
+}

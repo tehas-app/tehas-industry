@@ -1,18 +1,17 @@
 //! What service-containers reads of the settings for its names: the sites
 //! Caddy serves besides the factories' wildcards (its `names` module), one
 //! list for every writer of the Caddyfile, built from `[workshop]`,
-//! `[wizard]`, `[annex.obeya]`, `[gateway]` and the developers.
+//! `[annex.obeya]`, `[gateway]` and the developers.
 //! Callers build it with [`Sites::of`].
 //!
-//! The names of the sites (`CHAT_NAME`, `GATEWAY_NAME`, `WIZARD_NAME` and
-//! the like) stay at the crate's root: the loader refuses a project or a
+//! The names of the sites (`CHAT_NAME`, `GATEWAY_NAME` and the like) stay at the crate's root: the loader refuses a project or a
 //! developer that takes one.
 
 use std::net::Ipv4Addr;
 
 use super::obeya::Obeya;
-use crate::bridge::{obeya_address, wizard_address};
-use crate::{Settings, Wizard, Workshop};
+use crate::bridge::obeya_address;
+use crate::{Settings, Workshop};
 
 /// What the names need of `[workshop]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,25 +31,6 @@ impl From<&Workshop> for WorkshopNames {
             port: c.listen.port(),
             factories: c.factories.clone(),
             host_sites: c.url.is_some(),
-        }
-    }
-}
-
-/// What the names need of `[wizard]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WizardNames {
-    /// The container's fixed address on the bridge.
-    pub address: Ipv4Addr,
-    /// The port of `[wizard] listen`, in the wizard's container.
-    pub port: u16,
-}
-
-impl WizardNames {
-    /// `w`'s names on the bridge at `bridge`.
-    fn new(w: &Wizard, bridge: Ipv4Addr) -> Self {
-        Self {
-            address: wizard_address(bridge),
-            port: w.listen.port(),
         }
     }
 }
@@ -81,8 +61,12 @@ pub struct Sites {
     /// The gateway's `[gateway] listen`, for its tailnet name: only when the
     /// settings name a person and run a gateway.
     pub gateway: Option<std::net::SocketAddr>,
-    pub wizard: Option<WizardNames>,
     pub obeya: Option<ObeyaNames>,
+    /// The annexes of the registry the settings register with a release,
+    /// in the registry's order: each has a view site,
+    /// `<annex>-view.<suffix>` ([`super::annex::VIEW_LABEL`]), where the
+    /// workshop serves its embedded plugin files (#2528).
+    pub annex_views: Vec<String>,
 }
 
 impl Sites {
@@ -92,8 +76,14 @@ impl Sites {
         Self {
             chat: s.workshop.as_ref().map(WorkshopNames::from),
             gateway: gateway_site(s),
-            wizard: s.wizard.as_ref().map(|w| WizardNames::new(w, bridge)),
             obeya: Obeya::of(s).map(|o| ObeyaNames::new(&o, bridge)),
+            annex_views: super::annex::REGISTRY
+                .iter()
+                .filter(|a| {
+                    super::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())
+                })
+                .map(|a| a.name.to_owned())
+                .collect(),
         }
     }
 }

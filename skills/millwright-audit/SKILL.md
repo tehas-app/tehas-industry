@@ -52,7 +52,7 @@ The targets are the components named in `MW_AUDIT_TARGETS` (words of
 3. **Search first.** Before the row, `file-issue search <words>` on its
    own, with words for the findings the lens expects on this target (its
    "Looks for" column), and read the result: what is already filed, under
-   any lens and by any factory's session. GitHub's search needs every word,
+   any lens and by any factory's session. github.com's search needs every word,
    so search a few short queries rather than one long one. A finding filed there is
    not filed again, whatever lens finds it.
 4. `mw-mem audit start <target> <lens> <commit>` records the start and
@@ -67,7 +67,7 @@ the newer code.
 ## One audit
 
 An audit's agent writes nothing to any forge: no close, reopen, merge,
-comment, label, edit or push, and no `gh api` write. That is not left to its
+comment, label, edit or push, and no write of any other kind. That is not left to its
 brief. The pass clones the target (the newest release tag, or the default
 branch) into a scratch folder of its own, writes the brief to a file, and
 starts the agent there with
@@ -89,19 +89,19 @@ credential of the pass exists:
 - only the system's folders (`/usr`, `/etc`, `/opt` and the like),
   read-only. The home is an empty tmpfs at the same path, and `/tmp` is one
   too. `/home`, `/var/lib`, `/run` and `/mnt` are not there, so neither is
-  the pass's `gh` hosts.yml, `~/.ssh`, `~/.config`, its state or a host's
+  the pass's code host credential, `~/.ssh`, `~/.config`, its state or a host's
   secrets folder;
 - the clone, the one place it writes, with its `.git` read-only, so it
   leaves no hook for the pass to run;
 - the network, for its model, but no `GH_` or `GITHUB_` variable, an empty
-  `gh` configuration, a git configuration that pushes nowhere, no SSH agent,
+  code host configuration, a git configuration that pushes nowhere, no SSH agent,
   and `MW_AUDIT=1`, under which `file-issue new` and `comment` exit 77.
 
 The agent's own install and model login are shown to it only when
 `MW_AUDIT_AGENT_KEEP` names them (words, absolute or relative to the home,
 such as `.pi/agent/auth.json .local/share/pi`), read-only. A kept path that is
 or holds `~/.ssh`, `~/.config`, a secrets folder or a file a key variable
-names is refused. The clone must carry no credential: a GitHub token
+names is refused. The clone must carry no credential: a token of the code host
 anywhere in its git configuration, a URL with a password or an http one
 with a user (a remote's `url` or `pushurl`, an `insteadOf` section), or an
 extra header stops it with 64.
@@ -115,7 +115,8 @@ passed variable it refuses, with a descriptor left open, with an agent whose pro
 where bubblewrap cannot make the sandbox (the message names what to install
 or allow): report it, and the owner fixes it. It never runs the agent
 without the sandbox. Never audit in the pass's own shell, or through a
-subagent that shares it: that agent holds the pass's `gh`. Read only what the
+subagent that shares it: that agent holds the pass's credential for the code
+host. Read only what the
 agent printed, and remove the clone after: never run anything in it.
 
 The agent does steps 1 to 3 and prints its checked findings as text. The pass

@@ -260,7 +260,7 @@ async fn retry_comment(why: &str) -> String {
 async fn a_decision_comment_hides_every_secret_the_model_quotes() {
     for s in redact::secret_samples() {
         let text = retry_comment(&s.text).await;
-        assert!(!text.contains(&s.value), "{:?}: {text}", s.shape);
+        assert!(!s.shows_in(&text), "{:?}: {text}", s.shape);
         assert!(text.contains(redact::HIDDEN), "{:?}: {text}", s.shape);
     }
     let plain = redact::plain_lines().join("\n");
@@ -481,7 +481,7 @@ fn asked_and_answered_on(w: World, who: &str) -> World {
     };
     let s = FakeSite::new(&w);
     w.set_now(At::new(T0 + 720));
-    let text = millwright::render(&ask, "acme/web", "m", "alice");
+    let text = millwright::render(&ask, "m", "alice");
     let markers = millwright::markers(&ask).unwrap();
     s.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
         .unwrap()
@@ -614,9 +614,8 @@ async fn a_label_that_cannot_be_prepared_does_not_block_an_escalation() {
 }
 
 /// The escalation's label is set up before the mark goes on: with the
-/// mark refused, the world still holds the label, prepared, as the adapter
-/// makes a missing label with tehas's colour and text (github-client's
-/// prepare_one tests).
+/// mark refused, the world still holds the label, prepared, as the ports
+/// answer `prepare_one` with tehas's colour and text.
 #[tokio::test(flavor = "current_thread")]
 async fn the_escalations_label_is_prepared_before_the_mark() {
     let w = parked(world(), 8, false);
@@ -632,7 +631,7 @@ async fn the_escalations_label_is_prepared_before_the_mark() {
 
 /// The marks the site holds, prepared or in use.
 async fn marks_held(s: &Arc<dyn Site>) -> Vec<Mark> {
-    let got = github_client::ports::blocking(s, github_client::ports::MILLWRIGHT, |h| {
+    let got = port_site::pass::blocking(s, port_site::callers::MILLWRIGHT, |h| {
         let mut t = h.tickets(&millwright::BATCH)?;
         t.marks(tehas_ports::ALL_MAX)
     })
@@ -809,7 +808,7 @@ async fn a_bot_on_the_allowlist_never_answers() {
         .unwrap()
         .note(
             &key(7),
-            &millwright::render(&ask, "acme/web", "m", "alice"),
+            &millwright::render(&ask, "m", "alice"),
             &millwright::markers(&ask).unwrap(),
         )
         .unwrap();
@@ -949,6 +948,15 @@ impl Site for Standings {
             seen: Arc::clone(&self.seen),
         })
     }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.site.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.site.read_page(page)
+    }
 }
 
 /// An identity handle that keeps whose standing it read.
@@ -958,7 +966,7 @@ struct StandingSeen {
 }
 
 impl tehas_ports::Reports for StandingSeen {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
@@ -971,42 +979,14 @@ impl tehas_ports::Identity for StandingSeen {
         self.seen.lock().unwrap().push(who.clone());
         self.inner.standing(who)
     }
-    fn account(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Account> {
-        self.inner.account(who)
-    }
     fn account_by_login(
         &mut self,
         login: &tehas_ports::Login,
     ) -> tehas_ports::Got<tehas_ports::Account> {
         self.inner.account_by_login(login)
     }
-    fn is_organisation(&mut self, name: &tehas_ports::Login) -> tehas_ports::Got<bool> {
-        self.inner.is_organisation(name)
-    }
     fn assignable(&mut self, who: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
         self.inner.assignable(who)
-    }
-    fn token(&mut self, scope: tehas_ports::Scope) -> tehas_ports::Got<tehas_ports::Token> {
-        self.inner.token(scope)
-    }
-    fn token_over(
-        &mut self,
-        scope: tehas_ports::Scope,
-        projects: &[tehas_ports::ProjectName],
-    ) -> tehas_ports::Got<tehas_ports::Token> {
-        self.inner.token_over(scope, projects)
-    }
-    fn sign_in_link(
-        &self,
-        state: &tehas_ports::SignInState,
-    ) -> tehas_ports::Got<tehas_ports::WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(
-        &mut self,
-        code: &tehas_ports::SignInCode,
-    ) -> tehas_ports::Got<(tehas_ports::Account, tehas_ports::Secret)> {
-        self.inner.signed_in(code)
     }
 }
 

@@ -1,6 +1,8 @@
 # The tehas front industry installs as /usr/local/bin/tehas on a host
 # that has no tehas, written by `cargo xtask tehas front <tag>`, which
-# checked its signature with the vendored release key. Never edit this
-# file by hand: run the step with the new tag.
-tag v2.0.0
-file 1deefd1c29d1073cf3dd38c99862f19f8ca10b7a18ef7121cb393405792996d2 tehas-front-v2.0.0-linux-x86_64
+# took it out of the member libexec/front/tehas-front of the signed release tarball named by
+# the tag line, after that tarball's signature was checked with the
+# vendored release key. The file line names that member. Never edit
+# this file by hand: run the step with the new tag.
+tag v2.2.0-beta.3
+file 08f72f209cb16504a21e34b13c1ef323fbec3abc69615939435901f811e3091f libexec/front/tehas-front

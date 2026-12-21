@@ -284,6 +284,71 @@ fn demand_and_room_null_when_not_read() {
     assert_eq!(s.last_start(), None);
 }
 
+/// A running cycle that prints its start reads its age, and the status
+/// says when the newest cycle began.
+#[test]
+fn a_running_cycle_with_a_start_reads_its_age() {
+    let s = Status::parse(STATUS_JSON).unwrap();
+    assert_eq!(s.running.len(), 1);
+    assert_eq!(
+        s.running[0].since.map(|t| t.timestamp()),
+        Some(unix("2026-10-17T11:20:00Z"))
+    );
+    assert_eq!(
+        s.last_start().map(|t| t.timestamp()),
+        Some(unix("2026-10-17T11:20:00Z"))
+    );
+}
+
+/// The schema lets a running cycle print null for `since`: the factory
+/// cannot read when it began. That is one running cycle with no age, not
+/// a status that does not read: the rest of the status and the other
+/// fields of the cycle's row stay alive, and a row that leaves the field
+/// out reads the same way (tehas-industry#2838).
+#[test]
+fn a_running_cycle_with_no_start_keeps_the_status_alive() {
+    let s = status_with(|v| {
+        v["running"] = json!([
+            {"issue": 13, "since": null, "cycle": "13-1", "how": "hand",
+             "progress": {"step": "ci", "stepNumber": 2, "stepTotal": 5}},
+            {"issue": 14, "cycle": "14-1", "how": "approved"},
+        ]);
+    })
+    .unwrap();
+    assert_eq!(s.running.len(), 2);
+    let r = &s.running[0];
+    assert_eq!(r.issue, 13);
+    assert_eq!(r.since, None);
+    assert_eq!(r.cycle.as_deref(), Some("13-1"));
+    assert_eq!(r.how, Some(crate::How::Hand));
+    assert_eq!(r.step.as_deref(), Some("ci"));
+    assert_eq!((r.step_number, r.step_total), (Some(2), Some(5)));
+    let r = &s.running[1];
+    assert_eq!(r.issue, 14);
+    assert_eq!(r.since, None);
+    assert_eq!(r.cycle.as_deref(), Some("14-1"));
+    assert_eq!(r.how, Some(crate::How::Approved));
+    // A cycle with no age started no one knows when: it is no last start.
+    assert_eq!(s.last_start(), None);
+    // The status around it reads whole: one cycle with no age costs the
+    // loop neither the factory nor its demand.
+    assert_eq!(s.time.timestamp(), unix("2026-10-17T13:59:40Z"));
+    assert_eq!(s.demand.unwrap().waiting, 2);
+    assert!(!s.stale);
+}
+
+/// A start that is there and does not read is none too: the age of a
+/// cycle shown to a person is never a reason to refuse the status.
+#[test]
+fn a_running_cycle_with_a_start_that_does_not_read_has_no_age() {
+    let s = status_with(|v| {
+        v["running"] = json!([{"issue": 12, "since": "yesterday"}]);
+    })
+    .unwrap();
+    assert_eq!(s.running[0].since, None);
+    assert_eq!(s.last_start(), None);
+}
+
 #[test]
 fn versions_from_a_tehas_before_them_are_unknown() {
     let s = status_with(|v| {
@@ -310,6 +375,51 @@ fn versions_left_out_or_null_are_unknown_never_a_guess() {
     assert_eq!(v.rukas.behind, None);
 }
 
+/// tehas 2.1 names the cycles' harness `harness` where 2.0 said `rukas`,
+/// adds its name, commit and image, and a `manager` beside it. Both read
+/// into the same `rukas`; what 2.1 adds is not read.
+#[test]
+fn the_harness_of_a_2_1_factory_reads_as_the_rukas_of_a_2_0_one() {
+    let old = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {"release": "v0.25.1"},
+            "rukas": {"version": "v0.14.53", "latest": "v0.14.54", "behind": true}
+        });
+    })
+    .unwrap();
+    let new = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {"release": "v0.25.1"},
+            "harness": {
+                "name": "pi-rukas", "version": "v0.14.53", "commit": "9b3e7d1",
+                "image": "tehas/pi-rukas:uid1000", "latest": "v0.14.54", "behind": true
+            },
+            "manager": {"name": null, "version": null}
+        });
+    })
+    .unwrap();
+    let (old, new) = (old.versions.unwrap(), new.versions.unwrap());
+    assert_eq!(new.rukas.version.as_deref(), Some("v0.14.53"));
+    assert_eq!(new.rukas.latest.as_deref(), Some("v0.14.54"));
+    assert_eq!(new.rukas.behind, Some(true));
+    assert_eq!(old, new);
+}
+
+/// A status that names the harness twice, once each way, is not guessed
+/// at: it is refused, as any other field given twice.
+#[test]
+fn a_status_with_both_rukas_and_harness_is_refused() {
+    let e = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {},
+            "rukas": {"version": "v0.14.52"},
+            "harness": {"version": "v0.14.53"}
+        });
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("duplicate field `rukas`"), "{e}");
+}
+
 #[test]
 fn a_malformed_behind_is_refused() {
     let r = status_with(|v| {
@@ -330,7 +440,6 @@ fn a_malformed_field_is_refused() {
         |v: &mut Value| v["time"] = json!("yesterday"),
         |v: &mut Value| v["age"] = json!(-1),
         |v: &mut Value| v["demand"]["waiting"] = json!("2"),
-        |v: &mut Value| v["running"][0]["since"] = json!(null),
         |v: &mut Value| {
             v.as_object_mut().unwrap().remove("limit");
         },

@@ -1,11 +1,10 @@
-//! Every `/wizard/` and `/annex/obeya/` route of the surface's own route table
-//! answers 401 without its service key, and with the other seat's key
-//! (#2189). The list comes from the table's reader, not a copy: the
-//! document's side of the promise is pinned in
-//! `crates/xtask/tests/it/openapi.rs`, so between the two tests a route
-//! cannot be listed and left unkeyed. A control call with each seat's
-//! own key answers, so the refusals below are the key and not a rig
-//! that 401s everything.
+//! Every `/annex/obeya/` route of the surface's own route table answers 401
+//! without its service key, and with a wrong one (#2189). The list comes
+//! from the table's reader, not a copy: the document's side of the promise
+//! is pinned in `crates/xtask/tests/it/openapi.rs`, so between the two
+//! tests a route cannot be listed and left unkeyed. A control call with
+//! Obeya's own key answers, so the refusals below are the key and not a
+//! rig that 401s everything.
 
 use std::sync::Arc;
 
@@ -18,13 +17,12 @@ use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::WizardAccess;
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, WIZARD, WIZARD_KEY};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet};
 
 /// Every `<placeholder>` segment filled with `1`. The table spells them
 /// from the bindings' names, which the test does not and must not know.
@@ -39,7 +37,7 @@ fn fill(path: &str) -> String {
     out
 }
 
-/// The table's routes under the two prefixes, as `(METHOD, path)` with
+/// The table's routes under Obeya's door, as `(METHOD, path)` with
 /// every placeholder filled: the key gate answers before any handler
 /// reads the path, so a placeholder's value cannot matter.
 fn gated_routes() -> Vec<(String, String)> {
@@ -50,7 +48,7 @@ fn gated_routes() -> Vec<(String, String)> {
         .filter_map(|n| n.strip_prefix("route "))
         .filter_map(|r| {
             let (method, path) = r.split_once(' ')?;
-            (path.starts_with("/wizard/") || path.starts_with("/annex/obeya/"))
+            path.starts_with("/annex/obeya/")
                 .then(|| (method.to_owned(), fill(path)))
         })
         .collect();
@@ -72,9 +70,6 @@ async fn rig() -> Rig {
     app.sign_in_with(Arc::new(Auth::new(Sites {
         origin: format!("http://{LANDING}"),
     })));
-    app.wizard_with(
-        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories([FACTORY.to_string()]),
-    );
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
@@ -112,9 +107,8 @@ impl Rig {
 async fn every_gated_route_refuses_a_missing_key() {
     let routes = gated_routes();
     assert!(
-        routes.iter().any(|(_, p)| p.starts_with("/wizard/"))
-            && routes.iter().any(|(_, p)| p.starts_with("/annex/obeya/")),
-        "the table lists wizard and Obeya routes to check: {routes:?}",
+        routes.iter().any(|(_, p)| p.starts_with("/annex/obeya/")),
+        "the table lists Obeya routes to check: {routes:?}",
     );
     let r = rig().await;
     for (method, path) in &routes {
@@ -131,20 +125,11 @@ async fn every_gated_route_refuses_a_wrong_key() {
     let routes = gated_routes();
     let r = rig().await;
     for (method, path) in &routes {
-        // The seat whose door the route is behind refuses the other
-        // seat's key and an empty one.
-        let foreign = if path.starts_with("/wizard/") {
-            ("x-industry-wizard", OBEYA_KEY)
-        } else {
-            ("x-industry-annex-key", WIZARD_KEY)
-        };
-        for (name, key) in [foreign, (foreign.0, "")] {
+        // The door refuses a wrong key and an empty one.
+        for key in ["not-obeyas-key", ""] {
             // An annex route needs its name at the door beside the key
             // (#2261), so the refusal tested here is the key's.
-            let mut hs = vec![(name, key)];
-            if path.starts_with("/annex/obeya/") {
-                hs.push(("x-industry-annex", "obeya"));
-            }
+            let hs = [("x-industry-annex-key", key), ("x-industry-annex", "obeya")];
             let status = r.ask(method, path, &hs).await;
             assert_eq!(
                 status, 401,
@@ -160,14 +145,6 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
     // handler asks no session, so the tests above refuse because of the
     // key and not because the rig answers 401 to everything.
     let r = rig().await;
-    let status = r
-        .ask(
-            "GET",
-            "/wizard/serves",
-            &[("x-industry-wizard", WIZARD_KEY)],
-        )
-        .await;
-    assert_eq!(status, 200, "the wizard's serves with its key");
     let status = r
         .ask(
             "GET",

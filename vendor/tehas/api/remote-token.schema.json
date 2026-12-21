@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/remote-token.schema.json",
+  "title": "tehas remote token --json",
+  "description": "What tehas remote token --json prints, version 1: a new token for the attempt, made for it alone. The token is printed here and nowhere else; the samples hold a fake one. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
+  "type": "object",
+  "required": [
+    "api",
+    "token",
+    "expiresAt",
+    "expiresInMs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "token": {
+      "description": "The token.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "expiresAt": {
+      "description": "When it expires.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"
+    },
+    "expiresInMs": {
+      "description": "How long it has left, counted from when it was made.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

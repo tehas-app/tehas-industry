@@ -1,5 +1,10 @@
-//! `cargo xtask surface` writes `api/surface-2.1.txt`: every public name of
-//! industry 2.1, one per line with its kind first, sorted. The list of 2.0,
+//! `cargo xtask surface` writes the surface list of the line this tree is
+//! on: `api/surface-2.2.txt` here, every public name of industry 2.2, one
+//! per line with its kind first, sorted. The line is the `major.minor` of
+//! the version in `crates/industry/Cargo.toml`, and [`file`] names each
+//! line's list; a tree on a line the tool has no list for stops. Once a
+//! line has released, its list stands as released: only a tree of that
+//! line writes it. The list of 2.0,
 //! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
 //! written again; `api/surface-2.1-departures.txt` names, by hand, each of
 //! its names 2.1 removes (#2263). It reads them
@@ -36,15 +41,65 @@ pub use usage::commands as usage_commands;
 
 use code::{VisitNode, literals, matched_literals};
 
-/// The surface list the generator writes, from the repository's root.
-pub const FILE: &str = "api/surface-2.1.txt";
+/// The surface list of the 2.1 line, from the repository's root: the list
+/// 2.1 released, written only by a tree of that line.
+pub const FILE_2_1: &str = "api/surface-2.1.txt";
+
+/// The surface list of the 2.2 line.
+pub const FILE_2_2: &str = "api/surface-2.2.txt";
+
+/// The manifest whose version names the line this tree releases: the
+/// version industry's releases carry.
+const INDUSTRY_MANIFEST: &str = "crates/industry/Cargo.toml";
+
+/// The released minor of this tree: the `major.minor` of the version in
+/// [`INDUSTRY_MANIFEST`]. A version that is missing or malformed stops the
+/// step: no list is written to a file the tree does not name.
+pub fn released_minor(root: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join(INDUSTRY_MANIFEST))
+        .map_err(|e| format!("{INDUSTRY_MANIFEST}: {e}"))?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("version = \""))
+        .ok_or_else(|| format!("{INDUSTRY_MANIFEST}: no version line"))?;
+    let version = line
+        .strip_prefix("version = \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or_else(|| format!("{INDUSTRY_MANIFEST}: {line:?} is no version line"))?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let ok = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        [major, minor, patch, ..] if ok(major) && ok(minor) && !patch.is_empty() => {
+            Ok(format!("{major}.{minor}"))
+        }
+        _ => Err(format!(
+            "{INDUSTRY_MANIFEST}: {version:?} is no version like 2.2.0-alpha.8"
+        )),
+    }
+}
+
+/// The surface list of the line `minor`, or nothing when the tool has no
+/// list for it: such a line adds its constant and its arm here, rather
+/// than have a tree write a list no law reads.
+pub fn file(minor: &str) -> Option<&'static str> {
+    match minor {
+        "2.1" => Some(FILE_2_1),
+        "2.2" => Some(FILE_2_2),
+        _ => None,
+    }
+}
 
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
-/// What the file says first, before its names.
-const HEADER: &str = "\
-# The public surface of industry 2.1: one name per line, its kind first.
+/// What the file says first, before its names: its own sentence names the
+/// line the file describes, the rest names the tool that writes the file
+/// and the law that checks it.
+fn header(minor: &str) -> String {
+    format!(
+        "\
+# The public surface of industry {minor}: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when this file is not
@@ -52,7 +107,9 @@ const HEADER: &str = "\
 # from the code without its line in api/surface-2.1-departures.txt.
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
-";
+"
+    )
+}
 
 /// Why a name the code has is not on the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +123,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 47] = [
+pub const NOT_PUBLIC: [(&str, Why); 64] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -94,10 +151,21 @@ pub const NOT_PUBLIC: [(&str, Why); 47] = [
         "factory-api method factory::Factory::plugin_skills",
         Why::Building,
     ),
-    // Only industry's own wizard reads the wizard's plugin skills route
-    // (crates/wizard/src/workshop.rs), so it is building with the skills it
-    // serves. Obeya's skills route stays public (docs/contract.md).
-    ("route GET /wizard/skills", Why::Building),
+    // The factory's adapter row, the plugin of kind `adapter` inside the
+    // `plugins` array of `tehas plugin --json`; the top-level `adapter`,
+    // a name, is not read (#2506): building with the plugins until the
+    // tehas release that ships the row (docs/contract.md, "What is
+    // building"). Industry only ever reads the row.
+    ("factory-api fn plugin_args", Why::Building),
+    ("factory-api struct AdapterRow", Why::Building),
+    ("factory-api field AdapterRow::*", Why::Building),
+    ("factory-api method AdapterRow::*", Why::Building),
+    ("factory-api enum AdapterState", Why::Building),
+    ("factory-api * AdapterState::*", Why::Building),
+    (
+        "factory-api method factory::Factory::plugin_read",
+        Why::Building,
+    ),
     // IND-G9 PR C: factory-api's argument builders, the shell quoter and
     // the three free mcp readers, which only industry's own crates use.
     // Their callers are host steps that run through `Runner`, beside or
@@ -113,6 +181,7 @@ pub const NOT_PUBLIC: [(&str, Why); 47] = [
     ("factory-api fn start_args", Why::Internal),
     ("factory-api method OrderSet::args", Why::Internal),
     ("factory-api fn factory::update_args", Why::Internal),
+    ("factory-api fn factory::update_pending_args", Why::Internal),
     ("factory-api fn factory::state_pack_args", Why::Internal),
     ("factory-api fn factory::state_unpack_args", Why::Internal),
     ("factory-api fn disk_cycles_args", Why::Internal),
@@ -129,6 +198,27 @@ pub const NOT_PUBLIC: [(&str, Why); 47] = [
     ("value industry.toml [backend] *", Why::Building),
     ("section factory.toml [machine]", Why::Building),
     ("setting factory.toml [machine] *", Why::Building),
+    // The plugins industry offers, its list (#1758, spec
+    // 2026-12-07-plugin-page.md): plugins are building until the release
+    // that ships them (docs/contract.md, "What is building").
+    ("section industry.toml [[plugin]]", Why::Building),
+    ("setting industry.toml [[plugin]] *", Why::Building),
+    // The plugin words' own list and the vendored kit's words the push is
+    // held to (#1760): plugins are building until the release that ships
+    // them (docs/contract.md, "What is building"). The words' feature-word
+    // lines stay on the surface.
+    ("factory-api const PLUGIN_FLEET", Why::Building),
+    ("factory-api const PLUGIN_LIST", Why::Building),
+    ("factory-api const PLUGIN_WORDS", Why::Building),
+    ("factory-api fn kit_words", Why::Building),
+    // The word the push of a factory's adapter upstream is held to
+    // (#1773). The vendored kit lists it now, so the push writes the
+    // four lines for a factory on a release that takes them;
+    // the name stays building all the same, as the upstream may change
+    // or go until the release that ships it (docs/contract.md, "What is
+    // building"). It is in no list of words, so it has no feature-word
+    // line.
+    ("factory-api const ADAPTER_UPSTREAM", Why::Building),
     // The sandbox, a person's own session on a factory's line (epic
     // #1843): its settings come first, and nothing reads them until the
     // front door ships (docs/contract.md, "What is building").
@@ -151,6 +241,19 @@ pub const NOT_PUBLIC: [(&str, Why); 47] = [
     ),
     // The fake factory the sandbox's tests use, behind its feature.
     ("factory-api * fake::*", Why::Internal),
+    // The gateway's adapter listener, the factories' mutual TLS route to
+    // their suppliers (#1773): its settings come first, and it serves
+    // nothing until its forwarding ships (docs/contract.md, "What is
+    // building"). Its routes are in a module the generator does not read
+    // yet.
+    ("setting industry.toml [gateway] adapter_*", Why::Building),
+    // A factory's pins, and its client certificate and key on industry's
+    // host, which the push puts on its machine for the adapter upstream
+    // (#2634).
+    ("setting factory.toml adapter_*", Why::Building),
+    // Its interim origin list per factory, the section and its keys, which
+    // the signed list takes over when the factory's plugins ship.
+    ("* factory.toml [[adapter_origins]]*", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
@@ -163,21 +266,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 10] = [
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "wizard_route",
-        prefix: "/wizard/",
-        public: None,
-    },
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/wizard_api.rs",
-        func: "serve",
-        prefix: "/wizard/",
-        public: None,
-    },
+pub const ROUTES: [RouteSource; 8] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -220,27 +309,30 @@ pub const ROUTES: [RouteSource; 10] = [
         public: Some(&["GET /health"]),
     },
     // The landing shapes have one owner in `web.rs`: the consts the
-    // consult, this table and the arms share. None of their routes was
-    // ever on the surface, so this source lists nothing; it reads them
-    // so the old arms cannot come back unread (#2163).
+    // consult, this table and the arms share. The source reads them all
+    // so the old arms cannot come back unread (#2163). Only the page of a
+    // view an annex's embedded plugin opens as a page is public (#2587):
+    // an annex's plugin links to it.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "landing_router",
         prefix: "/",
-        public: Some(&[]),
+        public: Some(&["GET /v/<part>/<view>"]),
     },
     // The workshop's own dispatcher is internal: what remains of it after
     // the contraction is the press and the two roads that never rode the
     // table (#2163). The door asks it as its fallback; the gate's layer
     // and the sign-in's table ride the door (#2090). The senders'
     // messages answer in `chat_data`, so only the source below lists them.
+    // The relay of an annex's framed views is public (#2586): the view's
+    // calls reach the annex through it.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "dispatch",
         prefix: "/",
-        public: Some(&[]),
+        public: Some(&["* /relay/<annex>/<path>"]),
     },
     // The chat family's answers moved to the one method that owns them
     // (#2090); the reader follows the answers to where they are, as it
@@ -275,15 +367,14 @@ const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
+/// The relay of an annex's framed views, read for the request header its
+/// route reads (#2586).
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
-const TEXT: &str = "crates/github-client/src/ports/text.rs";
 const MILESTONE: &str = "crates/queue/src/milestone.rs";
 const MARKER: &str = "crates/millwright/src/marker.rs";
-/// The adapter's reader of markers, which names the field of the
-/// millwright's question in the form 1.0 wrote it.
-const MARKER_TEXT: &str = "crates/github-client/src/ports/marker_text.rs";
 /// tehas's table of markers, vendored: the millwright's decision is its
 /// row, which the adapter writes (I4 slice 14).
 const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
@@ -325,9 +416,9 @@ pub fn names(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The file's text for `names`.
-pub fn text(names: &BTreeSet<String>) -> String {
-    let mut out = String::from(HEADER);
+/// The file's text for `names`, describing the line `minor`.
+pub fn text(minor: &str, names: &BTreeSet<String>) -> String {
+    let mut out = header(minor);
     out.push('\n');
     for n in names {
         out.push_str(n);
@@ -377,14 +468,13 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         PROXY_RELAY,
         PROXY_LIMIT,
         WEB,
+        RELAY,
         FRAGMENT,
         OBEYA,
         OBEYA_SAYS,
         TICKET,
-        TEXT,
         MILESTONE,
         MARKER,
-        MARKER_TEXT,
         RELEASE,
         FLEET_UNLOCK,
         settings::SOURCE,
@@ -417,16 +507,17 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     }
     bridge(&code, &mut all)?;
     gateway(&code, root, &mut all)?;
-    github(&code, root, &mut all)?;
+    site_words(&code, root, &mut all)?;
     milestones(&code, &mut all)?;
     for w in code
         .str_list(factory_api::MODULES[0].0, "NEEDED")?
         .into_iter()
         .chain(code.str_list(factory_api::MODULES[0].0, "OPTIONAL")?)
+        .chain(code.str_list(factory_api::MODULES[0].0, "PLUGIN_WORDS")?)
     {
         all.insert(format!("feature-word {w}"));
     }
-    // The sentences tehas-obeya matches in an answer's "error".
+    // The sentences tehas-obeya matches in a refusal's "title".
     for s in code.str_consts(OBEYA_SAYS)?.into_values() {
         all.insert(format!("obeya-sentence {s}"));
     }
@@ -932,11 +1023,7 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for key in pushed_json_keys(merge.block, "notes") {
         all.insert(format!("{at} ticketNotes[].{key}"));
     }
-    for (rel, name) in [
-        (WEB, "WIZARD_ITEM"),
-        (WEB, "RELEASES_ITEM"),
-        (FRAGMENT, "ITEM"),
-    ] {
+    for (rel, name) in [(WEB, "RELEASES_ITEM"), (FRAGMENT, "ITEM")] {
         all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));
     }
     for lit in literals(code.file(WEB)?) {
@@ -952,10 +1039,20 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         "header {}",
         code.str_const(settings::ANNEX, "ANNEX_KEY_HEADER")?
     ));
-    // The door's name header (#2261) is the annex module's const too.
+    // The door's name header (#2261) is the annex module's const too, and
+    // so is the header each of its answers says the served APIs in (#2226).
+    for name in ["ANNEX_HEADER", "APIS_HEADER"] {
+        all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
+    }
+    // The relay of an annex's framed views (#2586): the framed version and
+    // the relay's word are the annex module's, as the door's other words
+    // are, and the method a write names is the relay route's own.
+    for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
+        all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
+    }
     all.insert(format!(
         "header {}",
-        code.str_const(settings::ANNEX, "ANNEX_HEADER")?
+        code.str_const(RELAY, "METHOD_HEADER")?
     ));
     Ok(())
 }
@@ -1682,21 +1779,56 @@ fn status_number(name: &str) -> Option<u16> {
     })
 }
 
-/// What industry writes on GitHub and posts elsewhere: its label, its
-/// markers, how it knows a release's tracking issue, and the analytics copy.
-fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
+/// The rows of a tehas table: its lines but the empty ones and the `#`
+/// comments, split on their tabs, as the adapter's own words reader
+/// reads them.
+fn table_rows(table: &str) -> impl Iterator<Item = [&str; 4]> {
+    table
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let cols: Vec<&str> = l.split('\t').collect();
+            let [kind, open, close, fields] = cols[..] else {
+                return None;
+            };
+            Some([kind, open, close, fields])
+        })
+}
+
+/// A tehas table read from `root`, with its path in every error.
+fn tehas_table(root: &Path, rel: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
+}
+
+/// What industry writes on the code host and posts elsewhere: its label,
+/// its markers, how it knows a release's tracking issue, and the analytics
+/// copy. tehas's marker words stand in its vendored table, read as the
+/// adapter's words reader reads them; no word is parsed from an adapter's
+/// crate. Its label is the queue's own word, as tehas's labels' table has
+/// one reader by rule, the adapter's words table.
+fn site_words(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), String> {
     // The millwright's escalation, named among tehas's labels.
     all.insert(format!(
         "label {}",
         code.str_const(TICKET, "label::ESCALATED")?
     ));
+    let markers = tehas_table(root, MARKERS_TSV)?;
+    let row = |kind: &str| -> Option<[&str; 4]> {
+        table_rows(&markers).find(|[kind_of_row, ..]| *kind_of_row == kind)
+    };
     // The adapter writes a marker in an HTML comment, a project's own with
-    // its fields as `name=value` words (`text::write`); the hold's fields
-    // are queue's.
-    let (open, close) = (
-        code.str_const(TEXT, "WRAP")?,
-        code.str_const(TEXT, "WRAP_END")?,
-    );
+    // its fields as `name=value` words; the hold's fields are queue's. The
+    // comment's wrap is what every row of the table stands in: the text
+    // before its first space and after its last.
+    let blocked = row("Blocked").ok_or_else(|| format!("{MARKERS_TSV}: no Blocked row"))?;
+    let at = blocked[1]
+        .find(' ')
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Blocked row holds no space"))?;
+    let (open, rest) = blocked[1].split_at(at + 1);
+    let at = rest
+        .rfind(' ')
+        .ok_or_else(|| format!("{MARKERS_TSV}: the Blocked row does not close its comment"))?;
+    let close = &rest[at..];
     let hold = format!(
         "{open}{} {}=<login>",
         code.str_const(TICKET, "HOLD")?,
@@ -1707,33 +1839,28 @@ fn github(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(), St
         "marker {hold} {}=<n>,<n>{close}",
         code.str_const(TICKET, "HOLD_WAITED_ON")?
     ));
-    let blocked = format!(
-        "{open}{}{}<n>,<n>{close}",
-        code.str_const(TICKET, "label::BLOCKED")?,
-        code.str_const(TEXT, "BY")?,
-    );
-    all.insert(format!("marker {blocked}"));
+    // The blocked marker as tehas's row writes it, its field standing for
+    // the ticket numbers it lists.
+    all.insert(format!("marker {}", blocked[1].replace("{by}", "<n>,<n>")));
     // The millwright's decision, as tehas's table writes it, and its
     // question's mark in the form 1.0 wrote it, under the same word.
-    let table = std::fs::read_to_string(root.join(MARKERS_TSV))
-        .map_err(|e| format!("{MARKERS_TSV}: {e}"))?;
-    let row = table
-        .lines()
-        .find_map(|l| l.strip_prefix("Millwright\t"))
-        .and_then(|rest| rest.split('\t').next())
-        .ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
+    let millwright =
+        row("Millwright").ok_or_else(|| format!("{MARKERS_TSV}: no Millwright row"))?;
     all.insert(format!(
         "marker {}",
-        row.replace("{issue}", "<n>")
+        millwright[1]
+            .replace("{issue}", "<n>")
             .replace("{action}", "<action>")
     ));
-    let word = row
-        .strip_prefix(open.as_str())
+    let word = millwright[1]
+        .strip_prefix(open)
         .and_then(|rest| rest.split(' ').next())
         .ok_or_else(|| format!("{MARKERS_TSV}: the Millwright row is not wrapped as {open:?}"))?;
+    // The field of the 1.0 question's mark is the word the millwright's
+    // own reader answers: tehas's table has no row for the form 1.0 wrote.
     all.insert(format!(
         "marker {open}{word} {}=<key>{close}",
-        code.str_const(MARKER_TEXT, "ASKED_FIELD")?
+        code.str_const(MARKER, "ASKED_FIELD")?
     ));
     for w in literals(code.function(MARKER, "word")?.block) {
         all.insert(format!("marker-action {w}"));

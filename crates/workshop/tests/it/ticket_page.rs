@@ -126,11 +126,9 @@ impl Default for Fake {
             ("teammate", tehas_ports::Standing::Write),
             ("reader", tehas_ports::Standing::Read),
         ] {
-            let world =
-                world
-                    .clone()
-                    .with_account(login, tehas_ports::AccountKind::Person, standing);
-            world.person(workshop::web::person_key(login).as_str(), login);
+            world
+                .clone()
+                .with_account(login, tehas_ports::AccountKind::Person, standing);
         }
         Fake {
             site: ports_fake::Counted::new(&world),
@@ -145,6 +143,14 @@ impl Default for Fake {
 }
 
 impl Fake {
+    /// `person` is known to the World by the key of their own session.
+    fn sign_in(&self, person: &Person) {
+        self.site
+            .world()
+            .clone()
+            .person(person.key(), person.login.as_str());
+    }
+
     fn world(&self) -> &tehas_ports::fake::World {
         self.site.world()
     }
@@ -186,7 +192,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::ports::label_of;
+            let label = queue::ticket::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -395,6 +401,8 @@ struct Server {
     reader: String,
     /// Signed in, with a token GitHub no longer takes.
     ghost: String,
+    /// The key the ghost's session holds, for what the World was sent.
+    ghost_key: String,
 }
 
 async fn server() -> Server {
@@ -449,20 +457,22 @@ async fn server_read(
         .with_host_sites(host_sites),
     );
     let at = seconds();
-    let jules = auth
-        .open_session(Person::new("jules".into(), "tok-jules".into()), at)
-        .unwrap();
-    let mate = auth
-        .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
-        .unwrap();
-    let reader = auth
-        .open_session(Person::new("reader".into(), "tok-reader".into()), at)
-        .unwrap();
-    let ghost = auth
-        .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
-        .unwrap();
+    let jules = Person::new("jules".into(), "tok-jules".into());
+    let mate = Person::new("teammate".into(), "tok-mate".into());
+    let reader = Person::new("reader".into(), "tok-reader".into());
+    let ghost = Person::new("ghost".into(), "tok-ghost".into());
+    let jules_id = auth.open_session(jules.clone(), at).unwrap();
+    let mate_id = auth.open_session(mate.clone(), at).unwrap();
+    let reader_id = auth.open_session(reader.clone(), at).unwrap();
+    let ghost_id = auth.open_session(ghost.clone(), at).unwrap();
     app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
+    // The World knows each by the key of their own session. `ghost` is
+    // signed in to the workshop, and GitHub no longer takes their token:
+    // the World holds no key of theirs.
+    for p in [&jules, &mate, &reader] {
+        fake.sign_in(p);
+    }
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
@@ -492,7 +502,6 @@ async fn server_read(
             (MANAGED.to_owned(), fake.site.site()),
             (LABELS.to_owned(), fake.site.site()),
         ]),
-        None,
     );
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
@@ -511,10 +520,11 @@ async fn server_read(
         addr,
         store,
         fake,
-        jules,
-        mate,
-        reader,
-        ghost,
+        jules: jules_id,
+        mate: mate_id,
+        reader: reader_id,
+        ghost: ghost_id,
+        ghost_key: ghost.key().to_owned(),
     }
 }
 
@@ -695,7 +705,7 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
         )
         .await;
     assert_eq!(status, 502, "{why}");
-    let error = why["error"].as_str().unwrap_or("");
+    let error = why["title"].as_str().unwrap_or("");
     let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
     assert!(error.contains(&says), "{why}");
     assert!(error.contains("Press it again"), "{why}");
@@ -715,13 +725,13 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
 #[tokio::test]
 async fn a_signed_out_press_ends_the_sessions_once() {
     let s = server().await;
-    let ghost = tehas_ports::Actor::Person(workshop::web::person_key("ghost"));
+    let ghost = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(s.ghost_key.clone()));
     let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
     let (status, why) = s
         .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
         .await;
     assert_eq!(status, 401, "{why}");
-    assert_eq!(why["error"], "sign in first");
+    assert_eq!(why["title"], "sign in first");
     let sent = s.fake.world().sent_by(&ghost);
     let (status, _) = s
         .ask(
@@ -767,7 +777,7 @@ async fn not_found_means_no_ticket() {
         )
         .await;
     assert_eq!(status, 409, "{why}");
-    assert_eq!(why["error"], "There is no ticket #500 here.", "{why}");
+    assert_eq!(why["title"], "There is no ticket #500 here.", "{why}");
     assert!(s.fake.writes().is_empty());
 }
 
@@ -856,7 +866,7 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
         .act(&s.mate, MANAGED, 398, json!({"kind": "release"}))
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    assert_eq!(v["title"], ticket_chat::NOT_ALLOWED);
     let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(action(&v, "release")["enabled"], true, "{v}");
     let (status, v) = s
@@ -1294,7 +1304,7 @@ async fn a_press_on_a_locked_ticket_is_refused() {
         .await;
     assert_eq!(status, 409);
     assert!(
-        why["error"].as_str().unwrap().contains("until it stops"),
+        why["title"].as_str().unwrap().contains("until it stops"),
         "{why}"
     );
     let row = s.say(&s.jules, 400, "Is it going well?").await["chat"][0]["id"].clone();
@@ -1339,7 +1349,7 @@ async fn a_waiting_part_cannot_be_started() {
     for kind in ["start", "plan", "refine", "retry"] {
         let (status, why) = s.act(&s.jules, MANAGED, 425, json!({"kind": kind})).await;
         assert_eq!(status, 409, "{kind}");
-        assert!(why["error"].as_str().unwrap().contains("#423"), "{why}");
+        assert!(why["title"].as_str().unwrap().contains("#423"), "{why}");
     }
     assert!(s.fake.writes().is_empty());
     // The logbook stays open.
@@ -1501,7 +1511,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         let asked = s.fake.questions.lock().unwrap().len();
         let (status, v) = s.act(&s.jules, MANAGED, n, press.clone()).await;
         assert_eq!(status, 409, "{press}: {v}");
-        assert_eq!(v["error"], ticket_chat::UNKNOWN_KIND, "{press}");
+        assert_eq!(v["title"], ticket_chat::UNKNOWN_KIND, "{press}");
         assert!(s.fake.questions.lock().unwrap().len() > asked, "{press}");
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
@@ -1681,7 +1691,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
     let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
     assert_eq!(
-        (status, &v["error"]),
+        (status, &v["title"]),
         (503, &json!(ticket_chat::ANSWERS_UNREAD))
     );
 
@@ -1703,7 +1713,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         assert_eq!(says(&v), (why.clone(), json!(false), why.clone()), "{v}");
         assert_eq!(v["question"]["answers"], json!([]));
         let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
-        assert_eq!((status, &v["error"]), (503, &why));
+        assert_eq!((status, &v["title"]), (503, &why));
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
@@ -1742,7 +1752,7 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
         )
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    assert_eq!(v["title"], ticket_chat::NOT_ALLOWED);
     let (status, v) = s
         .act(
             &s.jules,
@@ -2137,7 +2147,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
     assert_eq!(status, 400);
     let why: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        why["error"], "the issue number is not a number from 1 to 999999999",
+        why["title"], "the issue number is not a number from 1 to 999999999",
         "{body}"
     );
     let (status, _) = s
@@ -2187,7 +2197,7 @@ async fn a_labels_factory_shows_the_page_without_actions() {
     assert_eq!(v["state"]["says"], "Not assigned");
     let (status, why) = s.act(&s.jules, LABELS, 398, json!({"kind": "start"})).await;
     assert_eq!(status, 409);
-    assert_eq!(why["error"], ticket_chat::LABELS_ONLY);
+    assert_eq!(why["title"], ticket_chat::LABELS_ONLY);
     assert!(s.fake.writes().is_empty());
     let running = s.view(&s.jules, LABELS, 400).await;
     assert!(running["lock"].is_string());
@@ -3444,7 +3454,6 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     let js = concat!(
         include_str!("../../assets/industry-ticket.render.js"),
         include_str!("../../assets/industry-ticket.wire.js"),
-        include_str!("../../assets/industry-ticket.state.js"),
         include_str!("../../assets/ticket.js"),
     );
     assert!(!js.contains(".EventSource"), "a second way to follow");
@@ -3452,7 +3461,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(!js.contains("getReader("), "a stream reader of its own");
     assert!(!js.contains("fetch("), "a request of its own");
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
-    assert!(js.contains("stream(base + \"/events\" + q, { ...events(frame), on: onEvent })"));
+    assert!(js.contains("stream(base + \"/events\", { ...events(), on: onEvent })"));
     // It imports the kit's stream and press and the shared helpers, and its
     // page preloads them; the page keeps no copy.
     assert!(
@@ -3640,7 +3649,6 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         "/host/bridge.json",
         "/host/ticket/398",
         "/acme-web/ticket/398",
-        "/ticket/398?frame=1",
         "/auth/pass?state=x",
     ] {
         let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
@@ -4113,7 +4121,7 @@ async fn a_file_that_cannot_be_read_keeps_nothing_of_the_message() {
     ] {
         let (status, body) = say_files(&s, "Look", files).await;
         assert_eq!(status, 400, "{body}");
-        assert_eq!(body["error"], says);
+        assert_eq!(body["title"], says);
     }
     assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
 }
@@ -4124,7 +4132,7 @@ async fn files_without_the_assistant_are_refused() {
     let (status, body) = say_files(&s, "", vec![file("a.txt", b"x")]).await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "files are read for the assistant, and it does not answer here"
     );
 }
@@ -4254,7 +4262,16 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
+    // The rig's own write, the mate of the reader in ports_fake: the
+    // comment opens with the marker on its first line, fields `k=v` apart.
+    let tehas_ports::Marker::Project { name, fields, .. } = marker else {
+        unreachable!("queue's hold carries the hold marker");
+    };
+    let mut line = format!("<!-- {}", name.as_str());
+    for (k, v) in &fields {
+        line.push_str(&format!(" {k}={v}"));
+    }
+    format!("{line} -->\n{text}")
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
@@ -4287,7 +4304,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::ports::mark_of("tehas:ready");
+    let ready = queue::ticket::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4322,19 +4339,17 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 502);
         // As GitHub's answer to the note had been lost: no id is known.
         let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
-        let posted = cut.posted.take().unwrap();
+        cut.posted.take().unwrap();
         s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
         if !landed {
-            s.fake
-                .world()
-                .delete_comment(&tehas_ports::CommentId::new(posted));
+            s.fake.world().clear_comments(398);
         }
         reader_may_write(&s);
         let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::ports::mark_of("tehas:ready");
+        let ready = queue::ticket::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }
@@ -4395,7 +4410,7 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
 /// and the managed factory watched through `queue`.
 fn in_process(
     s: &Server,
-    queue: workshop_sync::github::QueueSite,
+    queue: workshop_sync::open_work::QueueSite,
 ) -> (
     workshop_sync::Watched,
     std::path::PathBuf,
@@ -4450,10 +4465,9 @@ fn in_process(
 #[tokio::test]
 async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
     let s = server().await;
-    let queue = workshop_sync::github::QueueSite::new(
-        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
-        None,
-    );
+    let queue = workshop_sync::open_work::QueueSite::new(Arc::new(
+        tehas_ports::fake::FakeSite::new(s.fake.world()),
+    ));
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -4533,10 +4547,9 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
         .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
         .times(1);
-    let queue = workshop_sync::github::QueueSite {
+    let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(faulty),
-        kept: None,
-        me: workshop_sync::github::Me::unread(),
+        me: workshop_sync::open_work::Me::unread(|_, _| ()),
     };
     let me = queue.me.clone();
     let (watched, _log, _mcp) = in_process(&s, queue);
@@ -4796,16 +4809,6 @@ async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
     }
     let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
     assert!(rows.iter().all(|r| r.text != "From elsewhere."), "{rows:?}");
-    // The shell has no frame form: the frame's session header signs in
-    // nothing there.
-    for path in [
-        format!("/f/{MANAGED}/t/398?frame=1"),
-        format!("{api}?frame=1"),
-        format!("{api}/events?frame=1"),
-    ] {
-        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
-        assert_eq!(status, 404, "{path}: {body}");
-    }
 }
 
 /// The factory's name in the address is a factory of `[workshop]` with
@@ -4986,9 +4989,10 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
-    // The Releases view has no sign-in, as the dashboard has none.
+    // The Releases view follows its repository now (#2943, the owner's
+    // ruling): a reader of the private one sees it, with the same links.
     let (status, _, page) = s
-        .shell("GET", "/factory/acme-web/releases", false, None, None)
+        .shell("GET", "/factory/acme-web/releases", true, None, None)
         .await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");

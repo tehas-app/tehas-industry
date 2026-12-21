@@ -1,6 +1,9 @@
 //! One envelope per name and side with every optional field set, and one
 //! with none: the files of `api/` are written from these. `samples()` is
-//! the `after` side, `gate_samples()` the `before` side of each gate.
+//! the `after` side, `gate_samples()` the `before` side of each gate. A
+//! payload that carries a work order has a third, the full one with its
+//! work order: nothing fills the field yet (feature `work-orders`), so the
+//! full sample stays what a cycle raises today.
 
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -10,7 +13,7 @@ use super::{
     RunnerWord, StartAsk, Stop, TicketActed, TicketClosed, When,
 };
 use crate::{Account, AccountId, AccountKind, Act, At, BlueprintNo, ChangeNo, CloseReason};
-use crate::{KeyText, Login, QuestionKind, Realm, TicketKey};
+use crate::{KeyText, Login, QuestionKind, Realm, TicketKey, WorkOrderId};
 
 /// The samples of one name and side. Read, not built, outside the crate
 /// (Decided 123).
@@ -25,6 +28,8 @@ pub struct Sample {
     pub full: Envelope,
     /// No optional field set.
     pub bare: Envelope,
+    /// The full one with a work order, for a payload that carries one.
+    pub work_order: Option<Envelope>,
 }
 
 /// The samples of every name and side, in the order of `Name::ALL`. A new
@@ -51,6 +56,7 @@ pub fn samples() -> Vec<Sample> {
                 when: When::After,
                 full,
                 bare,
+                work_order: ordered(name),
             })
         })
         .collect()
@@ -67,6 +73,8 @@ pub struct GateSample {
     pub full: Ask<StartAsk>,
     /// No optional field set.
     pub bare: Ask<StartAsk>,
+    /// The full one with a work order.
+    pub work_order: Ask<StartAsk>,
 }
 
 /// The samples of every gate whose JSON ships: the `before` side of
@@ -76,7 +84,51 @@ pub fn gate_samples() -> Vec<GateSample> {
         name: Name::CycleStarted,
         full: Ask::new(start_ask(true)),
         bare: Ask::new(start_ask(false)),
+        work_order: Ask::new(StartAsk {
+            work_order: Some(work_order()),
+            ..start_ask(true)
+        }),
     }]
+}
+
+/// The full envelope of a name with its work order: none for a name whose
+/// payload carries no work order.
+fn ordered(name: Name) -> Option<Envelope> {
+    let work_order = Some(work_order());
+    Some(match name {
+        Name::CycleStarted => Envelope::new(CycleStarted {
+            work_order,
+            ..cycle_started(true)
+        }),
+        Name::CycleParked => Envelope::new(CycleParked {
+            work_order,
+            ..cycle_parked(true)
+        }),
+        Name::QuestionAsked => Envelope::new(QuestionAsked {
+            work_order,
+            ..question_asked(true)
+        }),
+        Name::CycleEnded => Envelope::new(CycleEnded {
+            work_order,
+            ..cycle_ended(true)
+        }),
+        Name::ChangeOffered => Envelope::new(ChangeOffered {
+            work_order,
+            ..change_offered()
+        }),
+        Name::ChangeMerged => Envelope::new(ChangeMerged {
+            work_order,
+            ..change_merged(true)
+        }),
+        Name::FactoryLimitChanged | Name::TicketActed | Name::TicketClosed | Name::Unknown => {
+            return None
+        }
+    })
+}
+
+// A version 7 UUID, as the program that orders the work gives it.
+fn work_order() -> WorkOrderId {
+    WorkOrderId::new("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b").expect("a work order id")
 }
 
 fn pair<P: super::Payload>(full: P, bare: P) -> (Envelope, Envelope) {
@@ -118,6 +170,7 @@ fn cycle_started(full: bool) -> CycleStarted {
         started: at(5),
         how: How::Approved,
         by: full.then(|| Login::new("alice")),
+        work_order: None,
     }
 }
 
@@ -128,6 +181,7 @@ fn start_ask(full: bool) -> StartAsk {
         how: How::Approved,
         by: full.then(|| Login::new("alice")),
         approval: at(-10),
+        work_order: None,
     }
 }
 
@@ -146,6 +200,7 @@ fn cycle_parked(full: bool) -> CycleParked {
         provider: full,
         repeat: full.then(|| NonZeroU32::new(2).expect("no zero")),
         change: full.then(|| change(9)),
+        work_order: None,
     }
 }
 
@@ -164,6 +219,7 @@ fn question_asked(full: bool) -> QuestionAsked {
         } else {
             Vec::new()
         },
+        work_order: None,
     }
 }
 
@@ -181,6 +237,7 @@ fn cycle_ended(full: bool) -> CycleEnded {
         parked: true,
         signalled: full,
         change: full.then(|| change(9)),
+        work_order: None,
     }
 }
 
@@ -191,6 +248,7 @@ fn change_offered() -> ChangeOffered {
         cycle: cycle(4),
         end: End::Offered,
         at: at(180),
+        work_order: None,
     }
 }
 
@@ -238,5 +296,6 @@ fn change_merged(full: bool) -> ChangeMerged {
         change: change(21),
         blueprint: full.then(bp),
         at: at(230),
+        work_order: None,
     }
 }

@@ -17,35 +17,20 @@
 use std::io;
 use std::path::Path;
 
-use std::sync::Arc;
-
 use millwright::Said;
 use millwright::facts::Factory;
 use millwright::tickets::Index;
 use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
+use port_site::callers;
+use port_site::pass;
+use port_site::sites::Sites;
 use settings::Settings;
-use tehas_ports::Site;
 
 use provision::create;
-use provision::github::App;
 use provision::{Backend, Incus, Output};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
-
-/// The value `tokens` gives `name`, without quotes.
-pub fn token(tokens: &str, name: &str) -> Option<String> {
-    tokens
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim_start();
-            let l = l.strip_prefix("export ").unwrap_or(l);
-            let (n, v) = l.split_once('=')?;
-            (n.trim() == name).then(|| v.trim().trim_matches(['"', '\'']).to_owned())
-        })
-        .next_back()
-        .filter(|v| !v.is_empty())
-}
 
 /// Why the run could not start: a setting or token is missing or wrong (78),
 /// or GitHub could not be asked (1).
@@ -63,39 +48,27 @@ pub struct Acts {
 }
 
 /// The App's login, `<slug>[bot]`, read through the adapter as the batch
-/// run's actor (`millwright::BATCH`) on `site`, a factory's site: the App's
-/// bot account `Identity::me` answers (I4 slice 21). The
+/// run's actor (`millwright::BATCH`) on the first factory's site: the App's
+/// bot account `Identity::me` answers (I4 slice 21). Its id is given to
+/// `sites`, so every read of the run after it tells the App's own comments,
+/// which the start limit and the questions asked are counted from. The
 /// `MW_MILLWRIGHT_LOGIN` that mcp verbs need is `me`; the batch run asks no
-/// mcp verb itself. No token is minted here: each factory's site mints its
-/// own, an agent's over that repository alone.
-pub async fn act_as(site: &Arc<dyn Site>, b: &settings::Millwright) -> Result<Acts, Stop> {
-    if b.factories.is_empty() {
-        return Err(Stop::Settings("[millwright] names no factory".into()));
-    }
-    let me = github_client::ports::blocking(site, github_client::ports::MILLWRIGHT, |h| {
-        h.identity(&millwright::BATCH)?.me()
-    })
-    .await
-    .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+/// mcp verb itself. No token is minted here: the host of the row holds the
+/// tokens and lends them to each pass.
+pub async fn act_as(sites: &Sites, b: &settings::Millwright) -> Result<Acts, Stop> {
+    let first = b
+        .factories
+        .values()
+        .next()
+        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
+    let site = sites.site(&first.repo).map_err(Stop::Settings)?;
+    let (id, login) = pass::bot_id_as(&site, callers::MILLWRIGHT, millwright::BATCH)
+        .await
+        .map_err(|o| Stop::Failed(format!("the account of the adapter's app: {}", o.line())))?;
+    sites.bot(id);
     Ok(Acts {
-        me: queue::login::bot_login(me.login.as_str()),
+        me: queue::login::bot_login(&login),
     })
-}
-
-/// The adapter's site of `repo`, as the App: the batch run's one site per
-/// factory, its tokens minted with the App's key.
-fn site_of(app: &App, repo: &str) -> Result<Arc<dyn Site>, Stop> {
-    github_client::ports::app_site(
-        "industry-millwright",
-        repo,
-        github_client::app::App {
-            id: app.id,
-            pem: app.pem.clone(),
-        },
-        None,
-        None,
-    )
-    .map_err(Stop::Settings)
 }
 
 /// The factories millwright decides for. Every comment of theirs and of
@@ -182,17 +155,14 @@ pub async fn once(
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".into()))?;
     let own = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
-    let key = token(&own, &key_env)
+    let key = settings::envfile::value_of(&own, &key_env)
+        .filter(|v| !v.is_empty())
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
-    let app = settings::app_id(s)
-        .and_then(|id| App::from(id, &settings::app_key(&own)?))
-        .map_err(Stop::Settings)?;
-    let first = b
-        .factories
-        .values()
-        .next()
-        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
-    let acts = act_as(&site_of(&app, &first.repo)?, b).await?;
+    // The seam's sites: the rows file names each repository with a host,
+    // and the row's sockets reach it. A file that does not read stops the
+    // run before anything is asked (rule 2).
+    let sites = Sites::open().map_err(Stop::Settings)?;
+    let acts = act_as(&sites, b).await?;
     let mut factories = factories(b, &acts.me);
     // A factory with an app of its own posts as that app, not as millwright.
     for f in &mut factories {
@@ -222,7 +192,7 @@ pub async fn once(
             all = false;
             continue;
         }
-        let site = site_of(&app, &f.repo)?;
+        let site = sites.site(&f.repo).map_err(Stop::Settings)?;
         let said = Said::default();
         let synced = sync(&site, &said, &mut index, &f.project, DELTA_MAX).await;
         let ran = match synced {

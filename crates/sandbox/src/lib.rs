@@ -10,7 +10,7 @@
 //! GitHub has no account of, and any answer that cannot be read. The App
 //! that asks is the factory's acting App, its installation on the
 //! product repository, narrowed to reads: a factory with its own
-//! `[github]` may have no installation of the industry's App there, so
+//! `[adapter]` may have no installation of the industry's App there, so
 //! the spec's "the industry's App" is read as this one. [`enter`] is the
 //! decision, a pure function (AGENTS.md rules 2 and 4): no network, clock
 //! or files in it, and nothing kept from one connection to the next, so a

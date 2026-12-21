@@ -8,6 +8,7 @@
 use crate::line::{Kind, Line};
 use std::path::{Component, Path};
 
+use port_site::entry::{item_of_page, web_host};
 use serde_json::{Value, json};
 
 /// pi-rukas reports the subagent reports it still owes under this key.
@@ -101,6 +102,83 @@ pub fn parse(line: &str) -> FromPi {
     }
 }
 
+/// A record of what pi has so far, which the record at the end holds whole:
+/// a `message_update` or a `tool_execution_update`.
+pub fn streaming(line: &str) -> bool {
+    let Ok(record) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    matches!(
+        record["type"].as_str(),
+        Some("message_update" | "tool_execution_update")
+    )
+}
+
+/// The command a [`Response`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Prompt,
+    Steer,
+    /// Any command the session does not send.
+    Other,
+}
+
+/// pi's answer to a command it was sent: its `response` record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Response {
+    pub command: Command,
+    /// Its `success`, when it says one.
+    pub success: Option<bool>,
+    /// An extension took the prompt: its `data.disposition` is `handled`.
+    pub handled: bool,
+}
+
+impl Response {
+    /// pi took a prompt or a steer: its preflight passed, or it queued the
+    /// steer.
+    pub fn took(&self) -> bool {
+        matches!(self.command, Command::Prompt | Command::Steer) && self.success == Some(true)
+    }
+
+    /// pi answered a prompt with a failure: no run started for it.
+    pub fn refused(&self) -> bool {
+        self.command == Command::Prompt && self.success == Some(false)
+    }
+
+    /// pi's answer to a steer, whether it queued it or not.
+    pub fn answers_steer(&self) -> bool {
+        self.command == Command::Steer
+    }
+
+    /// pi answered a steer with a failure: it did not queue it.
+    pub fn steer_refused(&self) -> bool {
+        self.command == Command::Steer && self.success == Some(false)
+    }
+
+    /// An extension took the prompt: no run started for it.
+    pub fn handled_prompt(&self) -> bool {
+        self.command == Command::Prompt && self.success == Some(true) && self.handled
+    }
+}
+
+/// `line` as pi's answer to a command, or `None` when it is no `response`.
+pub fn response(line: &str) -> Option<Response> {
+    let record = serde_json::from_str::<Value>(line).ok()?;
+    if record["type"] != "response" {
+        return None;
+    }
+    let command = match record["command"].as_str() {
+        Some("prompt") => Command::Prompt,
+        Some("steer") => Command::Steer,
+        _ => Command::Other,
+    };
+    Some(Response {
+        command,
+        success: record["success"].as_bool(),
+        handled: record["data"]["disposition"] == "handled",
+    })
+}
+
 /// The size of the context by pi's own rule: the total, else the sum of the
 /// parts. pi 1.3.0 reports a total of zero on a failed reply and from a server
 /// that sends no usage, so those leave the last reading standing.
@@ -192,7 +270,7 @@ impl Turn {
         if let Some(reply) = self.reply().filter(|r| !is_quiet(r)) {
             let asks = reply.ends_with('?') || reply.to_lowercase().contains("needs you");
             let (kind, links) = if asks {
-                (Kind::Question, github_links(reply))
+                (Kind::Question, item_links(reply))
             } else {
                 (Kind::Millwright, Vec::new())
             };
@@ -264,32 +342,24 @@ fn bare_number(text: &str) -> Option<u64> {
     None
 }
 
-/// Every GitHub issue or pull request URL in the text, in order, once each.
-fn github_links(text: &str) -> Vec<String> {
-    const BASE: &str = "https://github.com/";
-    let name_ok = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
+/// The page of every issue or pull request the text links to, in order, once
+/// each. A link counts by its number, so what follows that, as `/files` or
+/// an anchor, is left out. No host is asked.
+fn item_links(text: &str) -> Vec<String> {
+    let base = format!("https://{}/", web_host());
     let mut links: Vec<String> = Vec::new();
-    for (start, _) in text.match_indices(BASE) {
-        let mut parts = text[start + BASE.len()..].splitn(4, '/');
-        let (Some(owner), Some(repo), Some(kind), Some(tail)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
+    for (start, _) in text.match_indices(&base) {
+        // owner, name and kind, then the digits that open the rest.
+        let path = &text[start + base.len()..];
+        let Some((slash, _)) = path.match_indices('/').nth(2) else {
             continue;
         };
-        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-        if !name_ok(owner)
-            || !name_ok(repo)
-            || !matches!(kind, "issues" | "pull")
-            || digits.is_empty()
-        {
-            continue;
-        }
-        let link = format!("{BASE}{owner}/{repo}/{kind}/{digits}");
-        if !links.contains(&link) {
+        let digits = path[slash + 1..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        let link = format!("{base}{}", &path[..slash + 1 + digits]);
+        if item_of_page(&link).is_some() && !links.contains(&link) {
             links.push(link);
         }
     }

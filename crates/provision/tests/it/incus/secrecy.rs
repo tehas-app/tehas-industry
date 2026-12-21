@@ -45,13 +45,18 @@ fn a_secret_reaches_no_line() {
         "incus",
         "exec",
         "a",
+        "--cwd",
+        "/",
+        "--",
+        "runuser",
+        "-u",
+        "tehas",
         "--",
         "sh",
         "-c",
-        provision::PUT_SH,
+        provision::PUT_AS_USER_SH,
         "put",
         "/home/tehas/.config/x",
-        "tehas:tehas",
         "0600",
     ]
     .map(str::to_owned)
@@ -113,36 +118,34 @@ fn a_run_fed_any_sample_prints_none_of_it() {
     }
 }
 
-/// A file root's and read through a group, as the wizard's and Obeya's
-/// secrets are: the adapter writes `root:<group>` and the mode, and the
+/// A file root's and read through a group, as Obeya's secrets are: the adapter writes `root:<group>` and the mode, and the
 /// body goes on standard input alone.
 #[test]
 fn a_file_read_through_a_group_is_put_root_s_and_its_body_on_stdin() {
-    let path = "/etc/industry-wizard/key.env";
+    let path = "/etc/tehas-obeya/key.env";
     let argv: Vec<String> = [
         "incus",
         "exec",
-        "wizard",
+        "obeya",
         "--",
         "sh",
         "-c",
         provision::PUT_SH,
         "put",
         path,
-        "root:wizard",
+        "root:obeya",
         "0640",
     ]
     .map(str::to_owned)
     .to_vec();
-    let body = Secret::new(format!("INDUSTRY_WIZARD_KEY={TOKEN}\n"));
+    let body = Secret::new(format!("INDUSTRY_ANNEX_OBEYA_KEY={TOKEN}\n"));
     let m = IncusMachines::new(Replay::new(&[answering(argv.clone(), &body)]));
     let to = PutFile {
         path: GuestPath::new(path).unwrap(),
-        owner: Owner::Group(UserName::new("wizard").unwrap()),
+        owner: Owner::Group(UserName::new("obeya").unwrap()),
         mode: Mode::new(0o640).unwrap(),
     };
-    m.put(&Target::Service(Service::Wizard), &to, &body)
-        .unwrap();
+    m.put(&Target::Service(Service::Obeya), &to, &body).unwrap();
     assert!(
         m.transport().missed().is_empty(),
         "{:?}",

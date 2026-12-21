@@ -173,10 +173,9 @@ pub(crate) async fn pass_over(
         FactoryTool::Status.name(),
         json!({"status": "pass", "repo": "acme/acme-web", "cycles": []}),
     ));
-    let queue = workshop_sync::github::QueueSite {
+    let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(tehas_ports::fake::FakeSite::new(world)),
-        kept: None,
-        me: workshop_sync::github::Me::known(),
+        me: workshop_sync::open_work::Me::known(),
     };
     let (ordering, _) = ordering(features);
     let watched = Watched {

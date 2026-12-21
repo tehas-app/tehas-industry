@@ -8,17 +8,22 @@ info:
     crates/xtask/tests/it/openapi.rs fails when this document and the
     router disagree either way. info.version names the release line the
     routes are contracted under, industry 2.0 (docs/contract.md); the
-    tree's version stands in the crate manifests. The components are the
-    JSON Schemas published in api/ for consumers, not answers of the
-    routes above. The status document is the answer of the status
+    tree's version stands in the crate manifests. Every refusal of the
+    routes above, a status of 400 or more, answers the one error shape,
+    application/problem+json (RFC 9457), the Problem component (#2093);
+    the responses below name each refusal's status and sentence. The other
+    components are the JSON Schemas published in api/ for consumers, not
+    answers of the routes above. The status document is the answer of the status
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
     The contract decides public the senders' messages under /api/, the
-    routes under /host/, /annex/obeya/ and /wizard/, /health and
-    /auth/frame (docs/contract.md). Public means reachable from outside: the /api/
-    routes answer under a named sender's bearer key, and the wizard's and
-    Obeya's routes under their service keys, as named in the security
-    schemes.
+    routes under /host/ and /annex/obeya/, /health,
+    /auth/frame, the relay of an annex's framed views under /relay/ and
+    the page of a view opened as a page under /v/ (docs/contract.md). Public means reachable from outside: the /api/
+    routes answer under a named sender's bearer key, Obeya's routes
+    under its service key, as named in the security schemes, and the
+    relay and the page under the person's session cookie on the landing
+    site.
 paths:
   /api/{factory}/messages:
     parameters:
@@ -87,7 +92,7 @@ paths:
         "400":
           description: The origin or the challenge is wrong.
         "404":
-          description: Neither the wizard nor Obeya is configured.
+          description: Obeya is not configured.
         "503":
           description: No code can be made.
   /health:
@@ -136,6 +141,108 @@ paths:
           description: The redirect to the ticket's page in the shell, /f/<factory>/t/<n> on the landing site.
         "404":
           description: No sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
+  /relay/{annex}/{path}:
+    parameters:
+      - name: annex
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: The call's path under the annex's own API root, one or
+          more segments, as the framed view gave it. It is decoded once and
+          refused with a dot or dot dot segment, an empty segment inside it,
+          a backslash, a colon, a percent or a control character.
+        schema:
+          type: string
+    get:
+      operationId: getRelayAnnexPath
+      summary: Relay a framed annex view's read or stream to the annex's own
+        door, as the signed-in person (docs/specs/2026-12-01-ui-layer.md,
+        section 7.4). The call comes from the landing site's own page with
+        the person's session cookie and x-industry-relay call, and with no
+        Sec-Fetch-Site but same-origin, no Origin but the site's own and no
+        navigation. It goes to the annex's API root, /api/<path> on the
+        annex's site. It may name the framed version in x-industry-framed. With Accept text/event-stream the answer is the
+        annex's event stream. The relay's own outcomes carry the word the
+        view's call ends with in x-industry-relay; any other answer is the
+        annex's own, passed on.
+      responses:
+        "200":
+          description: The annex's answer or its event stream.
+        "400":
+          description: A path, a version or a body the relay does not send. refused.
+        "401":
+          description: Sign in first. refused.
+        "403":
+          description: Not the page's own call, from another site or a navigation. refused.
+        "404":
+          description: No annex served here by that name. refused.
+        "409":
+          description: The view site or the annex does not serve the framed version. reload.
+        "502":
+          description: The annex cannot be reached, down, or its answer is
+            too large or of a type the relay does not pass on, failed.
+        "503":
+          description: No session can be made for the person. down.
+        "504":
+          description: The annex did not answer in time. down.
+    post:
+      operationId: postRelayAnnexPath
+      summary: Relay a framed annex view's write to the annex's own door, as
+        the signed-in person. The write's method, POST, PUT, PATCH or
+        DELETE, is named in x-industry-method; the body, when there is one,
+        is JSON of at most 16777216 bytes. Otherwise as the read.
+      responses:
+        "200":
+          description: The annex's answer.
+        "400":
+          description: A method, path, version or body the relay does not send. refused.
+        "401":
+          description: Sign in first. refused.
+        "403":
+          description: Not the page's own call, from another site or a navigation. refused.
+        "404":
+          description: No annex served here by that name. refused.
+        "409":
+          description: The view site or the annex does not serve the framed version. reload.
+        "413":
+          description: The call is too big. refused.
+        "502":
+          description: The annex cannot be reached, down, or its answer is
+            too large or of a type the relay does not pass on, failed.
+        "503":
+          description: No session can be made for the person. down.
+        "504":
+          description: The annex did not answer in time. down.
+  /v/{part}/{view}:
+    parameters:
+      - name: part
+        in: path
+        required: true
+        description: The annex whose embedded plugin gives the view.
+        schema:
+          type: string
+      - name: view
+        in: path
+        required: true
+        description: The view's id in the plugin's manifest.
+        schema:
+          type: string
+    get:
+      operationId: getVPartView
+      summary: The page of a view an annex's embedded plugin opens as a
+        page, one frame the size of the page (docs/specs/2026-12-01-ui-layer.md,
+        section 5). An optional factory query names the factory it is
+        opened for, which the view is told on ready. Signed out, the
+        sign-in's page.
+      responses:
+        "200":
+          description: The page.
+        "404":
+          description: No such page view here, or a factory the annex is not on for.
   /annex/obeya/f/{factory}/activity:
     parameters:
       - name: factory
@@ -1082,177 +1189,6 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /wizard/change:
-    post:
-      operationId: postWizardChange
-      summary: Change a field of a filed issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The issue, after the change.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "500":
-          description: The store failed.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/file:
-    post:
-      operationId: postWizardFile
-      summary: File the draft as a new issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The new issue's reference.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: No such factory or draft.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "500":
-          description: The store failed.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/take:
-    post:
-      operationId: postWizardTake
-      summary: Trade the frame's code for the wizard session.
-      security:
-        - wizardKey: []
-      responses:
-        "200":
-          description: Signed in.
-        "400":
-          description: The body is not JSON, or it lacks a code and a verifier.
-        "401":
-          description: The wizard's key is missing or wrong, or the code is
-            not the one the workshop gave for this verifier, or it took too long.
-        "413":
-          description: The body is over the limit.
-  /wizard/token:
-    post:
-      operationId: postWizardToken
-      summary: The wizard's token press.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The token state.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "429":
-          description: Too many of these presses an hour.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/withdraw:
-    post:
-      operationId: postWizardWithdraw
-      summary: Withdraw a filed issue.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The issue, after the withdrawal.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "413":
-          description: The body is over the limit.
-        "422":
-          description: Refused, the reason said.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
-  /wizard/serves:
-    get:
-      operationId: getWizardServes
-      summary: What this host serves for the wizard.
-      security:
-        - wizardKey: []
-      responses:
-        "200":
-          description: The served list.
-        "401":
-          description: The wizard's key is missing or wrong.
-  /wizard/who:
-    get:
-      operationId: getWizardWho
-      summary: Whose wizard session is this.
-      security:
-        - wizardKey: []
-          session: []
-      responses:
-        "200":
-          description: The login.
-        "400":
-          description: The request is refused, the reason said.
-        "401":
-          description: Sign in first.
-        "403":
-          description: Refused to this person.
-        "404":
-          description: Not here.
-        "409":
-          description: Refused as things stand.
-        "422":
-          description: Refused, the reason said.
-        "502":
-          description: GitHub could not answer.
-        "503":
-          description: The read was not ready.
 components:
   securitySchemes:
     senderKey:
@@ -1262,11 +1198,6 @@ components:
         [workshop.senders.<name>] with the factories it may reach, and held
         in that sender's variable of the secrets (docs/contract.md, the
         senders' messages).
-    wizardKey:
-      type: apiKey
-      in: header
-      name: x-industry-wizard
-      description: The wizard's service key.
     obeyaKey:
       type: apiKey
       in: header
@@ -1278,6 +1209,22 @@ components:
       name: x-industry-session
       description: A person's session id, given by take.
   schemas:
+    Problem:
+      description: A refusal, the one error shape (RFC 9457). Its title is
+        the refusal's sentence, byte for byte the one docs/contract.md
+        pins; its status is the answer's; its type is a URN whose last
+        word, after the last colon, names the refusal's kind. A reader
+        takes a kind it does not know as unknown. A refusal may carry
+        members of its own beside these, as the millwright's ask.
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
     Status:
       $ref: "status.schema.json"
     ViewList:

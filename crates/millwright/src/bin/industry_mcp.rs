@@ -1,0 +1,917 @@
+//! `industry-mcp`: call a factory's read-only MCP server from a script.
+//!
+//! The URL comes from `MW_MCP_URL` and the key from the file
+//! `MW_MCP_KEY_FILE`, never from the command line (rule 5). Beside `call`,
+//! it has the skill's adapter verbs that have a tool, in the words the
+//! adapter's SSH path prints.
+//!
+//! The two millwright verbs are the exception: what millwright decided is
+//! industry's own memory, held in one tickets index for every factory of the
+//! industry, so `millwright-decisions` and `millwright-inbox` read that
+//! database through the settings and ask no factory's server. The factory
+//! settings name the client for `call` and the factory verbs, and nothing
+//! else. That is why the command is millwright's: the index is this crate's,
+//! and its typed reads ([`millwright::Store`]) are read here; the
+//! client it calls a factory with is the `mcp` crate's.
+//!
+//! `chat-send` asks no factory either: it posts to the chat (the workshop) as a
+//! sender, with the address from `MW_CHAT_URL` and the sender's key from the
+//! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use factory_api::mcp as answers;
+use mcp::chat::{self, Answer, Chat, ChatError};
+use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, verbs};
+use millwright::{Records, Store};
+use net::now;
+use serde_json::Value;
+
+const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
+       industry-mcp status [--json]
+       industry-mcp status-sweep
+       industry-mcp refused <n> [<n> ...]
+       industry-mcp history [--issue <n>]
+       industry-mcp decisions [<n>]
+       industry-mcp park-evidence <n>
+       industry-mcp events [--after <cursor>] [--mark <file>]
+       industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
+                                          [--kind <retry|change|person|ask>]
+       industry-mcp millwright-inbox [--repo <project>]
+       industry-mcp chat-send <factory> [--wait <seconds>] < text
+  call          the tool's structured content, one line of JSON
+  status        factory_status as short lines: health, the health text,
+                pause, limit, queue, one line a cycle and a planning
+                session, demand, platform; at most 10 lines a list and 200
+                characters a line. With --json, the answer whole, one line
+                of JSON. When /mcp refuses (exit 77 below), the health page
+                instead, after a first line
+                `source health-page (mcp refused: <status>)`
+  status-sweep  the lines of `factory status --sweep` that the factory's
+                status gives: health, free, waiting, queued; when /mcp
+                refuses, the same lines from the health page after that
+                `source` line. No stopped lines: which issues are stopped
+                is read from the issues' labels, not from the factory
+  refused       `refused <n>` for each issue named whose newest work run
+                was a start the factory refused before any step; an issue
+                whose run cannot be read says `not read <n>`, never
+                nothing. At most 100 issues
+  history       ended runs, one JSON object a line, oldest first
+  decisions     the dispatcher's last n decisions (15 unless given, at most
+                200), newest last, the answer whole as one line of JSON
+  park-evidence why issue n's last run stopped: the step, the cap, the
+                cause and the failing check lines, the answer whole as one
+                line of JSON
+  events        the factory's events after the cursor, one a line; the
+                mark file keeps the cursor between calls
+  millwright-decisions  millwright's own actions, newest first, one JSON
+                record a line, with the precedent each rested on and how it
+                ended; read from millwright's tickets index, not the factory
+  millwright-inbox      what millwright left to a person, one JSON record a
+                line, of every factory the settings allow
+  chat-send     the text on standard input, as a message to the factory's
+                chat session from this sender; prints the session's answer
+                once the turn that took it ends. Waits 300 seconds unless
+                --wait says otherwise, at most 3600
+  MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
+  MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
+  MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
+                   verbs: the index, millwright's login and the factories
+  MW_MILLWRIGHT_LOGIN  the app's login (<slug>[bot]), for the two millwright
+                   verbs; the workshop sets it in pi's environment
+  MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
+                   when MW_SETTINGS_DIR does not say where it is
+  MW_CHAT_URL      the chat's address, https or local http, for chat-send
+  MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
+exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
+      75 chat-send delivered the message but no answer came in time: do
+      not send it again, 77 the MCP server refused the request (401, 403,
+      405, or 502 from the proxy in front of it) and, for status and
+      status-sweep, the health page did not answer either; for chat-send,
+      the chat refused the key (401, 403), 78 a setting missing or wrong";
+
+/// The most issues `refused` asks about in one call: one request each.
+const REFUSED_MAX: usize = 100;
+
+/// How many decisions `decisions` reads when no number is given, as the
+/// adapter's SSH path does, and the most the tool gives.
+const DECISIONS_LIMIT: u32 = 15;
+const DECISIONS_MAX: u32 = 200;
+
+/// The most pages of sessions read, so a server that keeps giving a `next`
+/// cannot keep the command going.
+const PAGES_MAX: usize = 100;
+
+/// How long `chat-send` waits for the answer when `--wait` is not given. A
+/// turn of the session reads the factory first, which takes minutes.
+const CHAT_WAIT: Duration = Duration::from_secs(300);
+/// The longest `--wait` taken, so a typo cannot keep a caller for a day.
+const CHAT_WAIT_MAX: Duration = Duration::from_secs(3600);
+/// How often the answer is read while the message waits.
+const CHAT_POLL: Duration = Duration::from_secs(1);
+
+enum Command {
+    Call {
+        tool: String,
+        args: ToolArgs,
+    },
+    Status {
+        json: bool,
+    },
+    StatusSweep,
+    Refused {
+        issues: Vec<u64>,
+    },
+    History {
+        issue: Option<u64>,
+    },
+    FactoryDecisions {
+        limit: u32,
+    },
+    ParkEvidence {
+        issue: u64,
+    },
+    Events {
+        after: Option<String>,
+        mark: Option<PathBuf>,
+    },
+    Decisions {
+        project: Option<String>,
+        issue: Option<u64>,
+        kinds: Vec<String>,
+    },
+    Inbox {
+        project: Option<String>,
+    },
+    ChatSend {
+        factory: String,
+        wait: Duration,
+    },
+}
+
+/// The flags of the two millwright verbs, read in order and once each.
+#[derive(Default)]
+struct Filter {
+    project: Option<String>,
+    issue: Option<u64>,
+    kind: Option<String>,
+}
+
+/// A project name as the settings name a factory: a name is lowercase
+/// letters, digits and single hyphens, so nothing reaches the SQL as syntax.
+fn checked_project(s: &str) -> Result<String, String> {
+    let ok = settings::is_name(s);
+    if ok {
+        Ok(s.to_owned())
+    } else {
+        Err(format!("not a project name: {s}"))
+    }
+}
+
+/// An issue number, digits only, as the adapter's check: no sign, no zero.
+fn checked_issue(n: &str) -> Result<u64, String> {
+    match n.parse::<u64>() {
+        Ok(v) if !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) => Ok(v),
+        _ => Err(format!("not an issue number: {n}")),
+    }
+}
+
+/// The flags of one millwright verb: a project, an issue, a kind.
+fn flags(verb: &str, rest: &[String], issue: bool) -> Result<Filter, String> {
+    let mut got = Filter::default();
+    let mut it = rest.iter();
+    while let Some(flag) = it.next() {
+        let mut take = |what: &str| {
+            it.next()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{what} {flag} needs a value"))
+        };
+        match flag.as_str() {
+            "--repo" if got.project.is_none() => {
+                got.project = Some(checked_project(take(verb)?)?);
+            }
+            "--issue" if got.issue.is_none() => {
+                // The inbox has no issue to filter: a ticket is left to a
+                // person or it is not.
+                if !issue {
+                    return Err(format!("{verb} takes no --issue"));
+                }
+                got.issue = Some(checked_issue(take(verb)?)?);
+            }
+            "--kind" if got.kind.is_none() => {
+                if !issue {
+                    return Err(format!("{verb} takes no --kind"));
+                }
+                let k = take(verb)?;
+                if !millwright::is_kind(k) {
+                    return Err(format!(
+                        "not a kind: {k}; it is one of {}",
+                        millwright::KINDS.join(", ")
+                    ));
+                }
+                got.kind = Some(k.clone());
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(got)
+}
+
+fn parse(args: &[String]) -> Result<Command, String> {
+    match args {
+        [verb, tool, rest @ ..] if verb == "call" && !tool.is_empty() && rest.len() <= 1 => {
+            let args = match rest.first() {
+                None => ToolArgs::none(),
+                Some(text) => ToolArgs::parse(text)?,
+            };
+            Ok(Command::Call {
+                tool: tool.clone(),
+                args,
+            })
+        }
+        [verb] if verb == "status" => Ok(Command::Status { json: false }),
+        words
+            if words
+                .iter()
+                .map(String::as_str)
+                .eq(millwright::MCP_STATUS_JSON.split(' ')) =>
+        {
+            Ok(Command::Status { json: true })
+        }
+        [verb] if verb == "status-sweep" => Ok(Command::StatusSweep),
+        [verb, rest @ ..] if verb == "refused" && !rest.is_empty() => {
+            if rest.len() > REFUSED_MAX {
+                return Err(format!("refused takes at most {REFUSED_MAX} issues"));
+            }
+            let issues = rest
+                .iter()
+                .map(|n| checked_issue(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Refused { issues })
+        }
+        [verb] if verb == "history" => Ok(Command::History { issue: None }),
+        [verb, flag, n] if verb == "history" && flag == "--issue" => {
+            // Digits only, as the SSH path's check: no sign, no leading zero.
+            match n.parse::<u64>() {
+                Ok(v) if !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) => {
+                    Ok(Command::History { issue: Some(v) })
+                }
+                _ => Err(format!("not an issue number: {n}")),
+            }
+        }
+        [verb] if verb == "decisions" => Ok(Command::FactoryDecisions {
+            limit: DECISIONS_LIMIT,
+        }),
+        [verb, n] if verb == "decisions" => {
+            let limit = checked_issue(n)
+                .ok()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n <= DECISIONS_MAX)
+                .ok_or_else(|| format!("not a number from 1 to {DECISIONS_MAX}: {n}"))?;
+            Ok(Command::FactoryDecisions { limit })
+        }
+        [verb, n] if verb == "park-evidence" => Ok(Command::ParkEvidence {
+            issue: checked_issue(n)?,
+        }),
+        [verb, rest @ ..] if verb == "events" => {
+            let (mut after, mut mark) = (None, None);
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let value = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag.as_str() {
+                    "--after" if after.is_none() => after = Some(value.clone()),
+                    "--mark" if mark.is_none() => mark = Some(PathBuf::from(value)),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            Ok(Command::Events { after, mark })
+        }
+        [verb, rest @ ..] if verb == "millwright-decisions" => {
+            let f = flags(verb, rest, true)?;
+            Ok(Command::Decisions {
+                project: f.project,
+                issue: f.issue,
+                kinds: f.kind.into_iter().collect(),
+            })
+        }
+        [verb, rest @ ..] if verb == "millwright-inbox" => {
+            let f = flags(verb, rest, false)?;
+            Ok(Command::Inbox { project: f.project })
+        }
+        [verb, factory, rest @ ..] if verb == "chat-send" => {
+            if !settings::is_name(factory) {
+                return Err(format!("not a factory name: {factory}"));
+            }
+            let wait = match rest {
+                [] => CHAT_WAIT,
+                [flag, n] if flag == "--wait" => match n.parse::<u64>() {
+                    Ok(s) if s > 0 && n.bytes().all(|b| b.is_ascii_digit()) => {
+                        let wait = Duration::from_secs(s);
+                        if wait > CHAT_WAIT_MAX {
+                            return Err(format!(
+                                "--wait is at most {} seconds",
+                                CHAT_WAIT_MAX.as_secs()
+                            ));
+                        }
+                        wait
+                    }
+                    _ => return Err(format!("not a number of seconds: {n}")),
+                },
+                _ => return Err(USAGE.into()),
+            };
+            Ok(Command::ChatSend {
+                factory: factory.clone(),
+                wait,
+            })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+/// The client the environment names, with the words a refusal names it by:
+/// the URL dialed and the key file's basename, never its path's directories
+/// or its key. Anything missing stops here, before a request is made (rule 2).
+fn client() -> Result<(Client, String), String> {
+    let url = std::env::var("MW_MCP_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_MCP_URL is not set")?;
+    let path = std::env::var("MW_MCP_KEY_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_MCP_KEY_FILE is not set")?;
+    let key = settings::secrets::secret(std::path::Path::new(&path))
+        .map_err(|e| format!("MW_MCP_KEY_FILE {e}"))?;
+    let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
+    Ok((client, dialed(&url, &path)))
+}
+
+/// How a refused request names the pair it used, so a key sent to the wrong
+/// factory shows as such: the URL and the key file's basename.
+fn dialed(url: &str, key_file: &str) -> String {
+    let base = std::path::Path::new(key_file)
+        .file_name()
+        .map_or_else(|| key_file.to_owned(), |b| b.to_string_lossy().into_owned());
+    format!("MW_MCP_URL {url}, MW_MCP_KEY_FILE {base}")
+}
+
+/// The mark of a setting that is missing or malformed, so `main` can give
+/// the exit code 78 for it.
+const MISSING: &str = "setting: ";
+
+/// The settings the two millwright verbs read: where the index is, whose
+/// actions it holds, and which factories the caller may ask about.
+struct Millwright {
+    db: PathBuf,
+    login: String,
+    /// The factories millwright decides for, with the bot whose park ends a
+    /// decision: a park comment is the factory's, never millwright's.
+    factories: Vec<(String, String)>,
+}
+
+/// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
+/// holds `industry.toml` and `factories/`. A missing or malformed setting
+/// stops the verb before it reads a record (rule 2).
+fn millwright() -> Result<Millwright, String> {
+    let dir = std::env::var("MW_SETTINGS_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("{MISSING}MW_SETTINGS_DIR is not set"))?;
+    let at = PathBuf::from(dir);
+    // The tickets index is the one the settings name, or `MW_TICKETS_DB` for
+    // a run that names it itself.
+    let db = match std::env::var("MW_TICKETS_DB") {
+        Ok(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ => None,
+    };
+    let settings = settings::load(&at).map_err(|p| format!("{MISSING}{}", p.0.join("\n")))?;
+    let m = settings
+        .millwright
+        .clone()
+        .ok_or_else(|| format!("{MISSING}industry.toml has no [millwright]"))
+        .map_err(|p| format!("{MISSING}{p}"))?;
+    // Millwright is the app, and the workshop that resolved the app's login
+    // (GitHub's `GET /app`) gives it to pi as MW_MILLWRIGHT_LOGIN. This verb
+    // asks GitHub for nothing, so it reads that.
+    let login = std::env::var("MW_MILLWRIGHT_LOGIN")
+        .ok()
+        .filter(|l| queue::login::is_login(queue::login::login_slug(l)))
+        .ok_or_else(|| {
+            format!(
+                "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
+            )
+        })?;
+    // Each factory's bot is the same app unless the factory has one of its
+    // own (`[adapter]` in its `factory.toml`): tehas acts as it too. A park
+    // is told from millwright's own comments by
+    // its marker, which the index reads into park_sig. The factories'
+    // `instance.env` no longer names a bot.
+    let factories: Vec<(String, String)> = m
+        .factories
+        .keys()
+        .map(|name| (name.clone(), settings.bot_of(name, &login)))
+        .collect();
+    Ok(Millwright {
+        db: db.unwrap_or(m.tickets),
+        login,
+        factories,
+    })
+}
+
+impl Millwright {
+    /// The projects whose records the caller may read.
+    fn names(&self) -> Vec<String> {
+        self.factories.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    /// The bot of one factory, `""` when its settings do not name one: with
+    /// no bot no park counts, so a decision says how its ticket ended and
+    /// nothing more.
+    fn bot(&self, project: &str) -> &str {
+        self.factories
+            .iter()
+            .find(|(n, _)| n == project)
+            .map(|(_, b)| b.as_str())
+            .unwrap_or("")
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match parse(&args) {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("industry-mcp: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    // The millwright verbs answer from industry's own records, so they need
+    // neither the factory's URL nor its key, and a factory that is down does
+    // not hide what was decided.
+    if let Command::Decisions { .. } | Command::Inbox { .. } = command {
+        return match records_verb(&command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("industry-mcp: {why}");
+                // A setting that is missing or malformed is 78, as it is for
+                // the factory verbs; anything else that went wrong is 1.
+                ExitCode::from(if why.starts_with(MISSING) { 78 } else { 1 })
+            }
+        };
+    }
+    if let Command::ChatSend { factory, wait } = &command {
+        return chat_send(factory, *wait).await;
+    }
+    let (client, pair) = match client() {
+        Ok(c) => c,
+        Err(why) => {
+            eprintln!("industry-mcp: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    match run(&client, command).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Mcp(tool, e @ McpError::Refused(_))) => {
+            eprintln!("industry-mcp: {tool}: {e} ({pair})");
+            ExitCode::from(77)
+        }
+        Err(Failure::Mcp(tool, e)) => {
+            eprintln!("industry-mcp: {tool}: {e}");
+            ExitCode::from(match e {
+                McpError::Unavailable(_) => 69,
+                McpError::Refused(_) => 77,
+                McpError::Failed(_) | McpError::Unreadable(_) => 1,
+            })
+        }
+        Err(Failure::Other(why)) => {
+            eprintln!("industry-mcp: {why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The chat client the environment names, and the words a refusal names it
+/// by. Anything missing stops here, before a request is made (rule 2).
+fn chat_client() -> Result<(Chat, String), String> {
+    let url = std::env::var("MW_CHAT_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_CHAT_URL is not set")?;
+    let path = std::env::var("MW_CHAT_KEY_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or("MW_CHAT_KEY_FILE is not set")?;
+    let key = std::fs::read_to_string(&path)
+        .map_err(|e| format!("MW_CHAT_KEY_FILE {path}: {e}"))?
+        .trim()
+        .to_owned();
+    if key.is_empty() {
+        return Err(format!("MW_CHAT_KEY_FILE {path} is empty"));
+    }
+    let chat = Chat::new(&url, key).map_err(|e| format!("MW_CHAT_URL: {e}"))?;
+    let base = std::path::Path::new(&path)
+        .file_name()
+        .map_or_else(|| path.clone(), |b| b.to_string_lossy().into_owned());
+    Ok((chat, format!("MW_CHAT_URL {url}, MW_CHAT_KEY_FILE {base}")))
+}
+
+/// The message on standard input: text, not only blank, and no longer than
+/// the chat takes. Read only up to one byte past that bound.
+fn chat_text() -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(chat::TEXT_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("standard input: {e}"))?;
+    if bytes.len() > chat::TEXT_MAX {
+        return Err(format!("a message is at most {} bytes", chat::TEXT_MAX));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "the message is not UTF-8".to_owned())?;
+    if text.trim().is_empty() {
+        return Err("the message on standard input is empty".into());
+    }
+    Ok(text)
+}
+
+/// `chat-send`: post the message, then read its answer until the turn that
+/// took it ends or `wait` runs out. Once posted, the message is delivered
+/// whatever comes after, and every failure says so, so a caller does not
+/// send it twice.
+async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
+    let fail = |code: u8, why: &str| {
+        eprintln!("industry-mcp: chat-send: {why}");
+        ExitCode::from(code)
+    };
+    let (chat, pair) = match chat_client() {
+        Ok(c) => c,
+        Err(why) => return fail(78, &why),
+    };
+    let text = match chat_text() {
+        Ok(t) => t,
+        Err(why) => return fail(64, &why),
+    };
+    let id = match chat.send(factory, &text).await {
+        Ok(id) => id,
+        Err(e @ ChatError::Refused(_)) => return fail(77, &format!("{e} ({pair})")),
+        Err(e) => return fail(1, &format!("{factory}: {e}; the message was not delivered")),
+    };
+    let delivered = format!("message {id} was delivered to {factory}");
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let last = match chat.answer(factory, id).await {
+            Ok(Answer::Answered(answer)) => {
+                if !answer.is_empty() {
+                    if answer.ends_with('\n') {
+                        print!("{answer}");
+                    } else {
+                        println!("{answer}");
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
+            Ok(Answer::Waiting) => None,
+            Err(e @ ChatError::Refused(_)) => {
+                return fail(77, &format!("{delivered}, but {e} ({pair})"));
+            }
+            Err(ChatError::NotFound) => {
+                return fail(1, &format!("{delivered}, but the chat no longer knows it"));
+            }
+            // The chat may be restarting; the bound below still holds.
+            Err(ChatError::Failed(why)) => Some(why),
+        };
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            let why = last.map(|w| format!(" (the last read failed: {w})"));
+            return fail(
+                75,
+                &format!(
+                    "{delivered}; no answer in {} seconds{}. Do not send it again: \
+                     the session answers it in the chat",
+                    wait.as_secs(),
+                    why.unwrap_or_default()
+                ),
+            );
+        }
+        tokio::time::sleep(CHAT_POLL.min(deadline - now)).await;
+    }
+}
+
+enum Failure {
+    Mcp(String, McpError),
+    Other(String),
+}
+
+async fn call(client: &Client, tool: &str, args: &ToolArgs) -> Result<String, Failure> {
+    client
+        .call_text(tool, args)
+        .await
+        .map_err(|e| Failure::Mcp(tool.to_owned(), e))
+}
+
+/// The failure of a named read of `tool`. An answer that does not read says
+/// so in its own words, which name the tool.
+fn failed(tool: FactoryTool) -> impl Fn(McpError) -> Failure {
+    move |e| match e {
+        McpError::Unreadable(why) => Failure::Other(why),
+        e => Failure::Mcp(tool.name().to_owned(), e),
+    }
+}
+
+/// The runs of a `history` read, gathered page by page. A run is kept once,
+/// by its `id` (the whole run when it has none), so a page the factory gives
+/// twice is not counted twice (#1104). For one issue, a run that names
+/// another is left out: a factory that did not filter does not lend its runs
+/// the issue asked about.
+struct History {
+    issue: Option<u64>,
+    seen: std::collections::HashSet<String>,
+    runs: Vec<Value>,
+}
+
+impl History {
+    fn new(issue: Option<u64>) -> History {
+        History {
+            issue,
+            seen: std::collections::HashSet::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    /// Keep the runs of `page` not seen before, and say how many runs of the
+    /// page were new, kept or not: a page of another issue's runs still moves
+    /// the read on.
+    fn add(&mut self, page: Vec<Value>) -> usize {
+        let mut new = 0;
+        for run in page {
+            let key = match run.get("id").and_then(Value::as_str) {
+                Some(id) => format!("id {id}"),
+                None => format!("run {run}"),
+            };
+            if !self.seen.insert(key) {
+                continue;
+            }
+            new += 1;
+            if let (Some(want), Some(got)) = (self.issue, run.get("issue").and_then(Value::as_u64))
+                && want != got
+            {
+                continue;
+            }
+            self.runs.push(run);
+        }
+        new
+    }
+}
+
+/// The sweep's lines over `/mcp`.
+async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
+    let status = client.status().await.map_err(failed(FactoryTool::Status))?;
+    let status = status.status().map_err(Failure::Other)?;
+    verbs::sweep(&status).map_err(Failure::Other)
+}
+
+/// The `refused` lines of `issues`. The word adds to a stop and nothing
+/// else. A read that fails, or an answer that does not list its sessions,
+/// says the issue as not read: a missing line could be read as a refusal
+/// the factory did not make, which no silence in its place can rule out.
+async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
+    let mut newest = std::collections::BTreeMap::new();
+    let mut unread = Vec::new();
+    for &n in issues {
+        let ask = SessionsAsk {
+            issue: Some(n),
+            work_only: true,
+            limit: Some(1),
+            ..SessionsAsk::default()
+        };
+        match client.sessions(&ask).await {
+            Ok(page) => match page.sessions {
+                // No run at all is the factory's own answer: it started
+                // nothing, so there is no refusal to word.
+                Some(runs) => {
+                    if let Some(run) = runs.into_iter().next() {
+                        newest.insert(n, run);
+                    }
+                }
+                None => unread.push(n),
+            },
+            Err(_) => unread.push(n),
+        }
+    }
+    let mut lines = verbs::refused(&newest);
+    lines.extend(unread.into_iter().map(verbs::not_read));
+    lines
+}
+
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// The health page, read after `/mcp` refused with `code`. A page that does
+/// not answer either leaves the refusal as the command's failure, with the
+/// page's own reason said first.
+async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
+    client.health_page().await.map_err(|e| {
+        eprintln!("industry-mcp: {e}");
+        Failure::Mcp(FactoryTool::Status.name().into(), McpError::Refused(code))
+    })
+}
+
+async fn run(client: &Client, command: Command) -> Result<(), Failure> {
+    match command {
+        Command::Call { tool, args } => {
+            println!("{}", call(client, &tool, &args).await?);
+        }
+        Command::Status { json } => {
+            match client.status().await.map_err(failed(FactoryTool::Status)) {
+                Err(Failure::Mcp(_, McpError::Refused(code))) => {
+                    let page = health_page(client, code).await?;
+                    println!("source health-page (mcp refused: {code})");
+                    if json {
+                        println!("{page}");
+                    } else {
+                        let status = answers::status_of_health(&page, now())
+                            .and_then(|s| answers::StatusLines::read(&s))
+                            .map_err(Failure::Other)?;
+                        print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
+                    }
+                }
+                Ok(status) if !json => {
+                    let status = status.lines().map_err(Failure::Other)?;
+                    print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
+                }
+                got => println!("{}", got?),
+            }
+        }
+        Command::StatusSweep => match status_sweep(client).await {
+            Err(Failure::Mcp(_, McpError::Refused(code))) => {
+                let page = health_page(client, code).await?;
+                print_lines(&verbs::health_sweep(&page, now(), code).map_err(Failure::Other)?);
+            }
+            got => print_lines(&got?),
+        },
+        Command::Refused { issues } => print_lines(&refused_starts(client, &issues).await),
+        Command::History { issue } => {
+            // `factory_issue` would tell the story in one call, but it is a
+            // tool error for an issue that never ran, and that would read as
+            // a factory that did not answer. The sessions filter is empty.
+            let mut runs = History::new(issue);
+            let mut before: Option<String> = None;
+            let mut pages = 0;
+            loop {
+                if pages == PAGES_MAX {
+                    eprintln!(
+                        "industry-mcp: history: stopped at {PAGES_MAX} pages with more to come; older runs are not shown"
+                    );
+                    break;
+                }
+                pages += 1;
+                let ask = SessionsAsk {
+                    issue,
+                    limit: Some(200),
+                    before: before.clone(),
+                    ..SessionsAsk::default()
+                };
+                let page = client
+                    .session_lines(&ask)
+                    .await
+                    .map_err(failed(FactoryTool::Sessions))?;
+                let added = runs.add(page.sessions);
+                let Some(next) = page.next else { break };
+                // A page that brings no run not seen before is a factory that
+                // did not take the cursor: the next one would be the same.
+                if added == 0 || before.as_deref() == Some(next.as_str()) {
+                    eprintln!(
+                        "industry-mcp: history: page {pages} brought no new run for the cursor {next:?}; stopped there"
+                    );
+                    break;
+                }
+                before = Some(next);
+            }
+            let runs = runs.runs;
+            // The server gives the newest first; `tehas history` the oldest.
+            // A run that does not read as a session fails the command:
+            // passing it by would drop a run the factory made.
+            for run in runs.iter().rev() {
+                if answers::session_ended(run).map_err(Failure::Other)? {
+                    println!("{}", answers::history_line(run, issue));
+                }
+            }
+        }
+        Command::FactoryDecisions { limit } => {
+            let tool = FactoryTool::Decisions;
+            println!(
+                "{}",
+                client.decisions_text(limit).await.map_err(failed(tool))?
+            );
+        }
+        Command::ParkEvidence { issue } => {
+            let tool = FactoryTool::Park;
+            println!("{}", client.park_text(issue).await.map_err(failed(tool))?);
+        }
+        Command::Events { after, mark } => {
+            let after = after.or_else(|| {
+                mark.as_ref()
+                    .and_then(|m| std::fs::read_to_string(m).ok())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
+            let page = client
+                .events(after.as_deref())
+                .await
+                .map_err(failed(FactoryTool::Events))?;
+            for event in &page.events {
+                println!("{event}");
+            }
+            if let (Some(m), Some(next)) = (&mark, page.cursor()) {
+                if let Some(dir) = m.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                std::fs::write(m, format!("{next}\n"))
+                    .map_err(|e| Failure::Other(format!("--mark {}: {e}", m.display())))?;
+            }
+        }
+        // Handled in `main`, which does not make a client for them.
+        Command::Decisions { .. } | Command::Inbox { .. } | Command::ChatSend { .. } => {}
+    }
+    Ok(())
+}
+
+/// The most decisions and inbox tickets read of one factory.
+const RECORDS_MAX: u64 = millwright::RECORDS_MAX;
+
+/// The two millwright verbs: read the records and print one JSON line each.
+/// The factories a millwright verb answers for: the one named, or every
+/// factory the settings allow. A request naming a factory the settings do
+/// not allow is refused and not answered empty (rule 2): an empty answer
+/// would read as a factory with no records when it may have none visible.
+fn asked(settings: &Millwright, project: Option<&String>) -> Result<Vec<String>, String> {
+    match project {
+        Some(p) if millwright::readable(&settings.names(), p) => Ok(vec![p.clone()]),
+        Some(p) => Err(format!(
+            "{p} is not a factory millwright decides for; the settings allow {}",
+            if settings.names().is_empty() {
+                "none".to_owned()
+            } else {
+                settings.names().join(", ")
+            }
+        )),
+        None => Ok(settings.names()),
+    }
+}
+
+fn records_verb(command: &Command) -> Result<(), String> {
+    let settings = millwright()?;
+    let store = Store::open(&settings.db)?;
+    let asked = match command {
+        Command::Decisions { project, .. } | Command::Inbox { project } => {
+            asked(&settings, project.as_ref())?
+        }
+        _ => return Err("not a millwright verb".into()),
+    };
+    // A factory whose history millwright is still reading answers in part:
+    // said, never silent.
+    for name in &asked {
+        if store.catching_up(name)? {
+            eprintln!(
+                "industry-mcp: {name}: millwright's tickets index is still reading this factory's history; these records may be partial"
+            );
+        }
+    }
+    match command {
+        Command::Decisions { issue, kinds, .. } => {
+            // One read per factory, so each decision's `then` is weighed
+            // against that factory's own bot.
+            let mut found = Vec::new();
+            for name in &asked {
+                let only = [name.clone()];
+                let bot = settings.bot(name);
+                found.extend(store.decisions(&only, &settings.login, bot, RECORDS_MAX)?);
+            }
+            let found: Vec<millwright::Decision> = found
+                .into_iter()
+                .filter(|d| issue.is_none_or(|n| d.issue == n))
+                .collect();
+            let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            for line in millwright::decisions(&found, &settings.names(), &kinds) {
+                println!("{line}");
+            }
+        }
+        Command::Inbox { .. } => {
+            let found = store.left(&asked, millwright::STOP_LABEL, RECORDS_MAX)?;
+            for line in millwright::inbox(&found, &settings.names()) {
+                println!("{line}");
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}

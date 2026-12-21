@@ -14,9 +14,10 @@
 //! step words for a step that is not in [`STEPS`].
 
 use factory_api::{Cycle, CycleKind, Planning, Running};
+use port_site::entry::item_of_page;
 use queue::ticket::Ticket;
 use serde::Serialize;
-use tehas_ports::{ChangeDigest, ChangeState};
+use tehas_ports::{ChangeDigest, ChangeState, Item};
 
 /// The stages, left to right: the factory dashboard's, with its Building
 /// named Production. The key is the stage's colour on the page.
@@ -522,10 +523,17 @@ pub fn line(f: &Facts<'_>) -> Line {
         Ticket::Refreshing => {
             let mut row = vec![what("The factory is updating the pull request")];
             if let Some(run) = f.run {
-                row.push(Part::Since {
-                    pre: "this update ".to_owned(),
-                    at: run.since.timestamp(),
-                });
+                match run.since {
+                    Some(since) => row.push(Part::Since {
+                        pre: "this update ".to_owned(),
+                        at: since.timestamp(),
+                    }),
+                    // A cycle the factory gave no start is one running
+                    // with no age: the line shows the age as unknown
+                    // rather than lose the update or the view
+                    // (tehas-industry#2838).
+                    None => row.push(text("The factory did not say when this update started.")),
+                }
             }
             Line {
                 stages: r.stages(REVIEW, Mark::Now, fact("updating")),
@@ -806,25 +814,13 @@ pub fn place_of(order: &queue::Order, view: &queue::View, n: u64) -> Option<Plac
     })
 }
 
-/// A pull request from its address on GitHub, as `tehas history` names it
-/// (`https://github.com/<owner>/<repo>/pull/<n>`); None for any other.
-pub fn pr_of_url(url: &str) -> Option<Change<'_>> {
-    let rest = url.strip_prefix("https://github.com/")?;
-    let parts: Vec<&str> = rest.split('/').collect();
-    let [owner, repo, "pull", n] = parts.as_slice() else {
+/// A pull request from the address of its page, as `tehas history` names it:
+/// the plain page, with no anchor, and a number of at most nine digits. None
+/// for any other address.
+pub fn change_of_link(url: &str) -> Option<Change<'_>> {
+    let (_, Item::Change(no)) = item_of_page(url)? else {
         return None;
     };
-    let named = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    let digits = !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit());
-    if !named(owner) || !named(repo) || !digits || n.starts_with('0') {
-        return None;
-    }
-    Some(Change::Named {
-        number: n.parse().ok()?,
-        url,
-    })
+    let number = no.get();
+    (number <= 999_999_999 && !url.contains('#')).then_some(Change::Named { number, url })
 }

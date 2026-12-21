@@ -18,7 +18,17 @@ fn factory(verb: &str) -> (i32, String) {
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = testing::TestDir::new("journal-command-example");
+    // A copy with a listener certificate that reads: the command whose
+    // `--repo` this is loads the settings, and the example names its
+    // certificate at a host path no test host has.
+    testing::copy_example(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+        settings::adapter_cert_set,
+    );
+    let example = std::path::PathBuf::from(dir.path());
+    std::mem::forget(dir);
     let path = std::env::var("PATH").unwrap_or_default();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["factory", verb, "acme-web", "--repo"])

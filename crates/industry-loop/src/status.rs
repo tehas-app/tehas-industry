@@ -10,14 +10,18 @@ use decision::{Priority, Seconds};
 use settings::Settings;
 use wire::EVENTS_KEPT;
 use wire::events::{Builder, Envelope, Heard};
-pub use wire::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
+pub use wire::{
+    API, AdapterRead, AdapterRow, AdapterState, Disk, Factory, Pool, SkillRepo, Snapshot, View,
+};
 
 use crate::control::refresh::{self, Outcome};
 use crate::line;
 use crate::liveness;
-use crate::tick::{Memory, why_text};
+use crate::tick::Memory;
 use crate::usage;
-use wire::refreshes::{Ask as RefreshAsk, Held as RefreshHeld, Hold as RefreshHold, Refreshes};
+use wire::refreshes::{
+    Ask as RefreshAsk, AskOutcome, Held as RefreshHeld, Hold as RefreshHold, Refreshes,
+};
 
 /// The snapshot's file in the loop's state directory.
 pub const STATUS: &str = "status.json";
@@ -57,7 +61,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         running: memory.saved.running.get(&f.name).copied().unwrap_or(0),
                         cycles: allowed.map(|a| a.cycles),
                         plan: allowed.map(|a| a.plan),
-                        why: allowed.map(|a| why_text(a.why).to_owned()),
+                        why: allowed.map(|a| a.why.word().to_owned()),
                         held: kept.map_or(0, |s| s.held),
                         passed_over: kept.is_some_and(|s| s.passed_over),
                         waiting: reported.map(|r| r.waiting),
@@ -76,6 +80,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                             .map(|w| w.alerts.clone())
                             .unwrap_or_default(),
                         refreshes: refreshes_of(memory, &f.name, now),
+                        adapter: memory.adapter.get(&f.name).cloned().unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -150,16 +155,16 @@ fn refreshes_of(memory: &Memory, name: &str, now: Seconds) -> Refreshes {
         .flatten()
         .map(|(pr, r)| {
             let (outcome, why) = match &r.outcome {
-                Outcome::Asked => ("asked", None),
-                Outcome::Declined { why } => ("declined", Some(why.clone())),
-                Outcome::Retry { why, .. } => ("retry", Some(why.clone())),
+                Outcome::Asked => (AskOutcome::Asked, None),
+                Outcome::Declined { why } => (AskOutcome::Declined, Some(why.clone())),
+                Outcome::Retry { why, .. } => (AskOutcome::Retry, Some(why.clone())),
             };
             RefreshAsk {
                 pr: *pr,
                 head_sha: r.head_sha.clone(),
                 since: r.since(),
                 at: r.at,
-                outcome: outcome.to_owned(),
+                outcome,
                 why,
             }
         })
@@ -192,10 +197,10 @@ pub fn refreshes_line(r: &Refreshes, now: Seconds) -> Option<String> {
             let at = refresh::short(&a.head_sha);
             let ago = ago(now - a.at);
             let why = a.why.as_deref().unwrap_or("");
-            match a.outcome.as_str() {
-                "asked" => format!("asked #{} at {at} {ago} ago", a.pr),
-                "declined" => format!("declined #{} at {at}: {why}", a.pr),
-                _ => format!("ask of #{} at {at} failed: {why}", a.pr),
+            match a.outcome {
+                AskOutcome::Asked => format!("asked #{} at {at} {ago} ago", a.pr),
+                AskOutcome::Declined => format!("declined #{} at {at}: {why}", a.pr),
+                AskOutcome::Retry => format!("ask of #{} at {at} failed: {why}", a.pr),
             }
         })
         .collect();
@@ -232,6 +237,31 @@ pub fn view(snapshot: Snapshot, installed: Vec<settings::InstalledSkillRepo>) ->
     View::new(snapshot, repos)
 }
 
+/// A factory's adapter row in one line (#2506): the tag and pin the
+/// factory named with its state; no row, said as none; a read that did
+/// not answer, with the reason. A factory the loop never asked says
+/// nothing: the status never guesses a row.
+fn adapter_line(a: &AdapterRow) -> Option<String> {
+    match a.read {
+        AdapterRead::Row => {
+            let tag = a.tag.as_deref().unwrap_or("unknown");
+            let pin = a
+                .commit
+                .as_deref()
+                .map(|c| c.chars().take(12).collect::<String>())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let state = a.state.map(|s| s.word()).unwrap_or("unknown");
+            Some(format!("adapter {tag} at {pin}, {state}"))
+        }
+        AdapterRead::None => Some("no adapter row".to_owned()),
+        AdapterRead::Unreadable => Some(format!(
+            "adapter not read: {}",
+            a.why.as_deref().unwrap_or("no reason")
+        )),
+        AdapterRead::NotAsked => None,
+    }
+}
+
 /// A factory's versions in one line: what it runs, then the newest and
 /// whether it is behind. What the factory does not know reads as unknown.
 pub fn versions_line(v: &factory_api::Versions) -> String {
@@ -259,8 +289,13 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
 }
 
 /// One annex in the text status, read at `now` (#2272): the factories it
-/// is on for, its release, whether it answered and the age of its view
-/// list, in that order.
+/// is on for, its release, its embedded plugins beside that release
+/// (#2527), whether it answered and the age of its view list, in that
+/// order. A plugin that has been delivered is marked as such; the rest
+/// carry no mark, as none is delivered today. An annex with no plugins
+/// says no plugins words: nothing to say. A kept set that does not read
+/// says so in the plugins' place, with its fault, so the line tells it
+/// from a release that embeds nothing.
 fn annex_line(a: &wire::Annex, now: Seconds) -> String {
     let on = if a.factories.is_empty() {
         "on for no factory".to_owned()
@@ -270,6 +305,24 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
     let release = match &a.release {
         Some(tag) => format!("release {tag}"),
         None => "no release run here".to_owned(),
+    };
+    let plugins = if let Some(fault) = &a.plugins_fault {
+        format!("; plugins not known, the kept vouched set does not read: {fault}")
+    } else if a.plugins.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = a
+            .plugins
+            .iter()
+            .map(|p| {
+                if p.delivered {
+                    format!("{} (delivered)", p.name)
+                } else {
+                    p.name.clone()
+                }
+            })
+            .collect();
+        format!("; plugins {}", names.join(", "))
     };
     let fault = a.fault.as_deref();
     let reached = match (a.reachable, fault) {
@@ -283,7 +336,7 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
         Some(at) => format!("view list {} old", ago(now - at)),
         None => "no view list read".to_owned(),
     };
-    format!("{}: {on}; {release}; {reached}; {list}", a.name)
+    format!("{}: {on}; {release}{plugins}; {reached}; {list}", a.name)
 }
 
 /// The view for a person, read at `now`: the same view `--json` prints.
@@ -347,6 +400,9 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
             }
             if let Some(v) = &f.versions {
                 out.push(format!("  {:width$}  {}", "", versions_line(v)));
+            }
+            if let Some(a) = adapter_line(&f.adapter) {
+                out.push(format!("  {:width$}  {a}", ""));
             }
             if let Some(h) = &f.hold {
                 out.push(format!("  {:width$}  held: {}", "", h.line()));

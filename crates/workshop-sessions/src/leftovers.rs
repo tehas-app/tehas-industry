@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The variable that marks a pi and all it starts.
@@ -61,7 +61,7 @@ pub fn kill(mark: &str) -> usize {
         found.extend(pids.iter().copied());
         // bash's own `kill`, as a `kill` program may not be there. A process
         // gone meanwhile is no error worth a line.
-        let _ = Command::new("bash")
+        let _ = bounded::program("bash")
             .args(["-c", "kill -KILL -- \"$@\" 2>/dev/null", "bash"])
             .args(pids.iter().map(u32::to_string))
             .stdin(Stdio::null())

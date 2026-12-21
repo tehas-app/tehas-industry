@@ -1,9 +1,9 @@
 # The industry's prototype
 
-`index.html` is the industry's prototype, as coding standard v3 rule R15
+`index.html` is the industry's prototype, as coding standard std4 rule R15
 asks: step 1 brings it up to the build. It shows today's industry pages as
 the build draws them (the landing page, sign-in, the chat, a ticket, a
-factory, its milestones, its releases and the ticket wizard) under Obeya's
+factory, its milestones and its releases) under Obeya's
 shell: its tokens, base, top bar, foot and addresses. The views' styles are
 the build's own files, inlined as they are.
 
@@ -16,7 +16,8 @@ that links to Obeya's prototype
 Open `index.html` in a browser, or serve this folder with any static
 server. Each view has an address after the `#`, such as
 `index.html#/factory/acme-web/milestones`. A sample world is chosen with
-`?sample=<name>`: `default`, `signed-out`, `empty-chat` or `unread`.
+`?sample=<name>`: `default`, `signed-out`, `empty-chat`, `unread` or
+`part-350` (a second part's menu view at 350, #2227).
 
 ## The oracle
 

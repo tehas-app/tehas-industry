@@ -15,7 +15,7 @@ checks that hold what a grep can hold are in `.tehas/architecture.toml`; run
 them with `python3 -I scripts/architecture.py --force`.
 
 How this repository applies R10: the grader gets, beside the code, the
-diffs of every pull request merged into `refactor/coding-standard-v2`
+diffs of every pull request merged into `v22_riphub`
 since the last grade (the "Port main" merges included, the plan left out)
 and the gate's result on each, and grades R10 from them. A person
 confirms the grade.

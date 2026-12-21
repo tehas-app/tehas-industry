@@ -263,6 +263,12 @@ pub(crate) fn guest_failed(out: &Output, what: Option<&str>) -> Fault {
     Fault::Refused(Refusal::Invalid, Said::about(what, &out.failure()))
 }
 
+/// Incus's own line for a file of an instance that is not there, as its
+/// file interface says it, whole. Any other failure is not "not there".
+pub(crate) fn file_absent(out: &Output) -> bool {
+    out.status == Some(1) && out.stderr.trim() == "Error: file does not exist"
+}
+
 /// `cat`'s own word for a file that is not there. `incus exec` failing for
 /// any other reason is not a missing file.
 pub(crate) fn missing_file(out: &Output) -> bool {

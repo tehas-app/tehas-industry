@@ -1,0 +1,31 @@
+name = "jig"
+version = "1"
+use = "a new jig of the repository's own: its jig.toml, spec schema and template stub, and its entry in jigs.toml"
+key = "name"
+
+# The new jig's three files. Written once, then the author's: a working jig
+# from the start, whose template stub check refuses until it is written.
+[[output]]
+kind = "scaffold"
+path = ".tehas/jigs/{{ name }}/jig.toml"
+template = "jig.toml.j2"
+
+[[output]]
+kind = "scaffold"
+path = ".tehas/jigs/{{ name }}/spec.schema.toml"
+template = "spec.schema.toml.j2"
+
+[[output]]
+kind = "scaffold"
+path = ".tehas/jigs/{{ name }}/templates/{{ name }}.j2"
+template = "template.j2"
+
+# Its entry in .tehas/jigs/jigs.toml, between `# @jig:begin jigs` and
+# `# @jig:end jigs`. The jig jig's own entry stays outside the block.
+[[output]]
+kind = "region"
+path = ".tehas/jigs/jigs.toml"
+template = "entry.toml.j2"
+comment = "#"
+region = "jigs"
+between = "\n"

@@ -17,9 +17,16 @@ keep the pass's hard rules (`../millwright/SKILL.md`).
 
 **Clean early and often, but only with the factory's own cleaner.** The cleaner
 knows what a person cannot check from outside: which runs have ended, whose
-lock is held, what the host can make again. `factory clean` is always allowed
-and needs no one's word: it starts no work and stops none. Anything it leaves
-is for a person, or for a finding. Never delete on a host yourself.
+lock is held, what the host can make again. Where the run holds industry's
+gate (`MW_GATE`), `factory clean` is always allowed and needs no one's word:
+it starts no work and stops none. Anything it leaves is for a person, or for
+a finding. Never delete on a host yourself.
+
+**An agent session of the workshop holds no gate.** There `factory disk` and
+`factory clean` exit 69 and say so: the cleaner is not yours to run. Read what
+the factory itself says (`factory status`), say in the chat what you saw, and
+ask the administrator to run the clean on the host. Record and file as below
+what you learned; the steps that need the gate are a person's.
 
 ## When
 

@@ -45,6 +45,7 @@
           "repeat": {"type": "integer", "minimum": 1},
           "pr": {"type": "string", "maxLength": 200},
           "change": {"description": "The number of the change the work line names, on a line that names one; pr is its address. With the feature cycle-ids.", "type": "integer", "minimum": 1},
+          "workOrder": {"description": "The work order a work line's cycle served, given by the program that ordered the work, as api/work-order.schema.json says; left out when there is none. Feature work-orders, still being built: nothing fills it yet.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
           "by": {"type": "string", "minLength": 1, "maxLength": 40},
           "how": {"type": "string", "minLength": 1, "maxLength": 40},
           "label": {"type": "string", "minLength": 1, "maxLength": 40},

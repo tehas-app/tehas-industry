@@ -22,7 +22,7 @@ What exists today: [`tehas api`](#tehas-api),
 [`tehas order`](#tehas-order), [`tehas blockers`](#tehas-blockers),
 [`tehas start`](#tehas-start), [`tehas answer`](#tehas-answer),
 [`tehas question`](#tehas-question),
-[`tehas refresh`](/tools-github#tehas-refresh) (`tehasbot refresh`, its old
+[`tehas refresh`](/tools-adapter#tehas-refresh) (`tehasbot refresh`, its old
 name, stays through 1.x),
 [`tehas wake`](#tehas-wake), [`tehas drain`](#tehas-drain), [`tehas freeze`](#tehas-freeze-and-tehas-thaw),
 [`tehas thaw`](#tehas-freeze-and-tehas-thaw), [`tehas history`](#tehas-history),
@@ -126,15 +126,15 @@ tehas api [--json]
   "tehas": "v0.8.0",
   "commit": "cb6912a",
   "repo": "tehas-app/tehas-factory",
-  "features": ["status", "limit", "drain", "history", "export", "analytics", "state-move", "mcp-dashboard-keys", "clean", "disk", "state-check", "finish", "status-versions", "state-copy", "state-load", "freeze", "host-bridge", "cycle-writes", "settings-rules", "start-order", "host-message", "refresh-pr", "host-start", "flags", "status-previews", "wake", "start-reasons", "blockers", "answer", "question", "cycle-ids", "questions", "events", "config-set"],
-  "flags": {"lean": false, "plugins": false, "adapter": false},
+  "features": ["status", "limit", "drain", "history", "export", "analytics", "state-move", "mcp-dashboard-keys", "clean", "disk", "state-check", "finish", "status-versions", "state-copy", "state-load", "freeze", "host-bridge", "cycle-writes", "settings-rules", "start-order", "host-message", "refresh-pr", "host-start", "flags", "status-previews", "wake", "start-reasons", "blockers", "answer", "question", "cycle-ids", "questions", "events", "config-set", "plugins", "adapter", "adapter-upstream", "adapter-upstream-login"],
+  "flags": {"lean": false, "plugins": false, "adapter": true, "adapter-upstream": true, "work-orders": false, "remote-runner": false, "adapter-egress": false},
   "millwright": null,
   "poll": {
     "last": {
       "at": 1761400000,
       "wallMs": 24000,
       "cpuMs": 3100,
-      "gh": 12,
+      "calls": 12,
       "writes": 0,
       "starts": 0,
       "kinds": {"label": 0, "comment": 0, "edit": 0, "other": 0},
@@ -142,7 +142,8 @@ tehas api [--json]
     },
     "hour": {"polls": 14, "cpuMs": 41000, "writes": 2}
   },
-  "store": "8f14e45fceea167a5a36dedd4bea2543"
+  "store": "8f14e45fceea167a5a36dedd4bea2543",
+  "project": {"recorded": true}
 }
 ```
 
@@ -152,11 +153,15 @@ tehas api [--json]
 | `tehas` | The release tag the factory was installed from: `v0.10.2` or `v1.0.0-alpha.1` for a release install, `v0.8.0` for a checkout one. `null` when the install came from a checkout with no tag, or not from a git checkout |
 | `commit` | The commit it was installed from, seven characters; `null` for a release install, which records only the tag, and when not from a git checkout |
 | `repo` | `TEHAS_REPO`, the product repository |
-| `features` | What this release has, so a program can tell a factory that predates a feature from one where it failed. Today `status` ([`tehas status --json`](#tehas-status---json)), `limit` ([`tehas limit`](#tehas-limit)), `drain` ([`tehas drain`](#tehas-drain)), `history` ([`tehas history`](#tehas-history)), `export` ([`tehas export`](#tehas-export)), `analytics` ([`tehas analytics copy --json`](#tehas-analytics-copy)), `state-move` ([`tehas state`](#tehas-state)), `mcp-dashboard-keys` (the read-only MCP server answers a key of `TEHAS_MCP_DASHBOARD_KEYS` with only the four tools that copy from `live/`, [the MCP server](/mcp-server)), `clean` (the hourly cleaner runs on this host, [`tehasbot clean`](#tehasbot-clean)), `disk` ([`tehas disk`](#tehas-disk)), `state-check` ([`tehas state check`](#tehas-state-check)), `finish` ([the finish ask](#the-finish-ask)), `status-versions` (`versions` in [`tehas status --json`](#tehas-status---json)), `state-copy` ([`tehas state copy`](#tehas-state-copy)), `state-load` ([`tehas state load`](#tehas-state-load)), `freeze` ([`tehas freeze` and `tehas thaw`](#tehas-freeze-and-tehas-thaw)), `host-bridge` ([the host bridge](#the-host-bridge)), `cycle-writes` ([`tehas disk --cycles`](#tehas-disk) names what each running cycle writes), `settings-rules` (the release carries [its settings rules](#settings-rules)), `start-order` ([`tehas order`](#tehas-order)), `host-message` ([`tehas host-message`](#tehas-host-message), shown by health, `tehas status`, the MCP server and the dashboard), `refresh-pr` ([`tehas refresh --pr N`](/tools-github#tehas-refresh) asks for the refresh of one pull request, `--json` prints what it asked as one object, and the dispatcher starts it in the refresh lane, not in a cycle slot, [refreshes](/operating#refreshes)), `host-start` ([`tehas start`](#tehas-start) approves an issue from the host), `flags` (the object below is there), `status-previews` (`previews` in [`tehas status --json`](#tehas-status---json)), `wake` ([`tehas wake`](#tehas-wake) asks for a poll now), `start-reasons` (`starts` in [`tehas order --json`](#tehas-order)), `blockers` ([`tehas blockers`](#tehas-blockers)), `answer` ([`tehas answer`](#tehas-answer)), `question` ([`tehas question`](#tehas-question)), `cycle-ids` (`store` here; `cycle`, `how` and `by` on `running` in [`tehas status --json`](#tehas-status---json); `cycle`, `end`, `change`, `signalled` and `recorded` on the work lines of [`tehas history`](#tehas-history), each with its `started`, a line for every start, paged by write order) and `questions` ([`tehas question`](#tehas-question) with no issue lists every question that waits, and with `--after <id>` every question after a number), `events` (a cycle raises its events, [Events](#events)), and `config-set` ([`tehas config set`](#tehas-config) changes the counts of a running factory, and `capacity` in [`tehas status --json`](#tehas-status---json) shows the counts in force). A shipped optional feature adds its name of `flags` here; a building one does not |
-| `flags` | Every optional feature of the release and whether this instance has it on, `true` or `false`. A feature still being built is always `false` and its switch set to `on` stops every command with exit 78. Only a shipped feature's key is contract: a building feature's key may change or go until the release that ships it, and `api/api.schema.json` requires only the keys of shipped features. Today `lean` (`TEHAS_LEAN`, still being built: [choosing the driver](/operating#choosing-the-driver)), `plugins` (`TEHAS_PLUGIN`, still being built: [what it leaves visible](/contract#plugins)) and `adapter` (`TEHAS_ADAPTER`, reserved for 2.1: [what it leaves visible](/contract#adapter)) |
+| `features` | What this release has, so a program can tell a factory that predates a feature from one where it failed. Today `status` ([`tehas status --json`](#tehas-status---json)), `limit` ([`tehas limit`](#tehas-limit)), `drain` ([`tehas drain`](#tehas-drain)), `history` ([`tehas history`](#tehas-history)), `export` ([`tehas export`](#tehas-export)), `analytics` ([`tehas analytics copy --json`](#tehas-analytics-copy)), `state-move` ([`tehas state`](#tehas-state)), `mcp-dashboard-keys` (the read-only MCP server answers a key of `TEHAS_MCP_DASHBOARD_KEYS` with only the four tools that copy from `live/`, [the MCP server](/mcp-server)), `clean` (the hourly cleaner runs on this host, [`tehasbot clean`](#tehasbot-clean)), `disk` ([`tehas disk`](#tehas-disk)), `state-check` ([`tehas state check`](#tehas-state-check)), `finish` ([the finish ask](#the-finish-ask)), `status-versions` (`versions` in [`tehas status --json`](#tehas-status---json)), `state-copy` ([`tehas state copy`](#tehas-state-copy)), `state-load` ([`tehas state load`](#tehas-state-load)), `freeze` ([`tehas freeze` and `tehas thaw`](#tehas-freeze-and-tehas-thaw)), `host-bridge` ([the host bridge](#the-host-bridge)), `cycle-writes` ([`tehas disk --cycles`](#tehas-disk) names what each running cycle writes), `settings-rules` (the release carries [its settings rules](#settings-rules)), `start-order` ([`tehas order`](#tehas-order)), `host-message` ([`tehas host-message`](#tehas-host-message), shown by health, `tehas status`, the MCP server and the dashboard), `refresh-pr` ([`tehas refresh --pr N`](/tools-adapter#tehas-refresh) asks for the refresh of one pull request, `--json` prints what it asked as one object, and the dispatcher starts it as a refresh, not in a cycle slot, [refreshes](/operating#refreshes)), `host-start` ([`tehas start`](#tehas-start) approves an issue from the host), `flags` (the object below is there), `status-previews` (`previews` in [`tehas status --json`](#tehas-status---json)), `wake` ([`tehas wake`](#tehas-wake) asks for a poll now), `start-reasons` (`starts` in [`tehas order --json`](#tehas-order)), `blockers` ([`tehas blockers`](#tehas-blockers)), `answer` ([`tehas answer`](#tehas-answer)), `question` ([`tehas question`](#tehas-question)), `cycle-ids` (`store` here; `cycle`, `how` and `by` on `running` in [`tehas status --json`](#tehas-status---json); `cycle`, `end`, `change`, `signalled` and `recorded` on the work lines of [`tehas history`](#tehas-history), each with its `started`, a line for every start, paged by write order) and `questions` ([`tehas question`](#tehas-question) with no issue lists every question that waits, and with `--after <id>` every question after a number), `events` (a cycle raises its events, [Events](#events)), `config-set` ([`tehas config set`](#tehas-config) changes the counts of a running factory, and `capacity` in [`tehas status --json`](#tehas-status---json) shows the counts in force), `plugins` (the feature's settings are checked and public, [plugins](/contract#plugins)), `adapter` (unset or empty `TEHAS_ADAPTER` selects the adapter the release names as its default, [adapter](/contract#adapter)), `adapter-upstream` (the upstream's four settings are public and checked by their rules, [adapter-upstream](/contract#adapter-upstream)) and `adapter-upstream-login` (with an upstream named the load needs no `TEHAS_ADAPTER_APP_ID` and reads the `TEHAS_BOT_LOGIN` line the factory's manager writes, [adapter-upstream](/contract#adapter-upstream)). A shipped optional feature adds its name of `flags` here; a building one does not |
+| `flags` | Every optional feature of the release and whether this instance has it on, `true` or `false`. A feature still being built is always `false` and its setting set to a value the release does not take, a switch to `on` or a selector to any value that names something, stops every command with exit 78. Only a shipped feature's key is contract: a building feature's key may change or go until the release that ships it, and `api/api.schema.json` requires only the keys of shipped features. Today `lean` (`TEHAS_LEAN`, still being built: [choosing the driver](/operating#choosing-the-driver)), `plugins` (`TEHAS_PLUGIN`, shipped and lifted: `true` with the switch on and `false` off, [plugins](/contract#plugins)), `adapter` (the selector `TEHAS_ADAPTER`, no switch: unset or empty selects the adapter the release names as its default, and `true`: [adapter](/contract#adapter)), `adapter-upstream` (the selector `TEHAS_ADAPTER_UPSTREAM`, shipped: `true` while it is unset, empty, `direct` or a well formed upstream, [adapter-upstream](/contract#adapter-upstream)), `work-orders` (`TEHAS_WORK_ORDERS`, still being built: [what it leaves visible](/contract#work-orders)), `remote-runner` (`TEHAS_REMOTE_RUNNER`, still being built: [what it leaves visible](/contract#remote-runner)) and `adapter-egress` (`TEHAS_ADAPTER_EGRESS`, still being built: `TEHAS_ADAPTER_EGRESS` set to `on` or `1`, or a line of `TEHAS_ADAPTER_EGRESS_DENY` or of `TEHAS_PLUGIN_ORIGINS_<NAME>`, stops every command with exit 78, and `off` or `0` loads, [what it leaves visible](/contract#adapter-egress)) |
 | `millwright` | The app's login, or `null` before it is known |
 | `poll` | What the polls of this factory cost, or `null` when no poll is on record or the state store cannot answer. `last` is the poll that most recently held the dispatcher's lock and `hour` is the sums of the polls that ended in the last hour; both are in the fields below, so a program that keeps a copy of them can add the cost of many hosts up. See [What a poll costs](/operating#what-a-poll-costs) for what each figure counts |
 | `store` | The id of this factory's state store, 32 lower-case hex digits, made once when the store was first laid and kept by `tehas state pack`, `unpack` and `load`. A cycle id is unique within one `store`: a program that keeps the cycle ids it has seen keeps them per factory and `store`, and forgets them when `store` changes. `null` when the state store cannot answer. With the feature `cycle-ids` |
+| `project` | Whether the project's id is on record in the state store, asked the way the poll and the store id are. `recorded` is `true` when the store answers an id and `false` when it answers none; the whole `project` is null when the store answers nothing at all. The id itself is never printed (#5226) |
+
+The path through an adapter upstream is still being built, does no work in
+this release, and a factory that has to work names no upstream.
 
 `poll` in two objects, in milliseconds and in whole numbers:
 
@@ -164,13 +169,15 @@ tehas api [--json]
 | --- | --- |
 | `last.at` | The second the poll ended, Unix seconds. Its age is `ageMin`, so a program never subtracts two times |
 | `last.wallMs`, `last.cpuMs` | The wall time of the poll, and its CPU time with that of the commands it waited for, both in milliseconds |
-| `last.gh` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the commands it runs are not in it. The name stays through 2.x |
-| `last.writes` | The writes the host's `gh` shim logged while the poll ran, or `null` on a host with no write log, which is a host with no GitHub App. `null` is not 0 |
-| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no write log, as `writes` is |
+| `last.calls` | The poll's own calls to the site, whichever way it makes them (through `gh` or the adapter); those of the tidy at its end are in it, and those of the other commands it runs are not. 2.2 named it `calls`; `gh` is its old name, kept beside it with the same figure |
+| `last.gh` | The old name of `calls`: the same figure under the word the record carried before 2.2, printed beside it. The name stays through 2.x |
+| `last.adapter` | The calls the poll made through the adapter. Its `calls` figure counts those calls too, as before |
+| `last.writes` | The writes of the poll that the site took, the ones of its tidy among them, or `null` for a poll of an older tehas that kept no count. `null` is not 0 |
+| `last.kinds` | Those writes by kind: `label`, `comment`, `edit`, `other`. `null` with no count, as `writes` is |
 | `last.starts` | The cycles that poll started, 0 when it started none; `null` when the row keeps no answer, which is a poll of an older tehas and is not 0 |
 | `last.ageMin` | Whole minutes since the poll ended, counted from the second `tehas api` asked the store, and 0 for a poll that has not ended |
 | `hour.polls`, `hour.cpuMs` | How many polls ended in the last hour and their CPU time added up, both 0 when none did |
-| `hour.writes` | Their writes added up, or `null` when none of them had a write log |
+| `hour.writes` | Their writes added up, or `null` when none of them has a count |
 
 It reads the instance settings, `~/tehas/docs/version.txt`, which
 `install.sh` writes, and the state store, which it reads the way `tehas
@@ -222,7 +229,7 @@ tehas status --json
   "room": {"cycles": 0, "slice": 2},
   "capacity": {"maxCycles": 2, "sliceContainers": 4, "ceilingBytes": 8589934592},
   "versions": {"platform": {"release": "v0.25.0", "commit": "0123456789abcdef0123456789abcdef01234567", "latest": "v0.26.0", "behind": true},
-               "rukas": {"image": "tehas-sandbox-01234567", "version": "v0.14.54", "latest": "v0.14.54", "behind": false},
+               "harness": {"name": "pi-rukas", "version": "v0.14.54", "commit": "9b3e7d1", "image": "tehas/pi-rukas:uid1000", "latest": "v0.14.54", "behind": false},
                "manager": {"name": "obeya", "version": "v1.2.3"}},
   "previews": [{"number": 31, "state": "serving", "url": "https://uat-31.example.org/"},
                {"number": 30, "state": "building"}]
@@ -250,7 +257,7 @@ tehas status --json
 | `pushFault.line` | git's first line of why the push was refused |
 | `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set |
 | `order` | The start order, as [`tehas order --json`](#tehas-order) prints it without `api` and `starts`, or `{"state": "unreadable"}` when the store did not answer. Left out by a factory that predates `start-order` |
-| `running` | The running cycles: `issue`, `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it) and `attempt` (the start's attempt, the second number of the cycle id), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
+| `running` | The running cycles: `issue`, `title` (the issue's title, as the queue's own file `live/status.json` last wrote it in the first of its lists that names the issue, running, queued, stopped, awaiting, completed, then planned; left out when none names it or the file is not there, cannot be read, or is not valid JSON), `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
 | `last` | The factory's last start, its ending once the cycle ended, in a running cycle's row shape: the same fields as one of the `running` rows. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number is not a whole number of at least 1 |
 | `planning` | The planning turns in flight: `issue`, `turn` (the session's turn that runs, from 1) and `since` (when it started; left out for a turn started before this was kept). A session whose last turn ended in error and waits for a person is not in flight and is not here; the text summary has a line for it |
 | `demand.waiting` | Open issues that would start if there were room: `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
@@ -287,13 +294,14 @@ tehas status --json
 | `completed.url` | Where the issue is on GitHub |
 | `completed.updatedAt` | When it last moved there |
 | `completed.closedAt` | When GitHub closed it |
-| `links` | Where the queries behind the four lists and all issues of the repository live on GitHub, beside them; left out when the queue's file gives one of them incompletely |
-| `links.queued` | The queued issues on GitHub |
-| `links.awaiting` | The issues waiting for their merge on GitHub |
-| `links.stopped` | The stopped issues on GitHub |
-| `links.completed` | The closed issues on GitHub |
-| `links.all` | All issues of the repository on GitHub |
+| `links` | Where the queries behind the four lists and all issues of the repository live on the site, beside them: the site's own answers for its pages; the object carries the pages the site answered; one it did not answer stands null in the file and is left out of this answer alone, hiding none of the others, and the object is left out when the queue's own file gives the links incompletely |
+| `links.queued` | The site's page for the queued issues |
+| `links.awaiting` | The site's page for the issues waiting for their merge |
+| `links.stopped` | The site's page for the stopped issues |
+| `links.completed` | The site's page for the closed issues |
+| `links.all` | The site's page for all issues of the repository |
 | `noResources` | `true` when the last round of the queue found no resources for a cycle: the pill's word. Left out when the queue's file is not there, cannot be read, or is not valid JSON |
+| `queueTime` | When the queue's own file, `live/status.json`, was last written: the time the four lists, their `links`, `noResources`, `starts` and the cycles' `title` are as of, which the dashboard shows as when the queue was read. Not the health file's `time`: the two files are written apart. Left out when the queue's file is not there, cannot be read, or is not valid JSON, or gives no time that reads as one |
 | `room.cycles` | Free slots under `TEHAS_MAX_CYCLES`. Below 0 when more cycles run than it allows, as after it was lowered |
 | `room.refreshes` | Free slots of the refresh lane, `TEHAS_REFRESH_SLOTS`; left out when no lane is kept: `TEHAS_REFRESH_SLOTS=0`, or no refresh request waiting and no refresh running |
 | `room.maxAwaiting` | Room under `TEHAS_MAX_AWAITING`, the cycles running and pull requests waiting for review together. Below 0 when more wait than it allows. Left out when the last poll did not need to read it |
@@ -304,17 +312,19 @@ tehas status --json
 | `capacity.sliceContainers` | `TEHAS_SLICE_CONTAINERS` as the last poll read it: the containers the slice's memory is shared out to |
 | `capacity.ceilingBytes` | One container's memory ceiling in bytes, the slice's memory over `capacity.sliceContainers` in whole MiB, as the last poll worked it out; `null` when the slice could not be used |
 | `capacity` | The counts the last poll ran under, so a program that changed them can see them taken. `null` when no poll said them in the last ten minutes, and from a release before them. A paused poll says nothing, so for the first ten minutes of a pause it holds the counts of the last poll before it, as `room` does, and then `null`. The feature `config-set` of [`tehas api`](#tehas-api) says a factory has the field |
-| `versions` | The platform, the pi-rukas and the managing program this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform`, `checks.rukas` and `checks.manager`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
+| `versions` | The platform, the harness and the managing program this factory runs, as the [health file](/tools-health#tehasbot-health) last read them in `checks.platform`, `checks.harness` and `checks.manager`. Always there: a value that cannot be read is `null`, never left out, so a program tells "unknown" from a release without the field. The feature `status-versions` of [`tehas api`](#tehas-api) says a factory has it |
 | `versions.platform` | The tehas release: `release`, `commit`, `latest` and `behind` |
 | `versions.platform.release` | The release the host runs, such as `v0.25.0` or a prerelease such as `v1.0.0-alpha.1`; `null` on a host that runs a checkout, or with no platform reading |
 | `versions.platform.commit` | The commit the release was built from (its `COMMIT` file), or the commit of the checkout; `null` when it is not known |
 | `versions.platform.latest` | The newest published release, without prereleases; `null` when it is not known, and on a checkout host |
 | `versions.platform.behind` | `true` when `latest` is newer than `release`; on a checkout host, `true` when the checkout is behind its upstream. `null` when it cannot be told |
-| `versions.rukas` | The pi-rukas cycles run: `image`, `version`, `latest` and `behind`. All four `null` on a host with no pi-rukas reading |
-| `versions.rukas.image` | The name of the image the sandbox runs, as health read it; `null` when it is not known |
-| `versions.rukas.version` | The version the sandbox image's pi-rukas answers, such as `v0.14.53`; `null` when it is not known |
-| `versions.rukas.latest` | The version of the pi-rukas commit the host follows (`PI_RUKAS_FOLLOW`); `null` when that commit is no release, as when the host follows a branch |
-| `versions.rukas.behind` | `true` when the image is not on the commit the host follows, compared by commit, so it can be `true` while both versions are `null` |
+| `versions.harness` | The program the cycles run in, the harness: `name`, `version`, `commit`, `image`, `latest` and `behind`. All six `null` on a host with no harness reading. Today the harness is always pi-rukas |
+| `versions.harness.name` | The harness by name, such as `pi-rukas`; lower case letters, digits and `-`, `null` when it is not known |
+| `versions.harness.version` | The version the sandbox image's harness answers, such as `v0.14.53`; `null` when it is not known |
+| `versions.harness.commit` | The commit of the harness the sandbox image runs (for pi-rukas the image's `tehas.rukas` label), 7 to 64 hex digits; `null` when it is not known |
+| `versions.harness.image` | The name of the image the sandbox runs (`PI_ENSEMBLE_IMAGE`), as health read it; `null` when it is not known |
+| `versions.harness.latest` | The version of the commit the host follows (`PI_RUKAS_FOLLOW`); `null` when that commit is no release, as when the host follows a branch |
+| `versions.harness.behind` | `true` when the image is not on the commit the host follows, compared by commit, so it can be `true` while both versions are `null` |
 | `versions.manager` | The program that manages this factory, as health read it. Always there: a value that cannot be read is `null`, never left out |
 | `versions.manager.name` | Its own name, which the managing program writes as `TEHAS_MANAGER_NAME`; `null` when it has not written it |
 | `versions.manager.version` | Its version, from `TEHAS_MANAGER_VERSION`; `null` when it is unknown |
@@ -341,8 +351,8 @@ them in step, and a program can copy the samples into its own tests.
 
 It reads `~/tehas/live/health.json`, and `protolab.json`, `previews.json` and
 `status.json` beside it when they are there, and nothing else: no network, no
-instance settings, and it writes nothing. The four lists, their `links` and
-`noResources` are then as the queue's own file, `live/status.json`, last
+instance settings, and it writes nothing. The four lists, their `links`,
+`noResources`, `queueTime` and the cycles' `title` are then as the queue's own file, `live/status.json`, last
 wrote them: `tehasbot status` rewrites it in each round of the queue. Without a health file it prints nothing on
 standard output and exits 3. Exit 0 on `pass` and `warn`; 3 on `fail`, a stale
 file or no file; 64 on an argument other than `--json`.
@@ -560,6 +570,7 @@ logged that no code names, with its line in `text`.
 | `closed`, `not-issue` | Is closed, or is a pull request |
 | `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |
+| `update-pending` | Was chosen, but an update still owes the sandbox image: it starts once `tehas update --pending` has ended well |
 | `other` | Any other hold the poll logged |
 
 ## tehas blockers
@@ -685,8 +696,26 @@ tehas start <issue> --clear [--json]
 Approves an open issue for a start, from the host, in place of a
 `tehas:ready` label from an allowed account. It runs as the factory's user and
 needs no GitHub login of its own: the approval is a row of the state store of
-its own kind, `host`. It reads the issue from GitHub once, to refuse a number
-that is no open issue and to bind the title and text the approval covers.
+its own kind, `host`. It reads the issue on the tickets port, the way the
+poll's reads ask, to refuse a number that is no open issue, and to bind the
+title and text the approval covers. The read goes to the operator site of
+the instance's adapter host, as the poll's reads do, and the host holds each
+call to its own limit for one request, 20 seconds. The command takes the adapter
+host's socket directory from `TEHAS_ADAPTER_SOCK_DIR` in its environment
+when it names one, and otherwise from the drop in the plugin part leaves
+for the dispatcher's unit,
+`~/.config/systemd/user/tehas-dispatch.service.d/tehas-adapter.conf`;
+where that drop in is there and names no usable directory the command
+refuses by name and records nothing. The operator's road is taken only
+where the adapter host is installed and on for the instance's home, the
+half the poll's callers gate on too. `libexec/tehas-adapter` is in every
+release install and is no evidence of an adapter host on its own: the drop
+in is the witness. Where the read has no site, the command
+names that, records nothing and ends 1; it never asks GitHub another way.
+The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
 
 Nothing starts at once and nothing passes a hold. The next poll starts the
 issue under the rules every start passes: the slots and the limit, a pause or
@@ -834,7 +863,8 @@ choices for them. Read only: it reads the state store and nothing else.
 Tested only, not yet seen on a host.
 
 A planning question offers its options, numbered from 1 as its comment lists
-them, and then the end of the session. A stop offers the choices it was asked
+them, and the end of the session after them; a refine draft's **File as a new
+issue and close this one** stands after the end, as `option:4`. A stop offers the choices it was asked
 with. A stop asked before the store kept its choices (schema 25) lists all
 three, and the poll refuses an answer its comment does not offer. A reply in
 words (`tehas answer --text`) is not listed: a planning question always
@@ -1250,6 +1280,7 @@ schema names it, under `runs` for a field of a line.
 | `runs.how` | How it was asked for: `approved` (a label an allowed account applied), `refresh`, `outage-retry`, `millwright`, `host` ([`tehas start`](#tehas-start)), `reply` (a retry a person's reply answered), `answer` (a retry answered through [`tehas answer`](#tehas-answer)) or `hand`. A retry ticked before 2.0 was recorded `retry-tick`: the step of the state store to schema 27 rewrites it to `reply` in `state/tehas.db` (cycles, approvals and the cycle history), and analytics rewrites it in `runs.how` of `state/analytics.db` each time it opens the file. A start approved by a label was recorded `label` before 2.0: the state store's step to schema 30 rewrites it to `approved` there, and the analytics' step to schema 7 in `runs.how` |
 | `runs.label` | The label that started the turn's session, `tehas:plan` or `tehas:refine`. A field of a plan line |
 | `runs.recorded` | When the line was written, on a work line written after its end: a lost cycle's, whose `ended` is when it was last heard from, written by the next start or by the poll. Its place in the cursor's order is when it was written, so `--after` lists it once, after the lines written before it |
+| `runs.workOrder` | The work order a work line's cycle served, given by the program that ordered the work, as `api/work-order.schema.json` says. The feature `work-orders` is still being built and nothing fills it yet, so it is left out |
 | `runs.signalled` | `true` on a work line when a signal stopped the cycle; left out otherwise |
 | `runs.auto` | `true` for a refine the factory started on its own when a cycle parked as underspecified or too-large. Left out otherwise. A field of a plan line |
 | `runs.filed` | The issues the turn filed, when it filed any. A field of a plan line |
@@ -1327,7 +1358,8 @@ error: those files are simply not there.
 
 The console does the copying, and every file goes through its mask, the one
 masker tehas has, with the same names of the host a cycle is given (the host
-aliases, the model hosts and the bot's email), so a token or a private address
+aliases, the model hosts and every git email but the bot's noreply address,
+which is a public address), so a token or a private address
 that reached a log does not reach the copy. A file is masked whatever bytes it
 holds. A file over 32 MiB is left out: an export is for reading. The mask catches accidents;
 it cannot stop what no pattern knows, so an export is still a copy of what a
@@ -1382,7 +1414,7 @@ planning turn runs (it names the issue, read from the state store), when the
 store cannot say whether a cycle runs, or while any `tehas-*` unit that
 `systemctl --user` reports as active, activating, deactivating or reloading
 is there (it names the unit). The `systemctl --user` read and each `tar` run
-under a bound: a systemd bus that does not answer in 5 seconds is refused, so a
+under a bound: a systemd bus that does not answer in 20 seconds is refused, so a
 hung bus fails the no-active-unit check closed, and a `tar` that never ends is
 stopped at 10 minutes. `--rehearse` skips those refusals, to size or
 try a pack on a running factory, and carries on past files that change or
@@ -1797,13 +1829,13 @@ or malformed, before any `df`,
 ## tehas console
 
 ```
-tehas console <issue> [--json]
+tehas console <issue> [--after CURSOR] [--json]
 ```
 
 ```json
 {"api": 1, "ended": false, "issue": "7",
  "lines": ["cycle for issue 7 begins", "build: 3 of 5 checks pass"],
- "name": "console-7.txt"}
+ "name": "console-7.txt", "next": "console-7.txt:2:51"}
 ```
 
 The tail of the console file of one issue: the same file `tehas top` shows
@@ -1817,10 +1849,29 @@ console program masks the file's bytes as it writes them. It writes
 nothing, calls no GitHub, no model and no Docker, and loads no instance
 settings. Without `--json` the lines print one per line.
 
+The dashboard follows a console from its start; a program follows it with
+`next`. Keep `next` and pass it as `--after` to read the whole lines that
+came after it, read forward from there, at most 200 non-empty ones, each
+once: the next answer's `next` takes up where those lines stop. A last line
+still without its newline is in the tail but not yet past `next`, so it
+comes again, whole, in the answer that reads on. Each line read on is
+masked with the lines just before the place in view, so a key opened above
+it stays masked. A cursor that is no place of the file read now starts the
+file over, and the answer says so with `continued` false: a cursor from
+another cycle of the issue, whose attempt is not the one the file is of now
+because a new cycle wrote the file again, one whose file has another name,
+one past the end, or one not right after a newline. When `running.json`
+has no row of the issue, the attempt reads 0 on both sides, so a cycle that
+began and ended between two such reads is not told from the one before.
+Pass the cursor of an answer with its byte as 0 to read the file from its
+start.
+
 `api/console.schema.json` in the source says what the object holds, and
-`api/console.sample.json` and `api/console.ended.json` are samples of it:
-one reading of a running cycle, one of the cycle that ended last. A file
-that is not there is no answer: the command exits 1.
+`api/console.sample.json`, `api/console.ended.json` and
+`api/console.after.json` are samples of it: one reading of a running cycle,
+one of the cycle that ended last, and one read on from after the first line
+of the running one. A file that is not there is no answer: the command
+exits 1.
 
 | Field | Meaning |
 | --- | --- |
@@ -1828,6 +1879,8 @@ that is not there is no answer: the command exits 1.
 | `issue` | The number given, as words: digits, no leading zero |
 | `lines` | The kept lines, oldest first: at most 200, none empty, each masked as a log is |
 | `name` | The file the answer came from, as `live/` names it |
+| `next` | Where to read on from: the file's name, the attempt of the cycle the file is of (the `attempt` of the issue's row in `live/running.json`, running or last, and 0 when no row gives one) and the byte after the last whole line given, as `<name>:<attempt>:<byte>`. Keep it as it is and give it back as `--after` |
+| `continued` | With `--after` only: `true` when the lines follow the place the cursor named, `false` when they start the file over |
 
 Exit 0 when it printed; 1 when there is no console file of that issue; 64 on
 an argument it does not know, or when neither `TEHAS_HOME` nor `HOME` is
@@ -2012,6 +2065,8 @@ processes the only order is `at`.
 
 Each name has `api/event-<name>.schema.json`, a sample with every field,
 `.full.json`, and one with only the fields it always has, `.bare.json`.
+A name whose payload carries `workOrder` has a third, `.wo.json`, the full
+sample with it: nothing fills it yet.
 
 | Field | Of | Meaning |
 | --- | --- | --- |
@@ -2032,6 +2087,7 @@ Each name has `api/event-<name>.schema.json`, a sample with every field,
 | `act`, `by` | `ticket.acted` | The act and the account, `realm`, `login`, `id` and `kind` |
 | `reason` | `ticket.closed` | `Done`, `NotPlanned`, or `{"Duplicate": <ticket>}` |
 | `change` | `change.offered`, `change.merged` | The change's number |
+| `workOrder` | the cycle names, `question.asked`, `change.offered`, `change.merged`, the gate | The work order it serves, given by the program that ordered the work, as `api/work-order.schema.json` says. The feature `work-orders` is still being built and nothing fills it yet, so it is left out; each such name has a sample with it, `.wo.json` |
 
 ### Gates
 
@@ -2039,7 +2095,7 @@ A gate asks before tehas acts, and waits. The first, the `before` side of
 `cycle.started`, is raised from 2.1; its JSON ships now.
 `api/event-cycle-started-before.schema.json` is its `data`: `blueprint`,
 `ticket`, `how`, `by` and `approval`, the approval's time, which is the
-envelope's `at`. Its key is `<blueprint>@<approval>`. Gates never reach a
+envelope's `at`, and `workOrder`, which nothing fills yet. Its key is `<blueprint>@<approval>`. Gates never reach a
 page.
 
 A gate's listener answers with `api/gate-answer.schema.json`:
@@ -2097,8 +2153,9 @@ the site](/host#the-live-console-on-the-site)).
 | `demand.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, at every real poll | `console/ops/src/health.rs` |
 | `disk.json` | `console/ops/src/disk.rs` with `--publish`, run hourly by `tehasbot clean` ([`tehas disk`](#tehas-disk)) | the MCP server (`factory_disk`) |
 | `platform.json` | `console/src/platform.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.platform` |
-| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.rukas` |
+| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.harness` |
 | `previews.json` | `console/src/preview/list.rs` of `tehasbot preview` ([tehasbot preview](/tools-clean#tehasbot-preview)) | `host/fun/factory/tehas-factory-previews.*`; `console/ops/src/health.rs`, `console/src/status.rs`, which answers it as `previews` |
+| `plugins.json` | `console/ops/src/plugin/update.rs` of `tehas update`: each ready plugin granted `menu` or the bare v1 word `view`, its label and the views the menu lists ([The plugins menu](/plugins#the-plugins-menu)); none while the feature is off | `host/fun/dock.js`, the dock's plugins menu |
 | `cycles/<n>.json` | the store's `publish`, one file per running cycle and the last that finished | the pages that read `running.json` (the plain dashboard's console island, `host/fun/console-tabs.js`) draw the same view; no page asks for the file by its own path |
 | `console-<n>.txt` | `console` (`console/src/tail.rs`), started by the cycle's watch (`console/cycle/src/watch.rs`) | `host/fun/factory/tehas-factory-tail.js`, by the name in `running.json`, and the console of the MCP server (`factory_console`) |
 | `console-<n>.txt.now` | the cycle's watch (`console/cycle/src/watch.rs`), the two lines of the console's status line | `console/cycle/src/watch.rs` and the record of the cycle that ended |
@@ -2227,7 +2284,7 @@ lists the feature `settings-rules`.
 | `roles` | The roles that take a model of their own: the suffixes of `PI_ENSEMBLE_MODEL_<ROLE>` and `PI_ENSEMBLE_PROVIDER_<ROLE>`, each a `one-word` value |
 | `settings` | One object per setting, in the order a load checks them, which picks the setting an operator is told about first |
 | `settings.name` | The setting |
-| `settings.rule` | The shape of its value, a kebab-case name such as `repo`, `count` or `one-of`. Rows with the same rule take the same values, except `one-of`, whose words are the row's own, and the two timeouts below whose ceiling only the load checks |
+| `settings.rule` | The shape of its value, a kebab-case name such as `repo`, `count` or `one-of`. Rows with the same rule take the same values, except `one-of`, whose words are the row's own, and the two timeouts below whose ceiling only the load checks. `selector` takes unset or empty alone in this release, for the default the release names: values are only added within 2.x, and a value once taken never changes its meaning |
 | `settings.when` | When a load checks it: `always` (it has a default, so it always holds something), `given` (when the instance gives it a value), `named` (when the instance names it, even with an empty value), `required` (when a command requires it) |
 | `settings.default` | What the load uses when the instance leaves it out or empty, or `null`: it stays unset, or the load works it out |
 | `settings.words` | Only for a `one-of` row: the values it takes |

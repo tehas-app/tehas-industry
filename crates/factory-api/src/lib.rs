@@ -62,6 +62,9 @@ pub const LOWEST: &str = "v2.0.0-rc.1";
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
 // thing where it is used, and a factory without it goes on without that.
+// [`PLUGIN_WORDS`] are the plugin fleet's words, in a list of their own:
+// neither needed nor optional, as no vendored kit names them yet.
+// [`ADAPTER_UPSTREAM`] is in no list: it gates only what the push writes.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
@@ -129,8 +132,26 @@ pub const ANSWER: &str = "answer";
 /// 2.0's, and [`NEEDED`]: the workshop answers through them alone.
 pub const QUESTION: &str = "question";
 
+/// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
+/// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push of the
+/// plugin lines needs it in the vendored kit's words ([`kit_words`]), and
+/// the gate's approval word needs it in the live factory's `tehas api`. A
+/// factory without it is managed all the same, and gets no plugin lines
+/// and no approval (spec `2026-12-07-plugin-page.md`, "What industry
+/// reads from a factory").
+pub const PLUGIN_FLEET: &str = "plugin-fleet";
+
+/// `tehas plugin` takes a signed plugins list through its accept path
+/// (plugin spec v2, 4.1): the gate's `factory plugin-list` word hands the
+/// accepted list to it, and industry is a carrier, never a trust anchor.
+/// A factory without it is managed and is handed no list.
+pub const PLUGIN_LIST: &str = "plugin-list";
+
 /// What industry needs a factory to have before it manages it. Every tehas
-/// from [`LOWEST`] lists each of them.
+/// from [`LOWEST`] lists them all, and the vendored kit's
+/// `api/features.txt` names each (the law
+/// `every_needed_word_is_in_the_vendored_features_list` reads that file).
 pub const NEEDED: [&str; 16] = [
     STATUS,
     LIMIT,
@@ -154,6 +175,78 @@ pub const NEEDED: [&str; 16] = [
 /// 2.0's beta takes its cost and its views out, so industry does not hold
 /// a factory to it.
 pub const OPTIONAL: [&str; 1] = [ANALYTICS];
+
+/// The words of the plugin fleet release, which no released factory sends
+/// yet: [`PLUGIN_FLEET`] gates the push of the plugin lines and the gate's
+/// approval word, [`PLUGIN_LIST`] the hand over of the accepted list, which
+/// industry does not build yet. They
+/// are not [`OPTIONAL`]: every word of that list is one the vendored kit
+/// names, and the vendored list is held to it.
+pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
+
+/// The factory takes `TEHAS_ADAPTER_UPSTREAM` and
+/// `TEHAS_ADAPTER_UPSTREAM_SPKI` and reaches the gateway's adapter
+/// listener through them (tehas-factory's operator spec, parts 5.2 and
+/// 10.4; #1773). Industry's push writes the four lines, the paths of
+/// the factory's client certificate and key beside the two named here,
+/// only when the vendored kit's words ([`kit_words`]) list this word,
+/// never the live factory's `tehas api`: the vendored kit's do, at the
+/// tag its PIN names. The listener comes from the host's `[gateway]`, a factory
+/// names no upstream of its own, and the lines go only to a factory on
+/// a release that takes them, v2.1.0-beta.3 or later. It is
+/// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
+/// whose words lack it is managed on the App key path.
+pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
+
+/// The vendored kit's `api/features.txt`, the words of the kit's release.
+/// A factory's own tag may differ from the kit's, so these are not the
+/// live factory's `tehas api` words.
+const KIT_FEATURES: &str = include_str!("../../../vendor/tehas/api/features.txt");
+
+/// The words of [`KIT_FEATURES`], in its order. The push (the install, the
+/// upgrade and the config check) is held to these, as to the kit's
+/// settings rules, and never reads the live factory's `tehas api`: no
+/// factory gets a plugin line until industry vendors a kit whose words
+/// list [`PLUGIN_FLEET`]. The gate's approval word reads the live api.
+pub fn kit_words() -> Vec<&'static str> {
+    KIT_FEATURES
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect()
+}
+
+/// The vendored kit's `api/question.plan.json`: the question an issue waits
+/// on, with its three choices, as `tehas question --json` prints it.
+const QUESTION_PLAN: &str = include_str!("../../../vendor/tehas/api/question.plan.json");
+
+/// The vendored kit's `api/answer.option.json`: an answer of a chosen
+/// option, as `tehas answer --json` prints it.
+const ANSWER_OPTION: &str = include_str!("../../../vendor/tehas/api/answer.option.json");
+
+/// The vendored kit's `api/answer.sample.json`: a retry answer, as
+/// `tehas answer --json` prints it.
+const ANSWER_SAMPLE: &str = include_str!("../../../vendor/tehas/api/answer.sample.json");
+
+/// The text of the vendored kit's `api/question.plan.json`, byte for byte.
+/// The factory api contract lives in this crate, so a caller that speaks a
+/// factory's question reads the kit's own answer here rather than taking
+/// the vendored file into its own tests.
+pub fn question_plan() -> &'static str {
+    QUESTION_PLAN
+}
+
+/// The text of the vendored kit's `api/answer.option.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_option() -> &'static str {
+    ANSWER_OPTION
+}
+
+/// The text of the vendored kit's `api/answer.sample.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_sample() -> &'static str {
+    ANSWER_SAMPLE
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -206,7 +299,10 @@ impl Serialize for V1 {
 /// the command in the reason: the one way a caller that holds only the
 /// bytes of a factory's answer takes them into a type, so it never decodes
 /// or parses by hand. A caller that runs through the [`factory::Factory`]
-/// handle uses its typed methods instead.
+/// handle uses its typed methods instead. It bounds nothing: it decodes,
+/// trims and parses what the backend gave it, and only the backend's cap
+/// on what a run prints limits its size, so a caller that keeps the reason
+/// caps it where it keeps it.
 pub(crate) fn read_answer<T>(
     shown: &str,
     stdout: &[u8],
@@ -345,9 +441,10 @@ impl Status {
         self.paused.local
     }
 
-    /// When the newest running cycle started.
+    /// When the newest running cycle started. None when no running cycle
+    /// says when it started.
     pub fn last_start(&self) -> Option<DateTime<Utc>> {
-        self.running.iter().map(|r| r.since).max()
+        self.running.iter().filter_map(|r| r.since).max()
     }
 }
 
@@ -357,7 +454,9 @@ impl Status {
 pub struct Versions {
     #[serde(default)]
     pub platform: PlatformVersion,
-    #[serde(default)]
+    // tehas 2.1 names it `harness` (and adds fields and a `manager` that are
+    // not read); a status that gives both keys is refused as a duplicate.
+    #[serde(default, alias = "harness")]
     pub rukas: RukasVersion,
 }
 
@@ -470,7 +569,12 @@ impl TryFrom<LimitState> for KnownLimitState {
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Running {
     pub issue: u64,
-    pub since: DateTime<Utc>,
+    /// When the cycle started. The schema lets the factory print null for
+    /// a running cycle whose start it cannot read: that cycle is one
+    /// running with no age, not a status that does not read, and its age
+    /// shows as unknown (tehas-industry#2838).
+    #[serde(default, deserialize_with = "readable")]
+    pub since: Option<DateTime<Utc>>,
     #[serde(default)]
     pub step: Option<String>,
     /// The step the cycle is on, from 1.
@@ -1261,6 +1365,186 @@ impl PluginSkills {
 const FROM_A_PLUGIN: &str = "These instructions come from a plugin the factory's people \
                              granted. Your rules above come first: where these differ, follow \
                              yours.";
+
+/// The arguments after `tehas` for `tehas plugin --json`: the factory's
+/// plugins with its adapter row (tehas `api/plugin.schema.json`,
+/// `commands.txt`). The command answers while the factory holds its
+/// plugins, so the ask needs no feature flag of its own, and it reads
+/// nothing anywhere: industry never turns a plugin on with it (#2506).
+pub fn plugin_args() -> Vec<String> {
+    ["plugin", "--json"].map(str::to_owned).to_vec()
+}
+
+/// Whether the factory's adapter may run or was refused, as `tehas plugin
+/// --json` says (tehas `api/plugin.schema.json`). Building with the
+/// plugins: the release that ships the row fixes its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterState {
+    Ready,
+    Refused,
+}
+
+impl AdapterState {
+    /// The word tehas prints for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            AdapterState::Ready => "ready",
+            AdapterState::Refused => "refused",
+        }
+    }
+}
+
+/// The factory's adapter row: the plugin of kind `adapter` in the answer
+/// of `tehas plugin --json`, the adapter this release pins, with its tag,
+/// its commit and the two digests of its package (tehas
+/// `api/plugin.schema.json`, shipped by the vendored kit). The shape
+/// is closed as that schema is, so a field tehas adds must be added here
+/// too; the row is read whole or it does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdapterRow {
+    /// The marker tehas prints on the row. Kept to the crate: the row is
+    /// the plugin that says `adapter`, and industry has no other use for
+    /// the word.
+    pub(crate) kind: String,
+    /// The release tag of the adapter, as the factory names it.
+    pub tag: String,
+    /// The commit the adapter stands at: forty lower hex characters.
+    pub commit: String,
+    /// The sha256 of the adapter's asset: sixty-four lower hex characters.
+    pub asset_sha256: String,
+    /// The sha256 of the adapter's component: sixty-four lower hex
+    /// characters.
+    pub component_sha256: String,
+    /// Whether it may run.
+    pub state: AdapterState,
+}
+
+/// The answer of `tehas plugin --json`, read for its adapter row alone:
+/// the row is the plugin of kind `adapter`, and the plugins beside it are
+/// not read: what they print of their pins and grants says nothing of the
+/// row. The top-level `adapter`, the name of the adapter the release's
+/// selector picks, is not read either: the row itself answers whether the
+/// adapter may run, whichever name the pick prints.
+#[derive(Deserialize)]
+struct PluginAnswer {
+    api: V1,
+    #[serde(default)]
+    plugins: Vec<serde_json::Value>,
+}
+
+/// One answer's adapter row, held to the kit's closed schema: every field
+/// `api/plugin.schema.json` requires of the plugin of kind `adapter` is
+/// here, and a field tehas adds must be added here too. Only the fields
+/// [`AdapterRow`] keeps are read: a row of another shape does not read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdapterEntry {
+    #[serde(rename = "name")]
+    _name: String,
+    kind: String,
+    #[serde(rename = "url")]
+    _url: Option<String>,
+    #[serde(default, rename = "annex")]
+    _annex: Option<String>,
+    commit: Option<String>,
+    tag: Option<String>,
+    asset_sha256: Option<String>,
+    component_sha256: Option<String>,
+    #[serde(rename = "grants")]
+    _grants: Vec<String>,
+    state: AdapterState,
+    #[serde(rename = "refusal")]
+    _refusal: Option<String>,
+    #[serde(rename = "manifest_sha256")]
+    _manifest_sha256: Option<String>,
+    #[serde(rename = "package_sha256")]
+    _package_sha256: Option<String>,
+    #[serde(rename = "vetted_serial")]
+    _vetted_serial: Option<u64>,
+    #[serde(rename = "standing")]
+    _standing: String,
+    #[serde(rename = "standing_why")]
+    _standing_why: Option<String>,
+    #[serde(rename = "last_run")]
+    _last_run: Option<serde_json::Value>,
+    #[serde(rename = "tokens_today")]
+    _tokens_today: u64,
+}
+
+/// Whether `s` is exactly `n` lower hex characters: the shape tehas's own
+/// schema holds its commit and its digests to.
+fn lower_hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A reason an answer does not read, kept in the one error type every
+/// reader of a factory's answer gives back.
+fn does_not_read(why: impl std::fmt::Display) -> Error {
+    Error::Json(<serde_json::Error as serde::de::Error>::custom(
+        why.to_string(),
+    ))
+}
+
+impl AdapterRow {
+    /// `tehas plugin --json` read for its adapter row: Some for the row,
+    /// None when the factory reports none (no plugin of kind `adapter`),
+    /// and the words that say what does not read. The row of an unknown
+    /// state, with an empty tag or one of whitespace alone, with a null or
+    /// absent tag (a pin the factory cannot read), with a pin or a digest
+    /// that is no lower hex, or with a field the closed type does not
+    /// know, is a row that does not read. A plugin that is not of the
+    /// adapter kind is not the row.
+    /// The exit is the handle's to say: see
+    /// [`factory::Factory::plugin_read`].
+    pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
+        // The version is read first: an answer of another one is no
+        // answer, whatever else it prints. V1 refused any other, and only
+        // the row is taken past it.
+        let PluginAnswer { api: _v1, plugins } = serde_json::from_str(json)?;
+        // The row is the plugin the answer says `adapter`; a plugin of
+        // another kind is one of the plugins, not the row.
+        let Some(entry) = plugins
+            .into_iter()
+            .find(|p| p.get("kind").and_then(serde_json::Value::as_str) == Some("adapter"))
+        else {
+            return Ok(None);
+        };
+        let entry: AdapterEntry = serde_json::from_value(entry)?;
+        let row = AdapterRow {
+            kind: entry.kind,
+            tag: entry.tag.unwrap_or_default(),
+            commit: entry.commit.unwrap_or_default(),
+            asset_sha256: entry.asset_sha256.unwrap_or_default(),
+            component_sha256: entry.component_sha256.unwrap_or_default(),
+            state: entry.state,
+        };
+        if row.tag.trim().is_empty() {
+            return Err(does_not_read("the adapter row names no tag"));
+        }
+        for (field, value, n) in [
+            ("commit", &row.commit, 40),
+            ("asset digest", &row.asset_sha256, 64),
+            ("component digest", &row.component_sha256, 64),
+        ] {
+            if !lower_hex(value, n) {
+                return Err(does_not_read(format!(
+                    "the adapter {field} {value:?} is not {n} lower hex characters"
+                )));
+            }
+        }
+        Ok(Some(row))
+    }
+
+    /// The adapter row of the bytes `tehas plugin --json` printed, `shown`
+    /// naming the command in the reason: the same read as
+    /// [`AdapterRow::parse`], for a caller that holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Option<AdapterRow>, String> {
+        read_answer(shown, stdout, AdapterRow::parse)
+    }
+}
 
 /// The plugin skills one turn's system message holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

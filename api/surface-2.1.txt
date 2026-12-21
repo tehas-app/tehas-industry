@@ -9,7 +9,6 @@
 
 bridge-menu-item obeya
 bridge-menu-item releases
-bridge-menu-item ticket
 command industry annex
 command industry annex apply
 command industry bootstrap
@@ -34,9 +33,6 @@ command industry factory upgrade
 command industry fleet
 command industry fleet status
 command industry fleet unlock
-command industry github
-command industry github check
-command industry github setup
 command industry init
 command industry loop
 command industry millwright
@@ -57,8 +53,6 @@ command industry upgrade
 command industry usage
 command industry usage reconcile
 command industry version
-command industry wizard
-command industry wizard create
 command industry workshop
 command industry workshop create
 exit industry 0
@@ -307,6 +301,8 @@ factory-api field mcp::StatusLines::repo
 factory-api field mcp::StatusLines::stale
 factory-api field store::StoreCheck::rows
 factory-api field store::StoreCheck::schema
+factory-api fn answer_option
+factory-api fn answer_sample
 factory-api fn cursor_seq
 factory-api fn cursor_shaped
 factory-api fn factory::api_read_ok
@@ -316,6 +312,7 @@ factory-api fn host_message_link_ok
 factory-api fn host_message_text
 factory-api fn issue_list
 factory-api fn line_ended
+factory-api fn question_plan
 factory-api fn refresh_pr_args
 factory-api fn settings_rules::valid_answers
 factory-api fn settings_rules::valid_input
@@ -592,6 +589,8 @@ feature-word host-message
 feature-word host-start
 feature-word limit
 feature-word mcp-dashboard-keys
+feature-word plugin-fleet
+feature-word plugin-list
 feature-word question
 feature-word refresh-pr
 feature-word settings-rules
@@ -676,13 +675,6 @@ flag industry factory upgrade --repo
 flag industry factory upgrade --secrets
 flag industry factory upgrade --tag
 flag industry fleet unlock --force
-flag industry github check --factory
-flag industry github setup --app-id
-flag industry github setup --app-key-file
-flag industry github setup --existing
-flag industry github setup --factory
-flag industry github setup --name
-flag industry github setup --owner
 flag industry init --dump
 flag industry init --preseed
 flag industry init --units-only
@@ -726,8 +718,6 @@ flag industry usage reconcile --from
 flag industry usage reconcile --repo
 flag industry usage reconcile --state
 flag industry usage reconcile --tokens
-flag industry wizard create --repo
-flag industry wizard create --secrets
 flag industry workshop create --repo
 flag industry workshop create --secrets
 flag industry workshop create --skills
@@ -746,8 +736,11 @@ gateway-status 502
 gateway-status 503
 header x-industry-annex
 header x-industry-annex-key
+header x-industry-apis
+header x-industry-framed
+header x-industry-method
+header x-industry-relay
 header x-industry-session
-header x-industry-wizard
 label tehas:millwright-escalated
 marker <!-- industry:hold by=<login> -->
 marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
@@ -1184,8 +1177,8 @@ route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
 route GET /host/ticket/<n>
-route GET /wizard/serves
-route GET /wizard/who
+route GET /relay/<annex>/<path>
+route GET /v/<part>/<view>
 route POST /annex/obeya/f/<factory>/file
 route POST /annex/obeya/f/<factory>/queue
 route POST /annex/obeya/f/<factory>/releases/apply
@@ -1202,11 +1195,7 @@ route POST /annex/obeya/f/<factory>/ticket/<n>/withdraw
 route POST /annex/obeya/signout
 route POST /annex/obeya/take
 route POST /api/<factory>/messages
-route POST /wizard/change
-route POST /wizard/file
-route POST /wizard/take
-route POST /wizard/token
-route POST /wizard/withdraw
+route POST /relay/<annex>/<path>
 secret INDUSTRY_ANNEX_OBEYA_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
@@ -1217,7 +1206,6 @@ secret INDUSTRY_GITHUB_CLIENT_ID
 secret INDUSTRY_GITHUB_CLIENT_SECRET
 secret INDUSTRY_MCP_KEY_<PROJECT>
 secret INDUSTRY_WAREHOUSE_ARCHIVE_KEY
-secret INDUSTRY_WIZARD_KEY
 secret INDUSTRY_WORKSHOP_GATE_KEY
 secret INDUSTRY_WORKSHOP_SENDER_<NAME>
 section factory.toml [alerts]
@@ -1247,8 +1235,6 @@ section industry.toml [pool.<name>.budget]
 section industry.toml [pool.<name>]
 section industry.toml [size.<name>]
 section industry.toml [warehouse]
-section industry.toml [wizard.limits]
-section industry.toml [wizard]
 section industry.toml [workshop.senders.<name>]
 section industry.toml [workshop]
 sends POST [warehouse] url /v1/analytics/<project>
@@ -1271,7 +1257,6 @@ setting factory.toml [remanufacture] depth
 setting factory.toml [workshop] annexes
 setting factory.toml [workshop] milestones
 setting factory.toml [workshop] tickets
-setting factory.toml [workshop] wizard
 setting factory.toml cycle_memory
 setting factory.toml cycles
 setting factory.toml pool
@@ -1337,16 +1322,6 @@ setting industry.toml [size.<name>] concurrency
 setting industry.toml [size.<name>] cpus
 setting industry.toml [size.<name>] memory_gib
 setting industry.toml [warehouse] url
-setting industry.toml [wizard.limits] drafts_per_person
-setting industry.toml [wizard.limits] filed_per_person_per_day
-setting industry.toml [wizard.limits] messages_per_10_minutes
-setting industry.toml [wizard.limits] messages_per_draft
-setting industry.toml [wizard.limits] tokens_per_draft
-setting industry.toml [wizard.limits] tokens_per_factory_per_day
-setting industry.toml [wizard] listen
-setting industry.toml [wizard] model
-setting industry.toml [wizard] pool
-setting industry.toml [wizard] url
 setting industry.toml [workshop.senders.<name>] factories
 setting industry.toml [workshop] annexes
 setting industry.toml [workshop] factories
@@ -1359,7 +1334,6 @@ setting industry.toml [workshop] shift_hours
 setting industry.toml [workshop] tickets
 setting industry.toml [workshop] url
 setting industry.toml [workshop] vision_model
-setting industry.toml [workshop] wizard
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
 value factory.toml [release] roll off

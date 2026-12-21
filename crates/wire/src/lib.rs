@@ -10,9 +10,8 @@
 //!   (which wires the dispatcher) and the workshop (whose `/annex/obeya` stream
 //!   relays the envelopes the status view carries), share one copy below
 //!   them all.
-//! - The words the workshop's wizard routes and the wizard's client of
-//!   them share: the pair is industry answering industry, so its
-//!   vocabulary has one owner here, below both, [`Visibility`] above.
+//! - The words of the workshop's `who` answer, [`Visibility`] above, with
+//!   one owner here.
 //! - The parts' view lists, in `view_list`: the typed shape and the
 //!   poll's file name, which the workshop's list poll (which writes the
 //!   file) and the industry binary (whose status command reads it) share.
@@ -29,12 +28,24 @@ pub mod refreshes;
 mod status;
 mod usage;
 pub mod view_list;
-mod wizard;
+mod who;
+
+/// The served APIs and the version of each, `(api, "major.minor")`, read
+/// from `api/versions.toml` at build time: the one table of what industry
+/// serves (docs/specs/2026-12-01-ui-layer.md, section 11). Industry says
+/// it in `industry status --json` under `apis` and in the `x-industry-apis`
+/// header of each `/annex/obeya/*` answer. Within a major an API only adds;
+/// `cargo xtask api-versions` keeps a record per version under
+/// `api/versions/`, and the xtask's tests hold the code to them.
+pub const SERVED_APIS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/served_apis.rs"));
 
 pub use hold::Hold;
 pub use line::Line;
-pub use liveness::{Alert, Part};
-pub use status::{API, Annex, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
+pub use liveness::{Alert, Beat, Part};
+pub use status::{
+    API, AdapterRead, AdapterRow, AdapterState, Annex, AnnexPlugin, Disk, EVENTS_KEPT, Factory,
+    Pool, SkillRepo, Snapshot, View,
+};
 // The usage rows keep their declared name in usage.rs. The root names the
 // struct UsageSeconds, because the root has long held the Seconds alias of
 // seconds; consumers keep the name they use through their own re-export.
@@ -42,7 +53,7 @@ pub use usage::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON,
     Seconds as UsageSeconds, SecondsRow,
 };
-pub use wizard::Visibility;
+pub use who::Visibility;
 
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.
 pub type Seconds = i64;

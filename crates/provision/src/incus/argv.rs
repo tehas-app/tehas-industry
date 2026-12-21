@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
 use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
-    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Run, Size, UserName, Who,
 };
 
 /// The one spelling of the program.
@@ -44,10 +44,25 @@ profiles:
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
 
+/// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file and
+/// `$2` its mode. What a run that was cut left beside the file goes first.
+pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
+    && rm -f \"$t\" && cat > \"$t\" && chmod \"$2\" \"$t\" && mv -f \"$t\" \"$1\"";
+
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
 const PROBE_IMAGE: &str = "images:alpine/3.22";
-const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+/// Prints each host of `$2` on that answers on port 443, asked side by side
+/// and each again until it answers or `$1` seconds are over: a machine that
+/// has just started has no network for its first seconds. A try takes 3 s at
+/// most, a name that does not resolve too. Only the connect is asked: a host
+/// that serves nothing at `/` is reached all the same.
+const REACHED_SH: &str = "end=$(($(date +%s) + $1)); shift; for h do \
+    (until timeout 3 nc -z -w 3 \"$h\" 443 2>/dev/null; \
+    do [ \"$(date +%s)\" -lt \"$end\" ] || exit; sleep 1; done; echo \"$h\") & done; wait";
+/// `$1` of [`REACHED_SH`]: with its last pause and its last try the line ends
+/// inside the bound on a question, 25 s.
+const REACHED_FOR: &str = "18";
 
 /// How long `timeout` waits after a limit before it kills: on the host for
 /// a pull, as in a machine for a run's `guest_limit` ([`GUEST_KILL_AFTER`]).
@@ -257,16 +272,13 @@ pub(crate) fn boot(p: &Project, n: &str) -> Line {
     Line {
         program: "timeout",
         args: p.after(
-            words(&[
-                BOOT_KILL,
-                BOOT_ASK,
-                PROGRAM,
-                "exec",
-                n,
-                "--",
-                "systemctl",
-                "is-system-running",
-            ]),
+            words(
+                &[
+                    &[BOOT_KILL, BOOT_ASK, PROGRAM, "exec", n, "--"][..],
+                    &argv_owners::systemd_argv_no_unit("is-system-running", &[]),
+                ]
+                .concat(),
+            ),
             2,
         ),
     }
@@ -382,9 +394,89 @@ pub fn host_as_user(user: &str, cmd: &[String]) -> HostLine {
     }
 }
 
+/// The line that asks the host for the uid of `user`: `id -u <user>`,
+/// whose answer [`uid_of_answer`] reads. A caller of
+/// [`host_as_user_from`] asks it through its runner of every non root
+/// process whose own uid is known: the answer is how the user is
+/// recognised, so that user is asked of the host like any other caller.
+pub(crate) fn uid_of_line(user: &str) -> HostLine {
+    HostLine {
+        program: "id",
+        args: words(&["-u", user]),
+    }
+}
+
+/// The uid in the answer of [`uid_of_line`]: its standard output,
+/// trimmed, as one number. No answer, and an answer that is not one
+/// number, is no answer: the caller then treats the user as one this
+/// host does not say. The read sits with the owner of the line, as the
+/// answer is the line's, not a factory's.
+pub(crate) fn uid_of_answer(stdout: &[u8]) -> Option<u32> {
+    std::str::from_utf8(stdout)
+        .ok()
+        .map(str::trim)
+        .and_then(|text| text.parse().ok())
+}
+
+/// The line for a run on the host as `user`, chosen by who this process
+/// is. `me` is its effective uid, None when the machine did not say;
+/// `user_uid` is the question of the user's uid, asked at most once, and
+/// only where the answer can change the line.
+///
+/// Root, and a process whose uid the machine did not say, take the one
+/// runuser line of [`host_as_user`] and ask nothing of the host first:
+/// root never runs a command itself in files another user owns, and an
+/// unknown caller gets the runuser line, which the machine lets through
+/// only for root, rather than a guessed direct one. A process that is
+/// that user runs
+/// the command itself, `cmd`'s first word the program: the machine's
+/// runuser refuses every caller that is not root, that user among them,
+/// so that user's own tools are what may read files of their own. Anyone
+/// else is refused by name, told who it runs as, who the user is, its
+/// uid where the host answers it, and to run the command with sudo or as
+/// that user. The order is
+/// the safety: root is decided before any question to the host, so an
+/// answer to that question that the caller controls can only ever send a
+/// non root caller to run the command as itself.
+pub(crate) fn host_as_user_from(
+    me: Option<u32>,
+    user: &str,
+    user_uid: impl FnOnce() -> Option<u32>,
+    cmd: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let Some(me) = me.filter(|who| *who != 0) else {
+        let line = host_as_user(user, cmd);
+        return Ok((line.program.to_owned(), line.args));
+    };
+    match user_uid() {
+        Some(uid) if uid == me => {
+            let (program, args) = cmd
+                .split_first()
+                .ok_or_else(|| format!("{user}: no command was given to run"))?;
+            Ok((program.clone(), args.to_vec()))
+        }
+        uid => Err(match uid {
+            Some(uid) => format!(
+                "this process runs as uid {me}, which is neither root nor {user} (uid {uid} on this host): run it with sudo, or as {user}"
+            ),
+            None => format!(
+                "this process runs as uid {me}, which is neither root nor {user}, whose uid this host does not say: run it with sudo, or as {user}"
+            ),
+        }),
+    }
+}
+
 /// `args` as root in `n`, kept as a question is.
 fn root(p: &Project, n: &str, args: &[&str]) -> Line {
     let mut out = words(&["exec", n, "--"]);
+    out.extend(words(args));
+    Line::incus(p.first(out))
+}
+
+/// `args` as `user` in `n`, from a folder that every user may enter.
+fn own(p: &Project, n: &str, user: &UserName, args: &[&str]) -> Line {
+    let mut out = words(&["exec", n, "--cwd", "/", "--", "runuser", "-u"]);
+    out.extend(words(&[user.as_str(), "--"]));
     out.extend(words(args));
     Line::incus(p.first(out))
 }
@@ -393,15 +485,18 @@ fn root(p: &Project, n: &str, args: &[&str]) -> Line {
 /// when either side does. The `incus` line inside carries the project, as
 /// its own would: the shell does not add it.
 pub(crate) fn run_fed(p: &Project, feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
-    let script = format!(
-        "set -o pipefail; {} | {}",
-        feed.as_str(),
-        shell_line(&exec(p, n, run)?)
-    );
-    Some(Line {
+    Some(fed(feed.as_str(), &exec(p, n, run)?))
+}
+
+fn fed(feed: &str, line: &Line) -> Line {
+    bash(format!("set -o pipefail; {feed} | {}", shell_line(line)))
+}
+
+fn bash(script: String) -> Line {
+    Line {
         program: "bash",
         args: vec!["-c".to_owned(), script],
-    })
+    }
 }
 
 /// `line` for a shell: the program, then each word quoted.
@@ -414,36 +509,84 @@ pub(crate) fn shell_line(line: &Line) -> String {
     format!("{} {}", line.program, quoted.join(" "))
 }
 
-/// The host's `from` at `to` in `n`.
-pub(crate) fn push(p: &Project, n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
+/// The host's `from` at `to` in `n`: through Incus's file interface, which
+/// writes as root, or as the user it belongs to. None for a group's file,
+/// and for a user's that names no mode.
+pub(crate) fn push(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+) -> Option<Line> {
+    let root_s = match &to.owner {
+        None => false,
+        Some(Owner::Root) => true,
+        Some(Owner::Group(_)) => return None,
+        Some(Owner::User(user)) => return push_as_user(p, n, from, to, tree, user),
+    };
     let mut out = words(&["file", "push"]);
     if tree {
         out.push("--recursive".to_owned());
     }
     out.push(from.as_str().to_owned());
     out.push(format!("{n}{}", to.path.as_str()));
-    if let Some(ids) = to.owner {
-        out.extend([
-            "--uid".to_owned(),
-            ids.uid.to_string(),
-            "--gid".to_owned(),
-            ids.gid.to_string(),
-        ]);
+    if root_s {
+        out.extend(words(&["--uid", "0", "--gid", "0"]));
     }
     if let Some(mode) = to.mode {
         out.extend(["--mode".to_owned(), format!("{:04o}", mode.bits())]);
     }
-    Line::incus(p.first(out))
+    Some(Line::incus(p.first(out)))
 }
 
-/// [`PUT_SH`] in `n` for `to`, its body on standard input.
+/// `from` written by `user` at `to` in `n`, whose folder the user owns. A
+/// file is opened on the host before anything runs in the machine, so one
+/// that is not there changes nothing; a tree keeps the modes it has on the
+/// host.
+fn push_as_user(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+    user: &UserName,
+) -> Option<Line> {
+    use factory_api::factory::quote;
+    let at = to.path.as_str();
+    if !tree {
+        let line = put_as_user(p, n, user, at, &format!("{:04o}", to.mode?.bits()));
+        return Some(bash(format!(
+            "exec {} < {}",
+            shell_line(&line),
+            quote(from.as_str())
+        )));
+    }
+    let (parent, name) = (from.as_path().parent()?, from.as_path().file_name()?);
+    let feed = format!(
+        "tar -cf - -C {} -- {}",
+        quote(parent.to_str()?),
+        quote(name.to_str()?)
+    );
+    Some(fed(
+        &feed,
+        &own(p, n, user, &["tar", "-xpf", "-", "-C", at]),
+    ))
+}
+
+/// [`PUT_AS_USER_SH`] in `n` as `user`, the body on standard input.
+fn put_as_user(p: &Project, n: &str, user: &UserName, at: &str, mode: &str) -> Line {
+    own(p, n, user, &["sh", "-c", PUT_AS_USER_SH, "put", at, mode])
+}
+
+/// The put of `to` in `n`, its body on standard input: [`PUT_SH`] as root,
+/// or [`PUT_AS_USER_SH`] as the user it belongs to.
 pub(crate) fn put(p: &Project, n: &str, to: &PutFile) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
-        Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
-        Owner::User(u) => format!("{0}:{0}", u.as_str()),
         Owner::Group(g) => format!("root:{}", g.as_str()),
+        Owner::User(u) => return put_as_user(p, n, u, to.path.as_str(), &mode),
     };
     root(
         p,
@@ -486,6 +629,18 @@ pub(crate) fn install_move(p: &Project, n: &str, name: &ProgramName) -> Line {
 
 pub(crate) fn cat(p: &Project, n: &str, at: &GuestPath) -> Line {
     root(p, n, &["cat", at.as_str()])
+}
+
+/// `at` in `n` taken away with everything under it, through Incus's file
+/// interface, which reaches a stopped instance's files too. Incus names a
+/// file of an instance as `<instance>/<path>`.
+pub(crate) fn file_delete(p: &Project, n: &str, at: &GuestPath) -> Line {
+    Line::incus(p.first(vec![
+        "file".to_owned(),
+        "delete".to_owned(),
+        "--force".to_owned(),
+        format!("{n}{}", at.as_str()),
+    ]))
 }
 
 /// `from` in `n` copied to the host's `to`, bounded by `timeout` on the
@@ -630,14 +785,15 @@ pub(crate) fn probe_refused() -> String {
     format!("cannot start a container from {PROBE_IMAGE} on the bridge")
 }
 
-pub(crate) fn probe_reach(p: &Project, target: Reach) -> Line {
-    match target {
-        Reach::GitHub => root(p, PROBE, &["sh", "-c", GITHUB_LOOP]),
-        Reach::Gateway(at) => {
-            let (ip, port) = gateway(at);
-            root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
-        }
-    }
+/// Asks all of `hosts` in one line, which prints those it reached.
+pub(crate) fn probe_hosts(p: &Project, hosts: &[&str]) -> Line {
+    let ask = ["sh", "-c", REACHED_SH, "sh", REACHED_FOR];
+    root(p, PROBE, &[&ask, hosts].concat())
+}
+
+pub(crate) fn probe_gateway(p: &Project, at: SocketAddr) -> Line {
+    let (ip, port) = gateway(at);
+    root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
 }
 
 fn gateway(at: SocketAddr) -> (String, String) {
@@ -652,6 +808,30 @@ pub(crate) fn probe_delete(p: &Project) -> Line {
 mod tests {
     use super::*;
     use crate::machines::{GuestCommand, HostCommand};
+
+    /// The line names the hosts it reached and no other, also one that
+    /// answers only at a later try, and ends at its time.
+    #[test]
+    fn the_hosts_line_prints_the_hosts_it_reached() {
+        let d = testing::TestDir::new("probe-hosts");
+        testing::write_exe(
+            &d.join("nc"),
+            "#!/bin/sh\n[ \"$1 $2 $3 $5\" = '-z -w 3 443' ] || exit 2\ncase $4 in\n\
+             up.example) exit 0 ;;\n\
+             late.example) [ -e \"$0.late\" ] && exit 0; : >\"$0.late\"; exit 1 ;;\n\
+             *) exit 1 ;;\nesac\n",
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", REACHED_SH, "sh", "3"])
+            .args(["down.example", "up.example", "late.example"])
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let mut reached: Vec<&str> = said.lines().collect();
+        reached.sort_unstable();
+        assert_eq!(reached, ["late.example", "up.example"]);
+    }
 
     #[test]
     fn a_limit_is_whole_seconds_or_none() {
@@ -797,5 +977,130 @@ mod tests {
             init_storage().argv(),
             ["incus", "admin", "init", "--preseed"]
         );
+    }
+
+    /// The git words the checkout check asks, its file left out so no
+    /// name of a settings file is spelled outside the settings code. The
+    /// words come through the owner of git's argv, so no law here spells
+    /// the git word either.
+    fn checkout_words() -> Vec<String> {
+        crate::create::strings(&argv_owners::git_argv(&[
+            "-C",
+            "/r",
+            "status",
+            "--porcelain",
+        ]))
+    }
+
+    /// The arguments of the runuser line of [`host_as_user`] around
+    /// `cmd`, for the laws that hold a caller to that one line.
+    fn runuser_args(cmd: &[String]) -> Vec<String> {
+        let mut args = words(&["-u", "industry", "--"]);
+        args.extend(cmd.iter().cloned());
+        args
+    }
+
+    /// Root never runs a command itself in files another user owns, so
+    /// its line is the runuser one, and that line may rest on no answer
+    /// the host could give: the uid of the user is never asked, so no
+    /// answer, false or otherwise, can steer root onto the direct path.
+    #[test]
+    fn root_takes_the_runuser_line_and_asks_no_uid() {
+        let asked = std::cell::Cell::new(false);
+        let cmd = checkout_words();
+        let (program, args) = host_as_user_from(
+            Some(0),
+            "industry",
+            || {
+                asked.set(true);
+                Some(0)
+            },
+            &cmd,
+        )
+        .unwrap();
+        assert_eq!(program, "runuser");
+        assert_eq!(args, runuser_args(&cmd));
+        assert!(!asked.get(), "root's line rests on no answer of the host");
+    }
+
+    /// A process whose own uid the machine did not say is not known safe
+    /// to run the command itself in files another user owns, and not
+    /// known not to be root: it takes the runuser line, which the
+    /// machine lets through for root alone, rather than a direct run on
+    /// a guess. The line rests on no answer of the host: the uid of the
+    /// user is never asked, so no answer can move this caller onto the
+    /// direct path either.
+    #[test]
+    fn a_process_the_machine_cannot_name_takes_the_runuser_line_and_asks_no_uid() {
+        let asked = std::cell::Cell::new(false);
+        let cmd = checkout_words();
+        let (program, args) = host_as_user_from(
+            None,
+            "industry",
+            || {
+                asked.set(true);
+                Some(1000)
+            },
+            &cmd,
+        )
+        .unwrap();
+        assert_eq!(program, "runuser");
+        assert_eq!(args, runuser_args(&cmd));
+        assert!(
+            !asked.get(),
+            "the line for an unknown caller rests on no answer of the host"
+        );
+    }
+
+    /// The machine's runuser refuses every caller that is not root, that
+    /// user among them, so that user's own tools are what may read files
+    /// of their own: the command runs itself, `cmd`'s first word the
+    /// program.
+    #[test]
+    fn a_process_that_is_the_user_runs_the_command_itself() {
+        let cmd = checkout_words();
+        let (program, args) =
+            host_as_user_from(Some(1000), "industry", || Some(1000), &cmd).unwrap();
+        assert_eq!(
+            program,
+            argv_owners::GIT_PROGRAM,
+            "the first word is the program"
+        );
+        assert_eq!(args, cmd[1..].to_vec(), "the rest are its arguments");
+    }
+
+    /// A third process may not drive a check that answers whether root
+    /// later acts on files that user can write: it is refused before the
+    /// command runs, and the refusal names both, so the caller can see
+    /// who it is and who it needs.
+    #[test]
+    fn a_third_caller_is_refused_naming_both_uids() {
+        let cmd = checkout_words();
+        let e = host_as_user_from(Some(1000), "industry", || Some(1001), &cmd).unwrap_err();
+        assert!(e.contains("1000"), "names who it runs as: {e}");
+        assert!(e.contains("1001"), "names the user's uid: {e}");
+        assert!(e.contains("industry"), "names the user it needs: {e}");
+        assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// A host that gives no uid for the user is no ground for a direct
+    /// run either: the caller is refused by name, and the refusal says
+    /// the uid is one the host does not say rather than naming one.
+    #[test]
+    fn a_third_caller_is_refused_when_the_host_gives_no_uid() {
+        let cmd = checkout_words();
+        let e = host_as_user_from(Some(1000), "industry", || None, &cmd).unwrap_err();
+        assert!(e.contains("1000"), "names who it runs as: {e}");
+        assert!(e.contains("industry"), "names the user it needs: {e}");
+        assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// A run with no command has no first word to make the program: it
+    /// is refused by name rather than run as an empty line.
+    #[test]
+    fn an_empty_command_is_refused_by_name() {
+        let e = host_as_user_from(Some(1000), "industry", || Some(1000), &[]).unwrap_err();
+        assert!(e.contains("industry"), "names the user it was for: {e}");
+        assert!(e.contains("no command"), "says what was missing: {e}");
     }
 }

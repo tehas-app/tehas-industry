@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use queue::milestone::{
     Closed, NO_VERSION, Name, PreStage, Standing, Tag, Version, WINDOW, adjectives, animals, bump,
-    hand_rank, hand_version, history as history_of, is_tag, joins, latest, next_name, owned,
-    parse_title, standing, title, to_close, to_make,
+    hand_rank, hand_version, history as history_of, is_tag, joins, latest, newest_final, next_name,
+    owned, parse_title, release_tag, standing, title, to_close, to_make, version_in,
 };
 
 use super::support::v;
@@ -396,6 +396,45 @@ fn a_final_release_comes_after_its_own_prereleases() {
     assert!(t("v1.0.0-rc.1") < t("v1.0.0"));
     assert!(t("v1.0.0") < t("v1.0.1-beta.1"));
     assert!(t("v0.32.0") < t("v1.0.0-alpha.1"));
+}
+
+#[test]
+fn a_release_tag_wants_the_v() {
+    assert_eq!(release_tag("v1.0.0-rc.2"), Tag::parse("1.0.0-rc.2"));
+    assert_eq!(release_tag("v0.25.6"), Tag::parse("0.25.6"));
+    for bad in [
+        "0.25.6",
+        "vv0.25.6",
+        "v0.25",
+        "v0.25.6-pre.1",
+        "v01.2.3",
+        "main",
+    ] {
+        assert_eq!(release_tag(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_newest_final_is_by_tag_order_as_written() {
+    assert_eq!(
+        newest_final(["v0.9.0", "v0.10.0", "v1.0.0-rc.1", "0.11.0"]),
+        Some("v0.10.0")
+    );
+    assert_eq!(newest_final(["v1.0.0-beta.1", "release"]), None);
+}
+
+#[test]
+fn the_first_version_in_a_text_is_a_v_and_three_numbers() {
+    assert_eq!(
+        version_in("Release v1.3.0-rc.1, then v1.3.1"),
+        Some(("v1.3.0", v("1.3.0")))
+    );
+    assert_eq!(
+        version_in("vnext, v1.2, then v2.0.0.1"),
+        Some(("v2.0.0", v("2.0.0")))
+    );
+    assert_eq!(version_in("v01.2.3 and 1.2.3"), None);
+    assert_eq!(version_in("ends in v1.2"), None);
 }
 
 #[test]

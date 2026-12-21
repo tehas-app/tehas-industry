@@ -1,7 +1,8 @@
 # The tehas commands, their subcommands and the flags each takes, one line per
 # command and one per subcommand, in order: the command, the subcommand, its
 # flags, then two marks. `building=<feature>` marks a command of a feature
-# still being built, which is not public until that feature ships, and
+# still being built, or a shipped feature's name still on the open list in the surface test,
+# which is not public until that feature ships, and
 # `--flag:building=<feature>` marks one flag of such a feature the same way.
 # `internal=<flag>,...` marks flags that a unit or the dashboard writes, not a
 # person or a program; they are not public. Within 2.x a public command,
@@ -9,6 +10,8 @@
 # this list to the commands tehas knows and to the synopsis lines of each
 # command's text, so a row or a flag added or taken out without this file
 # fails the gate. `--help` is every command's and is not listed.
+adapter
+adapter check
 analytics
 analytics copy --json --to
 answer --by --json --text
@@ -17,17 +20,14 @@ blockers --json
 check-product --sandbox
 config
 config set
-console --json
+console --after --json
 dev --author --disposable --issue --login
 disk --cycles --full --json --publish internal=--publish
-dispatch --dry-run --soon
+dispatch --dry-run --once --soon
 drain --json --wait
 epics --json
 export --after --json
 freeze --json --reason
-github
-github check
-github writes
 help
 history --after --issue --json
 host-message --json
@@ -46,20 +46,27 @@ order --json
 order clear --json
 order set --for --issues --json --only --reason --until
 pause --reason
+phase
+phase lift
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
-plugin --json building=plugins
-plugin call --args --json --login building=plugins
-plugin check --json building=plugins
-plugin hook building=plugins
-plugin log --hook building=plugins
-plugin review --json building=plugins
-plugin run building=plugins
-plugin skills --chat --json building=plugins
+plugin --json
+plugin check --json
+plugin review --json
+plugin skills --chat --json
+plugin test --filter --json
 preview --json
 question --after --json
 refresh --json --pr
+remote building=remote-runner
+remote check-in --cycle --json building=remote-runner
+remote download --cycle building=remote-runner
+remote offers --json building=remote-runner
+remote result --cycle --json building=remote-runner
+remote stopped --cycle --json --outcome --reason building=remote-runner
+remote take --blueprint --json building=remote-runner
+remote token --cycle --json building=remote-runner
 resume
-setup --app-client-id:building=plugins --app-id --app-key-file --app-name --app-owner --app-secret-file:building=plugins --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo
+setup --app-client-id --app-id --app-key-file --app-name --app-owner --app-secret-file --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo --upstream --upstream-cert --upstream-cert-key --upstream-spki
 start --clear --json
 state
 state check --json

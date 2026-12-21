@@ -50,7 +50,8 @@ What industry hands tehas-obeya, as the tests make it:
 - `config.json` and `install.json` are what `industry annex apply obeya` writes
   and where it puts the secrets, the key and the program
   (`crates/service-containers/tests/it/obeya.rs`). `industry_version` is steadied to
-  `0.0.0`.
+  `0.0.0`, and `industry_apis` is the served table as `api/versions.toml`
+  holds it.
 
 A test fails when what it makes differs from the file here. When the change
 is meant, write them again and copy them into tehas-obeya, where its tests

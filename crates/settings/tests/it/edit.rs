@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use settings::{FactoryChange, Retag, add, pool_set, retag, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
-[github]
+[adapter]
 app_id = 123456
 
 [backend]
@@ -360,6 +360,46 @@ fn retag_changes_the_top_level_tag_only() {
     );
 }
 
+// --- the listener certificate edit ----------------------------------------
+
+/// `adapter_cert_set` changes that one line and nothing else: the file's
+/// comments, blank lines and every other key stay byte for byte, only the
+/// quoted path of `adapter_cert` differs. This is the edit a test of the
+/// shipped example makes to give the copied settings a listener
+/// certificate they can read.
+#[test]
+fn the_adapter_cert_edit_changes_only_that_line_and_keeps_the_rest() {
+    let d = testing::TestDir::new("industry-adapter-cert");
+    let text = "# The host and its gateway.\n\
+                [adapter]\napp_id = 123456\n\n\
+                [gateway]\nlisten = \"192.0.2.1:8480\"\n\
+                # the listener's own certificate, as the guide has it\n\
+                adapter_cert = \"/etc/industry/adapter/cert.pem\"\n\
+                adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    std::fs::write(d.join("industry.toml"), text).unwrap();
+    let cert = d.join("adapter-cert.pem");
+    std::fs::write(&cert, b"the edit reads no file\n").unwrap();
+    let got = settings::adapter_cert_set(d.as_ref(), &cert).unwrap();
+    assert_eq!(got, d.join("industry.toml"), "the settings' own file");
+    let want = text.replace(
+        "adapter_cert = \"/etc/industry/adapter/cert.pem\"",
+        &format!("adapter_cert = \"{}\"", cert.display()),
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("industry.toml")).unwrap(),
+        want,
+        "only the certificate's line changed, the rest byte for byte"
+    );
+    // A file with no line to set is refused, and stays as it was.
+    let none = testing::TestDir::new("industry-adapter-cert-none");
+    std::fs::write(none.join("industry.toml"), "[adapter]\napp_id = 1\n").unwrap();
+    assert!(settings::adapter_cert_set(none.as_ref(), &cert).is_err());
+    assert_eq!(
+        std::fs::read_to_string(none.join("industry.toml")).unwrap(),
+        "[adapter]\napp_id = 1\n"
+    );
+}
+
 // --- the settings' own: no link into the checkout -------------------------
 
 // An edit reads and writes the settings' own files: a link in the
@@ -442,6 +482,25 @@ fn a_link_in_place_of_industry_toml_is_refused_and_its_target_is_left() {
     let e = pool_set(&r.repo(), "main", Some(2), None, None).unwrap_err();
     assert!(e.contains("symbolic link"), "{e}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), INDUSTRY);
+}
+
+/// `pool set` with a link at the checkout itself, the parent folder of the
+/// file it writes: the command stops with its path and nothing behind the
+/// link is changed.
+#[test]
+fn a_link_in_place_of_the_checkout_is_refused_by_pool_set() {
+    let r = Repo::new();
+    let repo = r.repo();
+    let outside = r.root.join("elsewhere");
+    std::fs::rename(&repo, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &repo).unwrap();
+    let e = pool_set(&repo, "main", Some(2), None, None).unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("industry.toml")).unwrap(),
+        INDUSTRY,
+        "nothing was written through the link"
+    );
 }
 
 #[test]
@@ -624,4 +683,74 @@ fn a_retag_read_names_the_file_it_cannot_read_or_retag() {
     ok.write().unwrap();
     let text = std::fs::read_to_string(checkout.join("factories/acme-web/factory.toml")).unwrap();
     assert_eq!(text, FACTORY.replace("v0.8.0", "v1.0.0"));
+}
+
+// --- The carried table goes out with the edit (2.2) --------------------------
+
+/// The settings file's table row of the carry table, `(kind, old, new)`,
+/// read from the table the law proves.
+fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .expect("the carry table carries the settings file's table row")
+}
+
+/// A `factory set` that means to set the app must not leave a carried table
+/// standing beside the new name's: the edit the carry table drives takes the
+/// carried table out and writes the new name's.
+#[test]
+fn setting_a_factory_app_takes_the_carried_github_table_out() {
+    let r = Repo::new();
+    let (_, old, _) = carried_table_row();
+    r.write(
+        "repo/factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n{old}\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    set(
+        &r.repo(),
+        "acme-web",
+        &FactoryChange {
+            app: Some(Some(settings::FactoryAdapter {
+                app_id: 78,
+                slug: "acme-web".to_owned(),
+            })),
+            ..FactoryChange::default()
+        },
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(r.repo().join("factories/acme-web/factory.toml")).unwrap();
+    assert!(
+        text.ends_with("[adapter]\napp_id = 78\nslug = \"acme-web\"\n"),
+        "{text}"
+    );
+    assert!(!text.contains(old), "the carried table went out: {text}");
+}
+
+/// The same holds when the app is taken out: neither name's table is left
+/// behind, so the factory falls back to industry's one App.
+#[test]
+fn taking_a_factory_app_out_takes_the_carried_github_table_with_it() {
+    let r = Repo::new();
+    let (_, old, new) = carried_table_row();
+    r.write(
+        "repo/factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n{new}\napp_id = 77\nslug = \"acme-web\"\n\
+                  {old}\napp_id = 77\nslug = \"acme-web\"\n"
+        ),
+    );
+    set(
+        &r.repo(),
+        "acme-web",
+        &FactoryChange {
+            app: Some(None),
+            ..FactoryChange::default()
+        },
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(r.repo().join("factories/acme-web/factory.toml")).unwrap();
+    assert!(!text.contains(new), "{text}");
+    assert!(!text.contains(old), "{text}");
+    assert!(text.contains("tag = \"v0.8.0\""), "the rest stays: {text}");
 }

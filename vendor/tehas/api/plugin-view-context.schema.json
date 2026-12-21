@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-context.schema.json",
+  "title": "The host's context",
+  "description": "What the host tells a view about where it shows, sent by the host element on each ready, before the output: the part, the view's id, the theme, the locale, the host's protocol version and the framed version, and nothing else. It carries no identity of the person and no token, so the schema is closed: a field joins it only by a decision that names it. The page gives the part, the view, the theme and the locale in the element's attributes. A view, theme or locale it leaves out, or gives outside its grammar, is null. A part it leaves out is null, industry's scope; a part outside its grammar fails closed: the element loads no view and sends no context. A message from the host element to the view, on the load's port. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "part",
+    "view",
+    "theme",
+    "locale",
+    "protocol",
+    "framed"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "context"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "part": {
+      "type": ["string", "null"],
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "The factory the view was opened for, by its name, or null when industry shows the view for no one factory. A part the page gives outside this grammar fails closed: never null, no view loads."
+    },
+    "view": {
+      "type": ["string", "null"],
+      "pattern": "^[a-z-]{1,16}$",
+      "description": "The view's id in its plugin's manifest, or null when the page gave none."
+    },
+    "theme": {
+      "type": ["string", "null"],
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "description": "The host page's theme by its word, light or dark among them, or null when the page gave none."
+    },
+    "locale": {
+      "type": ["string", "null"],
+      "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,8}$",
+      "description": "The host page's locale as a language tag, or null when the page gave none."
+    },
+    "protocol": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The version of the view channel the host speaks, the `v` of its messages."
+    },
+    "framed": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$",
+      "description": "The version of the `/_v/<version>/` path the frame was loaded from, or null when its address has no such path. The host's relay carries it with each call, and a part answers reload for a version it does not serve."
+    }
+  }
+}

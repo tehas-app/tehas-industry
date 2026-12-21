@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/remote-check-in.schema.json",
+  "title": "tehas remote check-in standard input",
+  "description": "What a caller gives tehas remote check-in on its standard input, version 1: where the attempt is. Input that does not fit is refused with 65. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
+  "type": "object",
+  "required": [
+    "state",
+    "node",
+    "runner",
+    "progress"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "state": {
+      "description": "Where the attempt is. May grow: a later tehas may take more states, and this one refuses a state it does not know with 65; a program that reads the object through the ports reads one as unknown.",
+      "enum": [
+        "requested",
+        "starting",
+        "running",
+        "cancelling"
+      ]
+    },
+    "node": {
+      "description": "The node it runs on, by the caller's name.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "runner": {
+      "description": "The runner that runs it on the node, by the caller's name.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "progress": {
+      "description": "Its progress lines since the last check-in: at most 64 lines of at most 1024 characters each, 65536 characters in all.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "maxLength": 1024
+      }
+    }
+  }
+}

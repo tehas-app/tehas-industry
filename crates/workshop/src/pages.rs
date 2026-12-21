@@ -35,7 +35,37 @@ pub struct MenuEntry {
     pub label: String,
     pub href: String,
     pub current: bool,
+    /// The plugin's view the entry frames in place of a link, read only,
+    /// or None for a link (#2528).
+    pub view: Option<PluginFrame>,
 }
+
+/// A plugin's view as the bar frames it with `<tehas-plugin-view>`
+/// (#2528): the plugin's name, the view site's origin, which with the
+/// version and the name gives the plugin's versioned path the page's
+/// `frame-src` names, the version, and the
+/// address the frame loads there, inside that path. The page
+/// gives the element no driver, so every press of the view is refused.
+/// The annex is the one whose embedded plugin it is, which the page's
+/// relay sends the view's calls to (#2586), and the view its id in the
+/// manifest, which the element tells the view on `ready` (#2587).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginFrame {
+    pub name: String,
+    pub origin: String,
+    /// The version the view site serves the plugin's files under now.
+    pub version: String,
+    pub src: String,
+    pub annex: String,
+    pub view: String,
+}
+
+/// The theme a framed view is told on `ready`: the pages' own, the name
+/// of [`site::theme::THEME_NAME`] between `theme-` and `.css` (#2587).
+pub const VIEW_THEME: &str = "beesknees26";
+
+/// The locale a framed view is told on `ready`: the pages' `lang`.
+pub const VIEW_LOCALE: &str = "en";
 
 /// The shell's bar as the frame draws it (#2098): the menu the core views
 /// and the parts' kept lists make, and the person, or nothing where the
@@ -47,12 +77,16 @@ pub struct Shell {
     pub login: Option<String>,
     /// The name's first letter, uppercased: the round sign before it.
     pub initial: String,
+    /// Whether an entry frames a plugin's view: the page then loads the
+    /// element that frames it (#2528).
+    pub framed: bool,
 }
 
 impl Shell {
     /// The bar for `login` over the menu `entries`.
     pub fn bar(login: Option<&str>, entries: Vec<MenuEntry>) -> Shell {
         Shell {
+            framed: entries.iter().any(|e| e.view.is_some()),
             entries,
             login: login.map(str::to_owned),
             initial: login
@@ -107,7 +141,7 @@ pub fn ticket(factory: &str, issue: u64, login: Option<&str>, shell: Option<&She
     ticket_at(TicketHome::Chat, factory, issue, login, shell)
 }
 
-/// A ticket page: on the chat site or a host site, or in the wizard's frame.
+/// A ticket page: on the chat site or a host site.
 #[derive(Template)]
 #[template(path = "ticket.html")]
 struct Ticket<'a> {
@@ -115,9 +149,6 @@ struct Ticket<'a> {
     issue: u64,
     api: String,
     login: Option<&'a str>,
-    /// In the wizard's frame, the origin of the wizard's page that signs the
-    /// frame in. The frame has no top bar and no foot: the dock has its own.
-    frame: Option<&'a str>,
     shell: Option<&'a Shell>,
 }
 
@@ -134,22 +165,7 @@ pub fn ticket_at(
         issue,
         api: home.api(factory, issue),
         login,
-        frame: None,
         shell,
-    })
-}
-
-/// The ticket page as the wizard's frame shows it, in the dock: no top bar
-/// and no foot, since the dock has its own, and no login, since the frame
-/// is signed in by the session the wizard's page at `parent` posts to it.
-pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
-    render(&Ticket {
-        factory,
-        issue,
-        api: TicketHome::Chat.api(factory, issue),
-        login: None,
-        frame: Some(parent),
-        shell: None,
     })
 }
 
@@ -179,6 +195,36 @@ struct Room<'a> {
 /// The room's stub page.
 pub fn room(shell: Option<&Shell>) -> String {
     render(&Room { shell })
+}
+
+/// The page of a view an annex's embedded plugin opens as a page (#2587).
+#[derive(Template)]
+#[template(path = "view.html")]
+struct ViewPage<'a> {
+    shell: Option<&'a Shell>,
+    frame: &'a PluginFrame,
+    frame_label: &'a str,
+    part: Option<&'a str>,
+    scripts: bool,
+}
+
+/// The page of `frame`, a view opened as a page, under `label`: one frame
+/// the size of the page, told `part`, the factory it was opened for, when
+/// there is one. The element's script and the relay load here unless the
+/// bar loads them.
+pub fn view_page(
+    frame: &PluginFrame,
+    label: &str,
+    part: Option<&str>,
+    shell: Option<&Shell>,
+) -> String {
+    render(&ViewPage {
+        scripts: !shell.is_some_and(|s| s.framed),
+        shell,
+        frame,
+        frame_label: label,
+        part,
+    })
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
@@ -278,9 +324,10 @@ pub(crate) fn when(at: i64, now: i64) -> String {
 /// the ticket's page in the shell, `<landing origin>/f/<factory>/t/<n>`
 /// (#2098, spec `docs/specs/2026-12-01-ui-layer.md`), which links on to
 /// GitHub; not the factory site's `/host/ticket/<n>`, which only redirects
-/// there. Without one, as when no sign-in is set up, the issue on GitHub.
-/// Only a factory with a repository in `repos` is in `[workshop]` and so has
-/// ticket pages; any other has no link.
+/// there. Without one, as when no sign-in is set up, no link: a ticket's
+/// address on its own site is the ports' link (#1950). Only a factory with
+/// a repository in `repos` is in `[workshop]` and so has ticket pages; any
+/// other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
     /// The landing site's origin, as `auth::Sites::site(false)` gives it.
@@ -292,23 +339,13 @@ pub struct TicketLinks<'a> {
 impl TicketLinks<'_> {
     /// The address of `factory`'s ticket `issue`, if it has one.
     pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
-        let repo = self.repos.get(factory)?;
-        match self.landing {
-            Some(landing) => settings::is_name(factory).then(|| {
-                let path = crate::web::shell_ticket_path(factory, &issue.to_string());
-                format!("{}{path}", landing.trim_end_matches('/'))
-            }),
-            None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
-        }
+        self.repos.get(factory)?;
+        let landing = self.landing?;
+        settings::is_name(factory).then(|| {
+            let path = crate::web::shell_ticket_path(factory, &issue.to_string());
+            format!("{}{path}", landing.trim_end_matches('/'))
+        })
     }
-}
-
-/// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
-/// it, and neither segment carrying a dot. `queue::login::is_repo` lets a dot into
-/// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
-/// segment; both would walk a link off a GitHub repository.
-pub(crate) fn linkable(repo: &str) -> bool {
-    queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
 }
 
 /// An issue number, linked to `href` when there is one. `class` is the class

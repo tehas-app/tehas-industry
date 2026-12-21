@@ -13,14 +13,21 @@ use provision::Output;
 use provision::create::Runner;
 use testing::fake_host::{self, Reply};
 
-/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
+/// The example tree, loaded from a copy of its own whose gateway names a
+/// listener certificate that reads ([`testing::give_example_listener_cert`]):
+/// the example names it at a host path no test host has. The folder outlives
+/// this value on purpose: a loaded `Settings` names the copied files, and a
+/// test reads a factory's files from it. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = settings::load(&root).unwrap();
+    let dir = testing::TestDir::new("provision-example");
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
+    std::mem::forget(dir);
     s
 }
 
@@ -91,10 +98,55 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
+}
 
-    fn github_api(&self) -> String {
-        "http://127.0.0.1:9".to_owned()
+/// A transport that keeps each line, and answers it with exit 0 and nothing
+/// printed.
+#[derive(Default)]
+struct Lines(std::cell::RefCell<Vec<Vec<String>>>);
+
+impl provision::Transport for Lines {
+    fn call(
+        &self,
+        line: &provision::Line,
+        _: Option<&[u8]>,
+        _: provision::How,
+    ) -> io::Result<Output> {
+        self.0.borrow_mut().push(line.argv());
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
     }
+}
+
+/// Every line that Incus gets for what the calls of `port` did in machines.
+pub fn guest_lines(port: &provision::FakeMachines) -> Vec<Vec<String>> {
+    use provision::{Call, Machines as _};
+    let adapter = provision::IncusMachines::new(Lines::default());
+    let body = provision::Secret::new("");
+    for c in port.calls() {
+        // What a call answers is no matter here: only its lines are.
+        let _ = match &c {
+            Call::Exec(t, run, _) => adapter.exec(t, run).map(|_| ()),
+            Call::RunFed(feed, t, run, _) => adapter.run_fed(feed, t, run).map(|_| ()),
+            Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
+            Call::Put(t, to, _) => adapter.put(t, to, &body),
+            Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
+            Call::Remove(t, at) => adapter.remove(t, at),
+            _ => Ok(()),
+        };
+    }
+    adapter.transport().0.borrow().clone()
+}
+
+/// The lines of a run that the pins of the home do not cover.
+pub fn roots_at_home(port: &provision::FakeMachines) -> Vec<String> {
+    provision::roots_in(
+        &guest_lines(port),
+        &["/home/tehas".to_owned()],
+        &[provision::create::CLEAR_SH, " ./bootstrap.sh root tehas"],
+    )
 }
 
 /// The host command a step runs.
@@ -230,10 +282,6 @@ impl Runner for OnPort {
         self.host.input(program, args, stdin)
     }
 
-    fn github_api(&self) -> String {
-        self.host.github_api()
-    }
-
     fn machines(&self) -> impl provision::Machines + '_ {
         &self.port
     }
@@ -253,4 +301,615 @@ pub fn api_needed(without: &[&str]) -> String {
         .collect();
     serde_json::json!({"api": 1, "tehas": "v2.0.0", "repo": "acme/web", "features": features})
         .to_string()
+}
+
+/// A factory's client certificate and key for the adapter upstream
+/// (#2634): the p256 fixture of the settings' `adapter-upstream/keys`,
+/// copied into a directory (the key mode 0600), and the sha256 of its key,
+/// which the factory pins.
+pub struct ClientFiles {
+    _dir: Option<testing::TestDir>,
+    pub cert: std::path::PathBuf,
+    pub key: std::path::PathBuf,
+    pub cert_bytes: Vec<u8>,
+    pub key_bytes: Vec<u8>,
+    pub pin: [u8; 32],
+}
+
+impl ClientFiles {
+    /// The files in a directory of their own, removed when dropped.
+    pub fn new() -> ClientFiles {
+        let dir = testing::TestDir::new("provision-client-files");
+        let mut files = ClientFiles::at(&dir);
+        files._dir = Some(dir);
+        files
+    }
+
+    /// The files in `dir`, which outlives them.
+    pub fn at(dir: &std::path::Path) -> ClientFiles {
+        use std::os::unix::fs::PermissionsExt;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/keys");
+        let read = |ext: &str| std::fs::read(fixtures.join(format!("p256.{ext}"))).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let cert = dir.join("client.pem");
+        let key = dir.join("client.key");
+        let (cert_bytes, key_bytes) = (read("pem"), read("key"));
+        std::fs::write(&cert, &cert_bytes).unwrap();
+        std::fs::write(&key, &key_bytes).unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let hex = String::from_utf8(read("spki")).unwrap();
+        let mut pin = [0u8; 32];
+        for (i, b) in pin.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex.trim()[2 * i..2 * i + 2], 16).unwrap();
+        }
+        ClientFiles {
+            _dir: None,
+            cert,
+            key,
+            cert_bytes,
+            key_bytes,
+            pin,
+        }
+    }
+
+    /// Factory `f` given these files and their pin.
+    pub fn give(&self, f: &mut settings::Factory) {
+        f.adapter_spki = vec![self.pin];
+        f.adapter_client_cert = Some(self.cert.clone());
+        f.adapter_client_key = Some(self.key.clone());
+    }
+}
+
+/// The bytes of the installer member of the fixture releases: what
+/// [`signed_release`] writes at `host/release/install` of the tarball, and
+/// what a create is held to push as `install` and root to run.
+pub const INSTALLER_BYTES: &[u8] =
+    b"#!/bin/sh\n# tehas's release installer, a fixture of these tests\n";
+
+/// tehas's release `tag` as the fake code host takes it: the three tarball
+/// files only, a real gzip tar signed with the seeded test key and holding
+/// the installer at [`provision::layout::TEHAS_INSTALLER`], with the public
+/// half of the key that holds them. The fetch's in-process check holds the
+/// seeded key beside the vendored one under the `fakes` feature, so a law
+/// that publishes these needs no answer of a key file.
+pub fn signed_release(tag: &str) -> (Vec<(String, Vec<u8>)>, String) {
+    provision::layout::signed_tehas_release(
+        tag,
+        &[(provision::layout::TEHAS_INSTALLER, INSTALLER_BYTES)],
+    )
+}
+
+/// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
+/// `gw.example.org`, with a current and a next pin of the listener's.
+pub fn named_gateway() -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: Default::default(),
+        models: r#"{"providers":{}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+        adapter_cert: None,
+        adapter_cert_key: None,
+        adapter_name: Some("gw.example.org".to_owned()),
+        adapter_cert_next: None,
+        adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
+    }
+}
+
+// --- The labels pass's scripted site -----------------------------------------
+
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::{Arc, Mutex};
+
+use tehas_ports::{
+    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ClosedTicket, Comment, CommentId,
+    Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, Named, NewTicket, Part, Posted,
+    Realm, Refusal, Revision, Site, SitePage, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    WebLink, Whole, Window, WithCloser, Within,
+};
+
+/// What the labels pass's scripted site saw, and what it answers: shared
+/// between the test and the sites it hands out, so a law reads the asks in
+/// order and says beforehand what `prepare` and the marks read answer.
+#[derive(Clone, Default)]
+pub struct Labels(Arc<Mutex<LabelsSeen>>);
+
+struct LabelsSeen {
+    /// One line per ask, in order: `site <repo> <reach>`, `writes <actor>`,
+    /// `prepare`, `marks`.
+    asks: Vec<String>,
+    /// The outcome `prepare` answers; None is Ok.
+    prepare: Option<tehas_ports::Outcome>,
+    /// The marks the read answers, whole.
+    held: Vec<MarkHeld>,
+}
+
+impl Default for LabelsSeen {
+    /// A site prepared once already: `prepare` answers Ok, and the read
+    /// holds every mark of the factory, which is what `prepare` leaves.
+    fn default() -> LabelsSeen {
+        let held = tehas_ports::laws::marks::factory_marks()
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| MarkHeld::new(m, MarkId::new(format!("LA{i}"))))
+            .collect();
+        LabelsSeen {
+            asks: Vec::new(),
+            prepare: None,
+            held,
+        }
+    }
+}
+
+impl Labels {
+    /// A fresh log that answers `prepare` Ok and the marks read with every
+    /// mark of the factory: what a site holds once it is prepared.
+    pub fn new() -> Labels {
+        Labels::default()
+    }
+
+    /// The marks the read answers, each with an id of its own.
+    pub fn hold(&self, marks: Vec<Mark>) {
+        let mut seen = self.0.lock().unwrap();
+        seen.held = marks
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| MarkHeld::new(m, MarkId::new(format!("LA{i}"))))
+            .collect();
+    }
+
+    /// The outcome `prepare` answers from now on.
+    pub fn refuse_prepare(&self, why: tehas_ports::Outcome) {
+        self.0.lock().unwrap().prepare = Some(why);
+    }
+
+    /// The asks, in order: `site <repo> <reach>`, `writes <actor>`,
+    /// `prepare`, `marks`.
+    pub fn asks(&self) -> Vec<String> {
+        self.0.lock().unwrap().asks.clone()
+    }
+
+    /// How many times `prepare` was asked.
+    pub fn prepares(&self) -> usize {
+        self.asks()
+            .iter()
+            .filter(|a| a.as_str() == "prepare")
+            .count()
+    }
+
+    fn ask(&self, what: &str) {
+        self.0.lock().unwrap().asks.push(what.to_owned());
+    }
+
+    /// The site of one repository's labels pass: the tickets writes handle
+    /// answers from this log, and every other call of the site is refused,
+    /// which no labels pass makes.
+    pub fn site(&self, repo: &str, reach: &str) -> Arc<dyn Site> {
+        self.ask(&format!("site {repo} {reach}"));
+        Arc::new(LabelsSite {
+            log: Labels(self.0.clone()),
+        })
+    }
+}
+
+/// The site a labels pass meets on the factory's own repository.
+struct LabelsSite {
+    log: Labels,
+}
+
+/// The writes handle of that site: `prepare` and the marks read answer the
+/// log; every other call is refused before anything, as no labels pass
+/// makes it.
+struct LabelsWrites {
+    log: Labels,
+}
+
+fn refused<T>() -> Got<T> {
+    Err(tehas_ports::Outcome::Refused(Refusal::Unsupported))
+}
+
+impl Site for LabelsSite {
+    fn realms(&self) -> &[Realm] {
+        &[]
+    }
+
+    fn mark_name(&self, _mark: &Mark) -> String {
+        String::new()
+    }
+
+    fn ticket_writes(&self, by: &Actor, _caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.log.ask(&format!("writes {by:?}"));
+        Ok(Box::new(LabelsWrites {
+            log: self.log.clone(),
+        }))
+    }
+
+    fn tickets(&self, by: &Actor, _caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.log.ask(&format!("reads {by:?}"));
+        Ok(Box::new(LabelsWrites {
+            log: self.log.clone(),
+        }))
+    }
+
+    fn blueprints(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        refused()
+    }
+
+    fn blueprint_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        refused()
+    }
+
+    fn code_host(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        refused()
+    }
+
+    fn code_host_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        refused()
+    }
+
+    fn identity(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn tehas_ports::Identity + Send>> {
+        refused()
+    }
+
+    fn board(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn tehas_ports::Board + Send>> {
+        refused()
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        Vec::new()
+    }
+
+    fn until(&self, _until: At) -> Arc<dyn Site> {
+        Arc::new(LabelsSite {
+            log: self.log.clone(),
+        })
+    }
+
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        refused()
+    }
+
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        refused()
+    }
+}
+
+impl tehas_ports::Reports for LabelsWrites {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        refused()
+    }
+}
+
+impl tehas_ports::Cites for LabelsWrites {
+    fn cite(&self, _what: &tehas_ports::Cite) -> String {
+        String::new()
+    }
+
+    fn link(&self, _what: &tehas_ports::Cite) -> Option<WebLink> {
+        None
+    }
+}
+
+impl Tickets for LabelsWrites {
+    fn ticket(&mut self, _key: &TicketKey, _depth: Depth, _history: Option<Window>) -> Got<Ticket> {
+        refused()
+    }
+
+    fn what_is(&mut self, _number: NonZeroU64) -> Got<Item> {
+        refused()
+    }
+
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        numbers.iter().map(|n| (*n, refused())).collect()
+    }
+
+    fn list(&mut self, _filter: &Filter, _bound: Bound) -> Got<Whole<TicketDigest>> {
+        refused()
+    }
+
+    fn recent(&mut self, _filter: &Filter, _first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        refused()
+    }
+
+    fn count(&mut self, _filter: &Filter) -> Got<u64> {
+        refused()
+    }
+
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        keys.iter().map(|k| (k.clone(), refused())).collect()
+    }
+
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        keys.iter().map(|k| (k.clone(), refused())).collect()
+    }
+
+    fn history(
+        &mut self,
+        _key: &TicketKey,
+        _window: Window,
+        _only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        refused()
+    }
+
+    fn notes(&mut self, _key: &TicketKey, _window: Window) -> Got<Took<Comment>> {
+        refused()
+    }
+
+    fn note_edits(&mut self, _id: &CommentId, _bound: Bound) -> Got<Whole<Edit>> {
+        refused()
+    }
+
+    fn blockers(&mut self, _key: &TicketKey) -> Got<Whole<Blocker>> {
+        refused()
+    }
+
+    fn parts(&mut self, _key: &TicketKey) -> Got<Whole<Part>> {
+        refused()
+    }
+
+    fn closed_since(
+        &mut self,
+        _filter: &Filter,
+        _since: At,
+        _bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        refused()
+    }
+
+    fn search(
+        &mut self,
+        _words: &str,
+        _within: Within,
+        _open: Option<bool>,
+        _first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        refused()
+    }
+
+    fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
+        refused()
+    }
+
+    fn find_marked(
+        &mut self,
+        _mark: &Mark,
+        _kind: &MarkerKind,
+        _key: &MarkerKey,
+        _open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        refused()
+    }
+
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        refused()
+    }
+
+    fn marks(&mut self, _bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.log.ask("marks");
+        let held = self.log.0.lock().unwrap().held.clone();
+        Ok(tehas_ports::Whole::new(held))
+    }
+
+    fn targets(&mut self, _bound: Bound) -> Got<Whole<Target>> {
+        refused()
+    }
+
+    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
+        refused()
+    }
+
+    fn new_ticket_link(&self, _title: &str, _text: &str) -> WebLink {
+        WebLink::new("https://github.com/acme/w".to_owned()).expect("a link")
+    }
+}
+
+impl TicketWrites for LabelsWrites {
+    fn apply(
+        &mut self,
+        _key: &TicketKey,
+        _step: &Step,
+    ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        (Applied::default(), None)
+    }
+
+    fn prepare(&mut self) -> Result<(), Unprepared> {
+        self.log.ask("prepare");
+        let why = self.log.0.lock().unwrap().prepare.clone();
+        match why {
+            Some(why) => Err(Unprepared::from(why)),
+            None => Ok(()),
+        }
+    }
+
+    fn ensure_mark(&mut self, _spec: &MarkSpec) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn mark(&mut self, _key: &TicketKey, _mark: &Mark) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn unmark(&mut self, _key: &TicketKey, _mark: &Mark) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn close(&mut self, _key: &TicketKey, _reason: &tehas_ports::CloseReason) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn note(
+        &mut self,
+        _key: &TicketKey,
+        _body: &str,
+        _markers: &[Marker],
+    ) -> Got<Posted<CommentId>> {
+        refused()
+    }
+
+    fn file(&mut self, _new: &NewTicket) -> Got<Posted<TicketKey>> {
+        refused()
+    }
+
+    fn edit(
+        &mut self,
+        _key: &TicketKey,
+        _title: Option<&str>,
+        _text: Option<&str>,
+        _markers: &MarkerEdit,
+        _since: &Revision,
+    ) -> Got<WebLink> {
+        refused()
+    }
+
+    fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn wait_on(&mut self, _key: &TicketKey, _on: &Item) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn stop_waiting(&mut self, _key: &TicketKey, _on: &Item) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn assign(&mut self, _key: &TicketKey, _who: &AccountId) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn new_target(&mut self, _title: &str, _due: Option<At>) -> Got<TargetId> {
+        refused()
+    }
+
+    fn edit_target(&mut self, _id: &TargetId, _edit: &TargetEdit) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn set_target(&mut self, _key: &TicketKey, _target: Option<&TargetId>) -> tehas_ports::Did {
+        refused()
+    }
+}
+
+/// The upstream the push gives the example's first factory beside
+/// [`named_gateway`], with the word open and a release past the kit's, and
+/// the client files it read, which must outlive it.
+pub fn example_upstream() -> (ClientFiles, provision::create::Upstream) {
+    let files = ClientFiles::new();
+    let mut s = loaded();
+    s.gateway = Some(named_gateway());
+    let name = s.factories.keys().next().unwrap().clone();
+    files.give(s.factories.get_mut(&name).unwrap());
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    let up = provision::create::upstream_push(&s, &s.factories[&name], &words, "v2.31.0")
+        .unwrap()
+        .unwrap();
+    (files, up)
+}
+
+/// The lowercase hex SHA-256 of `bytes`, the shape a `file <sha> <path>`
+/// line of the vendored MANIFEST carries. A law that pins vendored bytes
+/// compares its reading against the manifest line and against its own
+/// const with this, so a pull at a later tag cannot quietly reword a
+/// file the law reads.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What the site says of the key a factory's app of its own is asked with:
+/// the port `Runner::app_port` opens, on a child host in production. It
+/// answers the login of the app the key is of, and keeps each ask with its
+/// repository and the ID the assertion was signed for ([`signer`]).
+pub struct OwnApp {
+    /// The login the site knows the key by, or its refusal.
+    pub says: Mutex<Result<String, tehas_ports::Outcome>>,
+    /// Why no child host opens, when none does.
+    pub shut: Mutex<Option<String>>,
+    pub asks: Mutex<Vec<String>>,
+}
+
+impl OwnApp {
+    /// A site that knows every key as the app `login`.
+    pub fn of(login: &str) -> OwnApp {
+        OwnApp {
+            says: Mutex::new(Ok(login.to_owned())),
+            shut: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
+
+    /// The port for `repo`, with `proof` answering for the app.
+    pub fn port(
+        &self,
+        repo: &str,
+        proof: &provision::releases::Proof,
+    ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        if let Some(why) = self.shut.lock().unwrap().clone() {
+            return Err(why);
+        }
+        let ask = format!("{repo} as the app {}", signer(proof));
+        self.asks.lock().unwrap().push(ask);
+        let site = match &*self.says.lock().unwrap() {
+            Err(o) => return Ok(Box::new(crate::create::CredRefused { o: o.clone() })),
+            Ok(login) => tehas_ports::fake::World::new()
+                .named(repo)
+                .with_app(login, &[]),
+        };
+        Ok(Box::new(tehas_ports::fake::FakeSite::new(&site)))
+    }
+}
+
+/// The ID `proof` is signed for, its signature held to the key of the
+/// factory's own app in these laws.
+fn signer(proof: &provision::releases::Proof) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use tehas_ports::CredentialHolder;
+    let token = proof.assertion().expect("the ask is signed");
+    let (signed, mark) = token.secret.expose().rsplit_once('.').unwrap();
+    let pem = include_str!("../../../fixtures/test-app-key-pkcs8.pem");
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = STANDARD.decode(body).unwrap();
+    let key = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        key.public().as_ref(),
+    )
+    .verify(signed.as_bytes(), &URL_SAFE_NO_PAD.decode(mark).unwrap())
+    .expect("the factory's own key signs");
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    claims["iss"].as_str().unwrap().to_owned()
 }

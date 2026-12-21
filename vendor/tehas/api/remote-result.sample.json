@@ -1,0 +1,22 @@
+{
+  "exitStatus": 0,
+  "facts": {
+    "timed": false,
+    "stalled": false,
+    "oom": false,
+    "killed": false,
+    "nostart": false,
+    "runnerExit": 0
+  },
+  "node": "node-1",
+  "runner": "r2",
+  "document": {
+    "schemaVersion": 5,
+    "issues": [
+      {
+        "issue": 12,
+        "status": "done"
+      }
+    ]
+  }
+}

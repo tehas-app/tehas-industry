@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::{ENABLE, units};
+use provision::layout::{ENABLE, INSTANCE_ONLY, units};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();
@@ -185,12 +185,18 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
     assert!(!ENABLE.iter().any(|u| u.starts_with("industry-archive")));
 }
 
-/// A file in `deploy/system/` reaches a host only through `units`: one left
-/// out of it would sit in the repository and never be installed.
+/// A file in `deploy/system/` reaches a host only through `units`, or, for
+/// the names of `INSTANCE_ONLY`, through the instances `init` renders from
+/// them: one left out of both lists would sit in the repository and never
+/// be installed.
 #[test]
 fn every_file_of_deploy_system_is_written() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/system");
-    let written: Vec<String> = all(true).into_iter().map(|(n, _)| n).collect();
+    let mut written: Vec<String> = all(true).into_iter().map(|(n, _)| n).collect();
+    // The adapter host's unit is never written under its own name: it
+    // reaches a host as one rendered instance per row. Its file still has
+    // to ship, so its name stands beside the written ones.
+    written.extend(INSTANCE_ONLY.iter().map(|n| (*n).to_owned()));
     let mut seen = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();

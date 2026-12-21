@@ -235,9 +235,11 @@ mod tests {
         hides_char, reached, unreadable,
     };
 
+    /// A third party's part, as any list document names one: wire names
+    /// no annex of the registry, which settings' annex module owns.
     fn entry() -> Entry {
         Entry {
-            part: "obeya".to_owned(),
+            part: "kanban".to_owned(),
             views: vec![super::View {
                 id: "room".to_owned(),
                 title: "Room".to_owned(),
@@ -247,7 +249,7 @@ mod tests {
                 },
                 source: Source {
                     kind: SourceKind::Surface,
-                    path: "/obeya/{factory}/room".to_owned(),
+                    path: "/kanban/{factory}/room".to_owned(),
                 },
                 audience: Audience::RepositoryReaders,
             }],
@@ -285,8 +287,8 @@ mod tests {
         for bad in [
             b"not json".as_slice(),
             b"{".as_slice(),
-            br#"{"part": "obeya"}"#.as_slice(),
-            br#"[{"part": "obeya", "views": []}, "a word"]"#.as_slice(),
+            br#"{"part": "kanban"}"#.as_slice(),
+            br#"[{"part": "kanban", "views": []}, "a word"]"#.as_slice(),
         ] {
             let entries = from_bytes(bad);
             assert_eq!(
@@ -307,7 +309,7 @@ mod tests {
     #[test]
     fn kept_text_that_hides_says_unreadable() {
         let mut e = entry();
-        e.part = "o\u{1b}beya".to_owned(); // ESC: no output channel shows it
+        e.part = "k\u{1b}anban".to_owned(); // ESC: no output channel shows it
         assert_eq!(
             from_bytes(&serde_json::to_vec(&[e]).unwrap()),
             vec![unreadable()],

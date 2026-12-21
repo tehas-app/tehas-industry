@@ -1,0 +1,21 @@
+[jigs.binary]
+source = "own"
+
+[jigs.contract]
+source = "own"
+
+[jigs.feature]
+source = "own"
+
+[jigs.record]
+source = "own"
+
+[jigs.port]
+source = "own"
+
+[jigs.jig]
+source = "own"
+
+# The repository's own jigs, written by `tehas-jig new jig`.
+# @jig:begin jigs
+# @jig:end jigs

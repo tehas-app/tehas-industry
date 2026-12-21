@@ -55,16 +55,21 @@ pub trait Machines: MachineState {
     /// `run` with the output of `feed`, run on the host, on its standard
     /// input. Either side failing fails it.
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
-    /// The host's file, or with `tree` its directory, at `to`.
+    /// The host's file at `to`, or with `tree` its directory, or a file with
+    /// the name and the mode it has, in `to`.
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did;
     /// `body` written beside `to` and renamed over it, so a reader never
-    /// sees half of it.
+    /// sees half of it, by root or by the user it belongs to.
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did;
     /// The program at `from` as `/usr/local/bin/<name>`, put in place in
     /// one rename.
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did;
     /// A file that is not there is `Ok(None)`.
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>>;
+    /// The machine's file at `p`, or its folder with everything in it,
+    /// taken away whether the machine runs or is stopped (#2528). A path
+    /// that is not there is `Ok`.
+    fn remove(&self, t: &Target, p: &GuestPath) -> Did;
     /// The machine's file, or with `tree` its directory, at `to` on the host.
     fn pull(
         &self,
@@ -149,6 +154,9 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
         (**self).read(t, p)
+    }
+    fn remove(&self, t: &Target, p: &GuestPath) -> Did {
+        (**self).remove(t, p)
     }
     fn pull(
         &self,

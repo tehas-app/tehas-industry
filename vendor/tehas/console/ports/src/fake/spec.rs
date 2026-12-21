@@ -37,9 +37,16 @@ pub struct TicketSpec {
     pub(crate) assignees: Vec<String>,
     pub(crate) parts: Vec<TicketKey>,
     pub(crate) blockers: Vec<Item>,
+    /// The tickets this one's text names, as its site's reader would
+    /// read a mention of them.
+    pub(crate) mentions: Vec<TicketKey>,
     /// Each event, and whether the fake gives it an id as the site would.
     pub(crate) events: Vec<Seed>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
+    /// The store links the text carries that the site lists as its own.
+    pub(crate) listed: Vec<String>,
+    /// The site gives this item no stable id: the digest holds none.
+    pub(crate) no_stable: bool,
 }
 
 impl TicketSpec {
@@ -134,6 +141,13 @@ impl TicketSpec {
         self
     }
 
+    /// The site gives this ticket no stable id: its digest holds none, as
+    /// a site's read that cannot name the item holds none.
+    pub fn no_stable(mut self) -> Self {
+        self.no_stable = true;
+        self
+    }
+
     /// A comment by `login`: a note on the ticket, or, where ticket and
     /// blueprint are one item, a comment on the item.
     pub fn comment(mut self, login: &str, body: &str) -> Self {
@@ -182,6 +196,13 @@ impl TicketSpec {
         self
     }
 
+    /// A ticket its text names, as the site's reader reads a mention of
+    /// it: what `Filter.mention` takes this ticket for.
+    pub fn mention(mut self, key: TicketKey) -> Self {
+        self.mentions.push(key);
+        self
+    }
+
     /// An event of its history, as given: a mark event with no id of its
     /// own, as a site that gives none.
     pub fn event(mut self, what: Happened, by: Option<&str>, at: Option<At>) -> Self {
@@ -227,6 +248,26 @@ impl TicketSpec {
         self
     }
 
+    /// Every file the text links on the site's own store, held by the
+    /// site and named by its answer to the attachments question: each
+    /// link stands in the text where the law wrote it, and the answer
+    /// lists it. `stores` names the prefixes of the site's own store, as
+    /// the caller's world speaks them, the ports keep no supplier name
+    /// of their own (R1). Call it after the text, as the links are read
+    /// from the text this spec gives. A link outside `stores` stays
+    /// unlisted: the site lists only its own store.
+    pub fn listed_of_text(mut self, stores: &[&str]) -> Self {
+        if let Some(text) = &self.text {
+            for word in text.split(|c: char| c.is_whitespace() || "()<>[]\"'".contains(c)) {
+                let store = stores.iter().any(|p| word.starts_with(*p));
+                if store && !self.listed.iter().any(|l| l == word) {
+                    self.listed.push(word.to_string());
+                }
+            }
+        }
+        self
+    }
+
     pub(crate) fn apply(self, s: &mut State, at: usize, now: At) {
         let realm = s.ticket_realm();
         if let Some(login) = &self.author {
@@ -254,6 +295,7 @@ impl TicketSpec {
         }
         item.parts.extend(self.parts);
         item.blockers.extend(self.blockers);
+        item.mentions.extend(self.mentions);
         for (mark, by) in self.marks {
             if let Some(login) = by {
                 let by = Some(s.account(&login, realm));
@@ -310,8 +352,14 @@ impl TicketSpec {
         for (name, bytes) in self.attachments {
             s.attach(at, name, bytes);
         }
+        for link in self.listed {
+            s.list_file(at, &link);
+        }
         if let Some(raw) = self.raw {
             (s.items[at].raw, s.items[at].no_body) = (Some(raw), false);
+        }
+        if self.no_stable {
+            s.items[at].stable = None;
         }
         if let Some(reason) = self.closed {
             let closer = Some(match self.closer {
@@ -504,6 +552,7 @@ pub struct ChangeSpec {
     pub(crate) state: Option<ChangeState>,
     pub(crate) merge_state: Option<Mergeable>,
     pub(crate) fork: bool,
+    pub(crate) authorless: bool,
 }
 
 impl ChangeSpec {
@@ -584,20 +633,6 @@ impl ChangeSpec {
         self
     }
 
-    /// A note with no file to name.
-    pub fn note_free(mut self, id: u64, login: &str, at: At, body: &str) -> Self {
-        self.notes.push(super::state::NoteRec {
-            id,
-            login: login.to_string(),
-            at,
-            edited: None,
-            body: body.to_string(),
-            path: None,
-            line: None,
-        });
-        self
-    }
-
     /// An event of its activity, by `login`, now.
     pub fn event(mut self, login: &str, what: crate::ChangeHappened) -> Self {
         self.events.push((login.to_string(), what));
@@ -620,6 +655,14 @@ impl ChangeSpec {
     /// head is no branch of this one.
     pub fn fork(mut self, yes: bool) -> Self {
         self.fork = yes;
+        self
+    }
+
+    /// The site holds no author for it: the digest's author and its
+    /// relation answer as they do for a change the site gives no person
+    /// for, whatever `author` was given beside this.
+    pub fn authorless(mut self, yes: bool) -> Self {
+        self.authorless = yes;
         self
     }
 }
