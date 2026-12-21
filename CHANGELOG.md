@@ -4,6 +4,20 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.0-beta.6 (2026-12-21)
+
+The sixth beta of the 2.2 line. It holds the code of the coming v2.2.0-rc.1 with the adapter host, the front door and the vendored kit of the factory's published v2.2.0-beta.5, so that the rc.1 runs can serve and record every adapter call against a published, signed factory release.
+
+### Changes
+
+- The guide (deploy/README.md) follows v2.2.0-beta.5. "The app's key from 2.1" no longer asks a host that moved the key to set it under `INDUSTRY_GITHUB_APP_KEY` again before it goes back to 2.1: the way back writes the old name itself and says `INDUSTRY_GITHUB_APP_KEY set in industry.env with the value of INDUSTRY_ADAPTER_APP_KEY: <the 2.1 tag> reads the old name alone`, and both names may stay set. The secrets table and the workshop's steps give the client ID and secret as `INDUSTRY_ADAPTER_CLIENT_ID` and `INDUSTRY_ADAPTER_CLIENT_SECRET`, with the older `INDUSTRY_GITHUB_*` names read until 2.3. A host that went back to 2.1 before v2.2.0-beta.5, not v2.2.0-rc.1, still runs the adapter hosts of 2.2, and the pre-release example is `tag=v2.2.0-beta.5`.
+- The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.0-beta.5 release.
+- The messages of industry say the code host, the adapter or the adapter's app where they said GitHub or the App. Exit codes and the names of settings, secrets and flags are unchanged (tehas-app/tehas-industry#2935)
+
+### Adopter action
+
+- Move any alert or log filter of yours that matches industry's old words for GitHub: for example "GitHub not read" is now "the adapter was not read" (tehas-app/tehas-industry#2935)
+
 ## v2.2.0-beta.5 (2026-12-21)
 
 The fifth beta of the 2.2 line. Each agent session of the workshop runs as a user of its own and reaches GitHub only through its own socket, at a scope that writes no code and merges and tags nothing. The workshop reaches a backlog or components in a repository of their own. The way back to 2.1 stops 2.2's adapter hosts and keeps the app's secrets readable by 2.1. It holds the change of v2.1.9 too. A host on v2.2.0-beta.4, or on 2.1, takes it with `sudo industry upgrade --version v2.2.0-beta.5`: the latest release is still of 2.1, so a plain `sudo industry upgrade` takes v2.1.9. These versions belong together: industry v2.2.0-beta.5 and tehas v2.2.0-beta.3. For test hosts only.
