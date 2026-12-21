@@ -1235,7 +1235,7 @@ async fn roll_forward(
                 version: w.version.to_string(),
                 at: now,
                 why: format!(
-                    "GitHub did not take the version bump ({e}). The next pass tries again."
+                    "The code host did not take the version bump ({e}). The next pass tries again."
                 ),
             }),
         }
@@ -1563,9 +1563,7 @@ pub async fn press(
     let gh = &Reach::press(sites);
     let as_person = By::Person(person);
     if setup.mode != settings::Milestones::Industry {
-        return Err(conflict(
-            "a person keeps this factory's milestones by hand, on GitHub",
-        ));
+        return Err(conflict("a person keeps this factory's milestones by hand"));
     }
     if matches!(what, Press::Patch | Press::Release) && setup.release.is_none() {
         return Err(conflict(

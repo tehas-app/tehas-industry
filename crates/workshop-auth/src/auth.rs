@@ -641,7 +641,7 @@ impl Auth {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
-            return Err("GitHub's answer holds no code".into());
+            return Err("the sign-in's answer holds no code".into());
         }
         Ok(Finished {
             code: code.to_owned(),

@@ -582,11 +582,11 @@ fn a_github_that_cannot_be_read_exits_2_and_says_so_once() {
     let err = String::from_utf8_lossy(&o.stderr);
     let not_read: Vec<&str> = err
         .lines()
-        .filter(|l| l.contains("GitHub not read"))
+        .filter(|l| l.contains("the adapter was not read"))
         .collect();
     assert_eq!(not_read.len(), 1, "{err}");
     assert!(
-        not_read[0].starts_with("industry-millwright: o/r: stuck: GitHub not read: "),
+        not_read[0].starts_with("industry-millwright: o/r: stuck: the adapter was not read: "),
         "{err}"
     );
     assert!(not_read[0].ends_with("could not be reached"), "{err}");

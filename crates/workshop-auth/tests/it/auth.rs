@@ -217,7 +217,7 @@ fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
             1_001,
         )
         .unwrap_err();
-    assert_eq!(e, "GitHub's answer holds no code");
+    assert_eq!(e, "the sign-in's answer holds no code");
     let (state, nonce) = started(&a);
     assert!(
         a.finish("http://chat.tehas", "good", &state, Some(&nonce), 1_001)

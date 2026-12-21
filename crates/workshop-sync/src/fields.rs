@@ -388,13 +388,13 @@ pub async fn keep(
             let s = seen_of.get(&(n, b)).cloned().unwrap_or_default();
             if refused.refused(n, b, s, now) {
                 report.refused.push(format!(
-                    "GitHub refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
+                    "The code host refused the link of #{n} to #{b}; not tried again until #{n} or #{b} changes"
                 ));
             }
         }
         for b in wrote.kept_links {
             report.refused.push(format!(
-                "GitHub refused retracting the link of #{n} to #{b}; the link of #{n} to #{b} stays"
+                "The code host refused retracting the link of #{n} to #{b}; the link of #{n} to #{b} stays"
             ));
         }
         if wrote.any {

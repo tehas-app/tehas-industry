@@ -1460,7 +1460,7 @@ async fn ask_me_knows_the_site_though_it_cannot_tell_the_kind_of_its_own_account
     assert_eq!(
         open_work::ask_me(&q).await,
         Some(
-            "the App's bot account was read: its own account counts as the App's again".to_owned()
+            "the adapter's app's bot account was read: its own account counts as the adapter's app's again".to_owned()
         ),
     );
     assert!(q.me.is_known(), "the site knows the App now");

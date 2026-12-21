@@ -137,7 +137,8 @@ impl By {
         match (self, &o) {
             (By::Person(_), Outcome::SignedOut) => Failed {
                 said: format!(
-                    "{what}: GitHub no longer takes the sign-in of the person who pressed"
+                    "{what}: {} no longer takes the sign-in of the person who pressed",
+                    port_site::entry::label()
                 ),
                 outcome: Some(o),
             },

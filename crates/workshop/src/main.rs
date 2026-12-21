@@ -56,9 +56,9 @@ const USAGE: &str =
                      here: pi could read it
           --keys     the sign-in as root's files of mode 600, in a folder of
                      mode 700: with it serve must start as root, reads the
-                     App's key there, and becomes --user before anything else
-                     runs; any of the three still in --secrets stops the
-                     start, as does a start that is not root
+                     adapter's app's key there, and becomes --user before
+                     anything else runs; any of the three still in --secrets
+                     stops the start, as does a start that is not root
           --user     the user to become; belongs with --keys, and one without
                      the other stops the start
           --pi       pi's program (pi)
@@ -70,10 +70,11 @@ const USAGE: &str =
           --gate     the SSH host of industry's gate (gate)
           --relay    the relay's URL on this machine, for the assistant in
                      the ticket chats; without it the chats answer nothing
-          --github-api  GitHub's API root, for a
-                     stand-in in tests; the App's reads are not made yet
-                     (I-P26a), so it stands in for nothing until they are
-          --github-web  GitHub's sign-in root (https://github.com); the
+          --github-api  the code host's API root, for a
+                     stand-in in tests; the adapter's app's reads are not
+                     made yet (I-P26a), so it stands in for nothing until
+                     they are
+          --github-web  github.com's own sign-in root (https://github.com); the
                      sign-in's link is the vetted entry's, so it stands
                      in for nothing (I-P15b)
   agent   one agent session, as the agent's unit starts it on the agent's
@@ -81,8 +82,8 @@ const USAGE: &str =
           home, scratch and key in these folders, the skills and extensions
           of --shared linked in, and MW_MEMORY the --memory file
   queue   with no move, read the factory's queue: one line of JSON with
-          order, view, next and paused, generatedAt, when GitHub was last
-          read for it, and age, its seconds now (both null before the first
+          order, view, next and paused, generatedAt, when the adapter was
+          last read for it, and age, its seconds now (both null before the first
           read). With a move, make it, then print the same. The server is at
           INDUSTRY_WORKSHOP_LISTEN, which serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
@@ -859,7 +860,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         }
         Err(e) => {
             eprintln!(
-                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
+                "industry-workshop: the adapter's app's bot account could not be read, so no account counts as the adapter's app's until a sync reads it: {e}"
             );
             workshop_sync::open_work::Me::unread(hand)
         }

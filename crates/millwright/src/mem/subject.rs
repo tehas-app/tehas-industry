@@ -117,7 +117,7 @@ pub fn find(read: &Read, n: u64) -> Result<Subject, String> {
     read.iter()
         .find(|(m, _)| *m == n)
         .map(|(_, got)| got.clone())
-        .unwrap_or_else(|| Err("GitHub did not answer for it".into()))
+        .unwrap_or_else(|| Err("the adapter did not answer for it".into()))
 }
 
 /// Whether an open ask on `issue` (0: the factory itself, which nothing
@@ -340,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             standing(9, None, &read),
-            Standing::Unread("#9 was not read: GitHub did not answer for it".into())
+            Standing::Unread("#9 was not read: the adapter did not answer for it".into())
         );
         assert_eq!(
             standing(7, None, &read),

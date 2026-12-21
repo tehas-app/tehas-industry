@@ -429,7 +429,7 @@ pub async fn read(
                 // Said, never skipped silently: its touches all count.
                 Err(tehas_ports::Outcome::NotFound) => {
                     eprintln!(
-                        "industry-millwright: --ignore {l}: GitHub has no such account; its touches count"
+                        "industry-millwright: --ignore {l}: no account has that login; its touches count"
                     );
                 }
                 Err(o) => {

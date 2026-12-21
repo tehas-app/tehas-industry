@@ -41,7 +41,7 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
   comment <backlog-issue> <body-file>  comments on one backlog issue; it
                                        never writes anywhere else
   visibility <component>               prints private or public: private
-                                       only when GitHub answers a plain
+                                       only when the adapter answers a plain
                                        \"private\": true for its repository
 Severity: critical, high, medium or low.";
 
