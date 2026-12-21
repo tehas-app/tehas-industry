@@ -16,7 +16,7 @@ no order is what left 184 issues waiting on 2026-11-04 (#405, #407).
 2. Send its rows as one block under `What waits:`, one row an issue in the
    report's row shape, with its link and one line of why it waits (a first
    start, a requeue after a body change, a refine again),
-   and `choices:` with nothing after it: the owner approves on GitHub, so
+   and `choices:` with nothing after it: the owner approves on the code host, so
    there is nothing to press. Then one line: `<waiting> wait for approval,
    <shown> shown, in queue order`.
 3. An `approve` row is asked for approval. A `changed` row is not: its body

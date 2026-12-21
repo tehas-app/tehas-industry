@@ -209,8 +209,8 @@ check "retiring no lesson fails" 1 $?
 check "and logs nothing" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from actions")"
 out=$(m act 12 label "tehas:ready") && m observe eras "x"
 check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
-# The asks read each ask's issue on GitHub before they print, so their cases
-# run against a fake GitHub in crates/millwright/tests/it/mem.rs.
+# The asks read each ask's issue through the adapter before they print, so their cases
+# run against the adapter's fake in crates/millwright/tests/it/mem.rs.
 # Three: the act, the observation and the lesson retired above.
 check "act and observe write rows" 3 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 check "the memory holds the options column" 1 \
