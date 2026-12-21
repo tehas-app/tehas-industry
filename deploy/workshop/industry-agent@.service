@@ -1,0 +1,45 @@
+# One agent session of the workshop, as its own user: pi, started by
+# industry-workshop agent on the connection the workshop opened on the
+# agent's socket. The agent's user is in no group of the workshop's: it
+# opens no socket of the workshop's projects and reads no file of the
+# workshop's but pi's skills and extensions and the factories' settings,
+# each shown to it read only, and it reaches the projects by their agent's
+# socket alone. Its fences are said again in the drop-in beside it, which
+# sorts after the one a container's image writes for every service. Written
+# by industry workshop create: an edit here is lost.
+[Unit]
+Description=industry-workshop: one agent session, as its own user
+CollectMode=inactive-or-failed
+
+[Service]
+Type=simple
+User=@AGENT_USER@
+Group=@AGENT_USER@
+ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi --home @AGENT_HOME@ --scratch @AGENT_SCRATCH@ --keys @AGENT_KEYS@ --shared @SHARED@ --memory @AGENT_MEMORY@
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=control-group
+# The memory's folder gives the workshop's user its group, which reads it
+# for the landing page: no other group of the agent's is anyone's but its
+# own.
+UMask=0027
+NoNewPrivileges=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ReadWritePaths=@AGENT_ROOT@
+# The workshop's home is hidden whole. Of it pi sees its skills and
+# extensions alone, read only, and the pi-rukas checkout they point into.
+ProtectHome=tmpfs
+BindReadOnlyPaths=@SHARED@/skills -@SHARED@/extensions -@PI_RUKAS@
+# The factories' settings, from the settings folder in the workshop's
+# clone, which stays hidden: the millwright skill's scripts read them where
+# the agent's own settings file says.
+BindReadOnlyPaths=@SETTINGS@/factories:@AGENT_SETTINGS@
+# The rows file in /etc/industry stays readable: the chat's verbs find the
+# agent's socket of each project by it. The rows' keys there are root's.
+InaccessiblePaths=-@STATE@ -@KEYS@ -@RELAY_HOME@
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+LimitCORE=0

@@ -33,8 +33,11 @@
 //!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone, and
 //!   `Content-Length` on the answer to a `HEAD` alone, which has no body
 //!   to count. `X-GitHub-Request-Id` is kept, and recorded beside
-//!   `Tehas-Request-Id`. A `1xx` hyper hands on, a `101` among them, is
-//!   never passed back: it is the upstream's `502`.
+//!   `Tehas-Request-Id`. The supplier's `Date` is kept, so the listener
+//!   writes none of its own: a factory ends a pause at that date plus
+//!   `Retry-After`, which counts from the supplier's clock alone. A `1xx`
+//!   hyper hands on, a `101` among them, is never passed back: it is the
+//!   upstream's `502`.
 //! - Encodings: `gzip` or `identity`, both ways, and no other spelling. A
 //!   body is counted after it is inflated, against [`REQUEST_MAX`] going
 //!   and [`ANSWER_MAX`] coming, so a gzip bomb is cut at the cap; the
@@ -144,8 +147,9 @@ pub(crate) const SUPPLIER_REQUEST_ID: &str = "x-github-request-id";
 
 /// The headers of the supplier's answer that go back to the factory, beside
 /// `Location` on a `3xx`. `Set-Cookie`, `WWW-Authenticate` and every other
-/// header stay.
-pub(crate) const ANSWER_HEADERS: [&str; 16] = [
+/// header stay. `Date` is the supplier's, which the plugin reads with
+/// `Retry-After`; without it hyper would write the listener's own.
+pub(crate) const ANSWER_HEADERS: [&str; 17] = [
     SUPPLIER_REQUEST_ID,
     "content-type",
     "content-encoding",
@@ -154,6 +158,7 @@ pub(crate) const ANSWER_HEADERS: [&str; 16] = [
     "cache-control",
     "vary",
     "link",
+    "date",
     "retry-after",
     "x-ratelimit-limit",
     "x-ratelimit-remaining",
@@ -1163,6 +1168,7 @@ mod tests {
             ("content-type", "application/json"),
             ("x-github-request-id", "ABCD:1234"),
             ("etag", "\"e\""),
+            ("date", "Sat, 01 Jan 2005 00:00:00 GMT"),
             ("set-cookie", "s=1"),
             ("www-authenticate", "Basic"),
             ("location", "https://supplier.test/elsewhere"),
@@ -1173,7 +1179,11 @@ mod tests {
         }
         let ok = answer_headers(StatusCode::OK, &from);
         let names: Vec<&str> = ok.keys().map(HeaderName::as_str).collect();
-        assert_eq!(names, ["x-github-request-id", "content-type", "etag"]);
+        assert_eq!(
+            names,
+            ["x-github-request-id", "content-type", "etag", "date"]
+        );
+        assert_eq!(ok["date"], "Sat, 01 Jan 2005 00:00:00 GMT");
         let moved = answer_headers(StatusCode::FOUND, &from);
         assert_eq!(moved[LOCATION], "https://supplier.test/elsewhere");
         for gone in ["set-cookie", "www-authenticate", "connection", "x-other"] {

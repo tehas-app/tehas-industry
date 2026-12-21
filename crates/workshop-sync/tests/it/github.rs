@@ -2371,95 +2371,222 @@ impl workshop_sync::Orders for FakeOrders {
     }
 }
 
-#[test]
-fn repo_of_remote_takes_every_form_of_a_github_remote() {
-    for remote in [
-        "https://github.com/acme/app.git",
-        "https://github.com/acme/app",
-        "git@github.com:acme/app.git",
-        "git@github.com:acme/app",
-        "ssh://git@github.com/acme/app.git",
-        "ssh://git@ssh.github.com:443/acme/app.git",
-        "ssh://git@ssh.github.com/acme/app.git",
-        "ssh://git@ssh.github.com:443/acme/app",
-        "ssh://git@ssh.github.com/acme/app",
-        " https://github.com/acme/app.git ",
-        "https://github.com/acme/app/",
-        "git@github.com:acme/app/",
-        "ssh://git@github.com/acme/app/",
-        "ssh://git@ssh.github.com:443/acme/app/",
-        "https://github.com/acme/app.git/",
-        "git@github.com:acme/app.git/",
-        "ssh://git@ssh.github.com/acme/app.git/",
-    ] {
-        assert_eq!(
-            github::repo_of_remote(remote).as_deref(),
-            Some("acme/app"),
-            "{remote}"
-        );
-    }
-    for remote in [
-        "https://github.com/acme",
-        "https://github.com/acme/app/extra",
-        "https://github.com/../app",
-        "https://github.com//acme/app.git",
-        "https://github.com.evil.example/acme/app.git",
-        "https://ssh.github.com.evil.example/acme/app.git",
-        "ssh://github.com/acme/app.git",
-        "ssh://git@github.com:22/acme/app.git",
-        "ssh://git@ssh.github.com.evil.example/acme/app.git",
-        "ssh://git@ssh.github.com:22/acme/app.git",
-        "ssh://git@ssh.github.com:4434/acme/app.git",
-        "ssh://git@ssh.github.com/../app",
-        "ssh://git@ssh.github.com:443/acme",
-        "ssh://git@ssh.github.com:443/acme/app/extra",
-        "ssh://git@ssh.github.com:443//acme/app.git",
-        "ssh://ssh.github.com/acme/app.git",
-        "git@ssh.github.com:acme/app.git",
-        "/srv/git/settings.git",
-    ] {
-        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
-    }
+/// The site of a fake world whose project is `project`: it reads back
+/// the remotes `https://fake.test/<project>.git` of its own project alone.
+fn site_of(project: &str) -> std::sync::Arc<dyn tehas_ports::Site> {
+    let world = tehas_ports::fake::World::new().named(project);
+    std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world))
 }
 
-#[test]
-fn repo_of_remote_keeps_the_case_and_one_git_and_refuses_other_hosts() {
-    for (remote, repo) in [
-        ("ssh://git@github.com/acme/app", "acme/app"),
-        ("https://github.com/Acme/App", "Acme/App"),
-        ("https://github.com/acme/app.git.git", "acme/app.git"),
-        ("\thttps://github.com/acme/app.git\n", "acme/app"),
-        ("git@github.com:acme/app.git\n", "acme/app"),
+/// The sites of the workshop's rows: a factory's, then the settings'.
+fn rows() -> Vec<std::sync::Arc<dyn tehas_ports::Site>> {
+    vec![site_of("acme/web"), site_of("acme/industry-settings")]
+}
+
+/// The settings clone's origin is read back by the sites, which alone
+/// know their hosts' remotes, and the first that names it gives the
+/// project: here the second row. The line `git remote get-url` prints,
+/// with its end of line, names the project.
+#[tokio::test]
+async fn the_origin_is_the_project_a_site_reads_back() {
+    for remote in [
+        "https://fake.test/acme/industry-settings.git",
+        "https://fake.test/acme/industry-settings.git\n",
+        " https://fake.test/acme/industry-settings.git ",
     ] {
         assert_eq!(
-            github::repo_of_remote(remote).as_deref(),
-            Some(repo),
+            github::project_of_origin(rows(), remote).await.as_deref(),
+            Ok("acme/industry-settings"),
             "{remote:?}"
         );
     }
+    assert_eq!(
+        github::project_of_origin(rows(), "https://fake.test/acme/web.git")
+            .await
+            .as_deref(),
+        Ok("acme/web")
+    );
+}
+
+/// A remote no site names a project of is refused, and so is a line that
+/// is no git remote, and any remote where no site is there to ask: nothing
+/// is read from them. The refusal leaves the remote out, which may carry a
+/// credential.
+#[tokio::test]
+async fn an_origin_no_site_names_a_project_of_is_refused() {
     for remote in [
+        "https://fake.test/acme/other.git",
+        "https://user:secret-word@elsewhere.test/acme/industry-settings.git",
+        "/srv/git/settings.git",
         "",
-        "http://github.com/acme/app.git",
-        "https://user:token@github.com/acme/app.git",
-        "https://GitHub.com/acme/app.git",
-        "https://github.com:443/acme/app.git",
-        "https://gitlab.com/acme/app.git",
-        "https://ghe.example.com/acme/app.git",
-        "https://github.com/acme/app/tree/main",
     ] {
-        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
+        let why = github::project_of_origin(rows(), remote)
+            .await
+            .expect_err(remote);
+        assert!(why.contains("origin"), "{remote:?}: {why}");
+        assert!(!why.contains("secret-word"), "{why}");
+        assert!(!why.contains("GitHub"), "{why}");
+    }
+    let why = github::project_of_origin(Vec::new(), "https://fake.test/acme/web.git")
+        .await
+        .expect_err("no site");
+    assert!(why.contains("origin"), "{why}");
+}
+
+/// A site whose adapter is not up for its first `down` asks: it names no
+/// project then, as a site answers when its socket does not connect, and
+/// reads every remote back as the site under it does after.
+struct Late {
+    inner: std::sync::Arc<dyn tehas_ports::Site>,
+    down: usize,
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl tehas_ports::Site for Late {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.inner.realms()
+    }
+    fn tickets(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.inner.tickets(by, caller)
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.inner.ticket_writes(by, caller)
+    }
+    fn blueprints(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        self.inner.blueprints(by, caller)
+    }
+    fn blueprint_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        self.inner.blueprint_writes(by, caller)
+    }
+    fn code_host(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        self.inner.code_host(by, caller)
+    }
+    fn code_host_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        self.inner.code_host_writes(by, caller)
+    }
+    fn identity(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        self.inner.identity(by, caller)
+    }
+    fn board(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        self.inner.board(by, caller)
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.inner.read_page(page)
+    }
+    fn project_of(&self, remote: &tehas_ports::GitRemote) -> Option<tehas_ports::ProjectName> {
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (asked >= self.down)
+            .then(|| self.inner.project_of(remote))
+            .flatten()
+    }
+    fn until(&self, until: tehas_ports::At) -> std::sync::Arc<dyn tehas_ports::Site> {
+        std::sync::Arc::new(Late {
+            inner: self.inner.until(until),
+            down: self.down,
+            asked: std::sync::Arc::clone(&self.asked),
+        })
     }
 }
 
-/// One slash at the end is taken off, and no more than one.
-#[test]
-fn repo_of_remote_takes_one_trailing_slash_alone() {
-    for remote in [
-        "https://github.com/acme/app//",
-        "git@github.com:acme/app.git//",
-    ] {
-        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
-    }
+/// The settings row's site, whose adapter is up only from its `down`th
+/// ask, and the count of its asks.
+fn late_rows(
+    down: usize,
+) -> (
+    Vec<std::sync::Arc<dyn tehas_ports::Site>>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let asked = std::sync::Arc::default();
+    let late = Late {
+        inner: site_of("acme/industry-settings"),
+        down,
+        asked: std::sync::Arc::clone(&asked),
+    };
+    (vec![std::sync::Arc::new(late)], asked)
+}
+
+/// An adapter that is not up yet when the workshop starts, as on a host's
+/// start, names no project of the origin: the origin is asked again until
+/// it is up and names it, and the settings pull gets its project then. The
+/// reason it waits is said once while it stands, and nothing more is asked
+/// once the project is named.
+#[tokio::test]
+async fn an_origin_is_asked_again_until_the_adapter_is_up_and_names_it() {
+    let (rows, asked) = late_rows(3);
+    let mut said = Vec::new();
+    let named = github::project_of_origin_kept(
+        rows,
+        "https://fake.test/acme/industry-settings.git\n",
+        std::time::Duration::from_millis(1),
+        |why: &str| said.push(why.to_owned()),
+    )
+    .await;
+    assert_eq!(named.as_deref(), Ok("acme/industry-settings"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 4);
+    assert_eq!(said, ["the adapter names no project of origin"]);
+}
+
+/// A line that is no git remote is refused at once: no asking again
+/// could make it one, so no site is asked.
+#[tokio::test]
+async fn an_origin_that_is_no_git_remote_is_refused_without_asking() {
+    let (rows, asked) = late_rows(0);
+    let mut said = Vec::new();
+    let why = github::project_of_origin_kept(
+        rows,
+        "",
+        std::time::Duration::from_millis(1),
+        |why: &str| said.push(why.to_owned()),
+    )
+    .await
+    .expect_err("no git remote");
+    assert_eq!(why, "origin is no git remote");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(said.is_empty(), "{said:?}");
 }
 
 /// The keeper opens its credential port at the rows of the run: over a

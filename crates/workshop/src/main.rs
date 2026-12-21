@@ -33,10 +33,14 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::{Gate, Watched};
 
+mod agent;
+
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
-                              [--keys DIR --user NAME]
+                              [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
+       industry-workshop agent --pi PROGRAM --home DIR --scratch DIR --keys DIR --shared DIR
+                               --memory FILE
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
@@ -58,6 +62,11 @@ const USAGE: &str =
           --user     the user to become; belongs with --keys, and one without
                      the other stops the start
           --pi       pi's program (pi)
+          --agent    the agent's socket: each pi is started there, as the
+                     agent's own user, and never by serve itself
+          --memory   the millwright's memory the landing page's activity is
+                     read from ($HOME/.local/share/millwright/memory.db);
+                     a link in its place is not followed
           --gate     the SSH host of industry's gate (gate)
           --relay    the relay's URL on this machine, for the assistant in
                      the ticket chats; without it the chats answer nothing
@@ -67,6 +76,10 @@ const USAGE: &str =
           --github-web  GitHub's sign-in root (https://github.com); the
                      sign-in's link is the vetted entry's, so it stands
                      in for nothing (I-P15b)
+  agent   one agent session, as the agent's unit starts it on the agent's
+          socket: reads one line, then runs pi on the same stream with its
+          home, scratch and key in these folders, the skills and extensions
+          of --shared linked in, and MW_MEMORY the --memory file
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when GitHub was last
           read for it, and age, its seconds now (both null before the first
@@ -111,6 +124,11 @@ struct Serve {
     keys: Option<PathBuf>,
     user: Option<String>,
     pi: PathBuf,
+    /// The agent's socket: pi is started there, as the agent's own user.
+    agent: Option<PathBuf>,
+    /// The millwright's memory, where pi's verbs log their actions. Unset,
+    /// the default under the workshop's own home.
+    memory: Option<PathBuf>,
     gate: String,
     relay: Option<String>,
     /// The rows file the hidden `--adapter-rows` gave, when a test's host
@@ -127,6 +145,7 @@ struct RelayArgs {
 
 enum Command {
     Serve(Serve),
+    Agent(agent::Args),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -145,7 +164,8 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
                     f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
-                    | "--gate" | "--relay" | "--github-api" | "--github-web") => f,
+                    | "--agent" | "--memory" | "--gate" | "--relay" | "--github-api"
+                    | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -194,11 +214,14 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 keys: flags.get("--keys").map(|k| PathBuf::from(*k)),
                 user: flags.get("--user").map(|u| (*u).to_owned()),
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
+                agent: flags.get("--agent").map(PathBuf::from),
+                memory: flags.get("--memory").map(PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
                 rows,
             }))
         }
+        [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -282,6 +305,7 @@ fn main() -> ExitCode {
             };
             run(|| serve(s, handed))
         }
+        Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
     }
@@ -482,8 +506,10 @@ struct Ready {
 /// `industry-workshop-pull.service` names it.
 const PULL_GH: &str = "pull-adapter";
 
-/// The `owner/name` the settings clone at `repo` was cloned from.
-fn settings_repo(repo: &Path) -> Result<String, String> {
+/// The remote the settings clone at `repo` was cloned from, as `git remote
+/// get-url origin` prints it. The project it names is the sites' to read
+/// (`workshop_sync::github::project_of_origin_kept`).
+fn settings_origin(repo: &Path) -> Result<String, String> {
     let dir = repo.to_string_lossy();
     let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
     let out = bounded::program(words[0])
@@ -494,9 +520,7 @@ fn settings_repo(repo: &Path) -> Result<String, String> {
     if !out.status.success() {
         return Err(format!("{}: no origin", repo.display()));
     }
-    let url = String::from_utf8_lossy(&out.stdout);
-    workshop_sync::github::repo_of_remote(&url)
-        .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
@@ -697,8 +721,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
             skills: workshop_sessions::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
-            shell: shell.clone(),
+            // pi's own unit names its shell in its own settings.
+            shell: shell.clone().filter(|_| s.agent.is_none()),
             pass_max_age: Some(fresh_for),
+            agent: s
+                .agent
+                .as_ref()
+                .map(|socket| workshop_sessions::AgentLaunch {
+                    socket: socket.clone(),
+                    model: workshop.model.clone(),
+                }),
             logins: Default::default(),
         };
         factories.push(ReadyFactory {
@@ -857,16 +889,37 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // The settings pull has a folder and a token of its own, which only
     // reads the settings repository. No other token is written to a file, and
     // pi is given none.
-    match settings_repo(&s.repo) {
-        Ok(repo) => {
-            tokio::spawn(workshop_sync::keep_pull_token(
-                Arc::clone(&sites_of),
-                s.rows.clone(),
-                s.state.join(PULL_GH),
-                r.scrub.clone(),
-                repo,
-                workshop_sync::TOKEN_EVERY,
-            ));
+    // The project the settings clone's origin names is read by the rows'
+    // sites, which name nothing while the adapter is not up yet, as on a
+    // host's start: it is asked again apart from the start until one names
+    // it, and the keeper starts then.
+    match settings_origin(&s.repo) {
+        Ok(origin) => {
+            let rows = sites.repositories();
+            let rows = rows.iter().filter_map(|row| sites.site(row).ok()).collect();
+            let (clone, sites_of) = (s.repo.clone(), Arc::clone(&sites_of));
+            let (held, dir, scrub) = (s.rows.clone(), s.state.join(PULL_GH), r.scrub.clone());
+            tokio::spawn(async move {
+                let waits = |why: &str| {
+                    eprintln!(
+                        "industry-workshop: the settings pull has no token until the adapter names the project: {}: {why}",
+                        clone.display()
+                    );
+                };
+                let every = workshop_sync::TOKEN_EVERY;
+                match workshop_sync::github::project_of_origin_kept(rows, &origin, every, waits)
+                    .await
+                {
+                    Ok(repo) => {
+                        workshop_sync::keep_pull_token(sites_of, held, dir, scrub, repo, every)
+                            .await;
+                    }
+                    Err(why) => eprintln!(
+                        "industry-workshop: the settings pull gets no token: {}: {why}",
+                        clone.display()
+                    ),
+                }
+            });
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
     }
@@ -1170,11 +1223,10 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         gate,
         usage_factory,
     ));
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    tokio::spawn(workshop_sync::keep_activity(
-        Arc::clone(&app),
-        workshop_sync::memory_path(&home),
-    ));
+    let memory = s.memory.clone().unwrap_or_else(|| {
+        workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
+    });
+    tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}

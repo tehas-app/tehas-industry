@@ -52,7 +52,7 @@ impl FactoryChange {
 
 fn parse(text: &str, what: &str) -> Result<DocumentMut, String> {
     text.parse::<DocumentMut>()
-        .map_err(|e| format!("{what}: {e}"))
+        .map_err(|e| crate::parse_error(what, e))
 }
 
 /// Set `key` to `v`, keeping the comments around the key and the old value.
@@ -688,5 +688,30 @@ concurrency = 1
             "{out}"
         );
         assert_eq!(edit_factory(&out, &with(None)).unwrap(), FACTORY);
+    }
+
+    /// A line the edit cannot parse is refused with the parser's error,
+    /// which quotes the line: a token on it is hidden, plain, behind a
+    /// written line end or behind a colour code, and the line's number is
+    /// still said.
+    #[test]
+    fn a_broken_line_is_refused_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::HostToken)
+            .expect("the corpus has a host's token");
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let broken = format!("# a note\n[adapter]\nnote = {before}{}\n", sample.value);
+            for e in [
+                edit_factory(&broken, &FactoryChange::default()).unwrap_err(),
+                edit_pool(&broken, "main", Some(4), None, None).unwrap_err(),
+                edit_adapter_cert(&broken, "/etc/cert.pem").unwrap_err(),
+            ] {
+                assert!(e.contains("line 3"), "{before:?}: {e}");
+                shown.extend(sample.shows_in(&e).then_some(e));
+            }
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
     }
 }

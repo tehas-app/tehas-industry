@@ -485,3 +485,38 @@ fn the_check_of_a_2_0_programs_copy_refuses_the_obeya_names() {
     assert_eq!(got, Some(ExitCode::from(78)));
     assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
 }
+
+/// `industry settings check --repo` run as a person runs it: a line of
+/// industry.toml that does not parse reaches the terminal with its number
+/// and without a token it holds, plain, behind a written line end or
+/// behind a colour code.
+#[test]
+fn settings_check_prints_a_broken_line_without_its_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::HostToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for before in ["", r"x\n", "\u{1b}[31m"] {
+        let dir = TestDir::new("industry-check-broken-line-bin");
+        let broken = format!("[adapter]\napp_id = 1\nnote = {before}{}\n", sample.value);
+        std::fs::write(dir.join("industry.toml"), broken).unwrap();
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(78), "{before:?}: {said}");
+        assert!(
+            said.contains("TOML parse error at line 3"),
+            "{before:?}: {said}"
+        );
+        shown.extend(sample.shows_in(&said).then_some(said));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}

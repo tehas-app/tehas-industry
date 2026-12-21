@@ -4,6 +4,7 @@
 
 mod achievements_panel;
 mod activity;
+mod agent;
 mod alerts;
 mod ask_readers;
 mod ask_tool;

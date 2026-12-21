@@ -194,6 +194,7 @@ fn start_given(
         passed,
         shell: None,
         pass_max_age: None,
+        agent: None,
         logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
@@ -261,6 +262,7 @@ async fn new_lines_are_announced() {
         passed: None,
         shell: None,
         pass_max_age: None,
+        agent: None,
         logins: Default::default(),
     };
     let (notify, mut heard) = broadcast::channel(64);
@@ -823,6 +825,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             passed: None,
             shell: None,
             pass_max_age: None,
+            agent: None,
             logins: Default::default(),
         };
         sessions.push((
@@ -2059,4 +2062,206 @@ async fn a_shift_end_empties_the_scratch() {
         .find(|v| v["industry-workshop"] == "shift ended")
         .unwrap();
     assert!(ended["scratch_bytes"].as_u64().unwrap() > 0, "{ended}");
+}
+
+// --- The agent's own unit (DS2 3.6) ---------------------------------------
+
+fn named(env: &[(&str, &str)]) -> Vec<(String, String)> {
+    env.iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+/// The agent's line carries the model and the listed names of pi's
+/// environment, and nothing else: the workshop's paths, its home, its
+/// scratch and the files that hold secrets stay behind, and the agent
+/// refuses a line that names any of them, a name it does not know, or a
+/// shape it does not read.
+#[test]
+fn the_agents_line_carries_the_listed_names_alone() {
+    let env = named(&[
+        ("MW_FACTORY", "acme-web"),
+        ("MW_REPO", "acme/web"),
+        ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        (workshop_sessions::MARK_ENV, "7.acme-web.0"),
+        ("MW_MCP_KEY_FILE", "/var/lib/industry-workshop/secrets/K"),
+        ("MW_CHAT_DB", "/var/lib/industry-workshop/chat.db"),
+        ("HOME", "/home/millwright"),
+        ("USER", "millwright"),
+        ("TMPDIR", "/var/lib/industry-workshop/tmp/acme-web"),
+        ("FAKE_SECRET", KEY),
+    ]);
+    let line = workshop_sessions::agent_line("example-model", &env);
+    assert!(line.ends_with('\n'), "{line:?}");
+    assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+    assert!(!line.contains(KEY), "{line}");
+    let start = workshop_sessions::read_agent_line(&line).expect("the agent reads it");
+    assert_eq!(start.model, "example-model");
+    let names: Vec<&str> = start.env.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [workshop_sessions::MARK_ENV, "MW_FACTORY", "MW_REPO", "PATH"]
+    );
+    for kept in [
+        "HOME",
+        "USER",
+        "TMPDIR",
+        "MW_MCP_KEY_FILE",
+        "MW_CHAT_DB",
+        "LD_PRELOAD",
+    ] {
+        assert!(
+            !workshop_sessions::AGENT_ENV.contains(&kept),
+            "{kept} is listed"
+        );
+    }
+    for bad in [
+        String::new(),
+        "not json\n".to_owned(),
+        r#"{"model":"m","env":{"MW_FACTORY":"acme-web","LD_PRELOAD":"/x"}}"#.to_owned(),
+        r#"{"model":"m","env":{"MW_FACTORY":"acme-web","HOME":"/root"}}"#.to_owned(),
+        r#"{"model":"m","env":{"MW_REPO":"acme/web"}}"#.to_owned(),
+        r#"{"model":"m","env":{"MW_FACTORY":"../etc"}}"#.to_owned(),
+        r#"{"model":"a b","env":{"MW_FACTORY":"acme-web"}}"#.to_owned(),
+        r#"{"model":"","env":{"MW_FACTORY":"acme-web"}}"#.to_owned(),
+        r#"{"model":"m","env":{"MW_FACTORY":"acme-web"},"args":["--x"]}"#.to_owned(),
+        r#"{"model":"m","env":{"MW_FACTORY":"acme-web","MW_REPO":"a\u0000b"}}"#.to_owned(),
+        format!(
+            r#"{{"model":"m","env":{{"MW_FACTORY":"acme-web","MW_REPO":"{}"}}}}"#,
+            "x".repeat(workshop_sessions::AGENT_LINE_MAX)
+        ),
+    ] {
+        assert!(
+            workshop_sessions::read_agent_line(&bad).is_err(),
+            "{bad:.120}"
+        );
+    }
+}
+
+/// Every name the workshop gives pi reaches the agent's pi, by the line or
+/// by the agent itself: none is dropped on the way unseen.
+#[test]
+fn every_name_of_pi_env_is_the_lines_or_the_agents_own() {
+    let reach = workshop_sessions::Reach {
+        mcp_url: "http://127.0.0.1:1/mcp".into(),
+        mcp_key_file: "/k".into(),
+        repo: "acme/web".into(),
+        backlog: Some("acme/backlog".into()),
+        components: Some("acme/a".into()),
+    };
+    let own = ["MW_MCP_KEY_FILE", "HOME", "USER", "TMPDIR"];
+    let mut names: Vec<String> = workshop_sessions::pi_env("acme-web", &reach)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    names.extend(
+        workshop_sessions::app_logins("a[bot]", "b[bot]")
+            .into_iter()
+            .map(|(k, _)| k),
+    );
+    names.extend(
+        [
+            "PATH",
+            "LANG",
+            "MW_SKILLS_COMMIT",
+            workshop_sessions::MARK_ENV,
+            workshop_sessions::BOUND_ENV,
+            "INDUSTRY_WORKSHOP_LISTEN",
+        ]
+        .map(String::from),
+    );
+    for name in names {
+        assert!(
+            workshop_sessions::AGENT_ENV.contains(&name.as_str()) || own.contains(&name.as_str()),
+            "{name} would not reach the agent's pi"
+        );
+    }
+}
+
+/// A session given the agent's socket starts no program of its own: it
+/// writes the one line on the socket and talks to the pi on its other end,
+/// as the agent's unit starts it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_reaches_pi_through_the_agents_socket_alone() {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    let dir = dir();
+    let state = dir.path().join("state");
+    let log = dir.path().join("log");
+    let socket = dir.path().join("agent.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    let (agent_state, agent_log) = (state.clone(), log.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = Vec::new();
+            let mut byte = [0u8; 1];
+            while (&stream).read_exact(&mut byte).is_ok() && byte[0] != b'\n' {
+                line.push(byte[0]);
+            }
+            line.push(b'\n');
+            let start = workshop_sessions::read_agent_line(&String::from_utf8_lossy(&line));
+            let _ = seen_tx.send(start.clone());
+            let Ok(start) = start else { continue };
+            let input: OwnedFd = stream.into();
+            let output = input.try_clone().unwrap();
+            let _ = Command::new(fake_pi())
+                .args(pi_args(&agent_state, &start.model))
+                .env_clear()
+                .envs(&start.env)
+                .env("FAKE_PI_LOG", &agent_log)
+                .stdin(Stdio::from(input))
+                .stdout(Stdio::from(output))
+                .spawn()
+                .and_then(|mut pi| pi.wait());
+        }
+    });
+    let store = Arc::new(Kept::default());
+    let spec = Spec {
+        factory: FACTORY.to_string(),
+        program: PathBuf::from("/nonexistent/pi"),
+        args: pi_args(&state, "example-model"),
+        env: vec![("MW_FACTORY".to_string(), FACTORY.to_string())],
+        state,
+        skills: dir.path().join("skills"),
+        scrub: Known::default(),
+        passed: None,
+        shell: None,
+        pass_max_age: None,
+        agent: Some(workshop_sessions::AgentLaunch {
+            socket,
+            model: "example-model".into(),
+        }),
+        logins: Default::default(),
+    };
+    let (notify, _) = broadcast::channel(64);
+    let session = Session::start(
+        spec,
+        KeptEnv::read(|k| std::env::var(k).ok()),
+        store.clone(),
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
+    let r = Running {
+        dir,
+        store,
+        session,
+    };
+    r.session.input(Input::Admin("hello".into()));
+    let lines = r.until("a reply", |l| said(l) == 1).await;
+    assert!(lines.iter().any(|l| l.text == REPLY), "{lines:?}");
+    let start = seen_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the agent was asked")
+        .expect("the line reads");
+    assert_eq!(start.model, "example-model");
+    assert_eq!(
+        start.env.get("MW_FACTORY").map(String::as_str),
+        Some(FACTORY)
+    );
+    assert!(!start.env.contains_key("TMPDIR"), "{:?}", start.env);
+    assert!(!start.env.contains_key("HOME"), "{:?}", start.env);
 }

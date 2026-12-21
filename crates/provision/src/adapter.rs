@@ -590,14 +590,31 @@ pub fn read_rows(l: &Layout) -> Result<Option<RowsDoc>, String> {
 /// `owner/name`) is one of them. The gateway gives that row the files reads
 /// and nothing else, since root on the host loads that repository and the
 /// container holds the row's key.
-pub fn workshop_rows(s: &Settings, settings_repo: &str) -> Result<Vec<Row>, String> {
+///
+/// The chat's verbs may act on what `millwright.env` names beside the
+/// factory's own repository ([`settings::view::workshop_millwright_repos`]),
+/// so each factory that the workshop shows adds those. A value that does not
+/// read adds nothing and is said. A file that cannot be read is an error, as
+/// it is for the settings' own check: what it names is not known, and no row
+/// goes for that.
+pub fn workshop_rows(
+    s: &Settings,
+    settings_repo: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Vec<Row>, String> {
     if s.workshop.is_none() {
         return Ok(Vec::new());
     }
+    let (beside, refused) = settings::view::workshop_millwright_repos(s)?;
+    for line in &refused {
+        say(line);
+    }
+    let components: Vec<&str> = beside.iter().map(String::as_str).collect();
     let named = Named {
         settings: settings_repo,
+        // Each factory may name one of its own, so they are among these.
         backlog: None,
-        components: &[],
+        components: &components,
     };
     settings::view::rows(s, Place::Workshop, &named)
 }

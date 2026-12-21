@@ -1068,3 +1068,34 @@ fn titles_hands_over_what_tehas_api_printed() {
     f.mcp(&["MW_FACTORY_LOGIN=f-bot[bot]"]);
     assert_eq!(f.run(&["titles"]).code, 3, "without a gate, no title");
 }
+
+/// Without industry's gate, as in an agent session of the workshop, which
+/// holds none, every verb that would go through it says so plainly, and
+/// what it then leaves undone: no verb asks the gate, and none passes it
+/// over in silence.
+#[test]
+fn without_a_gate_each_gate_verb_says_the_session_holds_none() {
+    let f = F::new();
+    f.mcp(&["MW_FACTORY_LOGIN=f-bot[bot]"]);
+    let said = |args: &[&str]| {
+        let o = f.run(args);
+        let line = format!("{}: no gate to industry's host", args[0]);
+        assert!(o.err.contains(&line), "{args:?}: {}", o.err);
+        assert!(o.err.contains("MW_GATE is unset"), "{args:?}: {}", o.err);
+        o
+    };
+    assert_eq!(said(&["disk"]).code, 69);
+    assert_eq!(said(&["clean", "--dry-run"]).code, 69);
+    let sweep = said(&["status", "--sweep"]);
+    assert!(sweep.err.contains("drained or stopped"), "{}", sweep.err);
+    let stale = said(&["stale"]);
+    assert!(stale.err.contains("nothing is taken over"), "{}", stale.err);
+    let titles = said(&["titles"]);
+    assert_eq!(titles.code, 3, "no title is written");
+    assert!(titles.err.contains("no title is written"), "{}", titles.err);
+    assert!(
+        !f.read("ssh.log").lines().any(|l| l.starts_with("gate ")),
+        "{}",
+        f.read("ssh.log")
+    );
+}

@@ -2,6 +2,15 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
+# What the gate asks of a tag, before anything is built or published: the
+# tag is the program's version; for a candidate and a final, every Kani
+# proof passed on its commit (the job `proofs`) and the count of lines that
+# still name GitHub holds (scripts/riphub-count.py --gate on that commit:
+# the ceiling .tehas/riphub-count.max equals the measurement and every
+# package counted has its row in .tehas/riphub-exceptions.tsv); then
+# scripts/verify.sh, without its larger runs for an alpha, and the
+# release's own checks.
+#
 # A tag is vX.Y.Z, or a pre-release vX.Y.Z-alpha.N, vX.Y.Z-beta.N or
 # vX.Y.Z-rc.N. A
 # pre-release is published as a GitHub pre-release and never as the latest
@@ -169,6 +178,25 @@ jobs:
             echo "PRERELEASE=false" >>"$GITHUB_ENV"
             echo "MAKE_LATEST=true" >>"$GITHUB_ENV"
           fi
+      - name: the count of lines that name GitHub
+        # A candidate and a final are released only when the counter of the
+        # tag's own commit holds there: its ceiling is the measurement and
+        # every package counted has its exception row. Each line it prints
+        # is a refusal. It reads the commit from git alone, so the one
+        # commit the checkout fetches is enough. An alpha and a beta are not
+        # counted. crates/industry-host/tests/it/host_release.rs holds this
+        # step to its place and its tags.
+        run: |
+          case $TAG in
+            *-alpha.* | *-beta.*) echo "no count gate for $TAG: an alpha and a beta are not counted" ;;
+            *)
+              if ! python3 -I scripts/riphub-count.py --commit HEAD --gate; then
+                echo "the count gate refused $TAG; nothing was built or published" >&2
+                exit 1
+              fi
+              echo "the count holds at $TAG"
+              ;;
+          esac
       - name: minisign and zig at pinned versions
         run: |
           # minisign 0.12 and zig 0.14.1, checked against their hashes.

@@ -51,6 +51,7 @@ fn start_told(
         passed: None,
         shell: None,
         pass_max_age: None,
+        agent: None,
         logins,
     };
     let (notify, heard) = broadcast::channel(64);

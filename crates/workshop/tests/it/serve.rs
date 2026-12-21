@@ -301,7 +301,7 @@ impl Setup {
     /// Gives the settings checkout an origin, and that repository a row of
     /// its own, so the settings pull's keeper gets a token.
     fn settings_of_a_repository(&self) {
-        let origin = format!("https://github.com/{SETTINGS_REPO}.git");
+        let origin = format!("https://fake.test/{SETTINGS_REPO}.git");
         for words in [
             &["init", "--quiet"][..],
             &["remote", "add", "origin", origin.as_str()],
@@ -1170,7 +1170,8 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     ] {
         let (status, _, body) = s.request("GET", host, path, None, None).await;
         assert_eq!(status, 200, "{host}{path}");
-        assert!(body.contains("Sign in with GitHub"), "{host}{path}");
+        let button = format!("Sign in with {}", port_site::entry::label());
+        assert!(body.contains(&button), "{host}{path}");
         assert!(body.contains("href=\"/auth/signin?back="), "{host}{path}");
     }
     // The chat's pages ask the landing site, where a person signs in.
@@ -2099,7 +2100,7 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
         .request("GET", "industry.tehas", "/auth/take?code=x", None, None)
         .await;
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains("Sign in with GitHub"));
+    assert!(body.contains(&format!("Sign in with {}", port_site::entry::label())));
 }
 
 /// systemd stops the service with SIGTERM. Workshop then closes each pi's

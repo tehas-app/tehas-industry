@@ -58,10 +58,7 @@ fn reach(
     };
     for (target, _) in reached.iter().filter(|(_, ok)| !ok) {
         match target {
-            Reach::CodeHost(h) if needed(h) => failed.push(format!(
-                "a container on the bridge cannot reach {}",
-                h.as_str()
-            )),
+            Reach::CodeHost(h) if needed(h) => failed.push(unreached(h.as_str())),
             Reach::CodeHost(h) => say(&format!(
                 "a container on the bridge cannot reach {}: the factories download no file from it",
                 h.as_str()
@@ -71,6 +68,28 @@ fn reach(
             )),
         }
     }
+}
+
+/// The check's line for a host no factory works without that a container
+/// on the bridge cannot reach.
+fn unreached(host: &str) -> String {
+    format!("a container on the bridge cannot reach {host}")
+}
+
+/// The hosts no factory works without that `failed`, the lines of a failed
+/// check, says a container on the bridge cannot reach, in the plugin's order.
+/// The upgrade names them when it puts the host back, so that a firewall
+/// is not read as a fault of the release.
+pub fn unreached_code_hosts(failed: &str) -> Vec<String> {
+    let hosts = provision::github::vetted_entry()
+        .and_then(|e| provision::github::code_hosts(&e))
+        .unwrap_or_default();
+    hosts
+        .into_iter()
+        .filter(|h| h.needed)
+        .map(|h| h.name.as_str().to_owned())
+        .filter(|h| failed.lines().any(|l| l == unreached(h)))
+        .collect()
 }
 
 /// One read says the machine is gone and the strict read says it is there:
@@ -397,7 +416,8 @@ fn workshop_pins<R: HostRunner>(
     // With no answers on the host the settings repository has no name here,
     // and then no row of it is asked for either.
     let answers = provision::layout::load(l).ok().flatten();
-    let held = match provision::workshop_rows(s, "") {
+    // What a file of the millwright names is said once, below.
+    let held = match provision::workshop_rows(s, "", &mut |_| {}) {
         // Settings that load with no factory for it have no [workshop].
         Ok(shown) if shown.is_empty() => workshop_row(l).then(|| {
             "the settings have no [workshop], so the gateway serves the workshop the files of the \
@@ -421,7 +441,7 @@ fn workshop_pins<R: HostRunner>(
     let settings_repo = answers
         .and_then(|a| super::adapter::settings_repo(&a.settings_url).ok())
         .unwrap_or_default();
-    let mut unknown = provision::workshop_rows(s, &settings_repo).unwrap_or_default();
+    let mut unknown = provision::workshop_rows(s, &settings_repo, say).unwrap_or_default();
     unknown.retain(|want| {
         !rows
             .rows

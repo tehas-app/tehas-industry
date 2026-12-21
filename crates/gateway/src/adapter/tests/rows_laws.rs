@@ -4,12 +4,14 @@
 //! no raw token, no version 1, and its own project alone. Client a is the
 //! factory acme-web, b a row of the host and c a row of the workshop.
 
+use super::super::shown::Script;
 use super::board_laws::{board_body, persisted_target, released_text};
 use super::mint_laws::{
     CLIENT_ID, CLIENT_SECRET, GOOD_SIGNIN_V2, Goes, MINTED, SETTINGS_REPO, USER_TOKEN, adapter_v2,
     add_factory, forwarded, github, have_read, holds_no_secret, industry_toml, mints, of_repo,
     of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, show, signin_v2,
-    start_shipped_as, start_shipped_reading, start_shipped_saying, start_signing_at, webflow,
+    start_shipped_as, start_shipped_reading, start_shipped_saying, start_shipped_shown,
+    start_signing_at, webflow,
 };
 use super::*;
 use port_site::entry::SHIPPED_LIST;
@@ -131,8 +133,8 @@ async fn a_row_of_the_workshop_is_given_no_raw_token() {
 }
 
 /// The agent's word is minted for a row of the workshop, on both roads that
-/// ask by a word, a path of the API and a stored query: the code read and
-/// not written, the tickets and the changes written, on its one repository.
+/// ask by a word, a path of the API and a stored query: the code and the
+/// changes read and not written, the tickets written, on its one repository.
 /// A factory and a row of the host are refused it on both, with nothing
 /// asked of the supplier.
 #[tokio::test]
@@ -167,7 +169,7 @@ async fn agent_is_minted_for_a_row_of_the_workshop_alone() {
             [of_web(&[
                 ("contents", "read"),
                 ("issues", "write"),
-                ("pull_requests", "write"),
+                ("pull_requests", "read"),
                 ("metadata", "read"),
                 ("actions", "read"),
                 ("checks", "read"),
@@ -457,6 +459,265 @@ async fn the_workshop_is_served_what_the_settings_show_now() {
     served("e", "acme/depot", when).await;
     served("c", "acme/web", when).await;
     own(when).await;
+}
+
+/// acme-web's `millwright.env` in the settings `conf`, naming `lines` after
+/// its own.
+fn millwright_says(conf: &std::path::Path, lines: &str) {
+    let at = conf.join("factories/acme-web/millwright.env");
+    std::fs::write(at, format!("MW_FACTORY=acme-web\n{lines}")).unwrap();
+}
+
+/// A backlog and a component of acme-web, the factory's own repository
+/// named once more, and a component with none.
+const NAMED: &str =
+    "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/web parts=Acme/Parts host=-\"\n";
+const BACKLOG: Placed = ("c", "workshop", "0000beef", "acme/backlog");
+const PARTS: Placed = ("d", "workshop", "0000feed", "acme/parts");
+
+/// The asks of a row of the workshop on `repo`, by `word`: a read on a path,
+/// a ticket written and a stored query.
+fn verbs_of(repo: &str, word: &str) -> [(String, String); 3] {
+    let api = shipped_api();
+    let own = format!("{api}{}", own_project().replace("acme/web", repo));
+    let (owner, name) = repo.split_once('/').unwrap();
+    let headers = format!("Tehas-Scope: {word}\r\nContent-Type: application/json\r\n");
+    let query = board_body(
+        "Repository",
+        &released_text("Repository"),
+        &format!(r#"{{"owner":"{owner}","name":"{name}"}}"#),
+    );
+    [
+        (
+            format!("a read by {word}"),
+            adapter_v2(&format!("{own}/issues"), word, FAR),
+        ),
+        (
+            format!("a ticket by {word}"),
+            request_v2(
+                "POST",
+                "adapter",
+                &format!("{own}/issues"),
+                &headers,
+                "{}",
+                FAR,
+            ),
+        ),
+        (
+            format!("a stored query by {word}"),
+            request_v2(
+                "POST",
+                "adapter",
+                &persisted_target(),
+                &headers,
+                &query,
+                FAR,
+            ),
+        ),
+    ]
+}
+
+/// Everything else a row of the workshop may send on `repo`: the words that
+/// write code, each raw mint, a person, a request with no credential, the
+/// App's question and a sign-in.
+fn not_verbs_of(repo: &str) -> Vec<(String, String)> {
+    let api = shipped_api();
+    let own = format!("{api}{}", own_project().replace("acme/web", repo));
+    let mut asks: Vec<(String, String)> = ["full", "session"]
+        .iter()
+        .flat_map(|word| verbs_of(repo, word))
+        .collect();
+    for word in ["full", "session", "read", "agent", "files"] {
+        asks.push((format!("raw {word}"), raw(word)));
+    }
+    let account =
+        format!("Authorization: {PERSON_TOKEN}\r\nTehas-Port-Method: code-host.facts\r\n");
+    asks.extend([
+        (
+            "a person".to_owned(),
+            request_v2("GET", "person", &own, &account, "", FAR),
+        ),
+        (
+            "none".to_owned(),
+            request_v2("GET", "none", &own, "", "", FAR),
+        ),
+        (
+            "the App".to_owned(),
+            raw("files").replacen("POST /v2/mint/files", "GET /v2/app", 1),
+        ),
+        ("a sign-in".to_owned(), signin_v2(GOOD_SIGNIN_V2)),
+    ]);
+    asks
+}
+
+/// The workshop's row of a repository that `MW_BACKLOG` or `MW_COMPONENTS`
+/// of a factory the workshop shows names, and that is no project, is given
+/// what the chat's verbs ask there and no more: the agent's word and `read`,
+/// on a path and in a stored query, a token of that one repository each, the
+/// code read and never written. Every other ask is refused, with nothing
+/// asked of the supplier.
+#[tokio::test]
+async fn a_row_of_what_the_millwright_names_is_given_the_verbs_words_alone() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        millwright_says(conf, NAMED);
+    })
+    .await;
+    place(&run, &[BACKLOG, PARTS]);
+    for (letter, _, _, repo) in [BACKLOG, PARTS] {
+        for (what, ask) in not_verbs_of(repo) {
+            let got = send_as(&run, letter, &ask).await;
+            refused_with(&got, "scope", &format!("{repo}: {what}"));
+        }
+        nothing_left(&sup, repo);
+        let before = mints(&sup).len();
+        for word in ["agent", "read"] {
+            for (what, ask) in verbs_of(repo, word) {
+                let got = send_as(&run, letter, &ask).await;
+                if what.starts_with("a ticket") && word == "read" {
+                    // The road is open; the supplier is the one who says no.
+                    assert_ne!(header_of(&got, UPSTREAM_ERROR), Some("scope"), "{got}");
+                } else {
+                    assert_eq!(status_of(&got), 200, "{repo}: {what}: {got}");
+                }
+            }
+        }
+        let (_, name) = repo.split_once('/').unwrap();
+        let agent = of_repo(
+            name,
+            &[
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "read"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        );
+        let read = of_repo(
+            name,
+            &[
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+            ],
+        );
+        assert_eq!(mints(&sup)[before..], [agent, read], "{repo}");
+        sup.got.lock().unwrap().clear();
+    }
+}
+
+/// A pull that lands while a request of the workshop's row of
+/// `acme/backlog` is judged does not leave the row unheld: before the pull
+/// `MW_BACKLOG` names it, after it nothing does, and each question to what
+/// the settings give the rows reads the next of the two. The row is judged
+/// by one reading, so a word that writes code is refused, with nothing
+/// asked of the supplier, wherever the pull lands.
+#[tokio::test]
+async fn a_pull_between_two_questions_leaves_no_row_unheld() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let script = Script::default();
+    let shown = Shown::scripted(&script);
+    let run = start_shipped_shown(
+        sup.addr,
+        None,
+        SHIPPED_LIST,
+        None,
+        &[],
+        None,
+        (|_: &std::path::Path| {}, Some(shown)),
+    )
+    .await;
+    place(&run, &[BACKLOG]);
+    let (letter, _, _, repo) = BACKLOG;
+    let projects = vec!["acme/web".to_owned()];
+    let named = (projects.clone(), vec![repo.to_owned()]);
+    let neither = (projects, Vec::new());
+    for before in 0..4 {
+        for word in ["full", "session"] {
+            for (what, ask) in verbs_of(repo, word) {
+                {
+                    let mut script = script.lock().unwrap();
+                    script.clear();
+                    script.extend(std::iter::repeat_n(named.clone(), before));
+                    script.extend(std::iter::repeat_n(neither.clone(), 8));
+                }
+                let got = send_as(&run, letter, &ask).await;
+                let when = format!("the pull after {before} questions: {what}");
+                refused_with(&got, "scope", &when);
+            }
+        }
+    }
+    nothing_left(&sup, repo);
+}
+
+/// One gateway, never started anew, as acme-web's `millwright.env` changes
+/// under it. The workshop's row of a repository is given the verbs' words
+/// while a setting names it, and refused every word once none does: when
+/// `MW_BACKLOG` goes, when a value is of another shape, which names nothing,
+/// and when the workshop no longer shows the factory. A setting that comes
+/// back is served again with no restart, and a repository no setting names is
+/// refused all the while.
+#[tokio::test]
+async fn a_row_of_what_the_millwright_names_goes_with_its_setting() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        add_factory(conf, "beta-web", "beta/web");
+        show(conf, &["acme-web", "beta-web"]);
+        millwright_says(conf, NAMED);
+    })
+    .await;
+    let conf = run.dir.join("settings");
+    let other: Placed = ("e", "workshop", "0000cafe", "acme/other");
+    place(&run, &[BACKLOG, PARTS, other]);
+    let served = async |(letter, _, _, repo): Placed<'_>, when: &str| {
+        for word in ["agent", "read"] {
+            let (what, ask) = &verbs_of(repo, word)[0];
+            let got = send_as(&run, letter, ask).await;
+            assert_eq!(status_of(&got), 200, "{when}: {repo}: {what}: {got}");
+        }
+    };
+    let refused = async |(letter, _, _, repo): Placed<'_>, when: &str| {
+        let before = sup.got.lock().unwrap().len();
+        for word in ["agent", "read", "full", "session"] {
+            for (what, ask) in verbs_of(repo, word) {
+                let got = send_as(&run, letter, &ask).await;
+                refused_with(&got, "scope", &format!("{when}: {repo}: {what}"));
+            }
+        }
+        let after = sup.got.lock().unwrap().len();
+        assert_eq!(after, before, "{when}: {repo}: a request left");
+    };
+
+    let when = "both named";
+    served(BACKLOG, when).await;
+    served(PARTS, when).await;
+    refused(other, when).await;
+
+    let when = "MW_BACKLOG taken out";
+    millwright_says(&conf, "MW_COMPONENTS=parts=acme/parts\n");
+    refused(BACKLOG, when).await;
+    served(PARTS, when).await;
+
+    let when = "a value of another shape";
+    millwright_says(
+        &conf,
+        "MW_BACKLOG=backlog\nMW_COMPONENTS=parts=acme/parts\n",
+    );
+    refused(BACKLOG, when).await;
+    refused(PARTS, when).await;
+
+    let when = "both named again";
+    millwright_says(&conf, NAMED);
+    served(BACKLOG, when).await;
+    served(PARTS, when).await;
+
+    let when = "acme-web no longer shown";
+    show(&conf, &["beta-web"]);
+    refused(BACKLOG, when).await;
+    refused(PARTS, when).await;
+    refused(other, when).await;
 }
 
 /// One gateway, never started anew, over its settings as they change under

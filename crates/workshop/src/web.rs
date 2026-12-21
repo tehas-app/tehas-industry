@@ -108,7 +108,7 @@ pub const MESSAGE_MAX: usize = 8 << 10;
 pub const LOG_MAX: usize = 60_000;
 /// Why a signed-in person may not act in a factory's chat, and the fix.
 pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
-     Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
+     Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
 /// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
 pub const MESSAGES_PER_HOUR: usize = 10;
 const MESSAGE_WINDOW: i64 = 3600;

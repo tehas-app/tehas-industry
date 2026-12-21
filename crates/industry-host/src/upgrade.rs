@@ -3,6 +3,8 @@
 //! before it are kept as `.prev`, and a failed check puts them back. Then,
 //! when the workshop's container is there, `workshop create` gives it the new
 //! programs and skills and restarts the workshop. It never touches a factory.
+//! On the way back to a release before the adapter hosts, it stops and
+//! disables them, once that release has taken the host and the container.
 
 use std::io;
 use std::path::Path;
@@ -319,6 +321,77 @@ fn a_key_is_read(tokens: &str) -> Result<(), String> {
     })
 }
 
+/// The first release that reads the adapter's app's secrets under their
+/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]). Every
+/// release before it reads the old `INDUSTRY_GITHUB_*` names alone.
+const NEW_SECRET_NAMES: &str = "v2.2.0-alpha.9";
+
+/// On the way back to `tag`, a release before [`NEW_SECRET_NAMES`]: each
+/// of the app's secrets that release reads (its key, its client's id and
+/// secret) and that the shared layer sets under its new name is written
+/// under its old name too, with the value this release acts with. Called
+/// before anything else on the host changes. Without it the host would run
+/// `tag` while the workshop's container, whose `workshop create` finds no
+/// key under the old name, stays on this release. The values go to
+/// `systemd-creds` on standard input alone, never on a command line or in a
+/// line said. A layer that cannot be read or written stops the upgrade
+/// with the step a person takes, and nothing else changed.
+fn old_secret_names<R: Runner>(
+    r: &R,
+    l: &Layout,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use settings::AppSecret;
+    if version(tag)? >= version(NEW_SECRET_NAMES)? {
+        return Ok(());
+    }
+    let layer = creds::layer(None);
+    let stop = |e: String, names: &[&str]| {
+        let steps: Vec<String> = names
+            .iter()
+            .map(|n| format!("sudo industry secrets set {n}"))
+            .collect();
+        format!(
+            "{tag} reads the adapter's app's secrets under their old names alone, and they \
+             could not be written from the new ones: {e}\nset them first, each value on \
+             standard input: {}; then run the upgrade again; nothing was changed",
+            steps.join("; ")
+        )
+    };
+    let all: Vec<&str> = [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret]
+        .iter()
+        .map(|w| w.names()[1])
+        .collect();
+    let text = creds::read(r, l, &layer).map_err(|e| stop(e, &all))?;
+    let mut out = text.clone();
+    let mut written = Vec::new();
+    for which in [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret] {
+        let [new, old] = which.names();
+        let filled =
+            |n: &str| settings::envfile::value_of(&text, n).filter(|v| !v.trim().is_empty());
+        let Some(value) = filled(new) else { continue };
+        let was = filled(old);
+        if was.as_deref() == Some(value.as_str()) {
+            continue;
+        }
+        out = creds::set_value(&out, old, &value).map_err(|e| stop(e, &[old]))?;
+        written.push((old, new, was.is_some()));
+    }
+    if written.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = written.iter().map(|(old, _, _)| *old).collect();
+    creds::write(r, l, &layer, &out, say).map_err(|e| stop(e, &names))?;
+    for (old, new, replaced) in written {
+        let how = if replaced { "replaced" } else { "set" };
+        say(&format!(
+            "{old} {how} in {layer} with the value of {new}: {tag} reads the old name alone"
+        ));
+    }
+    Ok(())
+}
+
 /// Upgrade to `wanted`, or the newest release. `current` is this
 /// program's version, the binary's (`industry::version`), which a release
 /// is compared with. The tarball is checked against its `.sha256` here
@@ -478,6 +551,7 @@ pub fn run<R: HostRunner>(
         Ok(loaded) => loaded,
         Err(_) => {
             drop(pending);
+            old_secret_names(r, l, &tag, say)?;
             return hand_over(r, l, &new, &tag, current, say);
         }
     };
@@ -954,7 +1028,8 @@ fn finish<R: HostRunner>(
         skills: l.skills().is_dir(),
     };
     // Every gate that refuses has passed: only now are the settings and the
-    // secrets rewritten.
+    // secrets rewritten, the old names of the app's secrets first.
+    old_secret_names(r, l, tag, say)?;
     apply_rewrite(r, l, dir, pending, say)?;
     // What stands at the installer place decides its keeping in the swap.
     // The placing above may have stood that very folder in this very run
@@ -1023,20 +1098,99 @@ fn finish<R: HostRunner>(
             } else {
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
+            // The switch is certain here: the host's adapter hosts, which
+            // a release before them does not use, stop now and not before.
+            let leaves = leaves_the_adapter_hosts(current, tag)?;
+            let why = format!("{tag} does not use the adapter host");
+            let mut left = Vec::new();
+            if leaves {
+                for unit in crate::adapter::host_units(l) {
+                    let off = argv_owners::systemd_argv("disable", &["--now"], &unit);
+                    say(&format!("stop and disable {unit}: {why}"));
+                    let failed = match r.ask(off[0], &strs(&off[1..])) {
+                        Ok(o) if o.ok() => continue,
+                        Ok(o) => o.failure(),
+                        Err(e) => e.to_string(),
+                    };
+                    left.push((
+                        format!("{unit}: {failed}"),
+                        format!("sudo {}", off.join(" ")),
+                    ));
+                }
+            }
             // A failure that ran out its bound says the bring-up may still
             // be running or done, and names its unit to wait for or stop,
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            workshop(r, l, s, dir, say).map_err(|e| {
+            let brought = workshop(r, l, s, dir, say).map_err(|e| {
                 format!(
                     "upgraded to {tag}, but the workshop's container did not report taking it: \
                      {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
                      it first; then sudo industry workshop create brings it up to date again"
                 )
-            })
+            });
+            let mut failed = Vec::new();
+            if !left.is_empty() {
+                failed.push(hosts_left(tag, current, &left));
+            }
+            match brought {
+                // The container's adapter hosts are its 2.2 workshop's until
+                // the release's own create has taken the container.
+                Ok(Brought::Taken) if leaves => {
+                    let mut left = Vec::new();
+                    match service_containers::workshop::adapter_hosts_down(r, &why) {
+                        Ok(down) => {
+                            for (unit, step) in down {
+                                if let Err(e) = run_steps(r, &[step], say) {
+                                    left.push((e, in_container(r, &unit)));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let unread = format!("the container's rows do not read: {e}");
+                            for (unit, stop) in unread_rows(r, l) {
+                                let why = match unit {
+                                    Some(u) => format!("{u}: {unread}"),
+                                    None => unread.clone(),
+                                };
+                                left.push((why, stop));
+                            }
+                        }
+                    }
+                    if !left.is_empty() {
+                        failed.push(hosts_left(tag, current, &left));
+                    }
+                }
+                // A container that may stand is not one that is gone: its
+                // adapter hosts may still run, and the release's own create
+                // knows nothing of them, so the words name them.
+                Ok(Brought::Untold(e)) if leaves => {
+                    if let Some(run) = still_run(r, l, current, tag, &why) {
+                        failed.push(format!(
+                            "upgraded to {tag}, but whether the workshop's container is here \
+                             could not be told: {e}{run}"
+                        ));
+                    }
+                }
+                Ok(_) => {}
+                Err(mut e) => {
+                    if leaves && let Some(run) = still_run(r, l, current, tag, &why) {
+                        e.push_str(&run);
+                    }
+                    failed.push(e);
+                }
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(failed.join("\n"))
+            }
         }
         Err(failed) => {
+            if let Some(line) = bridge_cause(&failed) {
+                say(&line);
+            }
             say(&format!("{tag} failed its check; putting v{current} back"));
             restore(r, l, &kept, &added, installer.as_ref(), say)
                 .map_err(|e| format!("{failed}\nand putting it back: {e}"))?;
@@ -1073,6 +1227,28 @@ fn finish<R: HostRunner>(
             }
         }
     }
+}
+
+/// The cause of a failed check when it is the host's network and not the
+/// release: a container on the bridge cannot reach a host no factory works
+/// without. The release put back needs it as much, so the words say what
+/// to open first before the upgrade runs again.
+fn bridge_cause(failed: &str) -> Option<String> {
+    let hosts = check::unreached_code_hosts(failed);
+    if hosts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the check needs {} reachable from a container on the host's bridge, and {}: \
+         open first the host's firewall for the bridge's traffic out (with Docker on the host, \
+         systemctl status industry-forward and iptables -S DOCKER-USER), then run the upgrade again",
+        hosts.join(" and "),
+        if hosts.len() == 1 {
+            "it is not"
+        } else {
+            "they are not"
+        }
+    ))
 }
 
 fn path(p: &Path) -> String {
@@ -1340,6 +1516,97 @@ fn restore<R: Runner>(
     run_steps(r, &back, say)
 }
 
+/// The release line from which a host runs the adapter hosts: every
+/// release of 2.2, its pre-releases too, has them, and none of 2.1.
+const ADAPTER_HOSTS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 2,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// the adapter hosts behind: the program running has them and the release
+/// it puts in place has none, so nothing else stops them.
+fn leaves_the_adapter_hosts(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= ADAPTER_HOSTS_SINCE
+        && version(tag)?.version < ADAPTER_HOSTS_SINCE)
+}
+
+/// The words for the adapter hosts that did not stop on the way back: why
+/// each did not, and the command that stops it.
+fn hosts_left(tag: &str, current: &str, left: &[(String, String)]) -> String {
+    let mut words = format!(
+        "upgraded to {tag}, but adapter hosts of v{current}, which {tag} does not use, \
+         did not stop:"
+    );
+    for (why, stop) in left {
+        words.push_str(&format!("\n  {why}\n  stop it with {stop}"));
+    }
+    words
+}
+
+/// The words that the container's adapter hosts of `current` still run,
+/// each with the command that stops it once the container has taken `tag`;
+/// none when its rows say it has none. When its rows cannot be read, the
+/// host's own rows file names them, as [`unread_rows`] says.
+fn still_run<R: Runner>(r: &R, l: &Layout, current: &str, tag: &str, why: &str) -> Option<String> {
+    let units: Vec<String> = match service_containers::workshop::adapter_hosts_down(r, why) {
+        Ok(d) => d.into_iter().map(|(u, _)| in_container(r, &u)).collect(),
+        Err(_) => unread_rows(r, l)
+            .into_iter()
+            .map(|(_, stop)| stop)
+            .collect(),
+    };
+    (!units.is_empty()).then(|| {
+        format!(
+            "\nthe adapter hosts of v{current} in the container still run, \
+             and {tag} does not use them: once the container has taken {tag}, \
+             stop them with {}",
+            units.join("; ")
+        )
+    })
+}
+
+/// The container's adapter hosts when its own rows cannot be read, each
+/// with the command that stops it: the workshop's rows of the host's own
+/// rows file name them. When that file names none, or does not read, one
+/// command stops every adapter host the container has, unit by unit.
+fn unread_rows<R: Runner>(r: &R, l: &Layout) -> Vec<(Option<String>, String)> {
+    match crate::adapter::workshop_units(l) {
+        Some(units) => units
+            .into_iter()
+            .map(|u| {
+                let stop = in_container(r, &u);
+                (Some(u), stop)
+            })
+            .collect(),
+        None => vec![(None, in_container_as(r, EVERY_ADAPTER_HOST))],
+    }
+}
+
+/// The command, run in the container, that stops and disables each
+/// adapter host whose unit file stands there.
+const EVERY_ADAPTER_HOST: &str = "sh -c 'for u in /etc/systemd/system/industry-adapter@*.service; \
+     do [ -f \"$u\" ] && systemctl disable --now \"$(basename \"$u\")\"; done'";
+
+/// The command a person runs to stop and disable `unit` in the
+/// workshop's container.
+fn in_container<R: Runner>(r: &R, unit: &str) -> String {
+    in_container_as(r, &format!("systemctl disable --now {unit}"))
+}
+
+/// The command a person runs to run `command` in the workshop's container.
+fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
+    let project = r
+        .project()
+        .map(|p| format!(" --project {p}"))
+        .unwrap_or_default();
+    format!(
+        "sudo incus{project} exec {} -- {command}",
+        service_containers::workshop::CONTAINER
+    )
+}
+
 /// The workshop's container brought up to date by the program now in place,
 /// when the settings have the workshop and its container is there: the host's
 /// copies of its programs and skills are new, but the workshop runs the copies
@@ -1353,22 +1620,22 @@ fn workshop<R: Runner>(
     current: &settings::Settings,
     dir: &Path,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Brought, String> {
     if current.workshop.is_none() {
-        return Ok(());
+        return Ok(Brought::NotThere);
     }
     match service_containers::workshop::has_container(r) {
         Ok(true) => {}
         Ok(false) => {
             say("no workshop container here; workshop create makes it");
-            return Ok(());
+            return Ok(Brought::NotThere);
         }
         Err(e) => {
             say(&format!(
                 "cannot tell whether the workshop container is here: {e}; \
                  workshop create brings it up"
             ));
-            return Ok(());
+            return Ok(Brought::Untold(e.to_string()));
         }
     }
     let layer = l
@@ -1391,7 +1658,7 @@ fn workshop<R: Runner>(
     args.extend(elevate_workshop(l, dir, layer));
     say(what);
     match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
-        Ok(out) if out.ok() => Ok(()),
+        Ok(out) if out.ok() => Ok(Brought::Taken),
         // systemd counts an end by a termination signal as clean and
         // reports it as success: the supervisor of the elevated line
         // turns it into the stopped code, which says so here; the caller
@@ -1418,6 +1685,19 @@ fn workshop<R: Runner>(
         }
         Err(e) => Err(format!("{what}: {e}")),
     }
+}
+
+/// What became of the workshop's container on an upgrade that did not fail
+/// to bring it up.
+#[derive(Debug, PartialEq, Eq)]
+enum Brought {
+    /// The bring-up ran and reported taking the release.
+    Taken,
+    /// The settings have no workshop, or its container is not there.
+    NotThere,
+    /// Whether its container is there could not be told, for this reason:
+    /// it may stand and run what the release before put in it.
+    Untold(String),
 }
 
 /// The unit `systemd-run` runs the bring-up as, named so that it can be

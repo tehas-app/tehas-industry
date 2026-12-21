@@ -21,9 +21,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::io::AsyncWrite;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 use wire::Beat;
 
@@ -129,6 +131,126 @@ pub struct Spec {
     /// `MW_PASS_MAX_AGE` in seconds: a run open longer than this is ended,
     /// so the next pass can start. `None` never ends one.
     pub pass_max_age: Option<u32>,
+    /// The agent's socket, where pi runs as a user of its own (DS2 3.6):
+    /// the session then starts no program. It writes one line on the
+    /// socket ([`agent_line`]) and talks to the pi the agent's unit starts
+    /// on the same stream. `None` starts `program` itself, as the
+    /// workshop's own user.
+    pub agent: Option<AgentLaunch>,
+}
+
+/// pi started by the agent's unit, on the agent's socket.
+#[derive(Debug, Clone)]
+pub struct AgentLaunch {
+    /// The socket the agent's unit listens on, which the workshop's user
+    /// alone may open.
+    pub socket: PathBuf,
+    /// The model pi is started with.
+    pub model: String,
+}
+
+/// The names of pi's environment that the agent's line carries, and no
+/// other: the workshop's home, its user, its scratch, its chat and the
+/// files that hold its secrets stay behind. The agent gives pi its own
+/// home, scratch and key in their place.
+pub const AGENT_ENV: [&str; 15] = [
+    "PATH",
+    "LANG",
+    "MW_FACTORY",
+    "MW_REACH",
+    "MW_WATCHED",
+    "MW_MCP_URL",
+    "MW_REPO",
+    "MW_BACKLOG",
+    "MW_COMPONENTS",
+    "MW_MILLWRIGHT_LOGIN",
+    "MW_FACTORY_LOGIN",
+    "MW_SKILLS_COMMIT",
+    "INDUSTRY_WORKSHOP_LISTEN",
+    leftovers::MARK_ENV,
+    crate::shell::BOUND_ENV,
+];
+
+/// The longest line the agent reads, its newline included.
+pub const AGENT_LINE_MAX: usize = 64 << 10;
+
+/// The longest value of one name on the agent's line.
+const AGENT_VALUE_MAX: usize = 4096;
+
+/// What the agent's line says: pi's model, and its environment of the
+/// listed names, among them `MW_FACTORY`, the factory's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentStart {
+    pub model: String,
+    pub env: BTreeMap<String, String>,
+}
+
+impl AgentStart {
+    /// The factory pi is started for.
+    pub fn factory(&self) -> &str {
+        self.env.get("MW_FACTORY").map_or("", String::as_str)
+    }
+}
+
+/// The one line the workshop writes on the agent's socket: pi's model and
+/// the listed names of `env` ([`AGENT_ENV`]), as one line of JSON. A name
+/// given twice keeps its last value, as a command's environment does.
+pub fn agent_line(model: &str, env: &[(String, String)]) -> String {
+    let env: BTreeMap<&str, &str> = env
+        .iter()
+        .filter(|(name, _)| AGENT_ENV.contains(&name.as_str()))
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let mut line = serde_json::json!({ "model": model, "env": env }).to_string();
+    line.push('\n');
+    line
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentWire {
+    model: String,
+    env: BTreeMap<String, String>,
+}
+
+/// The agent's reading of the workshop's line. Err, in plain words: the
+/// line is longer than [`AGENT_LINE_MAX`], is not the one line of JSON of
+/// that shape, names a model that is not one word, a name outside
+/// [`AGENT_ENV`], a value with a NUL or longer than the bound, or no
+/// factory by its name.
+pub fn read_agent_line(line: &str) -> Result<AgentStart, String> {
+    if line.len() > AGENT_LINE_MAX {
+        return Err(format!("the line is longer than {AGENT_LINE_MAX} bytes"));
+    }
+    let text = line.strip_suffix('\n').unwrap_or(line);
+    if text.contains('\n') {
+        return Err("the line is more than one line".into());
+    }
+    let wire: AgentWire =
+        serde_json::from_str(text).map_err(|e| format!("the line does not read: {e}"))?;
+    let model = wire.model;
+    if model.is_empty() || model.len() > 200 || !model.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(format!("the model {model:?} is not one word"));
+    }
+    for (name, value) in &wire.env {
+        if !AGENT_ENV.contains(&name.as_str()) {
+            return Err(format!("{name} is not a name the agent's pi is given"));
+        }
+        if value.contains('\0') || value.len() > AGENT_VALUE_MAX {
+            return Err(format!("{name}'s value is not one the agent's pi is given"));
+        }
+    }
+    let start = AgentStart {
+        model,
+        env: wire.env,
+    };
+    if !settings::is_name(start.factory()) {
+        return Err(format!(
+            "MW_FACTORY {:?} is not a factory's name",
+            start.factory()
+        ));
+    }
+    Ok(start)
 }
 
 /// A millwright pass that settled, and the shift it ran in.
@@ -369,6 +491,8 @@ impl Session {
             pacer: Pacer::new(schedule, shift),
             child: None,
             stdin: None,
+            agent_up: false,
+            reader: None,
             generation: 0,
             turn: Turn::default(),
             shift_id: None,
@@ -448,7 +572,13 @@ struct Keeper {
     notify: broadcast::Sender<(String, i64)>,
     pacer: Pacer,
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
+    /// pi's input: its stdin, or the writing half of the agent's stream.
+    stdin: Option<Box<dyn AsyncWrite + Send + Unpin>>,
+    /// Whether a pi on the agent's socket is up: it has no child here.
+    agent_up: bool,
+    /// The task that reads pi's output, ended where the agent's stream is
+    /// closed, so the agent hears it.
+    reader: Option<JoinHandle<()>>,
     /// This pi's row in the store's `shifts`, if it could be written.
     shift_id: Option<i64>,
     /// The skills this pi started with, if the commit is known.
@@ -642,9 +772,13 @@ impl Keeper {
     /// on disk, does not run. What scratch an earlier service left is
     /// removed: no pi of this session is running yet.
     fn prepare(&mut self) -> Result<(), String> {
-        let scratch = scratch::dir(&self.spec.state, &self.spec.factory);
-        scratch::make(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-        self.empty_scratch("left by an earlier start");
+        // A pi of the agent's unit has its scratch of the agent's own,
+        // which the agent empties at each start: the workshop's is none.
+        if self.spec.agent.is_none() {
+            let scratch = scratch::dir(&self.spec.state, &self.spec.factory);
+            scratch::make(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+            self.empty_scratch("left by an earlier start");
+        }
         let state = &self.spec.state;
         let dir = state.join("transcripts");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -693,7 +827,12 @@ impl Keeper {
         if std::fs::read_to_string(&system).ok().as_deref() != Some(SYSTEM) {
             write_system(&self.spec.state)?;
         }
-        if let Some(shell) = &self.spec.shell {
+        if let Some(shell) = self
+            .spec
+            .shell
+            .as_ref()
+            .filter(|_| self.spec.agent.is_none())
+        {
             shell.install()?;
         }
         let commit = std::fs::read_to_string(self.spec.skills.join("COMMIT"))
@@ -705,33 +844,58 @@ impl Keeper {
         let mark = leftovers::mark(&self.spec.factory);
         let [millwright, factory] = &self.spec.logins;
         self.named = !millwright.is_empty();
-        let mut command = Command::from(bounded::program(&self.spec.program));
-        command
-            .args(&self.spec.args)
-            .env_clear()
-            .envs(self.kept_env.0.iter().map(|(k, v)| (k, v)))
-            .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
-            .envs(app_logins(millwright, factory))
-            .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
-            .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
-            .env(leftovers::MARK_ENV, &mark)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("{}: {e}", self.spec.program.display()))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err("pi's stdin or stdout was not piped".into());
+        let mut env: Vec<(String, String)> = self
+            .kept_env
+            .0
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        env.extend(self.spec.env.iter().cloned());
+        env.extend(app_logins(millwright, factory));
+        env.extend(
+            commit
+                .iter()
+                .map(|c| ("MW_SKILLS_COMMIT".to_owned(), c.clone())),
+        );
+        env.push((leftovers::MARK_ENV.to_owned(), mark.clone()));
+        let (stdin, stdout): (
+            Box<dyn AsyncWrite + Send + Unpin>,
+            Box<dyn tokio::io::AsyncRead + Send + Unpin>,
+        ) = match &self.spec.agent {
+            Some(agent) => {
+                let (read, write) = agent_stream(agent, &env)?;
+                self.agent_up = true;
+                (Box::new(write), Box::new(read))
+            }
+            None => {
+                let mut command = Command::from(bounded::program(&self.spec.program));
+                command
+                    .args(&self.spec.args)
+                    .env_clear()
+                    .envs(env.iter().map(|(k, v)| (k, v)))
+                    .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::inherit())
+                    .kill_on_drop(true);
+                let mut child = command
+                    .spawn()
+                    .map_err(|e| format!("{}: {e}", self.spec.program.display()))?;
+                let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+                    return Err("pi's stdin or stdout was not piped".into());
+                };
+                self.child = Some(child);
+                (Box::new(stdin), Box::new(stdout))
+            }
         };
         self.generation += 1;
         let generation = self.generation;
-        self.mark = Some(mark);
+        // What pi left running is the agent's to end, as its own user.
+        self.mark = self.spec.agent.is_none().then_some(mark);
         self.run_since = None;
         self.calls.clear();
         let tx = self.pi_tx.clone();
-        tokio::spawn(async move {
+        self.reader = Some(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(l)) = lines.next_line().await {
                 if tx.send((generation, Some(l))).is_err() {
@@ -739,8 +903,7 @@ impl Keeper {
                 }
             }
             let _ = tx.send((generation, None));
-        });
-        self.child = Some(child);
+        }));
         self.stdin = Some(stdin);
         self.turn = Turn::default();
         self.shift_id = self
@@ -894,6 +1057,9 @@ impl Keeper {
     /// held. What it cannot remove is logged and left: the next empty tries
     /// again, and the disk guard watches the disk.
     fn empty_scratch(&self, when: &str) -> u64 {
+        if self.spec.agent.is_some() {
+            return 0;
+        }
         let dir = scratch::dir(&self.spec.state, &self.spec.factory);
         match scratch::empty(&dir) {
             Ok(0) => 0,
@@ -1216,6 +1382,13 @@ impl Keeper {
 
     async fn reap(&mut self) -> Option<ExitStatus> {
         self.stdin = None;
+        if std::mem::take(&mut self.agent_up) {
+            // Its output ended: the stream is closed whole, and the agent
+            // ends what is left.
+            self.close_reader();
+            self.end_leftovers();
+            return None;
+        }
         let mut child = self.child.take()?;
         // Its stdout closed, so it is stopping or stopped; a pi that closed
         // its stdout and kept running would hold its slot for nothing.
@@ -1223,6 +1396,14 @@ impl Keeper {
         let status = child.wait().await.ok();
         self.end_leftovers();
         status
+    }
+
+    /// Ends the task that reads pi's output, which closes the agent's
+    /// stream where it held its reading half.
+    fn close_reader(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
     }
 
     /// Kills what the pi that just stopped left running, and says so in the
@@ -1272,7 +1453,9 @@ impl Keeper {
     /// still writes reaches the transcript and the turn, and nothing else.
     async fn stop(&mut self) {
         self.stdin = None;
-        if let Some(mut child) = self.child.take() {
+        let child = self.child.take();
+        let agent = std::mem::take(&mut self.agent_up);
+        if child.is_some() || agent {
             let by = Instant::now() + Duration::from_secs(shift::STOP_GRACE_SECONDS);
             while let Ok(Some((generation, record))) = timeout_at(by, self.pi_rx.recv()).await {
                 if generation != self.generation {
@@ -1284,9 +1467,15 @@ impl Keeper {
                 self.count_guard_hold(&raw);
                 self.turn.push(rpc::parse(&raw));
             }
-            if timeout_at(by, child.wait()).await.is_err() {
+            if let Some(mut child) = child
+                && timeout_at(by, child.wait()).await.is_err()
+            {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
+            }
+            if agent {
+                // The stream closes whole: the agent hears it and ends pi.
+                self.close_reader();
             }
         }
         self.end_leftovers();
@@ -1431,6 +1620,32 @@ impl Keeper {
 /// Writes `<state>/system.md` whole: into a file of its own, then moved
 /// over the old one. Sessions share the file, and a pi starting while
 /// another session writes it must read the whole prompt, not half of it.
+/// The agent's stream: connected, given the one line, and split into the
+/// half pi's output is read from and the half its input is written to.
+/// Dropping the writing half ends pi's input, as closing its stdin does.
+fn agent_stream(
+    agent: &AgentLaunch,
+    env: &[(String, String)],
+) -> Result<
+    (
+        tokio::net::unix::OwnedReadHalf,
+        tokio::net::unix::OwnedWriteHalf,
+    ),
+    String,
+> {
+    let at = agent.socket.display();
+    let mut stream = std::os::unix::net::UnixStream::connect(&agent.socket)
+        .map_err(|e| format!("the agent's socket {at}: {e}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .and_then(|()| stream.write_all(agent_line(&agent.model, env).as_bytes()))
+        .and_then(|()| stream.set_nonblocking(true))
+        .map_err(|e| format!("the agent's socket {at}: {e}"))?;
+    let stream = tokio::net::UnixStream::from_std(stream)
+        .map_err(|e| format!("the agent's socket {at}: {e}"))?;
+    Ok(stream.into_split())
+}
+
 fn write_system(state: &Path) -> Result<(), String> {
     let path = state.join("system.md");
     settings::write_atomic(&path, SYSTEM.as_bytes(), 0o666)

@@ -332,6 +332,260 @@ fn holds_kani_proof(dir: &Path) -> bool {
     false
 }
 
+/// The line of the release job that runs the count of lines that still
+/// name GitHub, whole: the counter of the tag's own commit, read from git
+/// alone, in its gate mode (decisions 381 and 384).
+const COUNT_GATE: &str = "python3 -I scripts/riphub-count.py --commit HEAD --gate";
+
+/// Words of a step's code that build or publish: the count gate runs before
+/// the first step that holds one.
+const BUILDS_OR_PUBLISHES: [&str; 6] = [
+    "cargo ",
+    "scripts/verify.sh",
+    "scripts/pack-release",
+    "minisign -S",
+    "--aws-sigv4",
+    "-X POST",
+];
+
+/// The steps of a job's body, each with its lines, in their order.
+fn job_steps(body: &str) -> Vec<String> {
+    let mut steps: Vec<String> = Vec::new();
+    for line in body.lines() {
+        if line.starts_with("      - ") {
+            steps.push(String::new());
+        }
+        if let Some(step) = steps.last_mut() {
+            step.push_str(line);
+            step.push('\n');
+        }
+    }
+    steps
+}
+
+/// A step's lines without its comments.
+fn step_code(step: &str) -> String {
+    step.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// The script of a step's `run: |`, its indentation taken off.
+fn step_script(step: &str) -> Option<String> {
+    let mut lines = step.lines().skip_while(|l| l.trim() != "run: |");
+    lines.next()?;
+    let script: String = lines
+        .take_while(|l| l.is_empty() || l.starts_with("          "))
+        .map(|l| format!("{}\n", l.get(10..).unwrap_or("")))
+        .collect();
+    (!script.trim().is_empty()).then_some(script)
+}
+
+/// The count step's script run as the runner runs it (bash with -e and
+/// pipefail) for `tag`, with a python3 on the PATH that prints a refusal
+/// and answers `rc`: whether it passed, the arguments python3 was given,
+/// and what it printed.
+fn run_count_step(at: &Path, script: &str, tag: &str, rc: u8) -> (bool, Option<String>, String) {
+    let bin = at.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let python = bin.join("python3");
+    std::fs::write(
+        &python,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >\"$LAW_CALLS\"\n\
+         [ \"$LAW_RC\" = 0 ] || echo \"package crates/law counts 1 and has no row\"\n\
+         exit \"$LAW_RC\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = at.join("step.sh");
+    std::fs::write(&file, script).unwrap();
+    let calls = at.join("calls");
+    let _ = std::fs::remove_file(&calls);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = std::process::Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail"])
+        .arg(&file)
+        .env("PATH", path)
+        .env("TAG", tag)
+        .env("LAW_RC", rc.to_string())
+        .env("LAW_CALLS", &calls)
+        .output()
+        .unwrap();
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    let args = std::fs::read_to_string(&calls)
+        .ok()
+        .map(|a| a.trim_end().to_owned());
+    (out.status.success(), args, said)
+}
+
+/// What stands wrong with the count gate of the release job: it runs after
+/// the checkout and before the first step that builds or publishes, with
+/// no condition of its own that could pass it over and no way to go on past
+/// a refusal; for a candidate and a final it runs the counter on the tag's
+/// commit and fails on any refusal, printing it, and for an alpha and a
+/// beta it runs nothing and says so.
+fn count_gate_faults(at: &Path, flow: &str) -> Vec<String> {
+    let Some((_, release)) = workflow_jobs(flow)
+        .into_iter()
+        .find(|(n, _)| n == "release")
+    else {
+        return vec!["release.yml has no release job".to_owned()];
+    };
+    let steps = job_steps(&release);
+    let Some(gate) = steps
+        .iter()
+        .position(|s| step_code(s).lines().any(|l| l.contains(COUNT_GATE)))
+    else {
+        return vec![format!("the release job does not run {COUNT_GATE:?}")];
+    };
+    let mut faults = Vec::new();
+    if !steps[..gate]
+        .iter()
+        .any(|s| s.contains("uses: actions/checkout@"))
+    {
+        faults.push("the count gate runs before the checkout".to_owned());
+    }
+    if let Some(first) = steps
+        .iter()
+        .position(|s| BUILDS_OR_PUBLISHES.iter().any(|w| step_code(s).contains(w)))
+        && first <= gate
+    {
+        faults.push(format!(
+            "the count gate runs at or after a step that builds or publishes:\n{}",
+            steps[first]
+        ));
+    }
+    let step = &steps[gate];
+    for key in ["if:", "continue-on-error:"] {
+        if step_code(step)
+            .lines()
+            .any(|l| l.trim_start().trim_start_matches("- ").starts_with(key))
+        {
+            faults.push(format!("the count gate's step has its own {key}"));
+        }
+    }
+    if step.contains("${{") {
+        faults.push(
+            "the count gate's step interpolates where the environment should carry the tag"
+                .to_owned(),
+        );
+    }
+    let Some(script) = step_script(step) else {
+        faults.push("the count gate's step has no run: | script".to_owned());
+        return faults;
+    };
+    for tag in ["v9.9.9-alpha.1", "v9.9.9-beta.2"] {
+        let (ok, args, said) = run_count_step(at, &script, tag, 1);
+        if !ok || args.is_some() || said.trim().is_empty() {
+            faults.push(format!(
+                "for {tag} the count gate does not pass over in a word: passed {ok}, counter {args:?}, said {said:?}"
+            ));
+        }
+    }
+    for tag in ["v9.9.9-rc.1", "v9.9.9"] {
+        let want = Some(COUNT_GATE.strip_prefix("python3 ").unwrap().to_owned());
+        let (ok, args, said) = run_count_step(at, &script, tag, 1);
+        if ok || args != want || !said.contains("package crates/law counts 1 and has no row") {
+            faults.push(format!(
+                "for {tag} a refusal does not fail the count gate, printed: passed {ok}, counter {args:?}, said {said:?}"
+            ));
+        }
+        let (ok, _, said) = run_count_step(at, &script, tag, 2);
+        if ok {
+            faults.push(format!(
+                "for {tag} a counter that cannot measure passes the count gate: {said:?}"
+            ));
+        }
+        let (ok, args, said) = run_count_step(at, &script, tag, 0);
+        if !ok || args != want {
+            faults.push(format!(
+                "for {tag} a count that holds does not pass the count gate: counter {args:?}, said {said:?}"
+            ));
+        }
+    }
+    faults
+}
+
+/// Decisions 381 and 384: a candidate and a final are released only when
+/// the count of lines that still name GitHub holds on the tag's commit.
+/// The release job runs scripts/riphub-count.py in its gate mode for an
+/// rc and a final tag, after the checkout and before anything is built or
+/// published, and fails on a refusal; for an alpha and a beta it runs
+/// nothing, since it would refuse there, and says so.
+#[test]
+fn the_release_of_a_candidate_and_a_final_is_gated_on_the_count() {
+    let flow = repo_file(".github/workflows/release.yml");
+    let at = testing::TestDir::new("industry-count-gate");
+    assert_eq!(count_gate_faults(&at, &flow), Vec::<String>::new());
+    let step_of = |flow: &str| {
+        let (_, release) = workflow_jobs(flow)
+            .into_iter()
+            .find(|(n, _)| n == "release")
+            .unwrap();
+        job_steps(&release)
+            .into_iter()
+            .find(|s| s.contains(COUNT_GATE))
+            .unwrap()
+    };
+    let step = step_of(&flow);
+    let the_gate = "      - name: the gate\n";
+    // Each change that would release a candidate or a final past a refused
+    // count, or would refuse every alpha and beta, is told.
+    let moved_after_the_gate = {
+        let without = flow.replacen(&step, "", 1);
+        let at_gate = without.find(the_gate).unwrap();
+        let end = at_gate
+            + the_gate.len()
+            + without[at_gate + the_gate.len()..]
+                .find("      - ")
+                .unwrap();
+        format!("{}{}{}", &without[..end], step, &without[end..])
+    };
+    let mut changes: Vec<(String, String)> = vec![
+        ("without the step".to_owned(), flow.replacen(&step, "", 1)),
+        ("after the gate".to_owned(), moved_after_the_gate),
+    ];
+    for (from, to) in [
+        (
+            "--commit HEAD --gate; then",
+            "--commit HEAD --gate || true; then",
+        ),
+        ("                exit 1\n", ""),
+        ("*-alpha.* | *-beta.*)", "*-alpha.* | *-beta.* | *-rc.*)"),
+        ("*-alpha.* | *-beta.*)", "*-alpha.*)"),
+        ("*-alpha.* | *-beta.*)", "*-beta.*)"),
+        ("*-alpha.* | *-beta.*)", "*-none.*)"),
+        (
+            "        run: |\n          case $TAG",
+            "        continue-on-error: true\n        run: |\n          case $TAG",
+        ),
+        (
+            "        run: |\n          case $TAG",
+            "        if: ${{ !contains(github.ref_name, '-rc.') }}\n        run: |\n          case $TAG",
+        ),
+    ] {
+        assert!(
+            step.contains(from),
+            "the count step no longer holds {from:?}"
+        );
+        let changed = flow.replacen(&step, &step.replacen(from, to, 1), 1);
+        changes.push((format!("{from:?} to {to:?}"), changed));
+    }
+    for (what, changed) in changes {
+        assert_ne!(changed, flow, "{what} changes nothing");
+        assert!(
+            !count_gate_faults(&at, &changed).is_empty(),
+            "not told: {what}"
+        );
+    }
+}
+
 #[test]
 fn obeya_files_follow_its_release_names() {
     assert_eq!(
@@ -1985,6 +2239,25 @@ mod adapter_hosts {
         let rows = read_rows(&l).unwrap().unwrap().rows;
         let of_the_host = |r: &RowEntry| r.place == "host" && r.repository == WEB;
         assert!(rows.iter().any(of_the_host), "{rows:#?}");
+    }
+
+    /// A pull that brings the settings without a backlog takes its row's pin
+    /// from the gateway at once, and keeps the row while a setting names it.
+    #[test]
+    fn the_settings_pull_takes_out_a_row_that_no_setting_names_any_more() {
+        let (_d, l, s, h) = workshop_example("adapter-workshop-backlog");
+        let env = l.settings().join("factories/acme-web/millwright.env");
+        std::fs::write(&env, "MW_FACTORY=acme-web\nMW_BACKLOG=acme/backlog\n").unwrap();
+        let both = [
+            workshop_row(WEB, &fake_pin('d')),
+            workshop_row("acme/backlog", &fake_pin('2')),
+        ];
+        create_writes(&l, &s, &both);
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), both);
+        std::fs::write(&env, "MW_FACTORY=acme-web\n").unwrap();
+        let _ = rows_sync(&h, &l, &s);
+        assert_eq!(workshop_rows(&l), both[..1]);
     }
 
     /// A pin that becomes the host's after the workshop's row was written:

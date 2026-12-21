@@ -4,9 +4,10 @@
 #   scripts/verify.sh    the name lint (scripts/check-generic.sh), the format
 #                        (rustfmt), the lints (clippy, every warning an
 #                        error), the public item checks
-#                        (scripts/architecture_checks_test.py), the gate's
-#                        own cases (scripts/verify_test.sh), every test of
-#                        the workspace, the models'
+#                        (scripts/architecture_checks_test.py), the RipHub
+#                        counter's cases (scripts/riphub_count_test.py), the
+#                        gate's own cases (scripts/verify_test.sh), every
+#                        test of the workspace, the models'
 #                        property tests at the larger numbers their release
 #                        run names, the
 #                        millwright scripts' cases
@@ -231,6 +232,8 @@ step "lints (cargo clippy -D warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings
 step "the public item checks (scripts/architecture_checks_test.py)" \
   python3 -I scripts/architecture_checks_test.py
+step "the RipHub counter's cases (scripts/riphub_count_test.py)" \
+  python3 -I scripts/riphub_count_test.py
 step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
 # The selection of the change builds xtask, so it comes after the cheap
 # checks, and not at all once one of them has failed.

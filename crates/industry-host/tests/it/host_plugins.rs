@@ -221,3 +221,28 @@ fn a_set_that_does_not_read_refuses_no_empty_list() {
 fn s(repo: &Path) -> settings::Settings {
     settings::load(repo).unwrap_or_else(|p| panic!("{:?}", p.0))
 }
+
+/// An industry.toml whose plugin list does not parse is said with the
+/// parser's error, which quotes the line: a token on it is hidden, plain,
+/// behind a written line end or behind a colour code, and the line's
+/// number is still said.
+#[test]
+fn a_broken_line_is_said_without_its_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::HostToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for before in ["", r"x\n", "\u{1b}[31m"] {
+        let dir = TestDir::new("industry-host-plugins-broken");
+        let broken = format!(
+            "[[plugin]]\nname = \"board\"\nnote = {before}{}\n",
+            sample.value
+        );
+        std::fs::write(dir.join("industry.toml"), broken).unwrap();
+        let e = industry_host::plugin_list(dir.path()).unwrap_err();
+        assert!(e.contains("line 3"), "{before:?}: {e}");
+        shown.extend(sample.shows_in(&e).then_some(e));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}

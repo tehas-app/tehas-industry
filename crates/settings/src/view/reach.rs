@@ -71,15 +71,16 @@ pub struct Row {
 
 /// The repositories the settings name outside industry.toml, given by the
 /// caller that holds them: `init` reads the settings repository's name from
-/// its answers and the backlog and the components from the millwright's
-/// layer, so this function stays free of files.
+/// its answers, and `provision::workshop_rows` the backlogs and the components
+/// from each factory's `millwright.env`, so this module stays free of files.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Named<'a> {
     /// The repository the settings live in, `owner/name`.
     pub settings: &'a str,
-    /// The backlog `file-issue` files findings in, when named.
+    /// The backlog `file-issue` files findings in, when the caller has one.
     pub backlog: Option<&'a str>,
-    /// The components `file-issue` reads labels from.
+    /// The components `file-issue` searches, and the backlogs of a caller
+    /// that has several (`provision::workshop_rows`): their rows are alike.
     pub components: &'a [&'a str],
 }
 

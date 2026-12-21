@@ -271,7 +271,11 @@ pub fn plugin_list(settings_dir: &Path) -> Result<Vec<String>, String> {
     let at = settings_dir.join(Path::new("industry").with_extension("toml"));
     let table = std::fs::read_to_string(&at)
         .map_err(|e| e.to_string())
-        .and_then(|text| text.parse::<toml::Table>().map_err(|e| e.to_string()))
+        // The parser's error quotes the line it stopped at.
+        .and_then(|text| {
+            text.parse::<toml::Table>()
+                .map_err(|e| redact::mask(&e.to_string()))
+        })
         .map_err(|e| format!("{}: {e}", at.display()))?;
     Ok(table
         .get("plugin")

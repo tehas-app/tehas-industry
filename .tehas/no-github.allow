@@ -12,6 +12,10 @@
 # 2. Release tooling
 scripts/pack-release.sh # 2
 scripts/pack-release_test.sh # 2
+scripts/riphub-count.py # 2
+scripts/riphub_count_test.py # 2
+.tehas/riphub-graphql-fields.txt # 2
+.tehas/riphub-exceptions.tsv # 2
 
 # 3 and 4. What is written from the default plugin entry and the vetted list
 crates/redact/src/shapes.rs # 3 4 written by a pull from the vetted list (#2827)

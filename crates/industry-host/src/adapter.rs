@@ -842,7 +842,7 @@ pub fn sync<R: Runner>(
     let away =
         !before.is_empty() && matches!(service_containers::workshop::has_container(r), Ok(false));
     let shown =
-        provision::workshop_rows(s, named.settings).map_err(|e| format!("the rows: {e}"))?;
+        provision::workshop_rows(s, named.settings, say).map_err(|e| format!("the rows: {e}"))?;
     let mut left = Vec::new();
     provision::change_rows(l, s, |standing| {
         for row in standing.map(|d| d.rows).unwrap_or_default() {
@@ -1084,6 +1084,37 @@ pub fn row_id_of_unit(name: &str) -> Option<&str> {
         .strip_suffix(".service")
         .or_else(|| rest.strip_suffix(".service.d/zzzz-tehas.conf"))?;
     (!id.is_empty()).then_some(id)
+}
+
+/// The units of the host's adapter hosts whose files stand, by name and
+/// in order: every row's, whatever the settings name now.
+pub fn host_units(l: &Layout) -> Vec<String> {
+    let mut units: Vec<String> = std::fs::read_dir(l.units())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".service") && row_id_of_unit(n).is_some())
+        .collect();
+    units.sort();
+    units
+}
+
+/// The units of the workshop's adapter hosts that the host's own rows file
+/// names, in its order: `workshop create` keeps the workshop's rows there
+/// beside the host's, so the host can name them when the container cannot
+/// be asked. None when the file does not read or names no workshop row.
+pub fn workshop_units(l: &Layout) -> Option<Vec<String>> {
+    let units: Vec<String> = read_rows(l)
+        .ok()
+        .flatten()?
+        .rows
+        .into_iter()
+        .filter(|row| row.place == Place::Workshop.word() && provision::is_row_id(&row.id))
+        .map(|row| format!("industry-adapter@{}.service", row.id))
+        .collect();
+    (!units.is_empty()).then_some(units)
 }
 
 /// `systemctl <verb> <flags> <unit>`, owned, so it can stand in a plan

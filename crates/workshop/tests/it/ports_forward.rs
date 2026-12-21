@@ -165,6 +165,9 @@ impl Site for PassSite {
     fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
         self.inner.read_page(page)
     }
+    fn project_of(&self, remote: &tehas_ports::GitRemote) -> Option<tehas_ports::ProjectName> {
+        self.inner.project_of(remote)
+    }
 }
 
 /// A board answering every method as the board under it does, except

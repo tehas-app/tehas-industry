@@ -29,8 +29,11 @@
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
 //! checked before the first step (rule 2).
 //!
-//! The gateway key goes to the relay's user, not the workshop's: pi runs as
-//! the workshop's user, so anything that user can read, pi's tools can print.
+//! The gateway key goes to the relay's user, not the workshop's. pi runs as
+//! a user of its own, the agent's ([`AGENT_USER`]), started by its own unit
+//! on the agent's socket, so it reads none of the workshop's secrets and
+//! opens no socket of the workshop's projects (DS2 3.6). What pi needs that
+//! holds a secret, the factory's MCP key, it is given a copy of its own.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -148,6 +151,97 @@ const IS_LINE_SH: &str = "if [ -f \"$1\" ] && echo \"$2\" | cmp -s - \"$1\"; \
 const REPO_SKILLS: &str = "/var/lib/industry-workshop-skills";
 /// The gate's private key, as serve reads it.
 pub const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
+/// The user pi runs as, in its own unit: in no group of the workshop's.
+pub const AGENT_USER: &str = port_site::sites::AGENT_USER;
+/// The agent's own folder, root's: pi's home, scratch and keys are in it,
+/// each the agent user's, and nothing of the workshop's is.
+pub const AGENT_ROOT: &str = "/var/lib/industry-workshop-agent";
+/// pi's home and working folder, where its rules and settings are.
+pub const AGENT_HOME: &str = "/var/lib/industry-workshop-agent/home";
+/// The folder of pi's scratch, one folder a factory.
+pub const AGENT_SCRATCH: &str = "/var/lib/industry-workshop-agent/tmp";
+/// pi's keys to the factories, a copy of the workshop's each.
+pub const AGENT_KEYS: &str = "/var/lib/industry-workshop-agent/keys";
+/// Where the agent's unit shows the `factories` of the settings folder in
+/// the clone (the clone, or its subfolder where `industry.toml` is), read
+/// only: the clone itself is the workshop's and hidden from it.
+pub const AGENT_SETTINGS: &str = "/var/lib/industry-workshop-agent/settings";
+/// The folder of the millwright's memory.
+pub const AGENT_MEMORY_DIR: &str = "/var/lib/industry-workshop-agent/memory";
+/// The millwright's memory: holds, lessons, asks and actions.
+pub const AGENT_MEMORY: &str = "/var/lib/industry-workshop-agent/memory/memory.db";
+/// Where 2.1's sessions, as the workshop's user, kept the memory.
+pub const MEMORY_2_1: &str = "/home/millwright/.local/share/millwright/memory.db";
+/// Where 2.1's sessions kept the memory and beside it the approvals'
+/// records (`approvals/<industry>/<factory>`) and the pseudonyms' table
+/// (`pseudonyms.tsv`), as the skill's scripts read them under the workshop's
+/// home.
+pub const DATA_2_1: &str = "/home/millwright/.local/share/millwright";
+/// Where 2.1's sessions kept the pseudonyms' salt (`pseudonym.salt`).
+pub const CONFIG_2_1: &str = "/home/millwright/.config/millwright";
+/// Where the agent's sessions keep the pseudonyms' table: under pi's home,
+/// where the skill's `pseudonym` reads it. The approvals' records sit
+/// beside the memory, in [`AGENT_MEMORY_DIR`].
+pub const AGENT_DATA: &str = "/var/lib/industry-workshop-agent/home/.local/share/millwright";
+/// Where the agent's sessions keep the pseudonyms' salt, and their settings.
+pub const AGENT_CONFIG: &str = "/var/lib/industry-workshop-agent/home/.config/millwright";
+/// Root's mark, in root's folder, that 2.1's records were carried: the
+/// agent can not take it away to have the workshop stopped and the carry
+/// run again.
+pub const CARRIED: &str = "/var/lib/industry-workshop-agent/carried";
+/// The folder the carry hands 2.1's records over in: the workshop's user's,
+/// read by the agent's group alone.
+pub const HANDOVER_DIR: &str = "/var/lib/industry-workshop-agent/carry";
+/// Exits 0 when 2.1's records need no carry: root's mark at `$1` stands, or
+/// none of the places after it holds anything.
+pub const CARRY_PROBE_SH: &str = "test -e \"$1\" && exit 0; shift; \
+    for p; do if test -e \"$p\" || test -L \"$p\"; then exit 1; fi; done";
+/// Run as the workshop's user: hands over in the folder `$1`, readable by
+/// its group, the memory and a journal beside it, the pseudonyms' table and
+/// the approvals' records from `$2`, and the pseudonyms' salt from `$3`.
+/// Only a plain file with no other name is handed over, in a folder that
+/// is no link, so no link or second name 2.1's sessions left there hands
+/// the agent a file of the workshop's. Each that stands there and is not
+/// handed over is said, a line each, before the mark is written. Each user
+/// reads and writes only its own: root writes in neither's folder.
+pub const CARRY_HAND_SH: &str = "set -e; umask 027; cd -- \"$1\"; \
+    rm -rf -- memory.db memory.db-journal pseudonyms.tsv pseudonym.salt approvals; \
+    skip() { echo \"not carried: $1: $2\" >&2; }; \
+    one() { test -e \"$1\" || test -L \"$1\" || return 0; \
+    if test -L \"$1\" || test ! -f \"$1\"; then skip \"$1\" \"a link or no plain file\"; return 0; fi; \
+    if test \"$(stat -c %h -- \"$1\")\" != 1; then skip \"$1\" \"a file with another name\"; return 0; fi; \
+    cp -- \"$1\" \"$2\"; chmod 0640 -- \"$2\"; }; \
+    one \"$2/memory.db-journal\" memory.db-journal; one \"$2/memory.db\" memory.db; \
+    one \"$2/pseudonyms.tsv\" pseudonyms.tsv; one \"$3/pseudonym.salt\" pseudonym.salt; \
+    if test -L \"$2/approvals\"; then skip \"$2/approvals\" \"a link\"; exit 0; fi; \
+    test -d \"$2/approvals\" || exit 0; \
+    for d in \"$2\"/approvals/*; do \
+    if test -L \"$d\"; then skip \"$d\" \"a link\"; continue; fi; test -d \"$d\" || continue; \
+    i=${d##*/}; for f in \"$d\"/*; do mkdir -p -- \"approvals/$i\"; \
+    one \"$f\" \"approvals/$i/${f##*/}\"; done; done";
+/// Run as the agent's user: takes what was handed over in `$1` to its
+/// places, never over a file that stands there. The memory and its journal
+/// go to the folder `$2` (the journal first and the file itself last, and
+/// neither when a memory stands), and the approvals' records beside them,
+/// mode 640; the pseudonyms' table to `$3` and its salt to `$4`, mode 600.
+/// Each is copied beside its place and renamed in, so it is carried only
+/// once it is whole.
+pub const CARRY_TAKE_SH: &str = "set -e; umask 027; \
+    one() { test ! -e \"$2\" && test ! -L \"$2\" || return 0; \
+    test -f \"$1\" && test ! -L \"$1\" || return 0; \
+    cp -- \"$1\" \"$2.carry\"; chmod \"$3\" -- \"$2.carry\"; mv -f -- \"$2.carry\" \"$2\"; }; \
+    if test ! -e \"$2/memory.db\"; then one \"$1/memory.db-journal\" \"$2/memory.db-journal\" 0640; \
+    one \"$1/memory.db\" \"$2/memory.db\" 0640; fi; \
+    one \"$1/pseudonyms.tsv\" \"$3/pseudonyms.tsv\" 0600; \
+    one \"$1/pseudonym.salt\" \"$4/pseudonym.salt\" 0600; \
+    for d in \"$1\"/approvals/*; do test -d \"$d\" && test ! -L \"$d\" || continue; \
+    i=${d##*/}; for f in \"$d\"/*; do test -f \"$f\" && test ! -L \"$f\" || continue; \
+    mkdir -p -- \"$2/approvals/$i\"; one \"$f\" \"$2/approvals/$i/${f##*/}\" 0640; done; done";
+/// The agent's socket, which the workshop's user alone may open.
+pub const AGENT_SOCKET: &str = "/run/industry-agent.sock";
+/// The folder of the agent unit's drop-in.
+const AGENT_DROPIN_DIR: &str = "/etc/systemd/system/industry-agent@.service.d";
+
 /// The user of the relay, which alone holds the gateway key.
 pub const RELAY_USER: &str = "workshop-relay";
 /// The relay's own directory, which the workshop's user cannot enter.
@@ -372,6 +466,21 @@ fn user_step(what: &str, cwd: &str, env: &[(&str, &str)], cmd: &[&str]) -> Built
     step(what, ON, as_user(cwd, env, cmd)?, STEP_BOUND)
 }
 
+/// A folder of 0700 in the agent's home, made by the agent's user.
+fn agent_folder(path: &str) -> Built<Step> {
+    let run = machine::as_user(
+        AGENT_USER,
+        AGENT_HOME,
+        &[("HOME", AGENT_HOME), ("USER", AGENT_USER)],
+        &["install", "-d", "-m", "0700", "--", path],
+    )?;
+    Ok(unless(
+        step(&format!("make {path}"), ON, run, STEP_BOUND)?,
+        ON,
+        root(&["test", "-d", path])?,
+    ))
+}
+
 /// A directory in one of the user's, made by the user.
 fn dir(path: &str, mode: &str) -> Built<Step> {
     Ok(unless(
@@ -484,10 +593,50 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
             root(&["id", "-u", RELAY_USER])?,
         ),
         dir_of(RELAY_USER, RELAY_HOME, "0700")?,
+        // pi's own user, in no group of the workshop's, and its folders.
+        unless(
+            exec(
+                "make the agent's user",
+                &[
+                    "useradd",
+                    "--system",
+                    "--user-group",
+                    "--no-create-home",
+                    "--home-dir",
+                    AGENT_HOME,
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    AGENT_USER,
+                ],
+            )?,
+            ON,
+            root(&["id", "-u", AGENT_USER])?,
+        ),
+        dir_of("root", AGENT_ROOT, "0755")?,
+        dir_of(AGENT_USER, AGENT_HOME, "0700")?,
+        dir_of(AGENT_USER, AGENT_SCRATCH, "0700")?,
+        dir_of(AGENT_USER, AGENT_KEYS, "0700")?,
+        agent_folder(&format!("{AGENT_HOME}/.pi"))?,
+        agent_folder(&format!("{AGENT_HOME}/.pi/agent"))?,
+        agent_folder(&format!("{AGENT_HOME}/.config"))?,
+        agent_folder(&format!("{AGENT_HOME}/.config/millwright"))?,
+        agent_folder(&format!("{AGENT_HOME}/.local"))?,
+        agent_folder(&format!("{AGENT_HOME}/.local/share"))?,
+        agent_folder(&format!("{AGENT_HOME}/.local/share/millwright"))?,
+        // Where the agent's unit shows the settings' factories, read only.
+        dir_of("root", AGENT_SETTINGS, "0755")?,
+        // The agent's sessions write the memory; the workshop reads it by
+        // the folder's group, and new files take that group.
+        machine::dir_of(ON, AGENT_USER, USER, AGENT_MEMORY_DIR, "2750")?,
+        // Where the workshop's user hands 2.1's records to the agent's.
+        machine::dir_of(ON, USER, AGENT_USER, HANDOVER_DIR, "2750")?,
+        dir_of("root", AGENT_DROPIN_DIR, "0755")?,
     ]);
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
         steps.push(dir(&format!("{HOME}/{d}"), "0700")?);
     }
+    // pi reads its skills and extensions where the workshop keeps them, by
+    // the agent unit's binds alone: the workshop's home stays closed.
     steps.push(dir(&format!("{HOME}/.pi/agent/skills"), "0755")?);
     let tools = root(&["sh", "-c", TOOLS])?;
     steps.extend([
@@ -1182,6 +1331,89 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             "start the relay with what was written",
             &systemd_argv("restart", &[], "industry-workshop-relay.service"),
         )?,
+        // Before the agent's sessions start, with the workshop of before and
+        // its sessions stopped, so the files are still.
+        unless(
+            exec(
+                "stop the workshop to carry its sessions' records",
+                &systemd_argv("stop", &[], "industry-workshop.service"),
+            )?,
+            ON,
+            carried()?,
+        ),
+        unless(
+            user_step(
+                "hand the sessions' records of 2.1 to the agent's user",
+                HOME,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    CARRY_HAND_SH,
+                    "hand",
+                    HANDOVER_DIR,
+                    DATA_2_1,
+                    CONFIG_2_1,
+                ],
+            )?,
+            ON,
+            carried()?,
+        ),
+        unless(
+            step(
+                "take the sessions' records of 2.1 as the agent's",
+                ON,
+                machine::as_user(
+                    AGENT_USER,
+                    AGENT_HOME,
+                    &[("HOME", AGENT_HOME), ("USER", AGENT_USER)],
+                    &[
+                        "sh",
+                        "-c",
+                        CARRY_TAKE_SH,
+                        "take",
+                        HANDOVER_DIR,
+                        AGENT_MEMORY_DIR,
+                        AGENT_DATA,
+                        AGENT_CONFIG,
+                    ],
+                )?,
+                STEP_BOUND,
+            )?,
+            ON,
+            carried()?,
+        ),
+        user_rm(
+            "take away the records handed over",
+            "-rf",
+            &[
+                &format!("{HANDOVER_DIR}/memory.db"),
+                &format!("{HANDOVER_DIR}/memory.db-journal"),
+                &format!("{HANDOVER_DIR}/pseudonyms.tsv"),
+                &format!("{HANDOVER_DIR}/pseudonym.salt"),
+                &format!("{HANDOVER_DIR}/approvals"),
+            ],
+        )?,
+        // Last of the carry, in root's folder: the agent can not take the
+        // mark away to have the workshop stopped and the carry run again.
+        unless(
+            put(&Put {
+                path: CARRIED.to_owned(),
+                owner: "root",
+                mode: "0644",
+                text: "carried\n".to_owned(),
+            })?,
+            ON,
+            carried()?,
+        ),
+        exec(
+            "listen for agent sessions at boot",
+            &systemd_argv("enable", &[], "industry-agent.socket"),
+        )?,
+        exec(
+            "listen for agent sessions with what was written",
+            &systemd_argv("restart", &[], "industry-agent.socket"),
+        )?,
         exec(
             "start the workshop at boot",
             &systemd_argv("enable", &[], "industry-workshop.service"),
@@ -1224,6 +1456,21 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         })?);
     }
     Ok(steps)
+}
+
+/// Whether 2.1's records need no carry ([`CARRY_PROBE_SH`]).
+fn carried() -> Built<Run> {
+    root(&[
+        "sh",
+        "-c",
+        CARRY_PROBE_SH,
+        "carried",
+        CARRIED,
+        MEMORY_2_1,
+        &format!("{DATA_2_1}/approvals"),
+        &format!("{DATA_2_1}/pseudonyms.tsv"),
+        &format!("{CONFIG_2_1}/pseudonym.salt"),
+    ])
 }
 
 /// The view copy of annex `annex`, kept on the host at `copy` (a folder
@@ -1663,6 +1910,17 @@ fn puts(
     factories: &[String],
 ) -> Vec<Put> {
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
+    // pi's own copy of each factory's MCP key, the one secret it is given.
+    let agent_keys: Vec<Put> = secrets
+        .iter()
+        .filter(|(name, _)| factories.iter().any(|f| settings::mcp_key_env(f) == *name))
+        .map(|(name, value)| Put {
+            path: format!("{AGENT_KEYS}/{name}"),
+            owner: AGENT_USER,
+            mode: "0600",
+            text: format!("{}\n", value.trim_end()),
+        })
+        .collect();
     let mut out: Vec<Put> = secrets
         .into_iter()
         .map(|(name, value)| {
@@ -1701,7 +1959,15 @@ fn puts(
         mode: "0644",
         text: format!("{bridge} {host_key}\n"),
     });
-    // Every provider is at the relay, and no key is in this file.
+    out.extend(agent_keys);
+    // Every provider is at the relay, and no key is in this file. pi reads
+    // its own copy.
+    out.push(Put {
+        path: format!("{AGENT_HOME}/.pi/agent/models.json"),
+        owner: AGENT_USER,
+        mode: "0600",
+        text: models.clone(),
+    });
     out.push(Put {
         path: format!("{HOME}/.pi/agent/models.json"),
         owner: USER,
@@ -1709,6 +1975,14 @@ fn puts(
         text: models,
     });
     for f in factories {
+        // The agent's own: where its scripts read their settings under its
+        // home, naming what its unit shows it and its own key.
+        out.push(Put {
+            path: format!("{AGENT_HOME}/.config/millwright/{f}.env"),
+            owner: AGENT_USER,
+            mode: "0600",
+            text: agent_factory_env(f, AGENT_SETTINGS, AGENT_KEYS),
+        });
         out.push(Put {
             path: format!("{HOME}/.config/millwright/{f}.env"),
             owner: USER,
@@ -1729,6 +2003,23 @@ fn puts(
     // asked no token.
     out.push(git_helper());
     out
+}
+
+/// The settings file of factory `factory` for the agent's sessions of the
+/// workshop, which the millwright skill's scripts read after the factory's
+/// `millwright.env`: `shown` is the folder the agent's unit shows the
+/// factories' settings in, `keys` the folder of the agent's own copies of
+/// their keys. It holds no secret, only where the key is, and names no
+/// gate: an agent's session holds none, and the empty value wins over one
+/// the shared file might set.
+pub fn agent_factory_env(factory: &str, shown: &str, keys: &str) -> String {
+    format!(
+        "# Written by industry workshop create for the agent's sessions. Read after\n\
+         # millwright.env, so a value here wins.\n\
+         MW_SETTINGS_DIR={shown}/{factory}\nMW_REACH=mcp\n\
+         MW_MCP_KEY_FILE={keys}/{key}\nMW_GATE=\n",
+        key = settings::mcp_key_env(factory),
+    )
 }
 
 /// What a command on the host printed, trimmed, when it exited 0.
@@ -2103,7 +2394,7 @@ pub(crate) fn names_again<R: Runner>(
         .map_err(Stop::Failed)
 }
 
-const WORKSHOP: [(&str, &str); 4] = [
+const WORKSHOP: [(&str, &str); 7] = [
     (
         "industry-workshop.service",
         include_str!("../../../deploy/workshop/industry-workshop.service"),
@@ -2119,6 +2410,18 @@ const WORKSHOP: [(&str, &str); 4] = [
     (
         "industry-workshop-pull.timer",
         include_str!("../../../deploy/workshop/industry-workshop-pull.timer"),
+    ),
+    (
+        "industry-agent.socket",
+        include_str!("../../../deploy/workshop/industry-agent.socket"),
+    ),
+    (
+        "industry-agent@.service",
+        include_str!("../../../deploy/workshop/industry-agent@.service"),
+    ),
+    (
+        "industry-agent@.service.d/zzzz-agent.conf",
+        include_str!("../../../deploy/workshop/zzzz-agent.conf"),
     ),
 ];
 
@@ -2139,6 +2442,18 @@ pub fn workshop_units(settings: &str, gateway: &str, origin: &str) -> Vec<(Strin
             .replace("@GATEWAY@", gateway)
             .replace("@GIT_HELPER@", GIT_HELPER)
             .replace("@ORIGIN@", origin)
+            .replace("@AGENT_SOCKET@", AGENT_SOCKET)
+            .replace("@AGENT_USER@", AGENT_USER)
+            .replace("@AGENT_ROOT@", AGENT_ROOT)
+            .replace("@AGENT_HOME@", AGENT_HOME)
+            .replace("@AGENT_SCRATCH@", AGENT_SCRATCH)
+            .replace("@AGENT_KEYS@", AGENT_KEYS)
+            .replace("@SHARED@", &format!("{HOME}/.pi/agent"))
+            .replace("@PI_RUKAS@", PI_RUKAS)
+            .replace("@AGENT_SETTINGS@", AGENT_SETTINGS)
+            .replace("@AGENT_MEMORY@", AGENT_MEMORY)
+            .replace("@RELAY_HOME@", RELAY_HOME)
+            .replace("@USER@", USER)
     };
     WORKSHOP
         .iter()
@@ -2481,6 +2796,25 @@ fn reads_back(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The units of the adapter hosts the container's rows file names, each
+/// with the step that stops and disables it, for a release that has no
+/// adapter host: the way back to 2.1. `why` ends each step's words. The
+/// units, the certificates and the rows stay, so a way up again starts
+/// them as it found them. No rows file is no adapter host.
+pub fn adapter_hosts_down<R: Runner>(r: &R, why: &str) -> Built<Vec<(String, Step)>> {
+    let rows = old_row_pins(machine::read(r, ON, ADAPTER_ROWS)?.as_deref())?;
+    rows.iter()
+        .map(|(id, _)| {
+            let unit = adapter_unit_name(id);
+            let step = exec(
+                &format!("stop and disable {unit} in the container: {why}"),
+                &systemd_argv("disable", &["--now"], &unit),
+            )?;
+            Ok((unit, step))
+        })
+        .collect()
+}
+
 /// The pins the container's own file has now, per row. None when no file
 /// stands yet; an error when one stands and does not read, which is a
 /// reason to stop, not a reason to start over without pins.
@@ -2530,14 +2864,15 @@ fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String
 /// settings repository's row, `of_settings`, is told so, as the machine's
 /// own is: it asks the files reads and no other host does. Every other row's
 /// host is told the uid of the user whose programs run the agent, and binds
-/// that user a socket in [`agent_dir`]. The settings repository's row has
-/// none: the gateway forwards nothing from it.
+/// that user a socket in [`agent_dir`]: the agent's own user, `agent_uid`,
+/// which is not the workshop's and opens none of the five. The settings
+/// repository's row has none: the gateway forwards nothing from it.
 fn container_adapter_unit(
     id: &str,
     repo: &str,
     of_settings: bool,
     tag: &str,
-    login_uid: u32,
+    uids: Uids,
     listener: &MachineListener,
     address: &str,
 ) -> Vec<(String, String)> {
@@ -2552,7 +2887,7 @@ fn container_adapter_unit(
             String::new(),
         ),
         false => (
-            format!("Environment=TEHAS_ADAPTER_AGENT_UID={login_uid}\n"),
+            format!("Environment=TEHAS_ADAPTER_AGENT_UID={}\n", uids.agent),
             format!("ReadWritePaths={}\n", agent_dir(id)),
         ),
     };
@@ -2561,7 +2896,7 @@ fn container_adapter_unit(
         .replace("@ID@", id)
         .replace("@LIB@", ADAPTER_LIB)
         .replace("@TAG@", tag)
-        .replace("@UID@", &login_uid.to_string())
+        .replace("@UID@", &uids.login.to_string())
         .replace("@LISTENER@", &host)
         .replace("@PINS@", &listener.spki.join(" "))
         .replace("@LISTENER_ADDRESSES@", address)
@@ -2571,6 +2906,14 @@ fn container_adapter_unit(
         (adapter_unit_path(id), text),
         (adapter_dropin_path(id), ADAPTER_DROPIN.replace("@ID@", id)),
     ]
+}
+
+/// The two users a row's host admits: the workshop's, on the five sockets,
+/// and the agent's, on its own.
+#[derive(Clone, Copy)]
+struct Uids {
+    login: u32,
+    agent: u32,
 }
 
 /// The question whether `path` is a folder of root's and no link.
@@ -2761,7 +3104,7 @@ fn stand_adapter_hosts<R: Runner>(
         });
     };
     let settings_name = settings_repo_name(r, repo)?;
-    let want = workshop_rows(s, &settings_name).map_err(Stop::Settings)?;
+    let want = workshop_rows(s, &settings_name, say).map_err(Stop::Settings)?;
     let tag = adapter_tag().ok_or_else(|| {
         Stop::Failed(
             "vendor/tehas-adapter.pin names no tag to run the adapter hosts from".to_owned(),
@@ -2787,6 +3130,12 @@ fn stand_adapter_hosts<R: Runner>(
     let login_uid = machine::asked(r, ON, &uid_run)
         .and_then(|said| said.trim().parse().ok())
         .ok_or_else(|| Stop::Failed("the container did not answer its user's uid".to_owned()))?;
+    let agent_run = root(&["id", "-u", AGENT_USER]).map_err(Stop::Failed)?;
+    let agent_uid = machine::asked(r, ON, &agent_run)
+        .and_then(|said| said.trim().parse().ok())
+        .ok_or_else(|| {
+            Stop::Failed("the container did not answer the agent's user's uid".to_owned())
+        })?;
     let address = bridge.to_string();
     let mut puts = Vec::new();
     let mut rows = Vec::new();
@@ -2869,7 +3218,10 @@ fn stand_adapter_hosts<R: Runner>(
             &row.repository,
             row.id == settings_row,
             &tag,
-            login_uid,
+            Uids {
+                login: login_uid,
+                agent: agent_uid,
+            },
             &listener,
             &address,
         );
@@ -3214,7 +3566,10 @@ mod tests {
             "acme/web",
             false,
             "v2.2.0-alpha.2",
-            990,
+            Uids {
+                login: 990,
+                agent: 991,
+            },
             &listener,
             "192.0.2.1",
         );
@@ -3269,7 +3624,10 @@ mod tests {
                 "acme/settings",
                 of_settings,
                 "v2.2.0-alpha.2",
-                990,
+                Uids {
+                    login: 990,
+                    agent: 991,
+                },
                 &listener,
                 "192.0.2.1",
             );
@@ -3277,7 +3635,7 @@ mod tests {
         };
         let agent = [
             "ReadWritePaths=/var/lib/tehas/1234abcd/agent",
-            "Environment=TEHAS_ADAPTER_AGENT_UID=990",
+            "Environment=TEHAS_ADAPTER_AGENT_UID=991",
         ];
         let beside = |text: Vec<String>, lines: &[&str]| {
             let (its, rest): (Vec<_>, Vec<_>) =
@@ -3288,6 +3646,81 @@ mod tests {
         let own = beside(said(true), &["Environment=TEHAS_ADAPTER_FOR=files"]);
         let other = beside(said(false), &agent);
         assert_eq!(own, other, "the lines each host is told beside");
+    }
+
+    /// A row whose host is told no agent's uid binds no agent's socket: the
+    /// settings repository's row names neither the uid nor the folder, so its
+    /// host never binds one there.
+    #[test]
+    fn no_agent_uid_binds_no_agent_socket() {
+        let listener = MachineListener {
+            name: "adapter.industry.internal".to_owned(),
+            port: 8481,
+            spki: vec!["c".repeat(64)],
+        };
+        let files = container_adapter_unit(
+            "1234abcd",
+            "acme/settings",
+            true,
+            "v2.2.0-alpha.2",
+            Uids {
+                login: 990,
+                agent: 991,
+            },
+            &listener,
+            "192.0.2.1",
+        );
+        for (path, text) in &files {
+            assert!(!text.contains("AGENT_UID"), "{path}: {text}");
+            assert!(!text.contains("/agent"), "{path}: {text}");
+        }
+    }
+
+    /// The agent's unit says its two fences, and its drop-in, whose name
+    /// sorts after the image's own, says them again: the image's undoes a
+    /// unit's own lines, and the fence around pi rests on the first.
+    #[test]
+    fn a_unit_for_a_container_says_its_credentials_and_fences_twice() {
+        let units = workshop_units(
+            "/s",
+            "http://192.0.2.1:8480",
+            "https://example.invalid/s.git",
+        );
+        let text = |name: &str| {
+            units
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| service_lines(t))
+                .unwrap_or_else(|| panic!("{name} is not among the units"))
+        };
+        let dropin = "industry-agent@.service.d/zzzz-agent.conf";
+        let name = dropin.rsplit('/').next().unwrap();
+        assert!(
+            "zzz-lxc-service.conf" < name,
+            "{name} sorts before the image's"
+        );
+        for lines in [text("industry-agent@.service"), text(dropin)] {
+            for line in ["NoNewPrivileges=yes", "ProtectProc=invisible"] {
+                assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+            }
+        }
+        // The adapter's drop-in says its credentials and four fences again.
+        let adapter = service_lines(ADAPTER_DROPIN);
+        for line in [
+            "NoNewPrivileges=yes",
+            "ProtectProc=invisible",
+            "ProtectKernelTunables=yes",
+            "ProtectControlGroups=yes",
+        ] {
+            assert!(adapter.iter().any(|l| l == line), "{line}");
+        }
+        assert_eq!(
+            adapter
+                .iter()
+                .filter(|l| l.starts_with("LoadCredential="))
+                .count(),
+            2
+        );
     }
 
     /// The container's unit dials by the machine's listener pins: the unit
@@ -3307,7 +3740,10 @@ mod tests {
             "acme/web",
             false,
             "v2.2.0-alpha.2",
-            990,
+            Uids {
+                login: 990,
+                agent: 991,
+            },
             &listener,
             "192.0.2.1",
         );

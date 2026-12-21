@@ -4149,9 +4149,18 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
 }
 
 /// A parser's error about `file`, with what looks secret in it hidden: the
-/// error quotes the line it stopped at.
+/// error quotes the line it stopped at. Only the error is masked, so the
+/// file is named by its whole path even where a folder's name looks
+/// secret. Every reader of a settings file says its parser's error
+/// through this or [`masked`].
 fn parse_error(file: &str, e: impl std::fmt::Display) -> String {
-    redact::mask(&format!("{file}: {e}"))
+    format!("{file}: {}", masked(e))
+}
+
+/// A parser's error with what looks secret in it hidden, for a caller that
+/// names the file itself.
+fn masked(e: impl std::fmt::Display) -> String {
+    redact::mask(&e.to_string())
 }
 
 /// The factories of the tree under `root`, by name and directory, in name
@@ -5289,7 +5298,7 @@ fn factory(
                     ));
                 }
             }
-            Err(e) => problems.push(format!("{at}/models.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/{MODELS}"), e)),
         }
         if let Ok(found) = credentials_in_models(models) {
             problems.extend(
@@ -5308,7 +5317,7 @@ fn factory(
                     .iter()
                     .map(|k| credential(&format!("{at}/settings.json"), k)),
             ),
-            Err(e) => problems.push(format!("{at}/settings.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/settings.json"), e)),
         }
     }
 
@@ -5750,7 +5759,8 @@ impl Settings {
         let catalog = if f.has_own_models() {
             let p = f.dir.join(MODELS);
             let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            serde_json::from_str::<Models>(&t).map_err(|e| format!("{}: {e}", p.display()))?
+            serde_json::from_str::<Models>(&t)
+                .map_err(|e| parse_error(&p.display().to_string(), e))?
         } else {
             self.gateway
                 .as_ref()
@@ -5987,7 +5997,7 @@ fn gateway(
                         ));
                     }
                 }
-                Err(e) => problems.push(format!("{MODELS}: {e}")),
+                Err(e) => problems.push(parse_error(MODELS, e)),
             }
             if let Ok(found) = credentials_in_models(&text) {
                 problems.extend(found.iter().map(|k| credential(MODELS, k)));
@@ -5996,7 +6006,7 @@ fn gateway(
             let catalog = match serde_json::from_str::<Models>(&text) {
                 Ok(m) => Some(m),
                 Err(e) if e.is_data() => {
-                    problems.push(format!("{MODELS}: {e}"));
+                    problems.push(parse_error(MODELS, e));
                     None
                 }
                 Err(_) => None,

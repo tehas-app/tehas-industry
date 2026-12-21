@@ -494,6 +494,54 @@ exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/
 exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
+exec workshop: id -u workshop-agent [ask, within 25s]
+say make the agent's user
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
+say make /var/lib/industry-workshop-agent/tmp
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
+say make /var/lib/industry-workshop-agent/keys
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi/agent
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/settings [ask, within 25s]
+say make /var/lib/industry-workshop-agent/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/memory [ask, within 25s]
+say make /var/lib/industry-workshop-agent/memory
+exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/industry-workshop-agent/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
+say make /var/lib/industry-workshop-agent/carry
+exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
@@ -678,6 +726,24 @@ say start the relay at boot
 exec workshop: systemctl enable industry-workshop-relay.service [stream, within 1800s, limit 1710s]
 say start the relay with what was written
 exec workshop: systemctl restart industry-workshop-relay.service [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say stop the workshop to carry its sessions' records
+exec workshop: systemctl stop industry-workshop.service [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say hand the sessions' records of 2.1 to the agent's user
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: sh -c set -e; umask 027; cd -- "$1"; rm -rf -- memory.db memory.db-journal pseudonyms.tsv pseudonym.salt approvals; skip() { echo "not carried: $1: $2" >&2; }; one() { test -e "$1" || test -L "$1" || return 0; if test -L "$1" || test ! -f "$1"; then skip "$1" "a link or no plain file"; return 0; fi; if test "$(stat -c %h -- "$1")" != 1; then skip "$1" "a file with another name"; return 0; fi; cp -- "$1" "$2"; chmod 0640 -- "$2"; }; one "$2/memory.db-journal" memory.db-journal; one "$2/memory.db" memory.db; one "$2/pseudonyms.tsv" pseudonyms.tsv; one "$3/pseudonym.salt" pseudonym.salt; if test -L "$2/approvals"; then skip "$2/approvals" "a link"; exit 0; fi; test -d "$2/approvals" || exit 0; for d in "$2"/approvals/*; do if test -L "$d"; then skip "$d" "a link"; continue; fi; test -d "$d" || continue; i=${d##*/}; for f in "$d"/*; do mkdir -p -- "approvals/$i"; one "$f" "approvals/$i/${f##*/}"; done; done hand /var/lib/industry-workshop-agent/carry /home/millwright/.local/share/millwright /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say take the sessions' records of 2.1 as the agent's
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: sh -c set -e; umask 027; one() { test ! -e "$2" && test ! -L "$2" || return 0; test -f "$1" && test ! -L "$1" || return 0; cp -- "$1" "$2.carry"; chmod "$3" -- "$2.carry"; mv -f -- "$2.carry" "$2"; }; if test ! -e "$2/memory.db"; then one "$1/memory.db-journal" "$2/memory.db-journal" 0640; one "$1/memory.db" "$2/memory.db" 0640; fi; one "$1/pseudonyms.tsv" "$3/pseudonyms.tsv" 0600; one "$1/pseudonym.salt" "$4/pseudonym.salt" 0600; for d in "$1"/approvals/*; do test -d "$d" && test ! -L "$d" || continue; i=${d##*/}; for f in "$d"/*; do test -f "$f" && test ! -L "$f" || continue; mkdir -p -- "$2/approvals/$i"; one "$f" "$2/approvals/$i/${f##*/}" 0640; done; done take /var/lib/industry-workshop-agent/carry /var/lib/industry-workshop-agent/memory /var/lib/industry-workshop-agent/home/.local/share/millwright /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+say take away the records handed over
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop-agent/carry/memory.db /var/lib/industry-workshop-agent/carry/memory.db-journal /var/lib/industry-workshop-agent/carry/pseudonyms.tsv /var/lib/industry-workshop-agent/carry/pseudonym.salt /var/lib/industry-workshop-agent/carry/approvals [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say write /var/lib/industry-workshop-agent/carried
+put workshop:/var/lib/industry-workshop-agent/carried root:root 0644 <<< "carried\n"
+say listen for agent sessions at boot
+exec workshop: systemctl enable industry-agent.socket [stream, within 1800s, limit 1710s]
+say listen for agent sessions with what was written
+exec workshop: systemctl restart industry-agent.socket [stream, within 1800s, limit 1710s]
 say start the workshop at boot
 exec workshop: systemctl enable industry-workshop.service [stream, within 1800s, limit 1710s]
 say start the workshop with what was written
@@ -785,6 +851,54 @@ exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/
 exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
+exec workshop: id -u workshop-agent [ask, within 25s]
+say make the agent's user
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
+say make /var/lib/industry-workshop-agent/tmp
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
+say make /var/lib/industry-workshop-agent/keys
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi/agent
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/settings [ask, within 25s]
+say make /var/lib/industry-workshop-agent/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/memory [ask, within 25s]
+say make /var/lib/industry-workshop-agent/memory
+exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/industry-workshop-agent/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
+say make /var/lib/industry-workshop-agent/carry
+exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
