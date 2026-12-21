@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use queue::ticket::{self, Hold, Source, Ticket, mark_of};
 use tehas_ports::Outcome;
 
-use crate::github;
+use crate::open_work;
 use crate::store::{HistoryRow, Store};
 
 /// One label event of an issue's timeline, as GitHub gave it.
@@ -45,7 +45,7 @@ pub struct Read {
     /// The state all of that gives, by `queue::ticket::read`.
     pub ticket: Ticket,
     /// Where its label history may be cut: the time of the oldest event
-    /// of each window of the read that is full (`github::cut_windows`),
+    /// of each window of the read that is full (`open_work::cut_windows`),
     /// one a window. An event of that window's kind older than it may be
     /// missing. Empty when no window is full.
     pub cut: Vec<i64>,
@@ -283,7 +283,7 @@ pub fn unsure(unread: &BTreeMap<u64, Outcome>, unknown: &[u64]) -> BTreeMap<u64,
         .map(|(n, o)| {
             (
                 *n,
-                github::outcome_says(&format!("#{n} could not be read"), o),
+                open_work::outcome_says(&format!("#{n} could not be read"), o),
             )
         })
         .collect();

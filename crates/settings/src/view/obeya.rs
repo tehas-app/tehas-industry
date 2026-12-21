@@ -14,7 +14,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Backend, Github, Settings};
+use crate::{Backend, AdapterApp, Settings};
 
 // Obeya's name, `obeya.<domain>`, and its container's. No project may take
 // it. The name is the annex module's (#2259), and its readers name it
@@ -94,7 +94,7 @@ pub struct Obeya {
     /// `[backend] image`, the Incus image its container starts from.
     pub image: String,
     /// `[adapter]`, when industry.toml has it.
-    github: Option<Github>,
+    github: Option<AdapterApp>,
 }
 
 impl Obeya {

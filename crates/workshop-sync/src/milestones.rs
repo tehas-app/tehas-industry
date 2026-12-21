@@ -25,7 +25,7 @@ use queue::release::{self, Due, Facts};
 use serde::{Deserialize, Serialize};
 use tehas_ports::{Mergeable, NotMergeable, Overall, PersonKey, Site};
 
-use crate::github::{OPEN_REUSE, QueueSite};
+use crate::open_work::{OPEN_REUSE, QueueSite};
 use crate::store::Store;
 
 mod reach;

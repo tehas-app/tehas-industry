@@ -838,7 +838,7 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // every site, so the factory's own account is told by GitHub's type
     // and that id, never by a login. Not read, no account is ours
     // (fail closed): the queues' sites ask again at the start of each sync
-    // until one reads it and gives it to every site (`github::ask_me`).
+    // until one reads it and gives it to every site (`open_work::ask_me`).
     // Its login goes with it, to each place that holds `login`.
     let login = workshop_sessions::AppLogin::default();
     let hand = {

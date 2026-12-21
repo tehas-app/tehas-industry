@@ -36,7 +36,7 @@
 
 pub mod create;
 pub mod disk;
-pub mod github;
+pub mod releases;
 pub mod layout;
 pub mod lifecycle;
 

@@ -4,7 +4,7 @@
 //! and dropped with it, so no task shares one and none is called on a
 //! runtime thread. The decisions stay pure in `queue::milestone` and
 //! `queue::release`; what comes back here is the milestones' own shapes,
-//! and a failure is said in our words (`github::outcome_says`), never
+//! and a failure is said in our words (`open_work::outcome_says`), never
 //! GitHub's.
 //!
 //! - The milestones are the tickets port's targets (`Tickets::targets`),
@@ -52,7 +52,7 @@ use tehas_ports::{
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
-use crate::github::{self, QueueSite, outcome_says};
+use crate::open_work::{self, QueueSite, outcome_says};
 
 /// Who the reads are made as: the factory's account, whole, as 1.x's
 /// installation token read.
@@ -110,7 +110,7 @@ impl Failed {
     pub(super) fn clause(&self) -> String {
         self.outcome.as_ref().map_or_else(
             || self.said.clone(),
-            |o| github::outcome_clause(o, github::Speaker::Operator),
+            |o| open_work::outcome_clause(o, open_work::Speaker::Operator),
         )
     }
 }
@@ -247,13 +247,13 @@ impl Reach {
     }
 
     /// The open epics, through the queue site as the sync reads them
-    /// (`github::open_work`): a read at most `max_age` seconds old, 0 for
+    /// (`open_work::open_work`): a read at most `max_age` seconds old, 0 for
     /// one made now, which a press acts on.
     pub(super) async fn epics(&self, max_age: i64) -> Result<Vec<Epic>, Failed> {
-        let (work, _) = github::open_work(&self.queue, max_age)
+        let (work, _) = open_work::open_work(&self.queue, max_age)
             .await
             .map_err(|o| Failed::of("the epics' read", o))?;
-        github::epics_of(&work).map_err(Failed::said)
+        open_work::epics_of(&work).map_err(Failed::said)
     }
 
     /// The tickets closed since `since`, seconds since the epoch, as the
@@ -282,7 +282,7 @@ impl Reach {
                 title: item.ticket.digest.title.clone(),
                 issue_type: kind,
                 completed: done(&item),
-                is_epic: github::is_epic(&item),
+                is_epic: open_work::is_epic(&item),
                 in_milestone: item.ticket.digest.target.is_some(),
                 closed_at: closed_at.secs(),
             });
@@ -777,7 +777,7 @@ fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkI
             Ok(item) => out.push(item),
             Err(Outcome::NotFound) => {}
             Err(o) => {
-                let n = github::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
+                let n = open_work::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
                 return Err(Failed::of(&format!("{what}{n}"), o));
             }
         }
@@ -786,7 +786,7 @@ fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkI
 }
 
 fn number_of(item: &WorkItem) -> Option<u64> {
-    github::number_of(&item.ticket.digest.key)
+    open_work::number_of(&item.ticket.digest.key)
 }
 
 fn ticket_key(n: u64) -> Option<TicketKey> {

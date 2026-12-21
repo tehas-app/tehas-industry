@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use settings::secrets::same;
 use tehas_ports::WorkItem;
 
-use crate::github;
+use crate::open_work;
 use crate::milestones;
 use crate::ticket_chat;
 use workshop_auth::Served;
@@ -180,7 +180,7 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
 /// no mark can have (`TicketDigest::labels`, tehas's Decided 130), such as
 /// `won't fix`. Display alone: nothing decides by the names.
 pub fn labels_shown_of(item: &WorkItem) -> BTreeSet<String> {
-    let mut labels = github::labels_of(item);
+    let mut labels = open_work::labels_of(item);
     labels.extend(
         (item.ticket.digest.labels.iter())
             .filter(|l| tehas_ports::MarkName::new(l.as_str()).is_err())
@@ -202,7 +202,7 @@ pub fn urgent_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> bool {
     // An issue the queue does not list, as an epic's own, has no factory
     // state; one that waits for approval adds nothing to urgency.
     let state = view.state(n).cloned().unwrap_or(State::NeedsApproval);
-    let labels = github::labels_of(item);
+    let labels = open_work::labels_of(item);
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
     release::urgent(&now, &state, &labels, None)
 }
@@ -272,7 +272,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
         "title": digest.title,
         "url": digest.link.as_str(),
         "author": digest.author.as_ref().map(|a| a.login.as_str()),
-        "createdAt": github::created(item),
+        "createdAt": open_work::created(item),
         "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
@@ -406,7 +406,7 @@ fn ticket_title(view: &View, n: u64) -> String {
 }
 
 /// An open ticket an answer leaves out because the last sync could not
-/// read it, with why in a person's words (`github::outcome_clause` with
+/// read it, with why in a person's words (`open_work::outcome_clause` with
 /// `Speaker::Plain`, which never names the code host's product).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LeftOut {

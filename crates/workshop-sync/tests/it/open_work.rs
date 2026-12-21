@@ -37,7 +37,7 @@ fn unlinked(issue: &Value) -> Value {
     i
 }
 
-/// `github::state` of the factory `REPO`, on an issue without links unless
+/// `open_work::state` of the factory `REPO`, on an issue without links unless
 /// it names them.
 fn state(
     issue: &Value,
@@ -45,10 +45,10 @@ fn state(
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
 ) -> State {
-    github::state(&item(&unlinked(issue)), REPO, reserved, open, markers)
+    open_work::state(&item(&unlinked(issue)), REPO, reserved, open, markers)
 }
 
-/// `github::view` of the factory `REPO`, as [`state`] reads each issue.
+/// `open_work::view` of the factory `REPO`, as [`state`] reads each issue.
 fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<String>) -> queue::View {
     // A pull request is no ticket: the board lists tickets alone.
     let issues: Vec<Value> = issues
@@ -56,7 +56,7 @@ fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<String>) 
         .filter(|i| i["__typename"] != "PullRequest")
         .map(unlinked)
         .collect();
-    github::view(&items(&issues), REPO, reserved, markers)
+    open_work::view(&items(&issues), REPO, reserved, markers)
 }
 
 fn issue(n: u64) -> Value {
@@ -97,7 +97,7 @@ fn parts_prefer_sub_issues() {
         "subIssues": {"nodes": [{"number": 3}, {"number": 2}, {"number": 3}]},
         "comments": {"nodes": [{"author": {"login": "x"}, "body": "<!-- tehas:blocked by=30 -->"}]},
     });
-    assert_eq!(github::parts(&item(&epic)), vec![3, 2]);
+    assert_eq!(open_work::parts(&item(&epic)), vec![3, 2]);
 }
 
 #[test]
@@ -113,18 +113,18 @@ fn parts_fall_back_to_marker() {
              "markers": [{"blocked": [32, 31, 32]}]},
         ]},
     });
-    assert_eq!(github::parts(&item(&epic)), vec![32, 31]);
+    assert_eq!(open_work::parts(&item(&epic)), vec![32, 31]);
 }
 
 #[test]
 fn parts_fall_back_to_list() {
-    assert_eq!(github::parts(&item(&issue(4))), vec![6, 7]);
+    assert_eq!(open_work::parts(&item(&issue(4))), vec![6, 7]);
     let epic = json!({
         "body": "Intro #1\n* #12 and #11\n  1. #13\n2. #12 again\n-#14 not a list item",
         "subIssues": {"nodes": []},
         "comments": {"nodes": []},
     });
-    assert_eq!(github::parts(&item(&epic)), vec![12, 11, 13]);
+    assert_eq!(open_work::parts(&item(&epic)), vec![12, 11, 13]);
 }
 
 // --- state ---
@@ -210,10 +210,10 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
         epics: vec![],
         loose: vec![4, 5, 6],
     };
-    let paths = github::issue_paths(&items(&issues));
+    let paths = open_work::issue_paths(&items(&issues));
     let rank = |asked: &[u64]| {
         let mut v = view(&issues, &none(), &markers());
-        github::refreshes_asked(&mut v, &items(&issues), &asked.iter().copied().collect());
+        open_work::refreshes_asked(&mut v, &items(&issues), &asked.iter().copied().collect());
         queue::rank(&order, &v, 2, &paths, &Default::default())
     };
     // Nothing asked: both start.
@@ -224,7 +224,7 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
     let held = &got.held[&5];
     assert_eq!((held.with, held.refresh), (4, Some(104)));
     assert_eq!(
-        github::overlap_says(held),
+        open_work::overlap_says(held),
         "it changes src/q.rs too, and a refresh of #104, the pull request of #4, is asked or running"
     );
     // Another pull request's ask holds nothing here.
@@ -848,11 +848,11 @@ fn a_ticket_that_did_not_read_still_holds_what_names_it() {
     waits["comments"] = json!({"nodes": [owner]});
     let read = items(&[waits]);
     let unread = set(&[9]);
-    let v = github::view_live(&read, REPO, &none(), &markers(), None, &unread);
+    let v = open_work::view_live(&read, REPO, &none(), &markers(), None, &unread);
     assert_eq!(v.state(11), Some(&State::Waits(vec![9])));
     assert_eq!(v.state(9), None, "an unread ticket is in no view");
     // Read with nothing unread, #9 is not open and holds nothing.
-    let v = github::view_live(&read, REPO, &none(), &markers(), None, &none());
+    let v = open_work::view_live(&read, REPO, &none(), &markers(), None, &none());
     assert_eq!(v.state(11), Some(&State::CanStart));
 }
 
@@ -878,7 +878,7 @@ fn a_link_nobody_can_name_holds_the_ticket_page_too() {
         );
         assert_eq!(why.as_deref(), Some(queue::ticket::BLOCKED_WHY));
         // The history reads it as the page does.
-        let reads = github::ticket_reads(&[item(&i)], &v);
+        let reads = open_work::ticket_reads(&[item(&i)], &v);
         assert_eq!(reads[0].ticket, Ticket::Blocked);
     }
 }
@@ -995,7 +995,7 @@ fn ticket_issue(n: u64) -> Value {
 
 #[test]
 fn label_events_say_who_and_when() {
-    let events = github::label_events(&item(&ticket_issue(7)));
+    let events = open_work::label_events(&item(&ticket_issue(7)));
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].label, "tehas:ready");
     assert!(events[0].added);
@@ -1010,7 +1010,7 @@ fn label_events_say_who_and_when() {
 #[test]
 fn a_hold_comment_is_read_until_ready_comes_after_it() {
     let issue = ticket_issue(7);
-    let (hold, posted) = github::hold_of(&item(&issue)).unwrap();
+    let (hold, posted) = open_work::hold_of(&item(&issue)).unwrap();
     assert_eq!(hold.by, "acme-owner");
     assert_eq!(hold.reason, "waits for the design review");
     assert_eq!(posted, 1_793_876_400, "2026-11-05T11:00:00Z");
@@ -1023,14 +1023,14 @@ fn a_hold_comment_is_read_until_ready_comes_after_it() {
             json!({"__typename": "LabeledEvent", "createdAt": "2026-11-05T12:00:00Z",
             "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}),
         );
-    assert_eq!(github::hold_of(&item(&released)), None);
+    assert_eq!(open_work::hold_of(&item(&released)), None);
 }
 
 #[test]
 fn a_hold_comment_edited_by_someone_else_holds_nothing() {
     let mut issue = ticket_issue(7);
     issue["comments"]["nodes"][0]["editor"] = json!({"login": "someone-else"});
-    assert_eq!(github::hold_of(&item(&issue)), None);
+    assert_eq!(open_work::hold_of(&item(&issue)), None);
 }
 
 #[test]
@@ -1040,14 +1040,14 @@ fn ticket_reads_give_each_open_issue_its_state() {
         .unwrap()
         .clone();
     let view = view(&issues, &none(), &markers());
-    let reads = github::ticket_reads(&items(&issues), &view);
+    let reads = open_work::ticket_reads(&items(&issues), &view);
     let state = |n: u64| &reads.iter().find(|r| r.issue == n).unwrap().ticket;
     assert_eq!(reads.len(), 4);
     assert_eq!(state(2), &Ticket::Queued);
     assert!(matches!(state(7), Ticket::Held(_)), "{:?}", state(7));
 }
 
-async fn ticket_sync(managed: Option<&str>) -> github::SyncReport {
+async fn ticket_sync(managed: Option<&str>) -> open_work::SyncReport {
     let orders = FakeOrders::default();
     let (report, writes) = order_sync(ticket_pages(), status_running_one(), &orders, managed).await;
     assert!(writes.is_empty(), "{writes:?}");
@@ -1078,12 +1078,12 @@ async fn unreadable_status_sends_no_order() {
         ..Default::default()
     });
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let got = github::sync(
+    let got = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1109,12 +1109,12 @@ async fn status_of_another_repo_sends_no_order() {
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let err = github::sync(
+    let err = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1153,12 +1153,12 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
+    let report = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1183,7 +1183,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
 async fn sync_with(
     status: Value,
 ) -> (
-    Result<github::SyncReport, String>,
+    Result<open_work::SyncReport, String>,
     Vec<tehas_ports::fake::Wrote>,
 ) {
     let orders = FakeOrders::default();
@@ -1191,12 +1191,12 @@ async fn sync_with(
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
+    let report = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1274,12 +1274,12 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
         epics: vec![1, 4],
         loose: vec![2, 5, 8, 10],
     };
-    let report = github::sync(
+    let report = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order,
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1300,7 +1300,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     assert_eq!((held.with, held.busy), (6, true));
     assert_eq!(held.shared, vec!["lib/a.sh".to_owned()]);
     assert_eq!(
-        github::overlap_says(held),
+        open_work::overlap_says(held),
         "it changes lib/a.sh too, and #6 is in progress"
     );
 }
@@ -1312,7 +1312,7 @@ fn issue_paths_leave_out_bodies_that_name_none() {
         json!({"number": 2, "body": "Nothing named."}),
         json!({"number": 3}),
     ];
-    let got = github::issue_paths(&items(&all));
+    let got = open_work::issue_paths(&items(&all));
     assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1]);
     assert_eq!(got[&1], vec!["a/b.rs".to_owned(), "c.md".to_owned()]);
 }
@@ -1337,14 +1337,14 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
         loose: vec![4, 5, 6, 7],
     };
     let mut v = view(&issues, &none(), &markers());
-    github::refreshes_asked(&mut v, &items(&issues), &set(&[104]));
+    open_work::refreshes_asked(&mut v, &items(&issues), &set(&[104]));
     let rank = |files: &[(u64, &[&str])]| {
         let files = files
             .iter()
             .map(|(n, f)| (*n, f.iter().map(|s| (*s).to_owned()).collect()))
             .collect();
-        let mut paths = github::issue_paths(&items(&issues));
-        github::refresh_paths(&mut paths, &v, &files);
+        let mut paths = open_work::issue_paths(&items(&issues));
+        open_work::refresh_paths(&mut paths, &v, &files);
         queue::rank(&order, &v, 3, &paths, &Default::default())
     };
     // Its body names nothing, and its pull request changes src/q.rs.
@@ -1394,7 +1394,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         if unread {
             faulty = faulty.on(Op::CodeHost(CodeHostOp::ChangedFiles), Fault::Unreachable);
         }
-        let q = github::QueueSite {
+        let q = open_work::QueueSite {
             site: Arc::new(faulty),
             me: workshop_sync::open_work::Me::known(),
         };
@@ -1407,12 +1407,12 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
             epics: vec![1, 4],
             loose: vec![2, 5, 8, 10, 40],
         };
-        let report = github::sync(
+        let report = open_work::sync(
             &q,
             &mcp,
             REPO,
             &order,
-            &github::Rules {
+            &open_work::Rules {
                 lanes: 2,
                 reserved: &none(),
                 markers: &markers(),
@@ -1451,20 +1451,20 @@ async fn ask_me_knows_the_site_though_it_cannot_tell_the_kind_of_its_own_account
     let world = World::new().with_account(FACTORY, AccountKind::Unknown, Standing::Write);
     let given = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sites = Arc::clone(&given);
-    let q = github::QueueSite {
+    let q = open_work::QueueSite {
         site: Arc::new(FakeSite::new(&world)),
         me: workshop_sync::open_work::Me::unread(move |id, login| {
             sites.lock().unwrap().push((id, login.to_owned()));
         }),
     };
     assert_eq!(
-        github::ask_me(&q).await,
+        open_work::ask_me(&q).await,
         Some(
             "the App's bot account was read: its own account counts as the App's again".to_owned()
         ),
     );
     assert!(q.me.is_known(), "the site knows the App now");
-    assert_eq!(github::ask_me(&q).await, None, "nothing is asked twice");
+    assert_eq!(open_work::ask_me(&q).await, None, "nothing is asked twice");
     assert_eq!(
         *given.lock().unwrap(),
         [(FACTORY_ID, FACTORY.to_owned())],
@@ -1480,11 +1480,11 @@ async fn ask_me_stays_unknown_on_a_site_that_answers_its_own_account_a_person() 
     use tehas_ports::fake::{FACTORY, FakeSite, World};
     use tehas_ports::{AccountKind, Standing};
     let world = World::new().with_account(FACTORY, AccountKind::Person, Standing::Write);
-    let q = github::QueueSite {
+    let q = open_work::QueueSite {
         site: Arc::new(FakeSite::new(&world)),
         me: workshop_sync::open_work::Me::unread(|id, _| panic!("{id} is a person's")),
     };
-    assert_eq!(github::ask_me(&q).await, None, "a person is not the App");
+    assert_eq!(open_work::ask_me(&q).await, None, "a person is not the App");
     assert!(!q.me.is_known(), "the site stays unknown");
 }
 
@@ -1537,7 +1537,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
+    let report = open_work::sync(
         &q,
         &mcp,
         REPO,
@@ -1546,7 +1546,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             epics: Vec::new(),
             loose: Vec::new(),
         },
-        &github::Rules {
+        &open_work::Rules {
             lanes: 3,
             reserved: &none(),
             markers: &markers(),
@@ -1591,23 +1591,23 @@ fn an_epic_label_is_written_only_on_an_open_issue_with_a_whole_timeline() {
         "__typename": "Issue", "number": 7, "title": "Epic: search", "state": "OPEN",
         "labels": {"nodes": []}, "timelineItems": {"nodes": []},
     });
-    assert!(github::epic_to_label(&item(&i)));
-    assert!(github::is_epic(&item(&i)));
+    assert!(open_work::epic_to_label(&item(&i)));
+    assert!(open_work::is_epic(&item(&i)));
     i["state"] = json!("CLOSED");
-    assert!(!github::epic_to_label(&item(&i)));
+    assert!(!open_work::epic_to_label(&item(&i)));
     i["state"] = json!("OPEN");
     // A window of marks put on that holds more than the 100 it reads may
     // have cut an older removal of `epic` (I4 slice 18: each kind in a
-    // window of its own, `github::QUEUE_HISTORY`).
+    // window of its own, `open_work::QUEUE_HISTORY`).
     let other = json!({"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
         "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}});
     i["timelineItems"]["nodes"] = Value::Array(vec![other.clone(); 101]);
-    assert!(github::history_cut(&item(&i)));
-    assert!(!github::epic_to_label(&item(&i)));
-    assert!(!github::is_epic(&item(&i)));
+    assert!(open_work::history_cut(&item(&i)));
+    assert!(!open_work::epic_to_label(&item(&i)));
+    assert!(!open_work::is_epic(&item(&i)));
     // 100 of them fit the window whole.
     i["timelineItems"]["nodes"] = Value::Array(vec![other; 100]);
-    assert!(github::epic_to_label(&item(&i)));
+    assert!(open_work::epic_to_label(&item(&i)));
 }
 
 /// `pages()` with every label taken off: no issue can start and none is held.
@@ -1632,7 +1632,7 @@ async fn order_sync(
     orders: &FakeOrders,
     managed: Option<&str>,
 ) -> (
-    Result<github::SyncReport, String>,
+    Result<open_work::SyncReport, String>,
     Vec<tehas_ports::fake::Wrote>,
 ) {
     order_reserved(pages, status, orders, managed, &none()).await
@@ -1662,19 +1662,19 @@ async fn order_reserved(
     managed: Option<&str>,
     reserved: &BTreeSet<u64>,
 ) -> (
-    Result<github::SyncReport, String>,
+    Result<open_work::SyncReport, String>,
     Vec<tehas_ports::fake::Wrote>,
 ) {
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
+    let report = open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved,
             markers: &markers(),
@@ -1696,7 +1696,7 @@ async fn stall_sync(
     pages: Vec<Value>,
     decisions: Option<Value>,
     stalls: &queue::Stalls,
-) -> github::SyncReport {
+) -> open_work::SyncReport {
     let orders = FakeOrders::default();
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let status = json!({
@@ -1710,12 +1710,12 @@ async fn stall_sync(
     }
     let mcp_fake = fake_mcp::start(script);
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    github::sync(
+    open_work::sync(
         &q,
         &mcp,
         REPO,
         &order_two_first(),
-        &github::Rules {
+        &open_work::Rules {
             lanes: 2,
             reserved: &none(),
             markers: &markers(),
@@ -1836,11 +1836,11 @@ fn the_running_label_is_read_against_the_live_cycles() {
             "timelineItems": timeline,
         }))
     };
-    let st = |i: &Value, live: Option<&github::Live>| {
-        github::state_live(&item(i), REPO, &none(), &set(&[5]), &markers(), live)
+    let st = |i: &Value, live: Option<&open_work::Live>| {
+        open_work::state_live(&item(i), REPO, &none(), &set(&[5]), &markers(), live)
     };
     let live = |issues: &[u64]| {
-        github::Live::of(&answer(json!({
+        open_work::Live::of(&answer(json!({
             "stale": false, "time": "2026-11-19T12:00:00Z",
             "cycles": issues.iter().map(|n| json!({"issue": n})).collect::<Vec<_>>(),
         })))
@@ -1865,7 +1865,7 @@ fn the_running_label_is_read_against_the_live_cycles() {
     assert_eq!(st(&unknown, Some(&live(&[6]))), State::Running);
     // A status whose time does not read cannot place a new label.
     assert_eq!(
-        github::Live::of(&answer(json!({"stale": false, "cycles": []}))),
+        open_work::Live::of(&answer(json!({"stale": false, "cycles": []}))),
         None
     );
 }
@@ -1930,7 +1930,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
     let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let rules = github::Rules {
+    let rules = open_work::Rules {
         lanes: 1,
         reserved: &none(),
         markers: &markers(),
@@ -1940,7 +1940,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         milestones: settings::Milestones::Industry,
         stalls: &Default::default(),
     };
-    let report = github::sync(&q, &mcp, REPO, &order, &rules).await.unwrap();
+    let report = open_work::sync(&q, &mcp, REPO, &order, &rules).await.unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
     assert_eq!(asked, vec!["set  --only".to_owned()]);
@@ -2033,12 +2033,12 @@ async fn a_clear_that_leaves_an_order_fails_the_sync() {
 
 #[test]
 fn the_order_is_the_ranking_cut_to_what_tehas_takes() {
-    assert!(github::order_issues(&queue::Picked::default()).is_empty());
+    assert!(open_work::order_issues(&queue::Picked::default()).is_empty());
     let picked = queue::Picked {
         ranked: (1..=250).collect(),
         ..Default::default()
     };
-    let issues = github::order_issues(&picked);
+    let issues = open_work::order_issues(&picked);
     assert_eq!(issues.len(), factory_api::ORDER_MAX);
     assert_eq!(issues[..3], [1, 2, 3]);
 }
@@ -2395,13 +2395,13 @@ async fn the_origin_is_the_project_a_site_reads_back() {
         " https://fake.test/acme/industry-settings.git ",
     ] {
         assert_eq!(
-            github::project_of_origin(rows(), remote).await.as_deref(),
+            open_work::project_of_origin(rows(), remote).await.as_deref(),
             Ok("acme/industry-settings"),
             "{remote:?}"
         );
     }
     assert_eq!(
-        github::project_of_origin(rows(), "https://fake.test/acme/web.git")
+        open_work::project_of_origin(rows(), "https://fake.test/acme/web.git")
             .await
             .as_deref(),
         Ok("acme/web")
@@ -2420,14 +2420,14 @@ async fn an_origin_no_site_names_a_project_of_is_refused() {
         "/srv/git/settings.git",
         "",
     ] {
-        let why = github::project_of_origin(rows(), remote)
+        let why = open_work::project_of_origin(rows(), remote)
             .await
             .expect_err(remote);
         assert!(why.contains("origin"), "{remote:?}: {why}");
         assert!(!why.contains("secret-word"), "{why}");
         assert!(!why.contains("GitHub"), "{why}");
     }
-    let why = github::project_of_origin(Vec::new(), "https://fake.test/acme/web.git")
+    let why = open_work::project_of_origin(Vec::new(), "https://fake.test/acme/web.git")
         .await
         .expect_err("no site");
     assert!(why.contains("origin"), "{why}");
@@ -2558,7 +2558,7 @@ fn late_rows(
 async fn an_origin_is_asked_again_until_the_adapter_is_up_and_names_it() {
     let (rows, asked) = late_rows(3);
     let mut said = Vec::new();
-    let named = github::project_of_origin_kept(
+    let named = open_work::project_of_origin_kept(
         rows,
         "https://fake.test/acme/industry-settings.git\n",
         std::time::Duration::from_millis(1),
@@ -2576,7 +2576,7 @@ async fn an_origin_is_asked_again_until_the_adapter_is_up_and_names_it() {
 async fn an_origin_that_is_no_git_remote_is_refused_without_asking() {
     let (rows, asked) = late_rows(0);
     let mut said = Vec::new();
-    let why = github::project_of_origin_kept(
+    let why = open_work::project_of_origin_kept(
         rows,
         "",
         std::time::Duration::from_millis(1),
@@ -2603,19 +2603,19 @@ fn the_keeper_opens_its_port_at_the_rows_of_the_run() {
         r#"{"api":1,"rows":[{"id":"000000ab","place":"host","repository":"acme/elsewhere"}]}"#,
     )
     .unwrap();
-    let e = (github::keeper_port(Some(rows)))(REPO).err().unwrap();
+    let e = (open_work::keeper_port(Some(rows)))(REPO).err().unwrap();
     assert!(
         e.contains("no row names"),
         "the port answers from the file it is given: {e}"
     );
-    let e = (github::keeper_port(Some(d.path().join("no-rows.json"))))(REPO)
+    let e = (open_work::keeper_port(Some(d.path().join("no-rows.json"))))(REPO)
         .err()
         .unwrap();
     assert!(
         e.contains("no-rows.json"),
         "the line names the rows file of the run: {e}"
     );
-    let e = (github::keeper_port(None))(REPO).err().unwrap();
+    let e = (open_work::keeper_port(None))(REPO).err().unwrap();
     assert!(
         e.contains(port_site::rows::ROWS),
         "the None road is the shipped one: {e}"

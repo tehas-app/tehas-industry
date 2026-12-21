@@ -666,7 +666,7 @@ pub struct Settings {
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
     /// The GitHub App industry acts as, when `[adapter]` is there.
-    pub github: Option<Github>,
+    pub github: Option<AdapterApp>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -1224,7 +1224,7 @@ pub const MILLWRIGHT: &str = "millwright";
 /// `[adapter]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Github {
+pub struct AdapterApp {
     pub app_id: u64,
 }
 
@@ -1472,7 +1472,7 @@ pub fn app_id(s: &Settings) -> Result<u64, String> {
 
 /// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
-fn adapter_app_id(github: Option<Github>) -> Result<u64, String> {
+fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
     github.map(|g| g.app_id).ok_or_else(|| NO_ADAPTER.to_owned())
 }
 
@@ -4436,7 +4436,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         if g.app_id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: g.app_id }
+        AdapterApp { app_id: g.app_id }
     });
     let alerts = alerts_of(
         "industry.toml",
@@ -5147,7 +5147,7 @@ struct Given<'a> {
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
     /// Industry's `[adapter]`.
-    github: Option<Github>,
+    github: Option<AdapterApp>,
     /// How many plugins `[[plugin]]` offers: the factory's
     /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
     plugins: usize,

@@ -101,7 +101,7 @@ struct Setup {
 
 /// The number of a ticket the board read.
 fn number(item: &tehas_ports::WorkItem) -> u64 {
-    github::number_of(&item.ticket.digest.key).unwrap()
+    open_work::number_of(&item.ticket.digest.key).unwrap()
 }
 
 /// A ticket as the board reads it, with only its number: what a pass kept.
@@ -211,7 +211,7 @@ async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
 /// still taken out, and a plain line stays.
 ///
 /// The closed issues' read has no such text: its reasons are fixed words
-/// and a number (`github::outcome_says`), so no sample can reach that exit
+/// and a number (`open_work::outcome_says`), so no sample can reach that exit
 /// through the queue site.
 #[tokio::test]
 async fn a_failed_history_read_hides_every_sample_on_the_board() {
@@ -1103,7 +1103,7 @@ fn pull_rig(
     answers: Vec<Result<Minted, Outcome>>,
 ) -> (
     workshop_sync::SiteOf,
-    github::PortOf,
+    open_work::PortOf,
     Arc<Mutex<Vec<String>>>,
 ) {
     let asks = Arc::new(Mutex::new(Vec::new()));
@@ -1111,7 +1111,7 @@ fn pull_rig(
     let w = World::new();
     let sites: workshop_sync::SiteOf = Arc::new(move |_| Ok(Arc::new(FakeSite::new(&w))));
     let (a, o) = (Arc::clone(&asks), Arc::clone(&answers));
-    let open: github::PortOf = Arc::new(move |repo: &str| {
+    let open: open_work::PortOf = Arc::new(move |repo: &str| {
         a.lock().unwrap().push(format!("open {repo}"));
         Ok(Box::new(Port {
             asks: Arc::clone(&a),
@@ -1147,8 +1147,8 @@ fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
     let scrub = Known::default();
     let gh = d.path().join("pull-adapter");
-    let pass = github::pull_pass(&sites, &open, &gh, &scrub, &want, None, net::now());
-    assert!(matches!(pass, github::PullPass::Holds(ref t, _, _) if t.as_str() == PULL_TOKEN));
+    let pass = open_work::pull_pass(&sites, &open, &gh, &scrub, &want, None, net::now());
+    assert!(matches!(pass, open_work::PullPass::Holds(ref t, _, _) if t.as_str() == PULL_TOKEN));
     assert_eq!(
         *asks.lock().unwrap(),
         [format!("open {SETTINGS}"), "mint Files".to_string()],
@@ -1192,11 +1192,11 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
         answered(PULL_TOKEN, Scope::Files, "acme/elsewhere", 4e9 as i64),
     ]);
     assert!(matches!(
-        github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000),
-        github::PullPass::Holds(..)
+        open_work::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000),
+        open_work::PullPass::Holds(..)
     ));
-    let why = match github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
-        github::PullPass::Stands(why) => why,
+    let why = match open_work::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
+        open_work::PullPass::Stands(why) => why,
         _ => panic!("an answer for another repository stands the pull"),
     };
     assert!(why.contains("another repository"), "{why}");
@@ -1207,8 +1207,8 @@ fn an_answer_for_another_repository_or_a_wider_scope_lands_no_file() {
         SETTINGS,
         4e9 as i64,
     )]);
-    let why = match github::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
-        github::PullPass::Stands(why) => why,
+    let why = match open_work::pull_pass(&sites, &open, &gh, &scrub, &want, None, 1_000) {
+        open_work::PullPass::Stands(why) => why,
         _ => panic!("a scope carrying a write stands the pull"),
     };
     assert!(why.contains("wider scope"), "{why}");
@@ -1229,13 +1229,13 @@ fn a_refused_mint_says_one_line_and_writes_no_file() {
         why: Passing::Unreachable,
         sent: Sent::No,
     })]);
-    let mut stood = github::Stood::default();
+    let mut stood = open_work::Stood::default();
     let mut lines = Vec::new();
     for _ in 0..3 {
-        match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000) {
-            github::PullPass::Stands(why) => lines.extend(stood.pass(Some(&why))),
-            github::PullPass::Holds(..) => panic!("a refused mint writes no file"),
-            github::PullPass::Passes(..) => panic!("nothing is held, nothing is kept"),
+        match open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000) {
+            open_work::PullPass::Stands(why) => lines.extend(stood.pass(Some(&why))),
+            open_work::PullPass::Holds(..) => panic!("a refused mint writes no file"),
+            open_work::PullPass::Passes(..) => panic!("nothing is held, nothing is kept"),
         }
     }
     assert_eq!(
@@ -1268,12 +1268,12 @@ fn the_written_pair_goes_when_the_settings_repository_is_taken_away() {
         4e9 as i64,
     )]);
     assert!(matches!(
-        github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000),
-        github::PullPass::Holds(..)
+        open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000),
+        open_work::PullPass::Holds(..)
     ));
     let gone: workshop_sync::SiteOf = Arc::new(|repo| Err(format!("no row names {repo}")));
-    let why = match github::pull_pass(&gone, &open, &gh, &Known::default(), &want, None, 1_000) {
-        github::PullPass::Stands(why) => why,
+    let why = match open_work::pull_pass(&gone, &open, &gh, &Known::default(), &want, None, 1_000) {
+        open_work::PullPass::Stands(why) => why,
         _ => panic!("a taken-away repository stands the pull"),
     };
     assert!(why.contains("gone"), "{why}");
@@ -1301,7 +1301,7 @@ fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
     )]);
     let held = ("ghs_law_pull_first", At::new(10_000), 6_400);
     let pass = |now| {
-        github::pull_pass(
+        open_work::pull_pass(
             &sites,
             &open,
             &gh,
@@ -1312,14 +1312,14 @@ fn the_token_is_renewed_by_the_true_end_of_the_mints_answer() {
         )
     };
     assert!(
-        matches!(pass(8_199), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_first")
+        matches!(pass(8_199), open_work::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_first")
     );
     assert!(
         asks.lock().unwrap().is_empty(),
         "a token with its life left asks the port nothing"
     );
     assert!(
-        matches!(pass(8_201), github::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_second")
+        matches!(pass(8_201), open_work::PullPass::Holds(ref t, _, _) if t.as_str() == "ghs_law_pull_second")
     );
     assert_eq!(
         *asks.lock().unwrap(),
@@ -1341,9 +1341,9 @@ fn a_token_that_is_not_one_word_is_refused_and_nothing_is_written() {
         let d = dir();
         let gh = d.path().join("pull-adapter");
         let (sites, open, _) = pull_rig(vec![answered(bad, Scope::Files, SETTINGS, 4e9 as i64)]);
-        let why = match github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000)
+        let why = match open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 1_000)
         {
-            github::PullPass::Stands(why) => why,
+            open_work::PullPass::Stands(why) => why,
             _ => panic!("a token that is not one word is refused"),
         };
         assert!(why.contains("not one word"), "{why}");
@@ -1360,15 +1360,15 @@ fn pull_seeded(
     testing::TestDir,
     PathBuf,
     workshop_sync::SiteOf,
-    github::PortOf,
+    open_work::PortOf,
 ) {
     answers.insert(0, answered(token, Scope::Files, SETTINGS, 10_000));
     let (sites, open, _) = pull_rig(answers);
     let d = dir();
     let gh = d.path().join("pull-adapter");
     let want = workshop_sync::pull_want(SETTINGS).unwrap();
-    let seed = github::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 6_400);
-    assert!(matches!(seed, github::PullPass::Holds(..)));
+    let seed = open_work::pull_pass(&sites, &open, &gh, &Known::default(), &want, None, 6_400);
+    assert!(matches!(seed, open_work::PullPass::Holds(..)));
     (d, gh, sites, open)
 }
 
@@ -1385,7 +1385,7 @@ macro_rules! held_pass {
     ($sites:expr, $open:expr, $gh:expr, $token:expr, $now:expr) => {{
         let want = workshop_sync::pull_want(SETTINGS).unwrap();
         let held = ($token, At::new(10_000), 6_400);
-        github::pull_pass(
+        open_work::pull_pass(
             $sites,
             $open,
             $gh,
@@ -1401,11 +1401,11 @@ macro_rules! held_pass {
 #[test]
 fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() {
     let (_d, gh, sites, open) = pull_seeded("good1", vec![unavailable(Passing::Unreachable)]);
-    let mut stood = github::Stood::default();
+    let mut stood = open_work::Stood::default();
     let mut lines = Vec::new();
     for _ in 0..2 {
         match held_pass!(&sites, &open, &gh, "good1", 9_500) {
-            github::PullPass::Passes(why) => lines.extend(stood.pass(Some(&why))),
+            open_work::PullPass::Passes(why) => lines.extend(stood.pass(Some(&why))),
             _ => panic!("a passing failure keeps the pair"),
         }
     }
@@ -1422,7 +1422,7 @@ fn a_passing_failure_keeps_a_held_token_with_life_left_and_says_its_line_once() 
 fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("end1", vec![unavailable(Passing::Unreachable)]);
     let pass = held_pass!(&sites, &open, &gh, "end1", 10_000);
-    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("mint")));
+    assert!(matches!(pass, open_work::PullPass::Stands(ref w) if w.contains("mint")));
     assert!(!gh.join("token").exists() && !gh.join("user").exists());
 }
 
@@ -1431,7 +1431,7 @@ fn the_same_passing_failure_at_the_true_end_takes_the_pair_away() {
 fn a_forbidden_answer_with_life_left_takes_the_pair_away() {
     let (_d, gh, sites, open) = pull_seeded("forbid1", vec![Err(Outcome::Forbidden)]);
     let pass = held_pass!(&sites, &open, &gh, "forbid1", 9_500);
-    assert!(matches!(pass, github::PullPass::Stands(ref w) if w.contains("Forbidden")));
+    assert!(matches!(pass, open_work::PullPass::Stands(ref w) if w.contains("Forbidden")));
     assert!(!gh.join("token").exists() && !gh.join("user").exists());
 }
 
@@ -1444,9 +1444,9 @@ fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
     ];
     let (_d, gh, sites, open) = pull_seeded("good2", answers);
     let first = held_pass!(&sites, &open, &gh, "good2", 9_500);
-    assert!(matches!(first, github::PullPass::Passes(..)));
+    assert!(matches!(first, open_work::PullPass::Passes(..)));
     let next = held_pass!(&sites, &open, &gh, "good2", 9_501);
-    assert!(matches!(next, github::PullPass::Holds(ref t, _, _) if t.as_str() == "new2"));
+    assert!(matches!(next, open_work::PullPass::Holds(ref t, _, _) if t.as_str() == "new2"));
     assert!(
         std::fs::read_to_string(gh.join("token"))
             .unwrap()
@@ -1458,11 +1458,11 @@ fn the_next_check_after_a_passing_failure_mints_and_writes_the_new_token() {
 /// 1_000 to 4_600, keeping what each check handed back.
 async fn walk(
     sites: workshop_sync::SiteOf,
-    open: github::PortOf,
+    open: open_work::PortOf,
     gh: PathBuf,
     asks: Arc<Mutex<Vec<String>>>,
 ) -> Vec<(i64, Option<(String, At, i64)>, usize, Option<String>)> {
-    let (mut stood, mut held, mut seen) = (github::Stood::default(), None, Vec::new());
+    let (mut stood, mut held, mut seen) = (open_work::Stood::default(), None, Vec::new());
     let keeper = PullKeeper {
         open,
         sites,
@@ -1639,10 +1639,10 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
     let got = workshop_sync::milestones::keep(&sites, &setup, &s.store, 1000)
         .await
         .unwrap();
-    let (items, _) = github::split_work(&github::open_work(&s.watched.queue, 0).await.unwrap().0);
+    let (items, _) = open_work::split_work(&open_work::open_work(&s.watched.queue, 0).await.unwrap().0);
     let expected: Vec<u64> = items
         .iter()
-        .filter(|i| github::is_epic(i))
+        .filter(|i| open_work::is_epic(i))
         .map(number)
         .collect();
     assert!(!expected.is_empty());

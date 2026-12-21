@@ -29,7 +29,7 @@ use tehas_ports::{
     AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey, WorkItem,
 };
 
-use crate::github::{self, QUEUE_ACTOR, QueueSite};
+use crate::open_work::{self, QUEUE_ACTOR, QueueSite};
 
 /// What the project offers: the kinds a ticket may be given.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,7 +92,7 @@ fn added_by_app(item: &WorkItem, blocker: u64) -> bool {
 
 fn item_number(on: &Item) -> Option<u64> {
     match on {
-        Item::Ticket(key) => github::number_of(key),
+        Item::Ticket(key) => open_work::number_of(key),
         Item::Change(no) => Some(no.get()),
     }
 }
@@ -121,7 +121,7 @@ pub fn now(item: &WorkItem, repo: &str) -> Fields {
 /// `queue::link_numbers` reads them, each with whether its blocker
 /// is open and whether the App added it.
 fn links(item: &WorkItem, repo: &str) -> Vec<FieldsLink> {
-    let read = github::links_of(item, repo);
+    let read = open_work::links_of(item, repo);
     let open: BTreeSet<u64> = read
         .iter()
         .filter(|l| l.open == Some(true))
@@ -143,7 +143,7 @@ fn links(item: &WorkItem, repo: &str) -> Vec<FieldsLink> {
 /// name a blocker.
 pub fn named(item: &WorkItem) -> Option<Vec<u64>> {
     let notes = item.ticket_comments();
-    if notes.more || notes.items.len() >= github::COMMENTS_READ {
+    if notes.more || notes.items.len() >= open_work::COMMENTS_READ {
         return None;
     }
     let texts = notes.items.iter().map(|c| c.markers.as_slice());
@@ -184,7 +184,7 @@ pub struct Write {
 fn numbered(items: &[WorkItem]) -> BTreeMap<u64, &WorkItem> {
     items
         .iter()
-        .filter_map(|i| Some((github::number_of(&i.ticket.digest.key)?, i)))
+        .filter_map(|i| Some((open_work::number_of(&i.ticket.digest.key)?, i)))
         .collect()
 }
 
@@ -210,7 +210,7 @@ pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org) -> Vec<Write
     // add is checked against the graph it joins.
     let mut g = queue::Graph::default();
     for (&n, i) in &seen {
-        for b in queue::link_numbers(&github::links_of(i, repo), repo) {
+        for b in queue::link_numbers(&open_work::links_of(i, repo), repo) {
             g.add(n, b);
         }
     }
@@ -245,10 +245,10 @@ pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
     let one = |i: &WorkItem| {
         format!(
             "{} {} {:?} {:?}",
-            github::number_of(&i.ticket.digest.key).unwrap_or(0),
+            open_work::number_of(&i.ticket.digest.key).unwrap_or(0),
             i.ticket.digest.updated.secs(),
             i.ticket.digest.title,
-            queue::link_numbers(&github::links_of(i, repo), repo),
+            queue::link_numbers(&open_work::links_of(i, repo), repo),
         )
     };
     format!("{}\n{}", one(issue), one(blocker))
@@ -332,9 +332,9 @@ pub async fn keep(
         Ok(h.tickets(&QUEUE_ACTOR)?.kinds()?.into_items())
     })
     .await
-    .map_err(|o| github::outcome_says("the ticket kinds' read", &o))?;
+    .map_err(|o| open_work::outcome_says("the ticket kinds' read", &o))?;
     let org = org(&kinds);
-    let (items, _) = github::split_work(work);
+    let (items, _) = open_work::split_work(work);
     let mut report = Report::default();
     let planned = plan(&items, repo, view, &org);
     let cycles: Vec<Vec<u64>> = planned
@@ -381,7 +381,7 @@ pub async fn keep(
         Ok(out)
     })
     .await
-    .map_err(|o| github::outcome_says("the ticket fields' writes", &o))?;
+    .map_err(|o| open_work::outcome_says("the ticket fields' writes", &o))?;
     for (w, wrote) in done {
         let n = w.issue;
         for b in wrote.refused_links {
@@ -401,7 +401,7 @@ pub async fn keep(
             report.written.push(n);
         }
         if let Some(o) = wrote.failed {
-            return Err(github::outcome_says(&format!("the fields of #{n}"), &o));
+            return Err(open_work::outcome_says(&format!("the fields of #{n}"), &o));
         }
     }
     Ok(report)

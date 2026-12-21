@@ -289,7 +289,7 @@ impl Pass {
             site: Arc::new(FakeSite::new(&self.world)),
             me: workshop_sync::open_work::Me::known(),
         };
-        let (work, _) = github::open_work(&read, 0).await.unwrap();
+        let (work, _) = open_work::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
         let q = QueueSite::new(site);
         workshop_sync::keep(&q, &work, REPO, &view(), refused, now).await
@@ -297,7 +297,7 @@ impl Pass {
 
     /// The fields writes the World holds, in order.
     fn writes(&self) -> Vec<String> {
-        let n = |k: &TicketKey| github::number_of(k).unwrap_or(0);
+        let n = |k: &TicketKey| open_work::number_of(k).unwrap_or(0);
         let on = |i: &PortItem| match i {
             PortItem::Ticket(k) => n(k),
             PortItem::Change(c) => c.get(),

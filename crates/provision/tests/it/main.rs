@@ -13,7 +13,7 @@ mod disk;
 mod downloads;
 mod factory_disk;
 mod fakes_guard;
-mod github;
+mod releases;
 mod history;
 mod incus;
 mod journal;

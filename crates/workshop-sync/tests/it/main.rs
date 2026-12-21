@@ -6,7 +6,7 @@ mod achievements;
 mod achievements_kept;
 mod fields;
 mod flow;
-mod github;
+mod open_work;
 mod milestones;
 mod milestones_site;
 mod news;

@@ -15,7 +15,7 @@
 //! declared name in its own module.
 
 pub mod assistant;
-pub mod github;
+pub mod open_work;
 pub mod milestones;
 pub mod obeya;
 pub mod ticket_chat;
