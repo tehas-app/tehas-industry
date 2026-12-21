@@ -156,7 +156,7 @@ pub(crate) fn installation_answer(body: &[u8]) -> Result<u64, String> {
         .ok()
         .and_then(|v| v["id"].as_u64())
         .filter(|n| *n > 0)
-        .ok_or_else(|| "GitHub's answer has no installation".to_owned())
+        .ok_or_else(|| "the code host's answer has no installation".to_owned())
 }
 
 /// The path, under the API root, an app's JSON web token is posted to for
@@ -211,7 +211,7 @@ impl InstallationToken {
         self.expires_at
             .as_deref()
             .and_then(epoch_of)
-            .ok_or_else(|| "GitHub's answer does not say when the token expires".to_owned())
+            .ok_or_else(|| "the code host's answer does not say when the token expires".to_owned())
     }
 }
 
@@ -221,11 +221,11 @@ impl InstallationToken {
 /// token.
 pub(crate) fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
     let v: serde_json::Value = serde_json::from_slice(answer)
-        .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
+        .map_err(|_| "the code host's answer with the token could not be read".to_owned())?;
     let value = v["token"]
         .as_str()
         .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or("GitHub's answer has no token")?
+        .ok_or("the code host's answer has no token")?
         .to_owned();
     Ok(InstallationToken {
         value,
@@ -289,7 +289,7 @@ pub(crate) async fn sign_in_exchange(
     let client = Client::builder(TokioExecutor::new()).build(net::https());
     let answered = match tokio::time::timeout(EXCHANGE_TIMEOUT, client.request(req)).await {
         Err(_) => return (Err(format!("{what}: the answer came too late")), None),
-        Ok(Err(_)) => return (Err(format!("{what}: GitHub was not reached")), None),
+        Ok(Err(_)) => return (Err(format!("{what}: the code host was not reached")), None),
         Ok(Ok(resp)) => {
             let (parts, body) = resp.into_parts();
             let Ok(body) = Limited::new(body, ANSWER_MAX).collect().await else {
@@ -315,7 +315,7 @@ fn request_id(headers: &HeaderMap) -> Option<String> {
 /// first, then GitHub's error word, then the token and its time.
 fn exchanged(what: &str, status: u16, body: &[u8]) -> Result<Option<(String, u64)>, String> {
     if !(200..300).contains(&status) {
-        return Err(format!("{what}: GitHub answered {status}"));
+        return Err(format!("{what}: the code host answered {status}"));
     }
     let read: Option<Exchanged> = serde_json::from_slice(body).ok();
     match read {
@@ -323,7 +323,7 @@ fn exchanged(what: &str, status: u16, body: &[u8]) -> Result<Option<(String, u64
             error: Some(word), ..
         }) if word == CODE_REFUSED => Ok(None),
         Some(Exchanged { error: Some(_), .. }) => Err(format!(
-            "{what}: GitHub refused the exchange by an error word other than the code's"
+            "{what}: the code host refused the exchange by an error word other than the code's"
         )),
         Some(Exchanged {
             access_token: Some(token),
@@ -334,11 +334,11 @@ fn exchanged(what: &str, status: u16, body: &[u8]) -> Result<Option<(String, u64
                 .and_then(|s| u64::try_from(s).ok())
                 .filter(|s| *s > 0)
             else {
-                return Err(format!("{what}: GitHub's token has no expiry"));
+                return Err(format!("{what}: the code host's token has no expiry"));
             };
             let now = u64::try_from(net::now()).unwrap_or(0);
             Ok(Some((token, now.saturating_add(left))))
         }
-        _ => Err(format!("{what}: GitHub's answer has no token")),
+        _ => Err(format!("{what}: the code host's answer has no token")),
     }
 }

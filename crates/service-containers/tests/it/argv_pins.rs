@@ -639,13 +639,13 @@ say write /var/lib/industry-workshop-relay/gateway-key
 put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:workshop-relay 0600 <<< "gw-secret\n"
 say take the gateway key out of workshop's secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
-say take the App's key out of workshop's secrets
+say take the key of the adapter's app out of workshop's secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_APP_KEY.new [stream, within 1800s, limit 1710s]
-say take the App's key out of workshop's secrets
+say take the key of the adapter's app out of workshop's secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_APP_KEY.new [stream, within 1800s, limit 1710s]
-say take the App's client id out of workshop's secrets
+say take the client id of the adapter's app out of workshop's secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_ID.new [stream, within 1800s, limit 1710s]
-say take the App's client id out of workshop's secrets
+say take the client id of the adapter's app out of workshop's secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new [stream, within 1800s, limit 1710s]
 say take away 1.x's industry-patrol on the host
 host run: rm -f -- /opt/industry/bin/industry-patrol /opt/industry/bin/industry-patrol.prev

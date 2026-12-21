@@ -1441,7 +1441,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as one GitHub App, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
+pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
 /// The settings file's table kept by the carry: read until 2.3 with the
 /// notice the carry table owns. The load takes the new name; when a file
@@ -4436,7 +4436,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     notes.extend(carried);
     let github = adapter.map(|g| {
         if g.app_id == 0 {
-            problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
+            problems.push("industry.toml: [adapter] app_id 0 is not an ID".to_owned());
         }
         AdapterApp { app_id: g.app_id }
     });
@@ -4772,7 +4772,7 @@ fn renamed_notes(
         .map(|(at, value)| {
             format!(
                 "{at} {value:?} names tehas's old repository; it is {RELEASE_REPO_DEFAULT:?} \
-                 now, and GitHub redirects the old name only until it is used again"
+                 now, and github.com redirects the old name only until it is used again"
             )
         })
         .collect()
@@ -4828,7 +4828,7 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
         let at = format!("industry.toml: skills {:?}", f.repo);
         let mut ok = true;
         if !is_repo(&f.repo) {
-            problems.push(format!("{at}: repo is not owner/name on GitHub"));
+            problems.push(format!("{at}: repo is not owner/name"));
             ok = false;
         } else if out.iter().any(|r| r.repo.eq_ignore_ascii_case(&f.repo)) {
             problems.push(format!("{at}: twice; one [[skills]] per repository"));
@@ -5508,15 +5508,17 @@ fn factory(
     if let Some(g) = &app {
         let id = g.app_id;
         if id == 0 {
-            problems.push(format!("{at}/factory.toml: github app_id 0 is not an ID"));
+            problems.push(format!(
+                "{at}/factory.toml: [adapter] app_id 0 is not an ID"
+            ));
         } else if given.github.is_some_and(|i| i.app_id == id) {
             problems.push(format!(
-                "{at}/factory.toml: github app_id {id} is industry's own app; take [adapter] out to act as it"
+                "{at}/factory.toml: [adapter] app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
         if !is_login(&g.slug) {
             problems.push(format!(
-                "{at}/factory.toml: github slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
+                "{at}/factory.toml: [adapter] slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
                 g.slug
             ));
         }

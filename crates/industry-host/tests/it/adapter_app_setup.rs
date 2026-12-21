@@ -1473,7 +1473,7 @@ fn a_factory_key_without_an_app_id_refuses_a_new_app() {
 fn a_factory_without_an_app_of_its_own_has_none_to_check() {
     let (_root, l) = host();
     for (name, why) in [
-        ("acme-web", "it acts as industry's app"),
+        ("acme-web", "it acts as the adapter's app of industry"),
         ("nope", "no factory nope"),
     ] {
         let r = Fake::default();

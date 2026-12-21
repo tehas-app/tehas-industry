@@ -256,12 +256,12 @@ pub(crate) const PROGRAM: &str = "tehas-industry-gateway";
 const MINT: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     "mint",
-    "GitHub refused or failed the installation token's mint",
+    "the code host refused or failed the installation token's mint",
 );
 const PERMISSIONS: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "permissions",
-    "Tehas-Permissions asks more than the App's installation grants",
+    "Tehas-Permissions asks more than the installation of the adapter's app grants",
 );
 const TABLE: Failure = Failure::of(
     StatusCode::FORBIDDEN,
@@ -303,7 +303,7 @@ const BUSY_RAW: Failure = Failure::of(
 const APP: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     "app",
-    "GitHub refused or failed the App's own look up",
+    "the code host refused or failed the adapter's app's own look up",
 );
 /// GitHub sent the App's own token away: the question cannot be told.
 /// A `401` on one of the two signed asks alone says this. The bot's ask
@@ -311,7 +311,7 @@ const APP: Failure = Failure::of(
 const SIGNIN: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     "signin",
-    "GitHub sent the App's own token away",
+    "the code host sent the adapter's app's own token away",
 );
 /// GitHub spent the App's requests for a while: a `429` always, a `403`
 /// when the remaining is zero or a `Retry-After` names a number. The
@@ -320,14 +320,14 @@ const SIGNIN: Failure = Failure::of(
 const SPENT: Failure = Failure::of(
     StatusCode::TOO_MANY_REQUESTS,
     "spent",
-    "GitHub spent the App's requests for a while",
+    "the code host spent the adapter's app's requests for a while",
 );
 /// The bound row holds no `owner/name`: the question is refused before
 /// the App key signs anything and before any request leaves.
 const ROW: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "row",
-    "the bound row names no repository the App can be looked up by",
+    "the bound row names no repository the adapter's app can be looked up by",
 );
 /// The word GitHub gives a suspended installation, the one cause the App
 /// answer records beside a not-installed state.

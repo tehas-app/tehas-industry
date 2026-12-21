@@ -70,8 +70,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   <factory>.env and the factory's factory.toml
   github check    the app's login and permissions, one token made, and
                   whether it reaches every repository the settings name;
-                  then each factory with an app of its own, on its own
-                  repositories. --factory checks that factory's app alone
+                  then each factory with an adapter's app of its own, on its
+                  own repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -163,7 +163,7 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
 /// the command learns why it fails. Deprecated: this answer is for removal
 /// in v3.0, when the command is unknown as any other.
 const WIZARD_REMOVED: &str = "wizard create: the ticket wizard was removed in industry 2.1, \
-    and there is nothing to create; file tickets on GitHub \
+    and there is nothing to create; file tickets as issues of the product repository \
     (deploy/README.md, \"The ticket wizard from 2.0\")";
 
 /// `industry wizard create`: [`WIZARD_REMOVED`] and a failure. Deprecated:

@@ -64,7 +64,7 @@ pub async fn act_as(sites: &Sites, b: &settings::Millwright) -> Result<Acts, Sto
     let site = sites.site(&first.repo).map_err(Stop::Settings)?;
     let (id, login) = pass::bot_id_as(&site, callers::MILLWRIGHT, millwright::BATCH)
         .await
-        .map_err(|o| Stop::Failed(format!("the App's account: {}", o.line())))?;
+        .map_err(|o| Stop::Failed(format!("the account of the adapter's app: {}", o.line())))?;
     sites.bot(id);
     Ok(Acts {
         me: queue::login::bot_login(&login),

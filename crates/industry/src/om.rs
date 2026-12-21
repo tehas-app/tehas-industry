@@ -739,7 +739,7 @@ impl Tracker for OnPorts {
                 w.file(&new)
             })
             .await?;
-        number_of(&posted.id).ok_or_else(|| "GitHub's answer has no issue number".to_owned())
+        number_of(&posted.id).ok_or_else(|| "the adapter's answer has no issue number".to_owned())
     }
 
     /// Makes each label exist, puts the labels on, then comments on the
@@ -815,7 +815,7 @@ pub async fn once(
         if f.app.is_some() {
             // Its own App's key is in its own layer; v1 files as industry's only.
             say(&format!(
-                "{}: has its own [adapter] app; field reports are filed as industry's App only, skipped",
+                "{}: has its own [adapter] app; field reports are filed as the adapter's app of industry only, skipped",
                 f.name
             ));
             clean = false;

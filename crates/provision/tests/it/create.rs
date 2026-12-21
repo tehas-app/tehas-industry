@@ -6315,7 +6315,9 @@ fn industrys_own_key_or_app_as_the_factorys_own_is_refused_unasked() {
         .app_id = APP_ID;
     let e = own_app_refused(&fake, &d, &s);
     assert!(
-        e.contains(&format!("names industry's app (ID {APP_ID})")),
+        e.contains(&format!(
+            "names the adapter's app of industry (ID {APP_ID})"
+        )),
         "{e}"
     );
     let s = with_factory_app(&d, "v2.0.0", true);
@@ -10949,7 +10951,7 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
         (
             "the grant a mint would prove",
             &[
-                "the App may not do what this road needs of it",
+                "the adapter's app may not do what this road needs of it",
                 "nothing was touched",
             ],
             Some(lost),
@@ -11044,7 +11046,7 @@ fn the_two_tellings_of_a_road_refusal_never_both_appear() {
         ),
         (
             format!(
-                "the App {ROAD_LOGIN} is not installed on {ROAD_REPO}: install it at https://github.com/settings/apps/acme-industry/installations, then run the command again"
+                "the adapter's app {ROAD_LOGIN} is not installed on {ROAD_REPO}: install it at https://github.com/settings/apps/acme-industry/installations, then run the command again"
             ),
             "The row, the certificate and the unit stand; the next run takes them as they are.",
             &["units-only"][..],

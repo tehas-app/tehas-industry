@@ -4799,7 +4799,7 @@ async fn industrys_own_key_or_app_stops_the_upgrade_before_the_bump_and_the_drai
         app.unwrap().app_id = id;
         let e = own_app_stops(&f, &d, Some("v2.31.0")).await;
         assert!(
-            e.contains(&format!("names industry's app (ID {id})")),
+            e.contains(&format!("names the adapter's app of industry (ID {id})")),
             "{e}"
         );
         assert!(f.own_app.asks.lock().unwrap().is_empty());
@@ -8669,7 +8669,7 @@ async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keep
     assert!(
         u.e.contains("adapter_client_cert")
             && u.e.contains("adapter_client_key")
-            && u.e.contains("App key"),
+            && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -8827,7 +8827,7 @@ async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_
     assert!(
         u.e.contains("adapter_client_cert")
             && u.e.contains("adapter_client_key")
-            && u.e.contains("App key"),
+            && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -9176,7 +9176,7 @@ fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
     let e = provision::releases::prepare_labels(&f, "acme/a").unwrap_err();
     assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
     assert!(
-        e.contains("the App may not make the labels of this repository"),
+        e.contains("the adapter's app may not make the labels of this repository"),
         "{e}"
     );
     assert!(e.contains("the machine stands as the run left it"), "{e}");

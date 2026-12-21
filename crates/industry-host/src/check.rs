@@ -362,7 +362,7 @@ fn adapter_hosts<R: HostRunner>(
             Ok(Found::Missing) => continue,
             Ok(Found::Stopped | Found::Other(_)) => {
                 say(&format!(
-                    "{name}: the machine is not running; whether it still holds the App's key is not checked"
+                    "{name}: the machine is not running; whether it still holds the key of the adapter's app is not checked"
                 ));
                 continue;
             }
@@ -374,10 +374,10 @@ fn adapter_hosts<R: HostRunner>(
         let path = create::app_key_on_machine(user);
         match keeps_key(r, name, user, &path) {
             Ok(true) => failed.push(format!(
-                "{name}: its machine still holds the App's key at {path}, which it no longer uses: it reaches GitHub through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)"
+                "{name}: its machine still holds the key of the adapter's app at {path}, which it no longer uses: it reaches the code host through the gateway (drain it, then sudo industry factory create {name}, which takes the key away, then undrain it)"
             )),
             Ok(false) => {}
-            Err(e) => failed.push(format!("{name}: the App's key on its machine cannot be read: {e}")),
+            Err(e) => failed.push(format!("{name}: the key of the adapter's app on its machine cannot be read: {e}")),
         }
     }
 }
@@ -626,7 +626,7 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
         let text = String::from_utf8_lossy(&bytes);
         for title in text.lines().map(str::trim).filter(|t| !t.is_empty()) {
             say(&format!(
-                "{name}: milestone {title:?} sits between next and the backlog, so it is no slot and industry leaves it alone; move its tickets and close it on GitHub, or drop it in the Milestones view once it is empty"
+                "{name}: milestone {title:?} sits between next and the backlog, so it is no slot and industry leaves it alone; move its tickets and close it by hand, or drop it in the Milestones view once it is empty"
             ));
         }
     }

@@ -605,7 +605,7 @@ pub fn check_factory<R: Runner>(on: &On<R>, name: &str, secrets: &str) -> Result
     let f = factory_of(on.s, name)?;
     let Some(g) = &f.app else {
         return Err(failed(format!(
-            "{name} has no [adapter] app_id in its factory.toml: it acts as industry's app"
+            "{name} has no [adapter] app_id in its factory.toml: it acts as the adapter's app of industry"
         )));
     };
     let (id, key) = (g.app_id, &|| settings::factory_app_key(secrets, name));
@@ -669,7 +669,7 @@ fn say_app_id<R>(
         Some(name) => {
             say(&format!("slug = \"{slug}\""));
             say(&format!(
-                "then sudo industry factory create {name}: it acts as its own app, and trusts industry's app as its millwright"
+                "then sudo industry factory create {name}: it acts as an adapter's app of its own, and trusts the adapter's app of industry as its millwright"
             ));
         }
     }

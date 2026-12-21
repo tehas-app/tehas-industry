@@ -1230,14 +1230,14 @@ const NOT_SERVED: Failure = Failure::of(
 const MISSING_KEY: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
     "missing-key",
-    "INDUSTRY_ADAPTER_APP_KEY is missing from industry's secrets: the gateway holds no App, so it mints nothing and every token ask stands still until the key is set",
+    "INDUSTRY_ADAPTER_APP_KEY is missing from industry's secrets: the gateway holds no key of the adapter's app, so it mints nothing and every token ask stands still until the key is set",
 );
 /// A factory that acts as an App of its own: the listener holds no key of
 /// it, so it mints nothing for it and makes no sign-in for it.
 const OWN_APP: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
     "own-app",
-    "the factory acts as an App of its own, whose key the gateway does not hold",
+    "the factory acts as an adapter's app of its own, whose key the gateway does not hold",
 );
 /// An `adapter` request the reach refuses: no exact row of the factory's
 /// class fits its method, its path on the factory's own repository, and

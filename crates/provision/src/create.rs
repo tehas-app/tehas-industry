@@ -2010,9 +2010,9 @@ impl FactoryApp {
         }
         if app.id == industry.id {
             return Err(format!(
-                "{}: the factory names industry's app (ID {}) beside a key of its own: put \
-                 the slug and the key of one app of its own, or name no app and run as \
-                 industry",
+                "{}: the factory names the adapter's app of industry (ID {}) beside a key of \
+                 its own: put the slug and the key of one adapter's app of its own, or name \
+                 no app and run as industry",
                 f.name, app.id
             ));
         }
@@ -2196,7 +2196,7 @@ fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
         m,
         ids,
         &m.home(),
-        "remove the App key: the factory reaches GitHub through the gateway",
+        "remove the key of the adapter's app: the factory reaches the code host through the gateway",
         &[
             "rm",
             "-f",
@@ -5314,7 +5314,7 @@ pub fn install<R: Runner>(
         // reads no key: a push that now wants one contradicts it, and
         // nothing goes to the machine (AGENTS.md rule 2).
         return Err(format!(
-            "{name}: the push owes the machine an App key, and the Apps of this run hold none: \
+            "{name}: the push owes the machine a key of the adapter's app, and this run holds none: \
              the factory is on the gateway road and its settings name no adapter upstream"
         ));
     }
