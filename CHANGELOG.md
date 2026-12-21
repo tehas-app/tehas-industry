@@ -12,7 +12,7 @@ The sixth beta of the 2.2 line. It holds the code of the coming v2.2.0-rc.1 with
 
 - The guide (deploy/README.md) follows v2.2.0-beta.5. "The app's key from 2.1" no longer asks a host that moved the key to set it under `INDUSTRY_GITHUB_APP_KEY` again before it goes back to 2.1: the way back writes the old name itself and says `INDUSTRY_GITHUB_APP_KEY set in industry.env with the value of INDUSTRY_ADAPTER_APP_KEY: <the 2.1 tag> reads the old name alone`, and both names may stay set. The secrets table and the workshop's steps give the client ID and secret as `INDUSTRY_ADAPTER_CLIENT_ID` and `INDUSTRY_ADAPTER_CLIENT_SECRET`, with the older `INDUSTRY_GITHUB_*` names read until 2.3. A host that went back to 2.1 before v2.2.0-beta.5, not v2.2.0-rc.1, still runs the adapter hosts of 2.2, and the pre-release example is `tag=v2.2.0-beta.5`.
 - The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.0-beta.5 release.
-- The messages of industry say the code host, the adapter or the adapter's app where they said GitHub or the App. Exit codes and the names of settings, secrets and flags are unchanged (tehas-app/tehas-industry#2935)
+- Many of industry's messages, the millwright's among them, say the code host, the adapter or the adapter's app where they said GitHub or the App. The workshop's lines on GitHub's rate limit and the loop's "who the App is" still say GitHub and the App. Exit codes and the names of settings, secrets and flags are unchanged (tehas-app/tehas-industry#2935)
 
 ### Adopter action
 
