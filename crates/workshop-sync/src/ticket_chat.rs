@@ -76,7 +76,8 @@ pub const REPLY_SAID: &str = "Your reply is sent to the planner. It reads it on 
 /// seconds.
 pub const PENDING_STALE: i64 = 30 * 60;
 /// What a press on a ticket of a factory kept by labels alone says.
-pub const LABELS_ONLY: &str = "This factory's tickets are kept on GitHub alone. Change it there.";
+pub const LABELS_ONLY: &str =
+    "This factory's tickets are not changed here. Change it on the issue's own page.";
 
 /// An issue number as a page names it: digits, no leading zero, from 1 to
 /// [`ISSUE_MAX`].

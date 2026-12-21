@@ -73,9 +73,9 @@ pub(crate) fn road_words(what: &str, o: &Outcome) -> String {
         }
         Outcome::Unavailable { .. } => "the site is down or does not answer in time",
         Outcome::SignedOut => {
-            "the site will not take the App's assertion, or this machine's clock is off"
+            "the site will not take the assertion of the adapter's app, or this machine's clock is off"
         }
-        Outcome::Forbidden => "the App may not do what this road needs of it",
+        Outcome::Forbidden => "the adapter's app may not do what this road needs of it",
         Outcome::NotFound => "the site does not know it",
         Outcome::Unread(_) => "the site's answer could not be read whole",
         Outcome::Refused(Refusal::Unsupported) => {
@@ -101,9 +101,9 @@ pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
         }
         Outcome::Unavailable { .. } => "the host of the row is down or does not answer in time",
         Outcome::SignedOut => {
-            "the site will not take the App's assertion, or this machine's clock is off"
+            "the site will not take the assertion of the adapter's app, or this machine's clock is off"
         }
-        Outcome::Forbidden => "the App may not make the labels of this repository",
+        Outcome::Forbidden => "the adapter's app may not make the labels of this repository",
         Outcome::NotFound => "the site does not know it",
         Outcome::Unread(_) => "the site's answer could not be read whole",
         _ => "the site refused the call",
@@ -118,8 +118,12 @@ pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
 /// opens the App key. Err names the kind of the refusal.
 pub fn app_facts<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<AppFacts, String> {
     let mut port = r.credentials(repo)?;
-    port.app()
-        .map_err(|o| road_words(&format!("the App of the gateway road on {repo}"), &o))
+    port.app().map_err(|o| {
+        road_words(
+            &format!("the adapter's app of the gateway road on {repo}"),
+            &o,
+        )
+    })
 }
 
 /// The login of industry's App, the millwright a factory with an App of
@@ -131,7 +135,7 @@ pub fn industry_login<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, S
     let mut port = r.credentials(repo).map_err(rowless_words)?;
     port.app()
         .map(|facts| facts.account.login.as_str().to_owned())
-        .map_err(|o| road_words(&format!("the App of {repo}"), &o))
+        .map_err(|o| road_words(&format!("the adapter's app of {repo}"), &o))
 }
 
 /// Whether `key`, the key the secrets of the factory `f` hold, is the key of
@@ -204,7 +208,7 @@ fn rowless_words(e: String) -> String {
 pub fn mint_of<R: Runner + ?Sized>(r: &R, repo: &str, scope: Scope) -> Result<Minted, String> {
     let mut port = r.credentials(repo).map_err(rowless_words)?;
     port.mint(scope)
-        .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))
+        .map_err(|o| road_words(&format!("a token of the adapter's app for {repo}"), &o))
 }
 
 /// The road's two calls, asked before the first write anywhere and
@@ -218,7 +222,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     if !facts.here {
         let slug = login.strip_suffix("[bot]").unwrap_or(login);
         return Err(format!(
-            "the App {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
+            "the adapter's app {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
         ));
     }
     let need = ROAD_GRANTS
@@ -238,7 +242,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
         .collect();
     if !lacked.is_empty() {
         return Err(format!(
-            "the App {login} lacks {} of {repo}: the road needs {}; nothing was made",
+            "the adapter's app {login} lacks {} of {repo}: the road needs {}; nothing was made",
             lacked.join(", "),
             need
         ));
@@ -249,7 +253,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, String
     // the port's `units: ` prefix, so this way out keeps it whole.
     let mut port = r.credentials(repo)?;
     port.mint(ROAD_SCOPE)
-        .map_err(|o| road_words(&format!("a token of the App for {repo}"), &o))?;
+        .map_err(|o| road_words(&format!("a token of the adapter's app for {repo}"), &o))?;
     Ok(login.to_owned())
 }
 
@@ -465,11 +469,11 @@ pub fn files_site_eyes<R: Runner + ?Sized>(
 fn files_token<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Token, String> {
     let minted = mint_of(r, repo, Scope::Files).map_err(|e| {
         format!(
-            "{e}. A repository that is not public is read as industry's app, which must be \
-             installed on it, and the gateway gives its token while the settings pulled on this \
-             host load and name it (journalctl -u industry-gateway says where they do not). It \
-             gives one a minute for each repository: where another command asked for this one \
-             less than a minute ago, run this again after the minute"
+            "{e}. A repository that is not public is read as the adapter's app of industry, \
+             which must be installed on it, and the gateway gives its token while the settings \
+             pulled on this host load and name it (journalctl -u industry-gateway says where they \
+             do not). It gives one a minute for each repository: where another command asked for \
+             this one less than a minute ago, run this again after the minute"
         )
     })?;
     if minted.scope != Scope::Files || !minted.project.as_str().eq_ignore_ascii_case(repo) {

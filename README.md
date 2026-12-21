@@ -3,7 +3,7 @@
 tehas-industry (industry for short) owns several tehas factories, one per
 project. Together they form an industry.
 
-A tehas factory turns GitHub issues into reviewed pull requests for one
+A tehas factory turns issues into reviewed pull requests for one
 project. Industry runs many of them on one machine, each in an Incus
 container of its own, and decides which project's work starts next.
 
@@ -13,7 +13,7 @@ What industry does:
   install on a machine of its own.
 - Shares the model servers between projects by priority, with a waiting
   limit so low-priority projects still get work done.
-- Puts each project's dashboard at a name of its own, behind a GitHub login.
+- Puts each project's dashboard at a name of its own, behind a sign-in.
 - Gives the factories one model gateway: it holds the real model tokens,
   counts token spend per project and holds each project to its daily and
   monthly token budget.

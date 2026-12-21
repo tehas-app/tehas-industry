@@ -360,12 +360,12 @@ fn a_person_is_told_one_line_whatever_kept_them_out() {
     );
     assert_eq!(
         Why::Unread.told(),
-        "GitHub did not answer whether you may enter; try again in a minute"
+        "the code host did not answer whether you may enter; try again in a minute"
     );
     // The log names the reason.
     assert_eq!(
         Why::Below(Standing::Triage).to_string(),
-        "GitHub says the account may triage on the factory's product repository, and write is the least that enters"
+        "the code host says the account may triage on the factory's product repository, and write is the least that enters"
     );
     assert_eq!(
         Why::Closed.to_string(),

@@ -89,12 +89,12 @@ const NO_CLIENT: Failure = Failure::of(
 const REFUSED: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     CODE,
-    "GitHub refused the sign-in's code",
+    "the code host refused the sign-in's code",
 );
 const FAILED: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     SIGNIN,
-    "GitHub failed or refused the sign-in's code exchange, or gave no short-lived token",
+    "the code host failed or refused the sign-in's code exchange, or gave no short-lived token",
 );
 
 /// The App's sign-in client: its id, its secret, which its `Debug` leaves

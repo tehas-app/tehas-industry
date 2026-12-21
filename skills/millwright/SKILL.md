@@ -165,7 +165,7 @@ For each factory:
    last line names the issues the rest hold) and `mw-mem hold list`. An ask
    whose issue closed or whose pull request merged is not shown: its line in
    brackets gives the answer that settles it, so record that answer. An ask
-   GitHub did not answer for is named too and the read exits 1: it still
+   the adapter did not answer for is named too and the read exits 1: it still
    holds its issue, and the report says it was not read. An
    answer that came since (in chat, a comment, a merge) is recorded and
    acted on now. Issues an open ask holds are not requeued. A

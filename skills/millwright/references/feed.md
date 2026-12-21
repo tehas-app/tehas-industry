@@ -17,7 +17,7 @@ Queue only what one run can finish in one pull request:
 - It does not touch the same files as anything running, queued or in review.
 - It is not reserved: `reserved is <issue>` exits 1. The list in
   `MW_RESERVED` holds owner-only work, epics and issues held for another
-  session; keep to it exactly. A person's hold on GitHub reserves it too
+  session; keep to it exactly. A person's hold on the code host reserves it too
   ("Holds"). An issue in review is always reserved, listed or not: the
   adapter says how to tell. Any other exit is not 1: on 2 the hold was not
   read, so hold the ready until it reads.

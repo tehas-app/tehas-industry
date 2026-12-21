@@ -60,7 +60,7 @@ the two places. Find the difference; do not guess it.
 
 Before a note says something to a run, check it where the run will see it:
 
-- A branch to continue from must be on GitHub. A fresh start removes a branch
+- A branch to continue from must be pushed. A fresh start removes a branch
   that lives only in the workspace, and the workspace's `tmp/` with it.
 - An expected output must be read in the code, not in an old test's stub.
 - A file, function or line named must exist on the default branch at that line.

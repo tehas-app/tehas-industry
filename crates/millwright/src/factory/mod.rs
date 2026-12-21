@@ -84,7 +84,7 @@ pub const USAGE: &str = queue::fill!(
   decisions [n]        its scheduler's last n decisions (start, skip, wait)
   history [issue]      runs that ended, one JSON object a line
   park-evidence <n>    why issue n's last run stopped: the failing checks;
-                       exit 2 when GitHub was not read, after every
+                       exit 2 when the adapter was not read, after every
                        section the host gave
   follow               events as they happen, one line each, until killed;
                        with MW_WATCHED set the chat keeps the watch, so it
@@ -93,21 +93,23 @@ pub const USAGE: &str = queue::fill!(
   chain <epic>         the epic's parts in order: done, review, running,
                        parked, waits (and on what), can start, not queued;
                        then the head, the parts that run or can start;
-                       exit 0 read, 2 GitHub not read, 64 a bad argument
+                       exit 0 read, 2 the adapter was not read, 64 a bad
+                       argument
   overlap <issue>      each running cycle, ready issue and open pull
                        request whose paths meet the paths the issue
                        names, one a line:
                          running #<n> <shared paths>
                          ready #<n> <shared paths>
                          pull #<n> <shared paths>
-                       exit 0 none, 1 an overlap, 2 GitHub not read,
-                       3 the issue names no paths
+                       exit 0 none, 1 an overlap, 2 the adapter was not
+                       read, 3 the issue names no paths
   stuck                the factory's open pull requests that are stopped:
                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>
                            since=<ISO time> for=<age> <title>
                          left #<pr> <why its state was not read>
-                       with - for what GitHub does not say.
-                       exit 0 read, 2 GitHub not read, 78 a setting
+                       with - for what the adapter does not say.
+                       exit 0 read, 2 the adapter was not read, 78 a
+                       setting
   titles               the state labels of its pull requests, by the rule
                        in the adapter's README, and an old title prefix off:
                          labelled #<pr> <label>   put on
@@ -115,8 +117,8 @@ pub const USAGE: &str = queue::fill!(
                          titled #<pr> <title>    an old prefix taken off
                          failed #<pr> <why>      not written
                          left #<pr> <why>        state not read, nothing written
-                       exit 0 read, 2 GitHub not read, 3 tehas api not
-                       read, so nothing written, 78 a setting
+                       exit 0 read, 2 the adapter was not read, 3 tehas
+                       api not read, so nothing written, 78 a setting
   stale                the stopped or questioned issues with no open pull
                        request, and the factory's pull requests, that
                        nobody but MW_MILLWRIGHT_LOGIN has touched for
@@ -128,9 +130,10 @@ pub const USAGE: &str = queue::fill!(
                            conflict=<yes|no|unknown> also=<n,...|->
                            closed=<yes|no|-> takeover=<yes|no> <title>
                        mw=<ISO>: the millwright acted since anyone else
-                       touched it. conflict=unknown: GitHub has not worked
-                       it out. also=: other open pull requests that close
-                       the issue. closed=: whether that issue is closed.
+                       touched it. conflict=unknown: the code host has not
+                       worked it out. also=: other open pull requests that
+                       close the issue. closed=: whether that issue is
+                       closed.
                        takeover=yes: it conflicts at a head industry asked
                        the factory to refresh, the factory took or declined
                        that ask MW_STALE_HOURS ago or more, no refresh is
@@ -140,7 +143,8 @@ pub const USAGE: &str = queue::fill!(
                        {label::NEEDS_PERSON}. The asks come from industry
                        status --json through MW_GATE; without it every
                        pull request is takeover=no.
-                       exit 0 read, 2 GitHub not read, 78 a setting
+                       exit 0 read, 2 the adapter was not read, 78 a
+                       setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
   clean [--dry-run]    one run of the factory's own cleaner, or what it
@@ -1231,7 +1235,7 @@ impl<'a> Tehas<'a> {
             None => exit(0),
             Some((what, why)) => {
                 say(format!(
-                    "{}: chain #{n}: GitHub not read ({what}): {why}",
+                    "{}: chain #{n}: the adapter was not read ({what}): {why}",
                     self.factory
                 ));
                 exit(2)

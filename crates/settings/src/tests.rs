@@ -732,8 +732,10 @@ fn every_secret_pair_notices_with_both_spellings_and_no_value() {
 /// no file), a new key made on the app's page; each line that sets the key
 /// takes the value from the file on standard input, never on the command
 /// line; the move unsets the old spelling on the same line as the set, after
-/// `&&`, so it goes only once the new one is stored; the way back sets the
-/// old spelling before the downgrade runs. A factory keeps its copy of the
+/// `&&`, so it goes only once the new one is stored; the way back writes the
+/// old spelling itself: the section asks for no set of it before the
+/// downgrade, quotes the line the downgrade says when it writes it, and says
+/// both names may stay set. A factory keeps its copy of the
 /// key until industry pushes to it again, which an upgrade does only when it
 /// moves the factory's tag with a drain: the section names `--no-drain`, and
 /// for a factory at its tag the drain, `factory create` and the undrain, the
@@ -821,18 +823,29 @@ fn the_key_guide_holds(readme: &str) -> Result<(), String> {
     }
     let guarded = format!("{} && {unset}", set(new));
     let first = |want: &str| section.iter().position(|l| l.trim() == want);
-    let last = |want: &str| section.iter().rposition(|l| l.trim() == want);
     let back = section
         .iter()
         .position(|l| l.trim().starts_with("sudo industry upgrade --version"));
-    match (first(&guarded), last(&set(old)), back) {
-        (Some(n), Some(o), Some(b)) if n < o && o < b => {}
+    // The line the way back says when it writes the old name itself
+    // (industry-host's `upgrade::old_secret_names`), for any 2.1 tag.
+    let said = format!(
+        "{old} set in industry.env with the value of {new}: <the 2.1 tag> reads the old name alone"
+    );
+    let set_old = section.iter().position(|l| l.trim() == set(old));
+    match (first(&guarded), back, first(&said)) {
+        (Some(n), Some(b), Some(s)) if n < b && b < s && set_old.is_none_or(|o| o > b) => {}
         found => {
             return Err(format!(
-                "the move sets {new} and, after &&, unsets {old}; the way back sets {old}, \
-                 then downgrades: {found:?}"
+                "the move sets {new} and, after &&, unsets {old}; the way back downgrades with \
+                 no set of {old} before it and says it wrote {old}: {found:?}, set of {old} at \
+                 {set_old:?}"
             ));
         }
+    }
+    if !words.contains("may stay set") {
+        return Err(format!(
+            "the section does not say both names may stay set after the way back writes {old}"
+        ));
     }
     if !text.contains("doctor") {
         return Err("the section does not say what doctor says".to_owned());
@@ -883,13 +896,17 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
     let unguarded = readme.replacen(&guarded, &format!("\n{}\n{unset}\n", set(new)), 1);
     let semicolon = readme.replacen(&guarded, &format!("\n{}; {unset}\n", set(new)), 1);
     let unset_first = readme.replacen(&guarded, &format!("\n{unset} && {}\n", set(new)), 1);
-    let late = readme.replacen(&format!("{}\n", set(old)), "", 1);
     let downgrade = "sudo industry upgrade --version <the 2.1 tag> --force";
-    let after = readme.replacen(
+    let set_first = section_edit(
+        &readme,
+        &format!("{downgrade}\n"),
         &format!("{}\n{downgrade}\n", set(old)),
-        &format!("{downgrade}\n{}\n", set(old)),
-        1,
     );
+    let said = format!(
+        "{old} set in industry.env with the value of {new}: <the 2.1 tag> reads the old name alone"
+    );
+    let unsaid = section_edit(&readme, &said, "the old name is written");
+    let not_stay = section_edit(&readme, "may stay set", "go");
     let notice = readme.replace(&AppSecret::Key.notice(), "a notice");
     let no_file = readme.replace("Generate a private key", "make a key");
     let not_optional = readme.replacen("can wait until 2.3", "can wait", 1);
@@ -915,8 +932,9 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
         unguarded,
         semicolon,
         unset_first,
-        late,
-        after,
+        set_first,
+        unsaid,
+        not_stay,
         notice,
         no_file,
         not_optional,

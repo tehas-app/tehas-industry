@@ -201,7 +201,7 @@ pub async fn ask_me(q: &QueueSite) -> Option<String> {
     // An answer that is not the factory's own account is no read of it.
     let me = me.ok()?;
     q.me.learn(own_id(&me)?, me.login.as_str());
-    Some("the App's bot account was read: its own account counts as the App's again".to_owned())
+    Some("the adapter's app's bot account was read: its own account counts as the adapter's app's again".to_owned())
 }
 
 impl fmt::Debug for QueueSite {
@@ -268,7 +268,7 @@ pub fn outcome_clause(o: &Outcome, speaker: Speaker) -> String {
     match o {
         Outcome::Spent { until, .. } => queue::spent_named(&speaker.host_s(), until.secs()),
         Outcome::Unavailable { .. } => queue::unreachable_named(host),
-        Outcome::SignedOut => format!("{host} no longer takes the App's token"),
+        Outcome::SignedOut => format!("{host} no longer takes the adapter's app's token"),
         Outcome::Forbidden => format!("{host} does not allow it"),
         Outcome::NotFound => format!("{host} has no such project"),
         Outcome::Unread(Unread::Cut) => "more than the read takes".to_owned(),

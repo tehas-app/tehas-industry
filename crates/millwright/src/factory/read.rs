@@ -617,7 +617,9 @@ pub fn part_line(name: &str, found: &Found, repo: &str, closed: &BTreeSet<u64>) 
             return format!("{name} not found: no issue or pull request has this number");
         }
         Found::NoRepository => {
-            return format!("{name} not found: GitHub shows no such repository to this token");
+            return format!(
+                "{name} not found: the code host shows no such repository to this token"
+            );
         }
         Found::Change { state, title } => {
             return format!(

@@ -113,7 +113,7 @@ each, and commit as soon as they pass.
 ```
 
 Before a note says "continue from the branch" or points at files in the
-workspace, check the branch is on GitHub (`industry-millwright branch <name>`).
+workspace, check the branch is pushed (`industry-millwright branch <name>`).
 A fresh start removes a branch that lives only in the workspace, and the
 workspace's `tmp/` with it; the intent check then parks the body for naming
 them (#681 twice, #687 and #688). Never claim an expected test output you

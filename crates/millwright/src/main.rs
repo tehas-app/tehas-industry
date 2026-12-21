@@ -70,13 +70,13 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              running #<n> <shared paths>
              ready #<n> <shared paths>
              pull #<n> <shared paths>
-  exit: 0 no overlap, 1 an overlap, 2 GitHub could not be read or the issue
-        is not there, 3 the issue names no paths so nothing was compared,
+  exit: 0 no overlap, 1 an overlap, 2 the adapter could not be read or the
+        issue is not there, 3 the issue names no paths so nothing was compared,
         64 bad argument
   stuck    the factory's open pull requests that are stopped, one a line:
              stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
-           cap, since and for are - when GitHub does not say. since is when
+           cap, since and for are - when the adapter does not say. since is when
            {label::NEEDS_PERSON} last went on the issue. checks is ok,
            failing (a check failed or was cancelled), pending, none (no
            check on the head) or unreadable (the read failed, or a check
@@ -92,8 +92,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              titled #<pr> <title>     an old prefix taken off
              failed #<pr> <why>       not written; the rest go on
              left #<pr> <why>         the state was not read, nothing written
-  exit: 0 read, 2 GitHub could not be read, 3 (titles) tehas api could not
-        be read or is of another repository so nothing was written, 64 bad
+  exit: 0 read, 2 the adapter could not be read, 3 (titles) tehas api could
+        not be read or is of another repository so nothing was written, 64 bad
         argument, 78 the login is not one
   stale    the stopped or questioned issues with no open pull request, and the
            factory's pull requests, that nobody but the --ignore logins has
@@ -101,8 +101,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
              stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
              stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no|unknown> also=<n,...|-> closed=<yes|no|-> takeover=<yes|no> <title>
            mw=: an --ignore login's touch since the last other one, so it has
-           acted already. conflict=unknown: GitHub has not worked it out
-           yet. also=: the other open pull requests that close the issue.
+           acted already. conflict=unknown: the code host has not worked it
+           out yet. also=: the other open pull requests that close the issue.
            closed=: whether that issue is closed, - when the pull request
            does not close it. takeover=yes: it conflicts at a head industry
            asked FACTORY to refresh, and the factory took or declined that
@@ -115,14 +115,14 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            not read, every pull request is takeover=no and standard error
            says why. An issue a run owns, or one whose last touch cannot be
            known, is left out.
-  exit: 0 read, 2 GitHub could not be read or its answer lacks a list or a
-        field asked for, so no line is printed, 64 bad argument, 78 a login
+  exit: 0 read, 2 the adapter could not be read or its answer lacks a list
+        or a field asked for, so no line is printed, 64 bad argument, 78 a login
         or the hours are not one
-  held     whether a person holds the issue on GitHub: a hold comment with
+  held     whether a person holds the issue: a hold comment with
            no {label::READY} added after it. When it is held, one line:
              held #<n> by=<login> <reason>
-  exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
-        there or a hold's time does not read, 64 bad argument
+  exit: 0 held, 1 not held, 2 the adapter could not be read, the issue is
+        not there or a hold's time does not read, 64 bad argument
   approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
@@ -135,8 +135,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
            so it is not asked for approval this time. FILE is the verb's own
            record of what it listed, read first and written after; a missing
            FILE is the first digest.
-  exit: 0 read, 2 GitHub could not be read, 3 the queue on standard input
-        did not read, 64 bad argument, 78 FILE does not read or could not
+  exit: 0 read, 2 the adapter could not be read, 3 the queue on standard
+        input did not read, 64 bad argument, 78 FILE does not read or could not
         be written
   mem      the millwright's memory, as `mw-mem` runs it after loading the
            factory's settings: every verb of mw-mem, with its arguments,
@@ -212,8 +212,8 @@ const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [arg
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
-  exit: 0 done (show: can be tagged), 1 show: parts still open, or a GitHub
-        call failed, 64 bad argument or a refused take
+  exit: 0 done (show: can be tagged), 1 show: parts still open, or a call
+        to the adapter failed, 64 bad argument or a refused take
   industry  the industry sweep, as scripts/industry documents it: one line
            per factory of the industry, its reasons for a pass and why.
            MW_SCRIPTS_DIR names the skill's scripts folder, whose mw-env.sh
@@ -662,7 +662,7 @@ fn login_ok(f: &Factory) -> Result<(), ExitCode> {
 /// repository, the verb and why, and exit 2. Each of these verbs prints
 /// nothing when it finds nothing, so a caller must never take this for that.
 fn not_read(repo: &str, verb: &str, why: &str) -> ExitCode {
-    eprintln!("industry-millwright: {repo}: {verb}: GitHub not read: {why}");
+    eprintln!("industry-millwright: {repo}: {verb}: the adapter was not read: {why}");
     ExitCode::from(2)
 }
 

@@ -1147,7 +1147,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     // key under either spelling of its pair.
     for (what, name) in sign_in_names() {
         steps.push(user_rm(
-            &format!("take the App's {what} out of workshop's secrets"),
+            &format!("take the {what} of the adapter's app out of workshop's secrets"),
             "-f",
             &[
                 &format!("{SECRETS}/{name}"),
@@ -1849,7 +1849,7 @@ fn workshop_secrets(
     }
     if chat.url.is_none() {
         problems.push(
-            "industry.toml: [workshop] url is needed for the sign-in: GitHub sends people back to <url>/auth/callback"
+            "industry.toml: [workshop] url is needed for the sign-in: it sends people back to <url>/auth/callback"
                 .to_owned(),
         );
     }

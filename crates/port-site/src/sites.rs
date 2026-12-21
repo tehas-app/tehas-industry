@@ -1171,7 +1171,9 @@ mod tests {
             "a refusal over standing units is told by its own prefix, not this one"
         );
         assert!(
-            !super::never_stood("the App acme-industry[bot] is not installed on acme/web"),
+            !super::never_stood(
+                "the adapter's app acme-industry[bot] is not installed on acme/web"
+            ),
             "a road refusal over standing units keeps its plain words"
         );
     }

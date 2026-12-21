@@ -65,7 +65,10 @@ impl Holder {
     /// with it. An error says the key could not sign, and never shows a
     /// byte of it.
     pub(crate) fn app_jwt(&self, now: u64) -> Result<String, String> {
-        let app = self.app.as_ref().ok_or("the gateway holds no App key")?;
+        let app = self
+            .app
+            .as_ref()
+            .ok_or("the gateway holds no key of the adapter's app")?;
         let key = key_pair(&app.pem)?;
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
         let payload = URL_SAFE_NO_PAD.encode(format!(
@@ -82,7 +85,7 @@ impl Holder {
             signed.as_bytes(),
             &mut signature,
         )
-        .map_err(|_| "the App's key could not sign".to_owned())?;
+        .map_err(|_| "the key of the adapter's app could not sign".to_owned())?;
         Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
     }
 }
@@ -102,7 +105,7 @@ pub(crate) fn key_pair(pem: &str) -> Result<RsaKeyPair, String> {
                 .collect::<String>(),
         )
     };
-    let bad = || "the App's key is not an RSA private key in PEM".to_owned();
+    let bad = || "the key of the adapter's app is not an RSA private key in PEM".to_owned();
     if let Some(b64) = block("RSA PRIVATE KEY") {
         let der = STANDARD.decode(b64).map_err(|_| bad())?;
         RsaKeyPair::from_der(&der).map_err(|_| bad())

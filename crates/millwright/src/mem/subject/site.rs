@@ -169,7 +169,7 @@ fn read(h: &Handles, by: &Actor, numbers: &[u64], site: &dyn Site) -> Read {
             let one = got.iter().find(|(m, _)| m == n).map(|(_, g)| g.clone());
             (
                 *n,
-                one.unwrap_or_else(|| Err("GitHub did not answer for it".to_owned())),
+                one.unwrap_or_else(|| Err("the adapter did not answer for it".to_owned())),
             )
         })
         .collect()
