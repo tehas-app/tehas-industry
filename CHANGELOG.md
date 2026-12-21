@@ -6,7 +6,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## v2.2.0-beta.6 (2026-12-21)
 
-The sixth beta of the 2.2 line. It holds the code of the coming v2.2.0-rc.1 with the adapter host, the front door and the vendored kit of the factory's published v2.2.0-beta.5, so that the rc.1 runs can serve and record every adapter call against a published, signed factory release. A host on v2.2.0-beta.5, or on v2.1.9, takes it with `sudo industry upgrade --version v2.2.0-beta.6`: the latest release is still of 2.1, so a plain `sudo industry upgrade` takes v2.1.9, and a host on an older 2.1 goes to v2.1.9 that way first. These versions belong together: industry v2.2.0-beta.6 and tehas v2.2.0-beta.5. For test hosts only.
+The sixth beta of the 2.2 line. It holds the code of the coming v2.2.0-rc.1 with the adapter host, the front door and the vendored kit of the factory's published v2.2.0-beta.5, so that the rc.1 runs can serve and record every adapter call against a published, signed factory release. A host on v2.2.0-beta.5, or on v2.1.9, takes it with `sudo industry upgrade --version v2.2.0-beta.6`: the latest release is still of 2.1, so a plain `sudo industry upgrade` takes v2.1.9, and a host on an older 2.1 goes to v2.1.9 that way first. A host on 2.1 or on an earlier beta does the adopter action of each beta it skips, in their sections below. These versions belong together: industry v2.2.0-beta.6 and tehas v2.2.0-beta.5. For test hosts only.
 
 ### Changes
 
