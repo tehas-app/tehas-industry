@@ -4,6 +4,7 @@ mod app_token;
 mod escape;
 mod gate;
 mod known;
+mod linear;
 mod mask;
 mod secret;
 mod shapes;
