@@ -1898,6 +1898,70 @@ fn is_sign_in(name: &str) -> bool {
     sign_in_names().iter().any(|(_, n)| *n == name)
 }
 
+/// The workshop container's copies of the sign-in secrets among `names`
+/// taken away, for `industry secrets unset`, which took them out of a layer
+/// the workshop reads (tehas-app/tehas-industry#3162): each one's file in
+/// [`KEYS`], and in [`SECRETS`] where a run of 2.0 left it, with what a put
+/// that was cut leaves beside either. The record of what a run applied goes
+/// first, so the next `workshop create` writes what the secrets hold then,
+/// though it be the same value. The files go whether the container runs or
+/// is stopped. A running workshop read its sign-in when it started, so it
+/// is restarted and holds no old value; a stopped one reads the folder as
+/// it is when it starts. With no container, or no sign-in among `names`,
+/// nothing is done; only the second asks the machines nothing.
+pub fn forget_sign_in<R: Runner>(
+    r: &R,
+    names: &[&str],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use provision::Machines as _;
+    let gone: Vec<&str> = names.iter().copied().filter(|n| is_sign_in(n)).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let held = |why: String| {
+        format!(
+            "the workshop's container may still hold its copy of {}: {why}",
+            gone.join(" and ")
+        )
+    };
+    let on = Target::Service(ON);
+    let presence = r
+        .machines()
+        .state(&on)
+        .map_err(|e| held(format!("cannot tell whether it is there: {e}")))?;
+    if presence == provision::Presence::Missing {
+        return Ok(());
+    }
+    let mut paths = vec![APPLIED.to_owned()];
+    for name in &gone {
+        for dir in [KEYS, SECRETS] {
+            paths.push(format!("{dir}/{name}"));
+            paths.push(format!("{dir}/.{name}.new"));
+        }
+    }
+    for path in &paths {
+        let at = provision::GuestPath::new(path).map_err(|e| held(e.to_string()))?;
+        r.machines()
+            .remove(&on, &at)
+            .map_err(|e| held(format!("{path}: {e}")))?;
+    }
+    for name in &gone {
+        say(&format!("{name} taken out of the workshop's container"));
+    }
+    if presence == provision::Presence::Running {
+        let again = exec(
+            "restart the workshop, so it holds no sign-in that was taken out",
+            &systemd_argv("try-restart", &[], "industry-workshop.service"),
+        )?;
+        run_steps(r, &[again], say).map_err(|e| {
+            format!("the workshop may still sign in with what was taken out: {e}")
+        })?;
+    }
+    say("sudo industry workshop create gives the workshop what the secrets hold now");
+    Ok(())
+}
+
 /// The files the container gets: the secrets, the gate's SSH settings,
 /// pi's models, each factory's local settings for the skill, and git's
 /// credential helper.
