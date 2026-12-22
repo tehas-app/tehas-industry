@@ -821,7 +821,7 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     };
     match drained(backend, name).await {
         Ok(Drained::Ran | Drained::Never) => Ok(()),
-        Err(NotDrained::Held(e)) => Err(format!(
+        Err(NotDrained::Held { why: e, .. }) => Err(format!(
             "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
              which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
              changed. Once that limit is cleared, drain the factory (sudo industry factory \
@@ -1842,17 +1842,21 @@ enum Drained {
 /// Why [`drained`] refused.
 enum NotDrained {
     /// A limit industry never replaces with a drain, a person's or one in
-    /// a state it does not know, in the words `drain` refuses it with:
-    /// nothing asked the factory to change it.
-    Held(String),
+    /// a state it does not know: nothing asked the factory to change it.
+    /// `stop` is the stop's line for it; `why` names it in the words
+    /// `drain` refuses it with, which the create follows with its own
+    /// advice.
+    Held { stop: String, why: String },
     /// No drain held, a cycle that still runs, or a read that failed.
     Not(String),
 }
 
 impl NotDrained {
+    /// The stop's line.
     fn line(self) -> String {
         match self {
-            NotDrained::Held(e) | NotDrained::Not(e) => e,
+            NotDrained::Held { stop, .. } => stop,
+            NotDrained::Not(e) => e,
         }
     }
 }
@@ -1863,7 +1867,7 @@ impl NotDrained {
 /// `tehas drain`, which places the drain it reports, so it is asked only of
 /// a factory that holds industry's own drain already ([`held_by`]): a
 /// person's lasting limit, cycles 0 or not, and one in a state industry
-/// does not know are refused as `drain` refuses them, and never replaced.
+/// does not know are refused, and never replaced.
 async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrained> {
     match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never),
@@ -1875,11 +1879,26 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrai
     // say it, as it places the drain it reports. Past the status read, no
     // failure of either is the never-ran shape.
     let now = limit(backend, name).await.map_err(NotDrained::Not)?;
+    // Only tehas drain's own limit is a drain. A person's lasting limit of
+    // 0 cycles holds the factory too, but tehas drain below would replace
+    // it, and the stop would then hold the factory as drained unasked.
     match held_by(&now) {
-        Held::Person(reason) => return Err(NotDrained::Held(person(&reason))),
-        Held::Unknown => return Err(NotDrained::Held(UNKNOWN_LIMIT.to_owned())),
         Held::Drain if now.cycles == Some(0) => {}
-        Held::No | Held::Drain => {
+        Held::Person(reason) => {
+            return Err(NotDrained::Held {
+                stop: format!(
+                    "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+                ),
+                why: person(&reason),
+            });
+        }
+        Held::Unknown => {
+            return Err(NotDrained::Held {
+                stop: UNKNOWN_LIMIT.to_owned(),
+                why: UNKNOWN_LIMIT.to_owned(),
+            });
+        }
+        Held::Drain | Held::No => {
             return Err(NotDrained::Not(format!(
                 "not drained: run industry factory drain {name} first"
             )));
