@@ -1289,6 +1289,7 @@ fn push_the_four(login: Option<&str>) -> Result<String, String> {
         &super::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 3,
             slice_containers: None,
@@ -1376,6 +1377,7 @@ fn a_login_the_factory_rule_refuses_stops_the_block() {
         &super::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 3,
             slice_containers: None,

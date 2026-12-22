@@ -24,10 +24,10 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
     ALL_MAX, Actor, AppFacts, AppMade, At, BlueprintWrites, Blueprints, Board, Caller, Client,
-    CodeHost, CodeHostWrites, CommitId, CredentialHolder, Credentials, FileName, Got, Identity,
-    Login, Mark, MeterRow, Minted, Named, Outcome, Realm, Refusal, Release, RepoName, Report,
-    Reports, Scope, Secret, SetupCode, SignInCode, SignedIn, Site, SitePage, TagName, TicketWrites,
-    Tickets, Token, Unread, WebLink,
+    CodeHost, CodeHostWrites, Colour, CommitId, CredentialHolder, Credentials, FileName, Got,
+    Identity, Login, Mark, MarkName, MarkSpec, MeterRow, Minted, Named, Outcome, Realm, Refusal,
+    Release, RepoName, Report, Reports, Scope, Secret, SetupCode, SignInCode, SignedIn, Site,
+    SitePage, TagName, TicketWrites, Tickets, Token, Unread, WebLink,
 };
 
 use crate::create::Runner;
@@ -111,6 +111,41 @@ pub(crate) fn label_words(what: &str, o: &Outcome) -> String {
     format!(
         "{what}: {why}; the machine stands as the run left it, and running the command again goes on with the labels"
     )
+}
+
+/// The words for an outcome that stopped a read of a release or a source
+/// as `by`: the port's own line, but for a spent budget, which names
+/// whose budget it is and until when, since the port's line says only
+/// "until later". A read without a token, as a stranger, draws on the
+/// code host's budget for this host's address, which every program
+/// there shares; a read with the files token on the budget of the
+/// adapter's app. A read changes nothing, so the command that stopped on
+/// it can be run again from then on (tehas-app/tehas-industry#3198).
+pub(crate) fn read_words(what: &str, o: &Outcome, by: &Actor) -> String {
+    match o {
+        Outcome::Spent { until, .. } => {
+            let whose = match by {
+                Actor::Anonymous => {
+                    "the code host's budget for reads without a token from this host's address, which every program on the address shares,"
+                }
+                _ => "the budget of the adapter's app for these reads",
+            };
+            format!(
+                "{what}: {whose} is spent until {}: the read changed nothing, and the command can be run again then",
+                utc(*until)
+            )
+        }
+        o => format!("{what}: {}", o.line()),
+    }
+}
+
+/// `at` as a person reads it, in UTC; the seconds themselves when they
+/// name no time this calendar holds.
+fn utc(at: At) -> String {
+    match chrono::DateTime::from_timestamp(at.secs(), 0) {
+        Some(t) => t.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => format!("{} seconds after 1970", at.secs()),
+    }
 }
 
 /// The facts of the App the road acts as, through the runner's port; the
@@ -917,12 +952,13 @@ fn deadline() -> At {
     At::new(now + PASS.as_secs() as i64)
 }
 
-/// One pass of the reader over the child's site, `run` given its
-/// handles: the outcome it fails with said after `what`, in our words.
-/// The handles are made from the site's view that stops at [`deadline`],
-/// so the whole pass carries its own bound.
+/// One pass of the reader over the child's site as `by`, `run` given its
+/// handles: the outcome it fails with said after `what`, in our words
+/// ([`read_words`]). The handles are made from the site's view that stops
+/// at [`deadline`], so the whole pass carries its own bound.
 fn pass<T>(
     site: &Arc<dyn Site>,
+    by: &Actor,
     what: &str,
     run: impl FnOnce(&port_site::pass::Handles) -> Got<T> + Send + 'static,
 ) -> Result<T, String>
@@ -936,7 +972,7 @@ where
         run,
     )
     .map_err(|e| format!("{what}: {e}"))?
-    .map_err(|o| format!("{what}: {}", o.line()))
+    .map_err(|o| read_words(what, &o, by))
 }
 
 fn tag_of(tag: &str) -> Result<TagName, String> {
@@ -962,7 +998,7 @@ pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, Strin
         // The stranger's refusal of a private repository: GitHub answers
         // it as one it does not know.
         Err(Outcome::NotFound) => Ok(false),
-        Err(o) => Err(format!("{what}: {}", o.line())),
+        Err(o) => Err(read_words(&what, &o, &Actor::Anonymous)),
     }
 }
 
@@ -999,7 +1035,7 @@ pub fn release_files_if_any_as(
 ) -> Result<Option<Vec<String>>, String> {
     let what = format!("the release {tag} of {repo}");
     let name = tag_of(tag)?;
-    pass(site, &what, move |h| {
+    pass(site, &by.clone(), &what, move |h| {
         match published(h.code_host(&by)?.as_mut(), &name) {
             Ok(release) => Ok(Some(
                 release
@@ -1112,6 +1148,7 @@ fn into_file(path: &Path, disk: &Disk, write: impl FnOnce(&mut dyn Write) -> Got
 /// is said as itself, never as the port's outcome it ended the pass with.
 fn pass_to_disk<T>(
     site: &Arc<dyn Site>,
+    by: &Actor,
     what: &str,
     run: impl FnOnce(&port_site::pass::Handles, &Disk) -> Got<T> + Send + 'static,
 ) -> Result<T, String>
@@ -1120,7 +1157,7 @@ where
 {
     let disk = Disk::default();
     let seen = Arc::clone(&disk);
-    let answer = pass(site, what, move |h| run(h, &seen));
+    let answer = pass(site, by, what, move |h| run(h, &seen));
     let disk = disk.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (answer, disk) {
         (Err(_), Some(e)) => Err(format!("{what}: {e}")),
@@ -1169,7 +1206,7 @@ pub fn download_release_as(
         files.push((file, dir.join(n)));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let missing = pass_to_disk(site, &what, move |h, disk| {
+    let missing = pass_to_disk(site, &by.clone(), &what, move |h, disk| {
         let mut code = h.code_host(&by)?;
         let carried = published(code.as_mut(), &name)?.files;
         if let Some((file, _)) = files
@@ -1210,7 +1247,7 @@ pub fn resolve_ref(
     }
     let name = tag_of(git_ref)?;
     let what = format!("the ref {git_ref:?} of {repo}");
-    let found = pass(site, &what, move |h| {
+    let found = pass(site, &by.clone(), &what, move |h| {
         match h.code_host(&by)?.resolve_tag(&name) {
             Ok(commit) => Ok(Some(commit.as_str().to_owned())),
             Err(Outcome::NotFound) => Ok(None),
@@ -1351,7 +1388,7 @@ pub fn archive_source(
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let path = path.to_path_buf();
-    pass_to_disk(site, &what, move |h, disk| {
+    pass_to_disk(site, &by.clone(), &what, move |h, disk| {
         let mut code = h.code_host(&by)?;
         into_file(&path, disk, |f| code.archive(&at, DOWNLOAD_MAX, f))?;
         Ok(())
@@ -1417,9 +1454,43 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// tehas's labels: name, colour, text and the port's word, a tab
-/// between. The vendored copy is the one owner, so a label tehas adds,
-/// renames or drops reaches industry with the next pull.
+/// between. The vendored copy is the table of the pinned release, whose
+/// adapter host makes these labels in the pass and names the marks the
+/// pass reads back; the release a factory runs may hold more
+/// ([`release_labels`]).
 const LABELS: &str = include_str!("../../../vendor/tehas/host/labels.tsv");
+
+/// Where a tehas release, its tarball under `tehas-<tag>/` and a checkout
+/// of the platform alike, holds its label table.
+pub const LABELS_MEMBER: &str = "host/labels.tsv";
+
+/// The most bytes a release's label table is read to: tehas's is about
+/// 2 KiB, so a bigger member is refused rather than read.
+const LABELS_MAX: u64 = 64 * 1024;
+
+/// The label table of the tehas release at `tag` whose checked tarball is
+/// `tarball`: the labels the factory on that release reads, which a
+/// release newer than the pin can hold more of than the vendored table.
+/// A release without one, or one that is not text, is refused.
+pub fn release_labels(tarball: &[u8], tag: &str) -> Result<String, String> {
+    let bytes = crate::layout::tehas_member(tarball, tag, LABELS_MEMBER, LABELS_MAX)
+        .map_err(|e| format!("the label table of tehas {tag}: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| format!("the label table of tehas {tag} is not text"))
+}
+
+/// The label table of the platform checked out at `checkout`, as
+/// [`release_labels`] reads a release's.
+pub fn checkout_labels(checkout: &Path) -> Result<String, String> {
+    let path = checkout.join(LABELS_MEMBER);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The vendored table, for the one road that holds no table of the
+/// release it installs: an upgrade from a checkout, whose install clones
+/// the platform and drops it before the pass.
+pub fn pinned_labels() -> &'static str {
+    LABELS
+}
 
 /// One row of tehas's label table: the label and the mark it is.
 #[derive(Clone, PartialEq, Debug)]
@@ -1507,45 +1578,120 @@ fn held_name(mark: &Mark, rows: &[LabelRow]) -> String {
     }
 }
 
-/// Make every label of tehas's table on the factory's repository `repo`,
+/// The rows of a release's label table, `table`, each as the port's
+/// `ensure_mark` takes it: the name, and the colour and the text where the
+/// row gives them. The port's word is not read: a release newer than the
+/// pin may name a mark this copy of the ports does not know, and such a
+/// label is made by its name, as the factory's own `tehas labels` makes
+/// it. A row that cannot be read ends the read with its line, as
+/// [`label_rows_at`] does.
+pub fn release_rows(table: &str) -> Result<Vec<MarkSpec>, String> {
+    let mut rows = Vec::new();
+    for (at, line) in table.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let [name, colour, about, _word] = cols[..] else {
+            return Err(format!(
+                "line {at}, the row of {:?}, does not read: it holds {} columns, not the four of the table",
+                cols.first().copied().unwrap_or(""),
+                cols.len()
+            ));
+        };
+        let name = MarkName::new(name)
+            .map_err(|_| format!("line {at}, the row of {line:?}, names no label"))?;
+        let colour = match colour {
+            "" => None,
+            c => Some(Colour::new(c).map_err(|_| {
+                format!(
+                    "line {at}, the row of {:?}, gives the colour {c:?}, which is no colour",
+                    name.as_str()
+                )
+            })?),
+        };
+        rows.push(MarkSpec {
+            name,
+            colour,
+            about: (!about.is_empty()).then(|| about.to_owned()),
+        });
+    }
+    Ok(rows)
+}
+
+/// Make every label of tehas's tables on the factory's repository `repo`,
 /// and read the repository's marks back through the same site: Ok when
-/// the read holds every row of the table. The pass runs on the row's
-/// socket as industry's own agent: `prepare` under `Actor::Ours(Agent)`
-/// makes or puts back only what differs, so a second run on a
-/// repository that has them sends nothing, and it keeps the case the
-/// project's label has. The read back compares a row's name ignoring
-/// ASCII case, as the site compares label names: a repository that
-/// spells a row differently holds that row. Err: a named cause that
-/// says labels, names the repository and gives the why, the site's own
-/// when the write failed and the labels it lacks when the read does not
-/// hold a row. Called only on the create and the upgrade of an upstream
-/// factory, which is given no App key and could not make them itself.
-pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<(), String> {
+/// the read holds every row of the pinned table and of `table`, the label
+/// table of the release the factory runs ([`release_labels`]). The pass
+/// runs on the row's socket as industry's own agent: `prepare` under
+/// `Actor::Ours(Agent)` makes or puts back the pinned release's labels,
+/// only what differs, so a second run on a repository that has them
+/// sends nothing, and it keeps the case the project's label has. A row of
+/// `table` the pinned table does not name, one a release newer than the
+/// pin adds, is made where the read does not hold it by the port's
+/// `ensure_mark` from its row, as the factory's own `tehas labels` makes
+/// a row it lacks: one that cannot be made stops none of the others, and
+/// the first refusal is the answer.
+/// The read back compares a row's name ignoring ASCII case, as the site
+/// compares label names: a repository that spells a row differently
+/// holds that row. Err: a named cause that says labels, names the
+/// repository and gives the why, the site's own when a write failed and
+/// the labels it lacks when the read does not hold a row. Called only on
+/// the create and the upgrade of an upstream factory, which is given no
+/// App key and could not make them itself
+/// (tehas-app/tehas-industry#3186).
+pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str, table: &str) -> Result<(), String> {
     let what = format!("the labels of {repo}");
-    // The table is read before the pass opens: a row that cannot be
+    // The tables are read before the pass opens: a row that cannot be
     // read ends it with its name, and nothing is half made.
     let rows = label_rows().map_err(|e| format!("{what}: {e}"))?;
+    let release = release_rows(table).map_err(|e| format!("{what}: the release's table: {e}"))?;
     let missing = port_site::pass::on_own_runtime(
         || r.labels_site(repo),
         port_site::callers::HOST,
         move |h| -> tehas_ports::Got<Vec<String>> {
             let mut w = h.ticket_writes(&Actor::Ours(Scope::Agent))?;
             w.prepare().map_err(|u| u.why)?;
-            let held = w.marks(ALL_MAX)?;
-            let have: Vec<String> = held
-                .items()
+            let held = |w: &mut Box<dyn TicketWrites + Send>| -> tehas_ports::Got<Vec<String>> {
+                Ok(w.marks(ALL_MAX)?
+                    .items()
+                    .iter()
+                    .map(|m| held_name(&m.mark, &rows))
+                    .collect())
+            };
+            let holds = |have: &[String], name: &str| {
+                have.iter().any(|have| have.eq_ignore_ascii_case(name))
+            };
+            let mut have = held(&mut w)?;
+            // Only a row the pin's table does not name: the pin's rows are
+            // `prepare`'s to make, and one it left out is named below.
+            let pinned: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+            let lacking: Vec<&MarkSpec> = release
                 .iter()
-                .map(|m| held_name(&m.mark, &rows))
+                .filter(|spec| !holds(&pinned, spec.name.as_str()))
+                .filter(|spec| !holds(&have, spec.name.as_str()))
                 .collect();
-            Ok(rows
-                .iter()
-                .filter(|row| {
-                    !have
-                        .iter()
-                        .any(|have| have.eq_ignore_ascii_case(row.name.as_str()))
-                })
-                .map(|row| row.name.clone())
-                .collect())
+            if !lacking.is_empty() {
+                let mut first = None;
+                for spec in lacking {
+                    if let Err(why) = w.ensure_mark(spec) {
+                        first.get_or_insert(why);
+                    }
+                }
+                if let Some(why) = first {
+                    return Err(why);
+                }
+                have = held(&mut w)?;
+            }
+            // Each name once, though both tables name most of them.
+            let mut missing: Vec<String> = Vec::new();
+            let names = rows.iter().map(|row| row.name.as_str());
+            for name in names.chain(release.iter().map(|spec| spec.name.as_str())) {
+                if !holds(&have, name) && !holds(&missing, name) {
+                    missing.push(name.to_owned());
+                }
+            }
+            Ok(missing)
         },
     )
     .map_err(|e| format!("{what}: {e}"))?

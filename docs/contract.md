@@ -1061,7 +1061,11 @@ generator's `NOT_PUBLIC` as building.
   writes a stand-in login of the same form. Industry looks the login up
   from GitHub only for a push that will write the line, before anything
   is touched.
-  `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
+  The app ID is still written, as the factory still requires it: as
+  `TEHAS_ADAPTER_APP_ID` for a release from v2.2.0-alpha.10, and as
+  `TEHAS_GITHUB_APP_ID` before it, which tehas 2.2 reads until 2.3 with a
+  warning on every call; the copy pushed before `tehas update` takes the
+  new name only when the release it runs and the one it moves to both read
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them, nor
   `TEHAS_BOT_LOGIN`, whose line is industry's to write beside the four:

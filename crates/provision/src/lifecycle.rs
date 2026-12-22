@@ -1575,6 +1575,13 @@ async fn move_at<R: Runner, B: Backend>(
             create::upgrade_files(
                 f,
                 app.id,
+                // The copy is read by the release `tehas update` runs
+                // from and by the one it moves to, so it names the app
+                // the 2.2 way only when both read that name: the way
+                // back to 2.1 keeps the 2.1 name, and the install after
+                // the update writes the name of the tag it moved to.
+                from.as_deref().is_some_and(create::takes_adapter_app_id)
+                    && create::takes_adapter_app_id(to),
                 apps.millwright.as_deref(),
                 tokens,
                 &models,
@@ -1697,7 +1704,21 @@ async fn move_at<R: Runner, B: Backend>(
         // differs, so a resumed upgrade asks them with nothing to send.
         // The repository the settings loaded and checked with every other
         // value, not a second, lenient read of the file.
-        crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+        // From the table of the release the factory now runs, which may
+        // name labels the pin's does not (tehas-app/tehas-industry#3186):
+        // the one this run fetched and checked before the bump.
+        let table = match (source, pre.and_then(|p| p.dir.as_deref())) {
+            (_, Some(dir)) => create::release_labels(dir, to),
+            (settings::Source::Checkout { .. }, None) => {
+                Ok(crate::releases::pinned_labels().to_owned())
+            }
+            (settings::Source::Release { .. }, None) => Err(format!(
+                "{name}: the upgrade holds no release of {to} to read its labels from"
+            )),
+        }
+        .map_err(|e| format!("{e}{stays}"))?;
+        crate::releases::prepare_labels(runner, &f.repo, &table)
+            .map_err(|e| format!("{e}{stays}"))?;
         // Pinned by the factory's own command, as its user, before the
         // undrain: a cycle after it counts a person's ready label.
         let ids = match pre.and_then(|p| p.ids) {

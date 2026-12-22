@@ -22,12 +22,13 @@ use decision::Priority;
 use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, FOLLOW_UPS, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
-    Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
-    create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
-    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
-    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
-    run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    Act, Boot, FOLLOW_UPS, FOLLOW_UPS_AGAIN, FOLLOW_UPS_REFUSED, From, ISOLATED, Ids, InstancePush,
+    LEVEL_TOOLS, Machine, MachineAct, Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup,
+    Sources, Step, USER_BOUND, boot_state, create, cycles_behind, endpoint, factory_tokens,
+    factory_trees, forget_steps, grow, install, install_steps, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens,
+    refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
+    upgrade_files, with_mcp,
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
@@ -709,11 +710,16 @@ impl Fake {
     }
 
     fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
-        // The clone makes the checkout, as git would, with the words of
-        // its own features file when a test says them.
+        // The clone makes the checkout, as git would, with the pinned
+        // label table every tree holds and the words of its own features
+        // file when a test says them.
         if line.starts_with("git clone") {
             let at = Path::new(args.last().unwrap());
-            std::fs::create_dir_all(at)?;
+            std::fs::create_dir_all(at.join("host"))?;
+            std::fs::write(
+                at.join(provision::releases::LABELS_MEMBER),
+                provision::releases::pinned_labels(),
+            )?;
             if let Some(words) = self.clone_features.borrow().clone() {
                 std::fs::create_dir_all(at.join("api"))?;
                 std::fs::write(
@@ -1060,7 +1066,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
+    let src = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -1118,7 +1124,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None)
+    let what: Vec<String> = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -1180,7 +1186,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
+    upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -1189,7 +1195,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1205,13 +1211,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
+    upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -1224,7 +1230,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // value, before the copy reaches the machine (#1773).
     for (name, value) in UPSTREAM_LINES {
         std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
-        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+        let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
             Ok(_) => panic!("{name} set by the factory is refused"),
             Err(e) => e,
         };
@@ -3555,6 +3561,11 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
 
+/// [`ID_LINES`] for a tag that reads the app under tehas 2.2's name, such
+/// as [`PAST_THE_KIT`] (tehas-app/tehas-industry#3181).
+const ID_LINES_2_2: &str = "# Set by industry: the app it acts as.\n\
+                            TEHAS_ADAPTER_APP_ID=5452597\n";
+
 /// The line industry writes for a factory whose own `instance.env` sets no
 /// TEHAS_HOST_ADDR, so the host's front proxy reaches its dashboard (#2941).
 const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
@@ -3587,7 +3598,7 @@ fn upgrade_copy(d: &Dirs, own: &str) -> String {
     let path = d.repo.join("factories/acme-web/instance.env");
     std::fs::write(&path, own).unwrap();
     let f = d.release().factories["acme-web"].clone();
-    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).unwrap();
+    let src = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -3679,6 +3690,40 @@ fn create_writes_only_the_app_id() {
         .find(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup"))
         .expect("the key is pushed");
     assert!(key.ends_with("mode 0600"), "{key}");
+}
+
+/// The create pushes the app under the name the factory's tag reads: the
+/// 2.1 name for a 2.1 tag, which reads it alone, and tehas 2.2's from the
+/// first release that reads it, which warns on every call that reads the
+/// old one. One name each, never both (tehas-app/tehas-industry#3181).
+#[test]
+fn a_create_names_the_app_as_the_factorys_tag_reads_it() {
+    for (tag, name, not) in [
+        ("v2.1.3", "TEHAS_GITHUB_APP_ID", "TEHAS_ADAPTER_APP_ID"),
+        (
+            "v2.2.0-alpha.9",
+            "TEHAS_GITHUB_APP_ID",
+            "TEHAS_ADAPTER_APP_ID",
+        ),
+        (
+            "v2.2.0-alpha.10",
+            "TEHAS_ADAPTER_APP_ID",
+            "TEHAS_GITHUB_APP_ID",
+        ),
+        ("v2.2.1", "TEHAS_ADAPTER_APP_ID", "TEHAS_GITHUB_APP_ID"),
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_machine();
+        fake.exits("sh -c test", 1, "");
+        publish_signed(&fake, tag);
+        let mut s = d.release();
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let env = Dirs::instance_env_pushed(&fake);
+        let line = format!("# Set by industry: the app it acts as.\n{name}=5452597\n");
+        assert!(env.contains(&line), "{tag}: {env}");
+        assert!(!env.contains(not), "{tag}: {env}");
+    }
 }
 
 #[test]
@@ -6042,6 +6087,35 @@ fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
     }
 }
 
+/// `tehas update --pending` ending 78 is the factory's refusal, such as a
+/// mint its adapter host refused: the create stops with the factory's own
+/// line and says to fix it first. 75 alone says to run it again, and says
+/// too that a factory before tehas 2.2.1 ended 75 for such a refusal, so
+/// a create over one still reads right (tehas-app/tehas-factory#5725).
+#[test]
+fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
+    const REFUSED: &str =
+        "tehas update: the adapter host refused the mint: the app is not installed on acme/web";
+    const WAITS: &str = "tehas update: no adapter host answers yet; run it again";
+    let d = Dirs::new();
+    for (code, why, means) in [
+        (78, REFUSED, FOLLOW_UPS_REFUSED),
+        (75, WAITS, FOLLOW_UPS_AGAIN),
+        (75, REFUSED, FOLLOW_UPS_AGAIN),
+    ] {
+        let fake = fresh_release_machine();
+        fake.exits(PENDING, code, why);
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert_eq!(e, format!("{FOLLOW_UPS}: exit {code}: {why}; {means}"));
+        let calls = fake.calls();
+        assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
+    }
+    assert!(FOLLOW_UPS_REFUSED.contains("fix what its line names"));
+    assert!(!FOLLOW_UPS_REFUSED.contains("once one does"));
+    assert!(FOLLOW_UPS_AGAIN.contains("run the command again once one does"));
+    assert!(FOLLOW_UPS_AGAIN.contains("before tehas 2.2.1"));
+}
+
 /// A factory that is up owes nothing: the create asks once, and tehas
 /// answers that nothing is owed.
 #[test]
@@ -6813,7 +6887,7 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
     assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
-    assert!(env.contains(ID_LINES), "{env}");
+    assert!(env.contains(ID_LINES_2_2), "{env}");
     let setup = setup_line(&fake);
     assert!(
         setup.ends_with("--endpoint https://models.example/v1"),
@@ -7123,7 +7197,7 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
         let env = Dirs::instance_env_pushed(&fake);
         assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
         assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
-        assert!(env.contains(ID_LINES), "{env}");
+        assert!(env.contains(ID_LINES_2_2), "{env}");
         let setup = setup_line(&fake);
         assert!(
             setup.ends_with(
