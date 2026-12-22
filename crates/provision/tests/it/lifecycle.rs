@@ -8138,7 +8138,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "b577192a61f2248be5bc747a4d8e384ecb9cb27865708777f3fffe9f6fb084c2",
+        "4b422a7773b4886c2d787d8f63b9062f18ed1215ccdcec0ca0241dacd853cd51",
     ),
     (
         "pages.rs",
