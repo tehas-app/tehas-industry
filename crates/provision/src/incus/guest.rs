@@ -22,7 +22,7 @@ fn roots(text: &str) -> Option<String> {
         return Some(text.to_owned());
     };
     let (_, guest) = text[at..].split_once(" -- ")?;
-    if guest.starts_with("runuser -u ") {
+    if guest.starts_with("/usr/sbin/runuser -u ") {
         return None;
     }
     let mut words: Vec<&str> = guest.split(' ').collect();
@@ -141,8 +141,8 @@ mod tests {
             assert!(found(text), "not told: {text}");
         }
         for text in [
-            "incus exec a --cwd / -- runuser -u u -- sh -c cat > \"$t\" put /home/u/x 0600",
-            "bash -c exec incus 'exec' 'a' '--' 'runuser' '-u' 'u' '--' 'tee' '/home/u/x' < '/tmp/x'",
+            "incus exec a --cwd / -- /usr/sbin/runuser -u u -- sh -c cat > \"$t\" put /home/u/x 0600",
+            "bash -c exec incus 'exec' 'a' '--' '/usr/sbin/runuser' '-u' 'u' '--' 'tee' '/home/u/x' < '/tmp/x'",
             "incus exec a -- test -d /home/u/x",
             "incus exec a -- cat /home/u/x",
             "incus exec a -- sh -c for f; do if [ -e \"$f\" ]; then echo \"$f\"; fi; done sh /home/u/x",
@@ -168,7 +168,7 @@ mod tests {
             "incus exec a -- install -d -m 0700 -o svc -g svc /var/lib/svc",
             "incus exec a -- install -d -m 0755 -o root -g svc /etc/svc",
             "incus exec a -- useradd --home-dir /var/lib/svc --no-create-home svc",
-            "incus exec a -- runuser -u u -- install -d -m 0700 -- /home/u/x",
+            "incus exec a -- /usr/sbin/runuser -u u -- install -d -m 0700 -- /home/u/x",
         ]
         .map(line);
         assert_eq!(users_folders(&lines), ["/home/u", "/var/lib/svc"]);

@@ -341,32 +341,43 @@ pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
     Line::incus(p.first(out))
 }
 
+/// The machine's `runuser`, by its whole path: root starts it, and a name
+/// alone would be looked up on the `PATH` of the run.
+pub(crate) const RUNUSER: &str = "/usr/sbin/runuser";
+
+/// The machine's `env`, by its whole path, which sets a user's run's
+/// environment once the run is the user's.
+const ENV: &str = "/usr/bin/env";
+
 /// `run` in `n`: as root, or as a user by `runuser`, which is no login, with
 /// the user's systemd manager reachable when the run asks for a session.
-/// None for a limit in the machine under one second.
+/// A user's environment is set by `env` after the switch, so `incus` hands
+/// root none of it. None for a limit in the machine under one second.
 pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
     let mut out = words(&["exec", n]);
     if let Some(cwd) = &run.cwd {
         out.extend(["--cwd".to_owned(), cwd.as_str().to_owned()]);
     }
-    if let Who::User {
-        session: Some(uid), ..
-    } = &run.who
-    {
-        let runtime = format!("/run/user/{uid}");
-        out.extend([
-            "--env".to_owned(),
-            format!("XDG_RUNTIME_DIR={runtime}"),
-            "--env".to_owned(),
-            format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
-        ]);
-    }
-    for (k, v) in &run.env {
-        out.extend(["--env".to_owned(), format!("{}={v}", k.as_str())]);
-    }
-    out.push("--".to_owned());
-    if let Who::User { name, .. } = &run.who {
-        out.extend(words(&["runuser", "-u", name.as_str(), "--"]));
+    let env = run.env.iter().map(|(k, v)| format!("{}={v}", k.as_str()));
+    let mut users_env = Vec::new();
+    match &run.who {
+        Who::Root => {
+            for e in env {
+                out.extend(["--env".to_owned(), e]);
+            }
+            out.push("--".to_owned());
+        }
+        Who::User { name, session } => {
+            if let Some(uid) = session {
+                let runtime = format!("/run/user/{uid}");
+                users_env.extend([
+                    format!("XDG_RUNTIME_DIR={runtime}"),
+                    format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
+                ]);
+            }
+            users_env.extend(env);
+            out.extend(words(&["--", RUNUSER, "-u", name.as_str(), "--"]));
+        }
     }
     if let Some(limit) = run.guest_limit {
         out.extend([
@@ -374,6 +385,10 @@ pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
             kill_after(),
             whole_secs(limit)?.to_string(),
         ]);
+    }
+    if !users_env.is_empty() {
+        out.push(ENV.to_owned());
+        out.extend(users_env);
     }
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
@@ -475,7 +490,7 @@ fn root(p: &Project, n: &str, args: &[&str]) -> Line {
 
 /// `args` as `user` in `n`, from a folder that every user may enter.
 fn own(p: &Project, n: &str, user: &UserName, args: &[&str]) -> Line {
-    let mut out = words(&["exec", n, "--cwd", "/", "--", "runuser", "-u"]);
+    let mut out = words(&["exec", n, "--cwd", "/", "--", RUNUSER, "-u"]);
     out.extend(words(&[user.as_str(), "--"]));
     out.extend(words(args));
     Line::incus(p.first(out))
@@ -805,9 +820,9 @@ pub(crate) fn probe_delete(p: &Project) -> Line {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::machines::{GuestCommand, HostCommand};
+    use crate::machines::{EnvName, GuestCommand, HostCommand};
 
     /// The line names the hosts it reached and no other, also one that
     /// answers only at a later try, and ends at its time.
@@ -1093,6 +1108,81 @@ mod tests {
         assert!(e.contains("1000"), "names who it runs as: {e}");
         assert!(e.contains("industry"), "names the user it needs: {e}");
         assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// The words `incus` gets before the `--` of its `exec`, and the words
+    /// after it, which root runs first.
+    pub(crate) fn split_exec(argv: &[String]) -> (&[String], &[String]) {
+        let at = argv.iter().position(|w| w == "--").expect("an exec line");
+        (&argv[..at], &argv[at + 1..])
+    }
+
+    /// Root starts the first program of a user's line in a machine by its
+    /// whole path, and the `PATH` that `incus exec` hands root names none
+    /// of the user's folders: the user's own `PATH` is set only once the
+    /// line runs as that user.
+    pub(crate) fn assert_root_starts_by_whole_path(argv: &[String], home: &str) {
+        let (before, guest) = split_exec(argv);
+        let first = guest.first().expect("a program");
+        assert!(
+            first.starts_with('/'),
+            "{first} by its whole path: {argv:?}"
+        );
+        let env: Vec<&String> = before
+            .windows(2)
+            .filter(|w| w[0] == "--env")
+            .map(|w| &w[1])
+            .collect();
+        assert!(
+            !env.iter().any(|w| w.starts_with("PATH=")),
+            "no PATH for root: {argv:?}"
+        );
+        assert!(
+            !env.iter().any(|w| w.contains(home)),
+            "nothing of {home} for root: {argv:?}"
+        );
+    }
+
+    /// A user's run, with the user's `PATH`, its session and a limit in
+    /// the machine: root starts runuser by its whole path, and the user's
+    /// `PATH` still reaches the command, set after the switch.
+    #[test]
+    fn a_users_run_starts_its_root_program_by_whole_path() {
+        let user_path = "/home/u/tehas/bin:/home/u/.local/bin:/usr/bin:/bin";
+        let run = Run {
+            who: Who::User {
+                name: UserName::new("u").unwrap(),
+                session: Some(1001),
+            },
+            cwd: Some(GuestPath::new("/home/u").unwrap()),
+            env: vec![(EnvName::new("PATH").unwrap(), user_path.to_owned())],
+            guest_limit: Some(Duration::from_secs(60)),
+            ..Run::new(
+                Who::Root,
+                GuestCommand::new("tehas", &["status"]).unwrap(),
+                Duration::from_secs(90),
+            )
+        };
+        let argv = exec(&Project::default(), "a", &run).unwrap().argv();
+        assert_root_starts_by_whole_path(&argv, "/home/u");
+        let (_, guest) = split_exec(&argv);
+        assert_eq!(guest[..3], ["/usr/sbin/runuser", "-u", "u"]);
+        assert!(
+            guest.contains(&format!("PATH={user_path}")),
+            "the user's PATH reaches the command: {argv:?}"
+        );
+        assert_eq!(guest[guest.len() - 2..], ["tehas", "status"]);
+    }
+
+    /// A file written by its user, and a tree unpacked by its user: root
+    /// starts runuser by its whole path there too.
+    #[test]
+    fn a_users_put_starts_its_root_program_by_whole_path() {
+        let user = UserName::new("u").unwrap();
+        let line = put_as_user(&Project::default(), "a", &user, "/home/u/x", "0600");
+        assert_root_starts_by_whole_path(&line.argv(), "/home/u");
+        let line = own(&Project::default(), "a", &user, &["tar", "-xpf", "-"]);
+        assert_root_starts_by_whole_path(&line.argv(), "/home/u");
     }
 
     /// A run with no command has no first word to make the program: it

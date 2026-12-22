@@ -278,7 +278,7 @@ fn incus_runs_tehas_start_as_the_factory_s_user() {
             "--cwd",
             "/home/tehas",
             "--",
-            "runuser",
+            "/usr/sbin/runuser",
             "-u",
             "tehas",
             "--",

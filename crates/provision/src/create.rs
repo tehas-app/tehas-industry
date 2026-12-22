@@ -6863,4 +6863,33 @@ mod tests {
             pin.tag
         );
     }
+
+    /// A run as the factory's user: root starts runuser by its whole path,
+    /// and the user's tool folders reach the command only after the
+    /// switch, never the `PATH` root's own program is found on.
+    #[test]
+    fn a_factory_users_run_starts_its_root_program_by_whole_path() {
+        use crate::incus::argv::{Project, exec, tests::assert_root_starts_by_whole_path};
+        let m = super::Machine {
+            name: "a",
+            user: "tehas",
+            image: "images:debian/13",
+            cpus: 1,
+            memory_gib: 1,
+        };
+        let ids = crate::machines::Ids {
+            uid: 1001,
+            gid: 1001,
+        };
+        let run = m
+            .user_run(ids, "/home/tehas", &["tehas", "status"])
+            .unwrap();
+        let argv = exec(&Project::default(), "a", &run).unwrap().argv();
+        assert_root_starts_by_whole_path(&argv, "/home/tehas");
+        assert!(
+            argv.iter()
+                .any(|w| w.starts_with("PATH=/home/tehas/tehas/bin:")),
+            "the user's tools reach the command: {argv:?}"
+        );
+    }
 }

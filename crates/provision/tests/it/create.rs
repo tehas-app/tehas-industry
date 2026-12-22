@@ -2148,7 +2148,9 @@ fn a_tree_of_a_user_has_the_modes_of_the_host() {
     // Who runs it in the machine is cut out: the rest runs here.
     let script = line.last().unwrap();
     let (feed, into) = script.split_once(" | ").unwrap();
-    let (_, take) = into.split_once("'runuser' '-u' 'tehas' '--' ").unwrap();
+    let (_, take) = into
+        .split_once("'/usr/sbin/runuser' '-u' 'tehas' '--' ")
+        .unwrap();
     let here = format!("{feed} | {take}");
     let ended = Command::new("bash")
         .args(["-c", "umask 077; eval \"$1\"", "x", &here])

@@ -3299,6 +3299,64 @@ fn stand_adapter_hosts<R: Runner>(
 mod tests {
     use super::*;
 
+    /// A runner that answers every line with nothing and keeps each line
+    /// the machine port gives it.
+    #[derive(Default)]
+    struct Lines(std::cell::RefCell<Vec<Vec<String>>>);
+
+    impl Runner for Lines {
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            let mut line = vec![program.to_owned()];
+            line.extend(args.iter().cloned());
+            self.0.borrow_mut().push(line);
+            Ok(provision::Output {
+                status: Some(0),
+                ..provision::Output::default()
+            })
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            self.ask(program, args)
+        }
+
+        fn machines(&self) -> impl provision::Machines + '_ {
+            provision::over_runner(self)
+        }
+
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            provision::over_runner(self)
+        }
+    }
+
+    /// The workshop's runs as its users go through the machine port: root
+    /// starts the first program by its whole path, and the users'
+    /// environment is set only after the switch.
+    #[test]
+    fn a_workshop_users_run_starts_its_root_program_by_whole_path() {
+        use provision::Machines as _;
+        let lines = Lines::default();
+        let runs = [
+            as_user(HOME, &[], &["id", "-u", USER]).unwrap(),
+            machine::as_user(
+                AGENT_USER,
+                AGENT_HOME,
+                &[("HOME", AGENT_HOME), ("USER", AGENT_USER)],
+                &["true"],
+            )
+            .unwrap(),
+        ];
+        for run in &runs {
+            let _ = lines.machines().exec(&provision::Target::Service(ON), run);
+        }
+        let seen = lines.0.borrow();
+        assert_eq!(seen.len(), runs.len(), "{seen:?}");
+        for argv in seen.iter() {
+            let at = argv.iter().position(|w| w == "--").unwrap();
+            assert!(argv[at + 1].starts_with('/'), "{argv:?}");
+            assert!(!argv[..at].iter().any(|w| w == "--env"), "{argv:?}");
+        }
+    }
+
     /// The file's lines that mean something: no comments, no blanks.
     fn service_lines(text: &str) -> Vec<String> {
         text.lines()

@@ -10,7 +10,7 @@ use std::time::Duration;
 use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
-use super::argv::{Line, PROGRAM};
+use super::argv::{Line, PROGRAM, RUNUSER};
 use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
 
 pub use factory_api::factory::{Backend, Factory, Output};
@@ -238,7 +238,7 @@ impl Incus {
         let mut out = self.project_flag();
         out.extend(
             [
-                "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
+                "exec", factory, "--cwd", &home, "--", RUNUSER, "-u", &self.user, "--",
             ]
             .map(str::to_owned),
         );

@@ -32,12 +32,20 @@ const PULL: &str = "run_env_within 14490s";
 
 /// A command as the factory's user in `cwd`, as create's `user_run` writes it.
 fn user(cwd: &str, cmd: &str) -> String {
+    // A limit in the machine comes first, the user's environment after it.
+    let (limit, cmd) = match cmd.strip_prefix("timeout ") {
+        Some(rest) => {
+            let mut w = rest.splitn(3, ' ');
+            let (kill, secs) = (w.next().unwrap(), w.next().unwrap());
+            (format!("timeout {kill} {secs} "), w.next().unwrap())
+        }
+        None => (String::new(), cmd),
+    };
     format!(
-        "incus exec a --cwd {cwd} --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-         --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-         -- runuser -u tehas -- {cmd}"
+        "incus exec a --cwd {cwd} -- /usr/sbin/runuser -u tehas -- {limit}/usr/bin/env \
+         XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cmd}"
     )
 }
 
@@ -383,18 +391,16 @@ fn pipe() -> String {
         "a",
         "--cwd",
         "/home/tehas",
-        "--env",
-        "XDG_RUNTIME_DIR=/run/user/1001",
-        "--env",
-        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
-        "--env",
-        "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "--",
-        "runuser",
+        "/usr/sbin/runuser",
         "-u",
         "tehas",
         "--",
+        "/usr/bin/env",
+        "XDG_RUNTIME_DIR=/run/user/1001",
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
+        "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "tehas",
         "state",
         "unpack",

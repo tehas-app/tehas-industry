@@ -781,7 +781,7 @@ fn the_disk_and_the_cleaner_run_as_the_factorys_user() {
         "--cwd",
         "/home/tehas",
         "--",
-        "runuser",
+        "/usr/sbin/runuser",
         "-u",
         "tehas",
         "--",
@@ -1829,7 +1829,7 @@ fn gate_question_runs_tehas_question_as_the_factorys_user_and_settles_its_exit()
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
-    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    assert!(ran.iter().any(|a| a == "/usr/sbin/runuser"), "{ran:?}");
     let tehas = ran
         .iter()
         .position(|a| a.ends_with("/tehas/bin/tehas"))
@@ -1923,7 +1923,7 @@ fn gate_answer_runs_tehas_answer_as_the_factorys_user_and_settles_its_exit() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran[0], "exec");
     assert_eq!(ran[1], "acme-web");
-    assert!(ran.iter().any(|a| a == "runuser"), "{ran:?}");
+    assert!(ran.iter().any(|a| a == "/usr/sbin/runuser"), "{ran:?}");
     let tehas = ran
         .iter()
         .position(|a| a.ends_with("/tehas/bin/tehas"))
