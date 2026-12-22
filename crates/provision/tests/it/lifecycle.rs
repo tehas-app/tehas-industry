@@ -4619,6 +4619,7 @@ async fn upgraded_with_the_pair_taken_out(
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
         d,
     }
 }
@@ -5813,6 +5814,9 @@ struct Upgraded {
     said: Vec<String>,
     /// The credential calls made, in their order.
     cred_calls: Vec<String>,
+    /// What stands at the App key's place on the machine when the run
+    /// ends, under its 2.1 name ([`APP_KEY`]).
+    key: Option<Vec<u8>>,
     d: Dirs,
 }
 
@@ -5849,6 +5853,7 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
         d,
     }
 }
@@ -6219,6 +6224,7 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
         d,
     }
 }
@@ -6699,6 +6705,172 @@ async fn the_two_point_two_line_gives_the_app_key_back_before_the_update() {
             u.envs[0]
         );
     }
+}
+
+/// What stands at the App key's 2.1 place on factory `a`'s machine now.
+fn key_at_end(f: &Fake) -> Option<Vec<u8>> {
+    f.port()
+        .files(&a())
+        .get(&GuestPath::new(APP_KEY).unwrap())
+        .cloned()
+}
+
+/// The release a factory of the 2.2 line runs, for the laws of its way
+/// back to 2.1.
+const ON_TWO_TWO: &str = "v2.2.0-rc.1";
+/// The 2.1 tag of that way back.
+const BACK_TO_TWO_ONE: &str = "v2.1.8";
+
+/// The factory's `tehas update --to <to>` ends with `code` and its line
+/// `said`, and switches nothing: the factory goes on reporting `from`.
+fn update_ends_on(f: &Fake, from: &str, to: &str, code: i32, said: &'static str) {
+    f.answer("tehas@a api --json", &[api(from)]);
+    let up = update_cmd(to);
+    f.port().guest(move |_, run, _, _| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| Ran {
+            said: said.to_owned(),
+            ..ran(code, b"")
+        })
+    });
+}
+
+/// The line of a 2.2 update whose read of the code host failed, made up
+/// in the update's own form: it ends 1, and nothing was changed.
+const UPDATE_READ_FAILED: &str =
+    "release: could not list the releases of acme/tehas: the upstream did not answer";
+
+/// The way back of a factory from 2.2 to its 2.1 tag, its pair taken out of
+/// its `factory.toml`, whose own `tehas update` cannot read the code host
+/// through the upstream its root still names (tehas-app/tehas-industry#3190):
+/// the update switches nothing, so the factory is not left drained. The
+/// upgrade fails with the update's words, clears the drain it took after
+/// the update, and says the factory runs on its release.
+#[tokio::test]
+async fn a_way_back_whose_update_cannot_read_leaves_the_factory_undrained() {
+    let u = upgraded_with_the_pair_taken_out(
+        ON_TWO_TWO,
+        BACK_TO_TWO_ONE,
+        Some(&upstream_block()),
+        |f| update_ends_on(f, ON_TWO_TWO, BACK_TO_TWO_ONE, 1, UPDATE_READ_FAILED),
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains(UPDATE_READ_FAILED),
+        "the update's words: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains(&format!("still runs {ON_TWO_TWO}")),
+        "it says the factory runs on: {}",
+        u.e
+    );
+    assert!(
+        !u.e.contains("stays drained"),
+        "it does not say the factory stays drained: {}",
+        u.e
+    );
+    let up = update_cmd(BACK_TO_TWO_ONE);
+    let at = |what: &str| u.calls.iter().position(|c| c.contains(what));
+    let update = at(&up).expect("the update ran");
+    assert!(
+        at("tehas@a drain --wait").is_some_and(|d| d < update),
+        "the drain was taken before the update: {:#?}",
+        u.calls
+    );
+    assert!(
+        at("tehas@a limit clear").is_some_and(|c| c > update),
+        "the drain is cleared after the update: {:#?}",
+        u.calls
+    );
+}
+
+/// The same way back, whose update stops with 78 for a person to act
+/// first, as at the store's way back: the factory stays drained for the
+/// steps root takes on it, as the three steps of the way back say.
+#[tokio::test]
+async fn a_way_back_whose_update_stops_for_a_person_stays_drained() {
+    let u = upgraded_with_the_pair_taken_out(
+        ON_TWO_TWO,
+        BACK_TO_TWO_ONE,
+        Some(&upstream_block()),
+        |f| {
+            update_ends_on(
+                f,
+                ON_TWO_TWO,
+                BACK_TO_TWO_ONE,
+                78,
+                "store: the way back is the copy from before that",
+            )
+        },
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(u.e.contains("exit 78"), "{}", u.e);
+    assert!(
+        u.e.contains("the factory stays drained until an upgrade succeeds"),
+        "{}",
+        u.e
+    );
+    assert!(
+        !u.calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {:#?}",
+        u.calls
+    );
+}
+
+/// An update of a 2.2 release back below the 2.2 line that switches the
+/// machine and leaves no file under the App key's 2.1 name, as an update
+/// that carried the key to a name of its own would. Made up for the law.
+fn update_takes_the_key_away(f: &Fake, to: &str) {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| {
+            files.remove(&key);
+            ran(0, b"")
+        })
+    });
+}
+
+/// The way back of a factory that ran behind the gateway on 2.2 to its 2.1
+/// tag (tehas-app/tehas-industry#3191): whatever the update did with the
+/// file, the key of the adapter's app stands where 2.1 reads it, under its
+/// 2.1 name, pushed again after the update and before the install, and the
+/// way back ends at the 2.1 tag.
+#[tokio::test]
+async fn the_way_back_from_the_gateway_leaves_the_key_where_two_one_reads_it() {
+    let u = upgraded_with_the_pair_taken_out(
+        ON_TWO_TWO,
+        BACK_TO_TWO_ONE,
+        Some(&upstream_block()),
+        |f| update_takes_the_key_away(f, BACK_TO_TWO_ONE),
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        u.key.as_ref().is_some_and(|k| !k.is_empty()),
+        "the key stands at {APP_KEY}: {:#?}",
+        u.calls
+    );
+    let up = update_cmd(BACK_TO_TWO_ONE);
+    let update = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let setup = u
+        .calls
+        .iter()
+        .rposition(|c| c.contains("/bin/tehas setup "))
+        .unwrap();
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
+    assert!(
+        u.calls[update..setup].iter().any(|c| c.ends_with(&key)),
+        "the key goes up after the update and before the install: {:#?}",
+        u.calls
+    );
 }
 
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose

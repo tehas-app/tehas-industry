@@ -11,11 +11,12 @@ use factory_api::factory::ReadFailure;
 use factory_api::{Limit, LimitState};
 
 use crate::archive;
-use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
+use crate::create::{self, Runner, as_user, ids, install, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
-    Did, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run, Target, Who,
+    Did, Ended, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run,
+    Target, Who,
 };
 use settings::FactoryChange;
 
@@ -855,7 +856,10 @@ pub fn project_record<R: Runner>(
 /// that tag is put in place of the one on the machine. A factory a person
 /// drained before the upgrade stays drained. Any failure leaves it drained,
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
-/// succeeds clears that drain. A factory at its tag with that mark on did not
+/// succeeds clears that drain. One failure does not: on the way back below
+/// the 2.2 line, a `tehas update` that fails with no stop for a person and
+/// leaves the factory on the release it ran clears the drain
+/// (tehas-app/tehas-industry#3190). A factory at its tag with that mark on did not
 /// finish its upgrade; the mark is no proof that an update of the tag ever
 /// exited 0, so the next upgrade runs the install again before it undrains,
 /// and on the release route runs that update first: an upgrade from a
@@ -1294,6 +1298,43 @@ fn at_already<R: Runner>(
     from == Some(to) && (no_drain || !upgrade_drained(runner, name))
 }
 
+/// The exit of a `tehas update` that stopped for a person to act first:
+/// settings it lacks, the store's way back, root's step. A drain taken for
+/// the update stays for those steps.
+const PERSON_ACTS_FIRST: i32 = 78;
+
+/// The words of a way back whose `tehas update` failed, `e`, with no stop for
+/// a person (tehas-app/tehas-industry#3190): when the factory still runs
+/// `from`, nothing was switched, and the drain this upgrade took is cleared,
+/// so the factory works on its release. Anything else, a factory that reads
+/// otherwise or a clear that fails, keeps the drain and says so in `stays`.
+async fn left_running<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    from: Option<&str>,
+    e: &str,
+    stays: &str,
+    say: &mut impl FnMut(&str),
+) -> String {
+    let Some(from) = from else {
+        return format!("{e}{stays}");
+    };
+    match installed_tag(backend, name).await {
+        Ok(Some(now)) if now == from => {}
+        _ => return format!("{e}{stays}"),
+    }
+    match undrain(backend, name, say).await {
+        Ok(()) => {
+            mark_upgrade_drain(runner, name, false, say);
+            format!(
+                "{e}; nothing was switched: {name} still runs {from}, and the drain of this upgrade is cleared, so it works on as before"
+            )
+        }
+        Err(u) => format!("{e}; the drain could not be cleared: {u}{stays}"),
+    }
+}
+
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
 /// the factory or its machine refusing the move, never a setting industry
 /// cannot read.
@@ -1634,8 +1675,35 @@ async fn move_at<R: Runner, B: Backend>(
         )
         .and_then(|s| s.within(crate::bounds::INSTALL_BOUND))
         .map_err(|e| format!("{e}{stays}"))?;
-        run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
+        // The way back from the 2.2 line to a release before it.
+        let way_back =
+            from.as_deref().is_some_and(create::crosses_2_2) && !create::crosses_2_2(to);
+        if let Err(ran) =
+            create::run_step_ended(runner, &step, say).map_err(|e| format!("{e}{stays}"))?
+        {
+            let e = format!("{}: {}", step.what, ran.failure());
+            // On the way back (tehas-app/tehas-industry#3190) this update is
+            // the first read of the code host after the drain, and it reads
+            // through the upstream the factory's root still names. A read
+            // that fails there switches nothing, so the factory is not left
+            // drained for it. tehas's 78 is a stop a person acts on first,
+            // the store's way back and root's step among them, and keeps the
+            // drain those steps are taken under.
+            if way_back && !persons && ran.ended != Ended::Exit(PERSON_ACTS_FIRST) {
+                return Err(
+                    left_running(runner, backend, name, from.as_deref(), &e, stays, say).await,
+                );
+            }
+            return Err(format!("{e}{stays}"));
+        }
         updated = true;
+        // On the way back, the key owed to a factory that left the adapter
+        // upstream's path goes up under its 2.1 name again, after the update
+        // and before the install starts the units of the older release,
+        // which reads that name alone (tehas-app/tehas-industry#3191).
+        if way_back && let Some(pem) = key.as_deref() {
+            create::put_app_key_back(runner, &m, pem, say).map_err(|e| format!("{e}{stays}"))?;
+        }
         // After the update of its own upgrade, and once, the factory is
         // asked whether its record holds the project's id. The id is the
         // factory's to keep: provision writes it nowhere and in no secret

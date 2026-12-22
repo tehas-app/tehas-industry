@@ -3561,6 +3561,70 @@ pub fn already_done(what: &str) -> String {
     format!("{what}: already done")
 }
 
+/// Run `step` as [`run_steps`] runs it, and give back the run of a command
+/// on a machine that ran and did not exit 0, for a caller that decides on
+/// its exit: [`run_steps`] folds the exit into its words. Such a caller
+/// words the failure `<what>: <the run's failure>`, as [`run_steps`]
+/// does. Every other step, and a call that got no answer, fails as in
+/// [`run_steps`].
+pub fn run_step_ended<R: Runner>(
+    runner: &R,
+    step: &Step,
+    say: &mut impl FnMut(&str),
+) -> Result<Result<(), Ran>, String> {
+    let Act::Machine {
+        on,
+        act: MachineAct::Exec(run),
+    } = &step.act
+    else {
+        return run_steps(runner, std::slice::from_ref(step), say).map(Ok);
+    };
+    if step.unless.is_some()
+        || !step.env.is_empty()
+        || step.stdin.is_some()
+        || step.last_error
+        || step.within.is_some()
+    {
+        return run_steps(runner, std::slice::from_ref(step), say).map(Ok);
+    }
+    let t = Target::of(on).map_err(|e| format!("{}: {e}", step.what))?;
+    say(&step.what);
+    let ran = runner
+        .machines()
+        .exec(&t, run)
+        .map_err(|f| format!("{}: {f}", step.what))?;
+    Ok(if ran.ended.ok() { Ok(()) } else { Err(ran) })
+}
+
+/// Push `pem`, the decoded key of the adapter's app, to where a release
+/// before the 2.2 line reads it alone ([`app_key_on_machine`], its 2.1
+/// name), owned by the factory's user at mode 0600 as the install gives
+/// it. The way back of a factory that left the adapter upstream's path
+/// takes it after its `tehas update`, so whatever the update of the
+/// release it left did with the file, the key stands there before that
+/// run's install starts the units of the older release
+/// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
+/// own, never in an argument, a log or an error. A push that fails stops
+/// the caller with its words.
+pub fn put_app_key_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    pem: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
+    let file = work.0.join("github-app.pem");
+    write_private(&file, pem.as_bytes())?;
+    let to = app_key_on_machine(m.user);
+    let step = push_private(
+        m,
+        "push the app's key under the name the older release reads",
+        &file,
+        &to,
+    )?;
+    run_steps(runner, &[step], say)
+}
+
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
