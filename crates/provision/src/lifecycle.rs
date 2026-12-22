@@ -1676,8 +1676,7 @@ async fn move_at<R: Runner, B: Backend>(
         .and_then(|s| s.within(crate::bounds::INSTALL_BOUND))
         .map_err(|e| format!("{e}{stays}"))?;
         // The way back from the 2.2 line to a release before it.
-        let way_back =
-            from.as_deref().is_some_and(create::crosses_2_2) && !create::crosses_2_2(to);
+        let way_back = from.as_deref().is_some_and(create::crosses_2_2) && !create::crosses_2_2(to);
         if let Err(ran) =
             create::run_step_ended(runner, &step, say).map_err(|e| format!("{e}{stays}"))?
         {
