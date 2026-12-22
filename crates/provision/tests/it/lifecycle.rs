@@ -18,7 +18,7 @@ use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
     machine, start, stop, undrain, undrain_held, upgrade, upgrade_marked,
 };
-use provision::{Backend, Output, RUN_TIMEOUT};
+use provision::{Backend, Factory, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
     Machines, Note, Op, Owner, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
@@ -2723,6 +2723,153 @@ fn the_upgrade_mark_reads_on_off_and_failed() {
     );
     let e = upgrade_marked(&f, "a").unwrap_err();
     assert!(e.contains("permission denied"), "{e}");
+}
+
+/// An upgrade resumed over an earlier upgrade's drain, whose drain read or
+/// run then fails, keeps the mark: the earlier drain still stands, and an
+/// unmarked drain would be read as a person's by the next upgrade.
+#[tokio::test]
+async fn a_resumed_upgrade_whose_drain_read_fails_keeps_the_mark() {
+    for (limits, drain) in [
+        // The drain's own read of the limit fails.
+        (
+            vec![a_drain(), out(1, "", "tehas: limit busy")],
+            drain_answer(&[]),
+        ),
+        // The run of `tehas drain` fails.
+        (vec![a_drain()], out(1, "", "tehas: lost")),
+    ] {
+        let d = Dirs::new("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        f.drain_note("upgrade");
+        f.answer("tehas@a limit --json", &limits);
+        f.answer("tehas@a drain", &[drain]);
+        let (r, said) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.contains("the upgrade's mark stays on it"), "{e}");
+        assert!(e.contains("industry factory undrain a"), "{e}");
+        assert!(said.iter().any(|l| l.contains("mark stays")), "{said:?}");
+        assert!(
+            f.port()
+                .never(|c| matches!(c, Call::ClearNote(_, Note::Drain))),
+            "{:#?}",
+            f.calls()
+        );
+        assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+    }
+}
+
+/// A fresh upgrade whose run of `tehas drain` fails or gives no answer may
+/// have placed the drain all the same: it keeps the mark and says so. One
+/// whose drain never ran, as its read of the limit failed first, takes the
+/// mark off again.
+#[tokio::test]
+async fn a_fresh_upgrade_whose_drain_run_fails_keeps_the_mark() {
+    for drain in [out(1, "", "tehas: lost"), out(124, "", "")] {
+        let d = Dirs::new("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        f.answer("tehas@a drain", &[drain]);
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.contains("the drain may stand"), "{e}");
+        assert!(e.contains("industry factory undrain a"), "{e}");
+        assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+        assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+    }
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer(
+        "tehas@a limit --json",
+        &[no_limit(), out(1, "", "tehas: limit busy")],
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    in_order(
+        &f.calls(),
+        &["port set note a Drain upgrade", "port clear note a Drain"],
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// The mark comes off before the undrain. When the undrain then fails while
+/// the drain may still stand (its clear fails, or the read after it still
+/// shows the drain), the mark goes on again, so the drain stays the
+/// upgrade's and the loop leaves it alone.
+#[tokio::test]
+async fn an_upgrade_whose_undrain_fails_ends_with_its_drain_marked() {
+    for keeps in [false, true] {
+        let d = Dirs::new("v2.31.0");
+        let mut f = upgradable("v2.30.0", "v2.31.0");
+        if keeps {
+            f.clear_keeps = true;
+        } else {
+            f.fails.lock().unwrap().push("limit clear".to_owned());
+        }
+        let (r, said) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{keeps}: {e}");
+        assert!(e.contains("the upgrade's mark is set on it again"), "{e}");
+        assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
+        assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
+        in_order(
+            &f.calls(),
+            &[
+                "port clear note a Drain",
+                "tehas@a limit clear",
+                "tehas@a limit --json",
+                "port set note a Drain upgrade",
+            ],
+        );
+        assert_eq!(upgrade_marked(&f, "a"), Ok(true), "{keeps}");
+        let last = Factory::new(&f, "a").limit_read().await.unwrap();
+        assert!(last.limit.lasts(), "the drain stands: {keeps}");
+    }
+}
+
+/// A mark that cannot be set again on a drain that may still stand is
+/// said: the drain stands unmarked, and the undrain clears it.
+#[tokio::test]
+async fn an_upgrade_whose_mark_cannot_go_back_says_the_drain_stands_unmarked() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.fails.lock().unwrap().push("limit clear".to_owned());
+    f.port().fail(
+        Op::SetNote,
+        Times::Nth(1),
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(e.contains("the drain stands unmarked"), "{e}");
+    assert!(e.contains("`industry factory undrain a` clears it"), "{e}");
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// Once the clear is confirmed the drain is gone: an undrain that then
+/// fails on the factory's status leaves the mark off, so no factory sits
+/// under the mark with no drain.
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_whose_clear_took_but_whose_status_lags_leaves_no_mark() {
+    let d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer("tehas@a status --json", &[stale(no_status_limit())]);
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
+    let clears = f
+        .calls()
+        .iter()
+        .filter(|c| *c == "tehas@a limit clear")
+        .count();
+    assert_eq!(clears, 1, "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
 }
 
 /// Issue 1507: an upgrade that stopped after the move leaves the factory at

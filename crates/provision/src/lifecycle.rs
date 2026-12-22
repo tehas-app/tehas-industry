@@ -261,17 +261,21 @@ pub async fn drain<B: Backend>(
     bound: Duration,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    drain_then(backend, name, bound, say, &mut || {}).await
+    drain_then(backend, name, bound, say, &mut || {}, &mut || {}).await
 }
 
-/// `drain`, calling `placed` once the factory holds the drain, before any
-/// wait: a drain cut off while it waits is still in place.
+/// `drain`, calling `asked` just before `tehas drain` first runs, and
+/// `placed` once the factory holds the drain, before any wait: a drain cut
+/// off while it waits is still in place. Between the two the drain may
+/// stand or not: a run that failed or did not answer may have written the
+/// limit all the same.
 async fn drain_then<B: Backend>(
     backend: &B,
     name: &str,
     bound: Duration,
     say: &mut impl FnMut(&str),
     placed: &mut impl FnMut(),
+    asked: &mut impl FnMut(),
 ) -> Result<(), String> {
     // The limit read says both who holds the factory and whether the
     // factory ever came up: a machine whose create stopped before the
@@ -296,6 +300,7 @@ async fn drain_then<B: Backend>(
     let mut last: Option<Vec<u64>> = None;
     let mut said_at = began;
     let mut first = true;
+    asked();
     loop {
         let read = Factory::new(backend, name)
             .drain_wait_read(DRAIN_WAIT)
@@ -356,9 +361,16 @@ pub async fn drain_held<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let mut kept = None;
-    let done = drain_then(backend, name, bound, say, &mut || {
-        kept = Some(hold::write(runner, name, note));
-    })
+    let done = drain_then(
+        backend,
+        name,
+        bound,
+        say,
+        &mut || {
+            kept = Some(hold::write(runner, name, note));
+        },
+        &mut || {},
+    )
     .await;
     if let Some(Err(e)) = kept {
         say(&format!(
@@ -476,31 +488,23 @@ async fn status_free<B: Backend>(
     }
 }
 
-/// Clear a drain, so the loop sets the factory's limits again. A limit
-/// set until cleared for another reason is a person's, and is left alone.
-/// The factory is undrained only once its status agrees: see
-/// [`status_free`].
-pub async fn undrain<B: Backend>(
-    backend: &B,
-    name: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+/// What [`clear_drain`] found and did.
+enum Cleared {
+    /// No drain stood: the limit as `tehas limit` showed it.
+    Nothing(Limit),
+    /// The drain is cleared: the limit `tehas limit` shows after the clear,
+    /// which holds nothing.
+    Drain(Limit),
+}
+
+/// Clear a drain, and read the limit again to confirm it. A limit set until
+/// cleared for another reason is a person's, and is left alone. An error
+/// says the drain was not cleared, or that the clear is not confirmed: the
+/// drain may still stand.
+async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, String> {
     let before = limit(backend, name).await?;
     match held_by(&before) {
-        Held::No => {
-            if status_free(backend, name, say).await? {
-                say(&format!(
-                    "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: {}",
-                    told(&before)
-                ));
-            } else {
-                say(&format!(
-                    "not drained, nothing to clear; its limit: {}",
-                    told(&before)
-                ));
-            }
-            Ok(())
-        }
+        Held::No => Ok(Cleared::Nothing(before)),
         Held::Person(reason) => Err(format!(
             "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
         )),
@@ -519,14 +523,7 @@ pub async fn undrain<B: Backend>(
                 .await
                 .map_err(|e| format!("tehas limit clear ran, but the limit after it: {e}"))?;
             match held_by(&after) {
-                Held::No if after.state != LimitState::Unreadable => {
-                    status_free(backend, name, say).await?;
-                    say(&format!(
-                        "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
-                        told(&after)
-                    ));
-                    Ok(())
-                }
+                Held::No if after.state != LimitState::Unreadable => Ok(Cleared::Drain(after)),
                 Held::No => Err(
                     "tehas limit clear ran, but the factory cannot read its limit now, so the clear is not confirmed".to_owned(),
                 ),
@@ -541,6 +538,90 @@ pub async fn undrain<B: Backend>(
                 ),
             }
         }
+    }
+}
+
+/// The rest of an undrain once [`clear_drain`] has done its part: the
+/// factory is undrained only once its status agrees, see [`status_free`].
+async fn undrained<B: Backend>(
+    backend: &B,
+    name: &str,
+    cleared: Cleared,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    match cleared {
+        Cleared::Nothing(before) => {
+            if status_free(backend, name, say).await? {
+                say(&format!(
+                    "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: {}",
+                    told(&before)
+                ));
+            } else {
+                say(&format!(
+                    "not drained, nothing to clear; its limit: {}",
+                    told(&before)
+                ));
+            }
+        }
+        Cleared::Drain(after) => {
+            status_free(backend, name, say).await?;
+            say(&format!(
+                "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
+                told(&after)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Clear a drain, so the loop sets the factory's limits again. A limit
+/// set until cleared for another reason is a person's, and is left alone.
+/// The factory is undrained only once its status agrees: see
+/// [`status_free`].
+pub async fn undrain<B: Backend>(
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let cleared = clear_drain(backend, name).await?;
+    undrained(backend, name, cleared, say).await
+}
+
+/// The words of the undrain at the end of an upgrade that failed before
+/// its clear was confirmed. The mark came off just before it, so while the
+/// drain may still stand (`tehas limit` does not read, or shows a drain, a
+/// state industry does not know or a limit it cannot read) the mark goes
+/// on again, best-effort: the loop then leaves the drain alone, and the
+/// next upgrade takes it as its own. A drain that no longer stands, or a
+/// person's limit, gets no mark.
+async fn mark_again<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    e: String,
+    say: &mut impl FnMut(&str),
+) -> String {
+    let stands = match limit(backend, name).await {
+        Err(_) => true,
+        Ok(l) => match held_by(&l) {
+            Held::Drain | Held::Unknown => true,
+            Held::No => l.state == LimitState::Unreadable,
+            Held::Person(_) => false,
+        },
+    };
+    if !stands {
+        return e;
+    }
+    match set_upgrade_mark(runner, name, true) {
+        Ok(()) => {
+            say("the drain may still stand, so the upgrade's mark is set on it again");
+            format!(
+                "{e}; the drain may still stand, and the upgrade's mark is set on it again (industry factory upgrade {name} finishes the upgrade, industry factory undrain {name} clears both)"
+            )
+        }
+        Err(m) => format!(
+            "{e}; the drain may still stand, and the upgrade's mark could not be set on it again ({m}): the drain stands unmarked, and `industry factory undrain {name}` clears it"
+        ),
     }
 }
 
@@ -1576,17 +1657,35 @@ async fn move_at<R: Runner, B: Backend>(
             })?;
         }
         let mut placed = false;
-        let drained = drain_then(backend, name, DRAIN_FOR, say, &mut || placed = true).await;
+        let mut asked = false;
+        let drained = drain_then(
+            backend,
+            name,
+            DRAIN_FOR,
+            say,
+            &mut || placed = true,
+            &mut || asked = true,
+        )
+        .await;
         if let Err(e) = drained {
-            // A drain that never stood leaves no mark. One that stands and
-            // only ran out of its wait keeps it, so the next upgrade takes
+            // The mark comes off only when no drain stood before this run
+            // and `tehas drain` never ran, so none can stand now. A drain
+            // that stands and only ran out of its wait keeps it, as does
+            // an earlier upgrade's drain this run resumed, and a run of
+            // `tehas drain` that failed or did not answer, which may have
+            // written the limit all the same: the next upgrade then takes
             // the drain as its own and the loop leaves it alone.
-            if !persons && !placed {
+            if !persons && before == Held::No && !asked {
                 set_upgrade_mark(runner, name, false).map_err(|c| {
                     format!(
                         "{e}; the upgrade's mark stays on a factory not drained, so the loop sends it no limit: {c} (industry factory undrain {name} clears it)"
                     )
                 })?;
+            } else if !persons && !placed {
+                say("the drain may stand, so the upgrade's mark stays on it");
+                return Err(format!(
+                    "{e}; the drain may stand, so the upgrade's mark stays on it (industry factory upgrade {name} finishes the upgrade, industry factory undrain {name} clears both)"
+                ));
             }
             return Err(e);
         }
@@ -1860,8 +1959,14 @@ async fn move_at<R: Runner, B: Backend>(
             "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
         )
     })?;
-    undrain(backend, name, say).await?;
-    Ok(())
+    // An undrain that fails while the drain may still stand puts the mark
+    // back. Once the clear is confirmed the drain is gone, so a failure
+    // after it leaves the mark off.
+    let cleared = match clear_drain(backend, name).await {
+        Ok(cleared) => cleared,
+        Err(e) => return Err(mark_again(runner, backend, name, e, say).await),
+    };
+    undrained(backend, name, cleared, say).await
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s
