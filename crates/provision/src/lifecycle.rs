@@ -15,7 +15,7 @@ use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
-    Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
+    Did, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run, Target, Who,
 };
 use settings::FactoryChange;
 
@@ -101,21 +101,49 @@ fn found(name: &str) -> Result<Target, String> {
 /// nothing is guessed from a pair that disagrees.
 const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
 
-/// The state of `name`'s machine. The answer that a machine is not there
-/// is the port's strict read's: a person is not told "no machine" on a
-/// read that cannot answer.
-pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
+/// What the machine reads say, with the port's own answer kept: [`machine`]
+/// reads it as the state, and [`destroy`] asks with it what it cannot see.
+enum Shape {
+    /// There, at this presence.
+    There(Machine),
+    /// Gone by the state and by the strict list alike.
+    Gone,
+    /// The state says it is not there and the host's list says it is.
+    Disagrees,
+    /// A read says the host's machine tools cannot be reached, in its words.
+    Unreachable(String),
+}
+
+/// The strict pair of reads: the state, and the list that says it gone.
+/// The answer that a machine is not there needs both; a pair that
+/// disagrees, and a read that cannot answer, are kept apart from gone.
+fn shape<R: Runner>(runner: &R, name: &str) -> Result<Shape, String> {
     let Some(t) = target(name) else {
-        return Ok(Machine::Missing);
+        return Ok(Shape::Gone);
     };
     let port = runner.machines();
     match port.state(&t) {
         Ok(Machine::Missing) => match port.exists(&t) {
-            Ok(false) => Ok(Machine::Missing),
-            Ok(true) => Err(GONE_AND_THERE.to_owned()),
+            Ok(false) => Ok(Shape::Gone),
+            Ok(true) => Ok(Shape::Disagrees),
+            Err(Fault::Unreachable(w)) => Ok(Shape::Unreachable(w.to_string())),
             Err(e) => Err(e.to_string()),
         },
-        got => got.map_err(|e| e.to_string()),
+        Ok(p) => Ok(Shape::There(p)),
+        Err(Fault::Unreachable(w)) => Ok(Shape::Unreachable(w.to_string())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The state of `name`'s machine. The answer that a machine is not there
+/// is the port's strict read's: a person is not told "no machine" on a
+/// read that cannot answer.
+pub fn machine<R: Runner>(runner: &R, name: &str) -> Result<Machine, String> {
+    match shape(runner, name)? {
+        Shape::There(p) => Ok(p),
+        Shape::Gone => Ok(Machine::Missing),
+        Shape::Disagrees => Err(GONE_AND_THERE.to_owned()),
+        Shape::Unreachable(w) => Err(w),
     }
 }
 
@@ -162,6 +190,39 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
     Ok(held_by(&limit(backend, name).await?))
 }
 
+/// The factory's own words for a machine whose create stopped before the
+/// instance was pushed. Each shape is pinned to the command that answers
+/// it and to the exit that command gives for it: only `tehas limit`
+/// failing at exit 78 with the machine's `instance.env` not there, and
+/// only `tehas status` at exit 3 saying the health file is missing
+/// because the dispatcher has not run. The machine's stderr is its own
+/// text, so nothing else reads as these shapes: a wrong command, a wrong
+/// exit or other words at all is a real failure, and keeps stopping the
+/// command that met it.
+fn never_ran(f: &ReadFailure) -> bool {
+    let (command, reason) = match f {
+        ReadFailure::Failed {
+            command, reason, ..
+        }
+        | ReadFailure::Unreadable {
+            command, reason, ..
+        } => (command.as_str(), reason.as_str()),
+    };
+    match command {
+        "tehas limit" => {
+            reason.starts_with("exit 78:")
+                && reason.contains("instance.env")
+                && reason.contains("No such file or directory")
+        }
+        "tehas status" => {
+            reason.starts_with("exit 3:")
+                && reason.contains("health.json")
+                && reason.contains("dispatcher has not run")
+        }
+        _ => false,
+    }
+}
+
 /// The limit as a line says it: its state, and when it ends if it does.
 fn told(limit: &Limit) -> String {
     let state = match limit.state {
@@ -206,10 +267,24 @@ async fn drain_then<B: Backend>(
     say: &mut impl FnMut(&str),
     placed: &mut impl FnMut(),
 ) -> Result<(), String> {
-    match held(backend, name).await? {
-        Held::Person(reason) => return Err(person(&reason)),
-        Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
-        Held::No | Held::Drain => {}
+    // The limit read says both who holds the factory and whether the
+    // factory ever came up: a machine whose create stopped before the
+    // instance was pushed answers with its own words for it, and has no
+    // cycle to drain. Any other answer that does not read keeps failing.
+    match Factory::new(backend, name).limit_read().await {
+        Err(f) if never_ran(&f) => {
+            say(
+                "drained: the machine holds no instance yet, so no cycle runs and none starts; \
+                 create it again, or stop and destroy it",
+            );
+            return Ok(());
+        }
+        Err(f) => return Err(f.to_string()),
+        Ok(shown) => match held_by(&shown.limit) {
+            Held::Person(reason) => return Err(person(&reason)),
+            Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
+            Held::No | Held::Drain => {}
+        },
     }
     let began = tokio::time::Instant::now();
     let mut last: Option<Vec<u64>> = None;
@@ -623,7 +698,7 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-pub(crate) const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
+const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -693,12 +768,12 @@ pub fn create_factory<R: Runner>(
 }
 
 /// What the upgrade read before its bump: the Apps the factory's files
-/// name, their logins asked once, the tokens they mint from, and the
-/// release of the tag the machine will follow, fetched and checked into a
-/// folder of the run's own. The pushes after the bump take the answers
-/// and the bytes and ask or download no more (tehas-app/tehas-industry
-/// #2664 and #2667). The folder and the guard that removes it are the
-/// run's, and go with it whatever the upgrade did next.
+/// name, read from the settings and the tokens, the tokens they mint
+/// from, and the release of the tag the machine will follow, fetched and
+/// checked into a folder of the run's own. The pushes after the bump take
+/// the Apps and the bytes and download no more
+/// (tehas-app/tehas-industry#2664). The folder and the guard that removes
+/// it are the run's, and go with it whatever the upgrade did next.
 struct PreBump {
     /// The guard that removes the release folder; its path is inside it.
     _work: Option<create::Scratch>,
@@ -706,8 +781,70 @@ struct PreBump {
     /// it; `None` when nothing of the release runs.
     dir: Option<std::path::PathBuf>,
     apps: create::FactoryApp,
-    /// The tokens the pushes and the fetch read.
+    /// The tokens the pushes read.
     tokens: String,
+    /// The answer of the road's three calls, asked with the other
+    /// pre-bump checks: the login the gateway's minted tokens act as, the
+    /// fifth line, when one of the two pushes is to write it. The pushes
+    /// and the install's gate take it as read and ask nothing after the
+    /// bump.
+    bot_login: Option<String>,
+    /// The four lines the machine's `instance.env` carries, read with the
+    /// other pre-bump checks when the target of the move is on the path:
+    /// the push before `tehas update` gives them back from this one read,
+    /// so the machine is asked its lines once per run. `None` when the
+    /// machine was not asked: off the path, or on a run that was already
+    /// at the tag, where `move_at` asks as it did.
+    lines: Option<[String; 4]>,
+    /// The user's ids behind that read, carried so `move_at` works from
+    /// them and asks the machine for them once.
+    ids: Option<Ids>,
+}
+
+/// The one question of the factory's own record of the project's id, and
+/// the one line it can cost a command (tehas-app/tehas-factory#5226).
+/// The id is the factory's to keep: provision writes it nowhere and in
+/// no secret of its layer, and only asks, once, of the release on the
+/// machine: `tehas api --json`, read as JSON, holds the answer in the
+/// field `project.recorded`. A release that carries no `project` at
+/// all, one whose `project` is null, a question the machine cannot
+/// answer and an answer that does not read are all the same nothing:
+/// say nothing and go on. `recorded` true costs no word either;
+/// `recorded` false ends the command with the line this gives back,
+/// naming the command that is right there: `create` for the create's
+/// question, `upgrade` for the upgrade's.
+pub fn project_record<R: Runner>(
+    runner: &R,
+    m: &create::Machine<'_>,
+    ids: create::Ids,
+    name: &str,
+    repo: &str,
+    upgrading: bool,
+) -> Option<String> {
+    let home = m.home();
+    let script = crate::incus::factory::tehas_script(&home, "api --json");
+    let answer = create::ask_as_user(
+        runner,
+        m,
+        ids,
+        &home,
+        "ask the factory for its record",
+        &["bash", "-c", &script],
+    )
+    .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&answer).ok()?;
+    if value.get("project")?.get("recorded")?.as_bool()? {
+        return None;
+    }
+    let (verb, why) = if upgrading {
+        ("upgrade", "to finish the move to the tag")
+    } else {
+        ("create", "to take the factory's setup")
+    };
+    Some(format!(
+        "{name}: the factory's own record holds no id for {repo}: the factory keeps that id, \
+         and industry records it nowhere; run `industry factory {verb} {name}` again {why}"
+    ))
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
@@ -887,18 +1024,38 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
             Some(from)
         }
+        // The archive's question below needs it from a checkout too.
+        None if job.is_some() => Some(installed_tag(backend, name).await.map_err(Stop::Failed)?),
         None => None,
     };
+    // Whether the host's Incus copies a history, and the history takes one,
+    // before the bump and the drain, and only of an upgrade that will copy:
+    // one at its tag already runs no archive.
+    if let Some(job) = &job
+        && !at_already(
+            runner,
+            name,
+            running.as_ref().and_then(Option::as_deref),
+            tag.unwrap_or(&f.tag),
+            target.no_drain,
+        )
+    {
+        archive::copies_here(runner)
+            .and_then(|()| archive::takes_copies(&job.dir, name))
+            .map_err(|e| Stop::Failed(format!("the archive before the upgrade: {e}")))?;
+    }
     // What both pushes after the bump will need, read here with the
-    // other pre-bump checks: the Apps the factory's files name, both
-    // their logins asked once, the tokens they mint from, and the
-    // release of the tag the machine will follow, fetched and checked
-    // into a folder of this run's own. A login GitHub does not answer,
-    // a key that is not its App's, and a release whose sum, signature
-    // or installer is refused all stop the upgrade here, with
-    // `factory.toml` as it was and the factory undrained; the pushes
-    // take the answers and the bytes from the bump and ask GitHub or
-    // download no more (tehas-app/tehas-industry#2664 and #2667).
+    // other pre-bump checks: the Apps the factory's files name, read
+    // from the settings and the tokens, the tokens they mint from, and
+    // the release of the tag the machine will follow, fetched and
+    // checked into a folder of this run's own. A factory that copied a
+    // block instead of naming its own pair — a key that is industry's
+    // key, an app that is industry's app — and a release whose sum,
+    // signature or installer is refused all stop the upgrade here, with
+    // `factory.toml` as it was and the factory undrained, and so does a key
+    // that the site says is of another app than the one `factory.toml`
+    // names. The pushes take the Apps and the bytes from the
+    // bump and download no more (tehas-app/tehas-industry#2664).
     // Without a drain there is no install and no pre-update push, and
     // nothing to read or fetch.
     let pre = if !target.no_drain
@@ -911,11 +1068,86 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
         let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        let words = runner.kit_words();
+        // The three credential calls of the gateway road, with the other
+        // pre-bump checks and before every write. A refusal at any of the
+        // three stops the upgrade here, before the bump, the drain and
+        // every push, so the factory is left running and undrained.
+        // Either push being on the path asks: the one before the update
+        // reads the release the machine runs, the install's the tag the
+        // file now names.
+        let on_path = |release: &str| {
+            create::upstream_push(settings, f, &words, release)
+                .map_err(Stop::Settings)
+                .map(|pair| pair.is_some())
+        };
+        let to_now = tag.unwrap_or(&f.tag);
+        let target_road = on_path(to_now)?;
+        let mut on_road = target_road;
+        if let Some(running) = running.as_ref().and_then(|r| r.as_deref()) {
+            on_road |= on_path(running)?;
+        }
+        // The crossing this release does not take (tehas-app/tehas-industry#2907):
+        // no upgrade carries a factory that ran plain over to the gateway.
+        // Where the target is on the path the machine's own four lines are
+        // read here, with the other pre-bump checks and before the road's
+        // gate, the fetch and the bump: none of the four stops the upgrade
+        // as a settings refusal having changed nothing, and the read's own
+        // refusals stop it in their own words. A file that does not read is
+        // the read's failure, never "no lines". The answer goes to the push
+        // before `tehas update` through `PreBump`, so the machine is asked
+        // its lines once per run. The machine is asked whenever the target
+        // is on the path, also when it runs that tag already: the same-tag
+        // answer proved no install, and a plain factory at the target tag
+        // crossed when the skip left its machine unasked. One that holds
+        // its four lines answers the question and passes, which is how a
+        // resumed upgrade keeps its exception.
+        let mut lines = None;
+        let mut taken = None;
+        if target_road {
+            let settings::Backend::Incus { user, image, .. } = &settings.backend;
+            let size = &f.limits;
+            let m = create::Machine {
+                name,
+                user,
+                image,
+                cpus: size.cpus,
+                memory_gib: size.memory_gib,
+            };
+            let ids = create::ids(runner, &m).map_err(Stop::Failed)?;
+            let names = create::upstream_push(settings, f, &words, to_now)
+                .map_err(Stop::Settings)?
+                .expect("the target on the path owes the four lines");
+            match create::upstream_on_machine(runner, &m, ids, &names).map_err(Stop::Failed)? {
+                Some(found) => (lines, taken) = (Some(found), Some(ids)),
+                None => {
+                    let at = settings::factory_file(name);
+                    return Err(Stop::Settings(format!(
+                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert and adapter_client_key out of {at} and the upgrade will keep it on the key of the adapter's app; nothing was changed: no bump, no drain, no archive, no push"
+                    )));
+                }
+            }
+        }
+        let mut bot_login = None;
+        if on_road {
+            let login = crate::releases::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
+            // The login is the fifth line of a push to a release that reads
+            // it, the one the machine runs or the one it will follow: one of
+            // a shape the line refuses stops the upgrade here, not in the
+            // push after the drain.
+            let reads = running.as_ref().and_then(|r| r.as_deref());
+            if words.contains(&crate::releases::LOGIN_WORD)
+                && reads.into_iter().chain([to_now]).any(create::takes_login)
+            {
+                create::refuse_bot_login(&login).map_err(Stop::Failed)?;
+                bot_login = Some(login);
+            }
+        }
         // Only what the install is to use: its root step of the
         // release, which is due when the upstream is given or the kit's
         // words open the adapter upstream.
-        let (work, dir) = if runner.kit_words().contains(&factory_api::ADAPTER_UPSTREAM)
-            || create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+        let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
+            || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
         {
@@ -931,22 +1163,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
             let made = guard.0.join(create::RELEASE_FOLDER);
             std::fs::create_dir(&made)
                 .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
-            // Read-only, and with no credential for a public repository:
-            // the release is only downloaded, by industry's own App, and
-            // its login is not asked: the fetch reads, it does not mint.
-            let id = settings::app_id(settings).map_err(Stop::Settings)?;
-            let key = settings::app_key(&all).map_err(Stop::Settings)?;
-            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-            let reach = crate::github::Reach::App(app);
-            create::fetch_release(
-                runner,
-                release_repo,
-                tag.unwrap_or(&f.tag),
-                &made,
-                &reach,
-                say,
-            )
-            .map_err(Stop::Failed)?;
+            // The release is read as a stranger through the child host
+            // the runner opens: no token travels, and the fetch reads, it
+            // does not mint.
+            create::fetch_release(runner, release_repo, tag.unwrap_or(&f.tag), &made, say)
+                .map_err(Stop::Failed)?;
             (Some(guard), Some(made))
         } else {
             (None, None)
@@ -956,27 +1177,23 @@ pub async fn upgrade<R: Runner, B: Backend>(
             dir,
             apps,
             tokens: all,
+            bot_login,
+            lines,
+            ids: taken,
         })
     } else {
         None
     };
-    // The login the tokens the gateway mints act as, the fifth line of
-    // the adapter upstream's block, asked here with the other pre-bump
-    // checks: a login industry cannot read stops the upgrade with
-    // factory.toml as it was and the factory not drained. It is due only
-    // when a push is to write it ([`bot_login_of`]), and it is the
-    // industry App's login, which the Apps above asked with the
-    // factory's own: the line takes that answer and asks GitHub for it
-    // no second time (tehas-app/tehas-industry#2667).
-    let bot_login = bot_login_of(
-        runner,
-        settings,
-        f,
-        &target,
-        tag.unwrap_or(&f.tag),
-        running.as_ref().and_then(|from| from.as_deref()),
-        pre.as_ref().and_then(|p| p.apps.millwright.as_deref()),
-    )?;
+    // An upgrade from a checkout has no such read: its install reads the
+    // Apps itself, after the bump and the drain. Whose key a factory with an
+    // app of its own holds is asked of the site, so it is asked here too, and
+    // the install takes the answer.
+    let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
+        let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
+        Some(create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?)
+    } else {
+        None
+    };
     if let Some(tag) = tag {
         bump_tag(repo, name, tag, say)?;
     }
@@ -1006,7 +1223,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        (running, to, bot_login.as_deref(), pre.as_ref()),
+        (running, to, pre.as_ref(), own.as_ref()),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -1023,87 +1240,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ));
     }
     done
-}
-
-/// The login the tokens the gateway mints act as, the fifth line of the
-/// adapter upstream's block: Some when a push is to write it, that is,
-/// when the kit's words hold the word that opens the line
-/// ([`create::ADAPTER_UPSTREAM_LOGIN`]) and either the release the
-/// machine will follow (`follow`) or the one it runs (`running`) takes
-/// the four lines ([`create::upstream_push`]). None while either fails:
-/// a kit that refuses to load the line gets none, and a factory that
-/// takes no upstream gets no fifth line whatever its words. The login of
-/// industry's app is asked here, before the bump, as every other pre-bump
-/// check is asked: a refusal stops the upgrade with factory.toml as it
-/// was and the factory not drained, and so does a login of a shape a
-/// mint does not answer, checked here with the rule the line itself
-/// carries. Once the bump stands the answer
-/// serves both pushes, the one before `tehas update` and the install
-/// after it: the line's login is not asked of GitHub again. The ask is of
-/// the line alone: on the release route a factory that acts as an App of
-/// its own had its App's login and industry's asked with the line's,
-/// once before the bump, and both pushes take those answers from the
-/// read the caller made ([`create::FactoryApp::of`]). An upgrade from a
-/// checkout carries no such answer: its install reads the Apps and asks
-/// both logins in the install, as it did before the line existed.
-fn bot_login_of<R: Runner>(
-    runner: &R,
-    settings: &settings::Settings,
-    f: &settings::Factory,
-    target: &Upgrade<'_>,
-    follow: &str,
-    running: Option<&str>,
-    // The industry App's login this run asked already, with the factory's
-    // own App's, before the bump: `Some` and the line takes that answer,
-    // and GitHub is asked no second time
-    // (tehas-app/tehas-industry#2667).
-    asked: Option<&str>,
-) -> Result<Option<String>, Stop> {
-    let words = runner.kit_words();
-    if !words.contains(&create::ADAPTER_UPSTREAM_LOGIN) {
-        return Ok(None);
-    }
-    let takes = |release: &str| {
-        create::upstream_push(settings, f, &words, release)
-            .map(|upstream| upstream.is_some())
-            .map_err(Stop::Settings)
-    };
-    let mut on_path = takes(follow)?;
-    if let Some(running) = running {
-        on_path |= takes(running)?;
-    }
-    if !on_path {
-        return Ok(None);
-    }
-    // The answer the App's own read gave, or the one ask this check makes
-    // when the factory runs no App of its own.
-    let login = match asked {
-        Some(asked) => asked.to_owned(),
-        None => {
-            let all =
-                create::tokens(target.secrets, target.repo, target.name).map_err(Stop::Settings)?;
-            let id = settings::app_id(settings).map_err(Stop::Settings)?;
-            let key = settings::app_key(&all).map_err(Stop::Settings)?;
-            let app = crate::github::App::from(id, &key).map_err(Stop::Settings)?;
-            crate::github::login(runner, &app).map_err(Stop::Failed)?
-        }
-    };
-    // The check the line itself carries when it is written
-    // (`settings::view::upstream::bot_login_line`), run on the looked up
-    // login here too: a login of a refused shape stops the upgrade
-    // before the bump, the drain and every push, instead of meeting the
-    // same refusal in the push after the drain.
-    let slug = login.strip_suffix("[bot]").ok_or_else(|| {
-        Stop::Failed(format!(
-            "{login:?} is not a bot login: a login a mint acts as ends [bot]"
-        ))
-    })?;
-    if !queue::login::is_login(slug) {
-        return Err(Stop::Failed(format!(
-            "{login:?} is not a login a mint acts as: its slug is not one the queue takes"
-        )));
-    }
-    Ok(Some(login))
 }
 
 /// Refuse `--no-drain` while `words` open the adapter upstream, on the path
@@ -1140,10 +1276,22 @@ fn no_drain_keeps_path(
     let name = &f.name;
     match from {
         Some(from) if pair(from) && !pair(to) => Err(format!(
-            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no App key, to {to}, which does not take the upstream, and pushes nothing to set it up again: upgrade it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
+            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no key of the adapter's app, to {to}, which does not take the upstream, and pushes nothing to set it up again: upgrade it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
         )),
         _ => Ok(()),
     }
+}
+
+/// Whether `name`, which runs `from`, is at the tag `to` with nothing left to
+/// do. A factory at it under an upgrade's drain did not finish its upgrade.
+fn at_already<R: Runner>(
+    runner: &R,
+    name: &str,
+    from: Option<&str>,
+    to: &str,
+    no_drain: bool,
+) -> bool {
+    from == Some(to) && (no_drain || !upgrade_drained(runner, name))
 }
 
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
@@ -1164,16 +1312,16 @@ async fn move_at<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    // `bot_login`, the login the gateway's minted tokens act as, comes
-    // with the tags: the caller asked it before the bump, and it joins
-    // the upstream's block alone with the four lines. Both pushes read
-    // it, the one before `tehas update` and the install after it, so
-    // neither asks GitHub for this line's login again. On the release
-    // route the Apps with both their logins come from `pre` too, asked
-    // once before the bump; neither push asks GitHub an App's login
-    // either. A checkout upgrade carries no `pre`: its install reads
-    // the Apps and asks the logins, as it always did.
-    (running, to, bot_login, pre): (Option<Option<String>>, &str, Option<&str>, Option<&PreBump>),
+    // The Apps come from `pre`, read before the bump: both pushes take
+    // them from it and ask GitHub nothing. A checkout upgrade carries no
+    // `pre`: its install takes `own`, the Apps of a factory with an app of
+    // its own, read before the bump too, and else reads the Apps itself.
+    (running, to, pre, own): (
+        Option<Option<String>>,
+        &str,
+        Option<&PreBump>,
+        Option<&create::FactoryApp>,
+    ),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -1207,7 +1355,7 @@ async fn move_at<R: Runner, B: Backend>(
     // says that one did not finish, and the retry runs the install again
     // instead of undraining.
     let resume = from.as_deref() == Some(to);
-    if resume && (no_drain || !upgrade_drained(runner, name)) {
+    if at_already(runner, name, from.as_deref(), to, no_drain) {
         say(&format!("already at {to}"));
         return Ok(());
     }
@@ -1237,6 +1385,33 @@ async fn move_at<R: Runner, B: Backend>(
                 .map(|p| p.tokens.clone())
                 .ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
             Some(create::upgrade_tokens(settings, f, &all, industry_version)?)
+        }
+        _ => None,
+    };
+    // The App key the push before `tehas update` owes a factory that is
+    // plain again while the release it runs took the adapter upstream's
+    // path: the copy it pushes names no upstream, so the update reads the
+    // machine on the App key path and ends 78 for want of a token when it
+    // holds no key. It is the key of the App its settings name: the
+    // decoded key the answer read before the bump holds, the same answer
+    // the install works from. Made before the drain, as the tokens are. The answer
+    // reads the settings, the kit's words and the release the machine runs
+    // only, never the machine's own file: on a retry of a run that stopped
+    // the four lines are already gone, and the same key pushed twice does
+    // no harm. A factory naming its pair asked for the path and is refused
+    // without it, never keyed; one running a release that takes no upstream
+    // kept its key all along.
+    let key = match (no_drain, source, runner.kit_words()) {
+        (false, settings::Source::Release { .. }, words)
+            if words.contains(&factory_api::ADAPTER_UPSTREAM)
+                && f.adapter_client_cert.is_none()
+                && f.adapter_client_key.is_none()
+                && from.as_deref().is_some_and(create::takes_upstream) =>
+        {
+            let p = pre.ok_or_else(|| {
+                format!("{name}: the upgrade carried no key of the adapter's app")
+            })?;
+            Some(p.apps.app.pem.clone())
         }
         _ => None,
     };
@@ -1319,7 +1494,14 @@ async fn move_at<R: Runner, B: Backend>(
             _ => return Ok(None),
         };
         match create::upstream_push(settings, f, &runner.kit_words(), running)? {
-            Some(names) => create::upstream_on_machine(runner, &m, ids, &names),
+            // The lines read before the bump, from the one question of
+            // this run: the push gives them back byte for byte from that
+            // read. A run the pre-bump left unasked (one whose target is
+            // off the path) reads its machine here, as it did.
+            Some(names) => match pre.and_then(|p| p.lines.as_ref()) {
+                Some(lines) => Ok(Some(lines.clone())),
+                None => create::upstream_on_machine(runner, &m, ids, &names),
+            },
             None => Ok(None),
         }
     };
@@ -1347,7 +1529,14 @@ async fn move_at<R: Runner, B: Backend>(
     // word, whatever program answered it.
     let mut updated = false;
     if let settings::Source::Release { .. } = source {
-        let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
+        // The ids the pre-bump read of the machine's lines took, carried
+        // so the machine gives them once per run; a run that never asked
+        // (a no-drain move, or one whose target is off the path) asks
+        // here, as it did.
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
+        };
         // `tehas update` builds the image, so the instance files have to be
         // on the machine before it runs: files pushed after it are read by
         // the next build and not this one (issue 133; tehas
@@ -1361,13 +1550,12 @@ async fn move_at<R: Runner, B: Backend>(
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
             // The machine's tehas, at the tag it is upgraded from, runs
-            // `tehas update` on the pushed file. The Apps and their
-            // logins came from before the bump, asked once with the
-            // tokens (tehas-app/tehas-industry#2667): this push asks
+            // `tehas update` on the pushed file. The Apps came from
+            // before the bump, read with the tokens: this push asks
             // GitHub nothing.
-            let apps = pre
-                .map(|p| &p.apps)
-                .ok_or_else(|| format!("{name}: the upgrade carried no Apps: {stays}"))?;
+            let apps = pre.map(|p| &p.apps).ok_or_else(|| {
+                format!("{name}: the upgrade carried no key of the adapter's app: {stays}")
+            })?;
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // The record's store read joins the edge with the page (#1759).
@@ -1391,9 +1579,39 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                // The login the caller looked up before the bump comes
-                // with the four lines as one, never alone.
-                was.as_ref().map(|was| (was, bot_login)),
+                // The machine is given its lines or its key, never both:
+                // the settings that name the pair owe the four lines, with
+                // the fifth login the road's gate answered before the
+                // bump; the settings that name neither half owe the key
+                // before the update, for a factory plain again on a
+                // release that took the path. None in every other shape,
+                // where the machine keeps whatever it holds. The two can
+                // no longer be given together, and the settings answer
+                // says at most one is owed: a run that finds otherwise
+                // stops, it does not choose. The millwright line beside
+                // them is the pre-bump Apps' answer, asked of the
+                // credential port with the other pre-bump checks: this
+                // push asks the site nothing of its own.
+                match (was.as_ref(), key.as_deref()) {
+                    (Some(lines), None) => Some(create::MachineTake::FourLines {
+                        // The fifth line the road's gate named before
+                        // the bump: this push writes no login of its own.
+                        // The tehas the machine runs reads this file, so
+                        // one that stops on the line is given the four.
+                        lines,
+                        bot_login: pre
+                            .as_ref()
+                            .and_then(|p| p.bot_login.as_deref())
+                            .filter(|_| from.as_deref().is_some_and(create::takes_login)),
+                    }),
+                    (None, Some(pem)) => Some(create::MachineTake::AppKey(pem)),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "{name}: the upgrade owed both the four lines and the key of the adapter's app: {stays}"
+                        ));
+                    }
+                },
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)
@@ -1418,6 +1636,18 @@ async fn move_at<R: Runner, B: Backend>(
         .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
         updated = true;
+        // After the update of its own upgrade, and once, the factory is
+        // asked whether its record holds the project's id. The id is the
+        // factory's to keep: provision writes it nowhere and in no secret
+        // of its layer, and only asks. A release that carries no record
+        // to ask says nothing and goes on; a record that is there and
+        // empty ends the command with the line naming what to run
+        // (tehas-app/tehas-factory#5226). The create asks after its
+        // setup instead (create).
+        if let Some(line) = crate::lifecycle::project_record(runner, &m, ids, name, &f.repo, true) {
+            say(&line);
+            return Err(format!("{line}{stays}"));
+        }
     }
     if !no_drain {
         install(
@@ -1439,18 +1669,17 @@ async fn move_at<R: Runner, B: Backend>(
             // step, and its install arm runs no root step.
             updated,
             industry_version,
-            // The same login the push before `tehas update` carried: the
-            // upgrade asked it before the bump, so the install asks
-            // GitHub for this line's login no more.
-            Some(bot_login),
+            // As the gate answered before the bump: `Some(None)` when it
+            // found no push owed the line. A checkout upgrade carries no
+            // pre-bump read at all, and its install asks the road itself.
+            pre.map(|p| p.bot_login.as_deref()),
             // The bytes the release check before the bump made this run
             // fetch: the install works from that folder and downloads no
             // release of its own (tehas-app/tehas-industry#2664).
             pre.and_then(|p| p.dir.as_deref()),
-            // The Apps with their logins, asked once before the bump:
-            // the install asks GitHub theirs no more
-            // (tehas-app/tehas-industry#2667).
-            pre.map(|p| &p.apps),
+            // The Apps read before the bump: the install takes them
+            // from the run and asks GitHub nothing.
+            pre.map(|p| &p.apps).or(own),
             say,
         )
         .map_err(|e| format!("{e}{stays}"))?;
@@ -1462,20 +1691,20 @@ async fn move_at<R: Runner, B: Backend>(
     {
         // On the adapter upstream's path the factory is given no App key,
         // so its cycles could not make the labels they read: industry's
-        // App makes or puts them back here, after the install that
+        // own agent makes or puts them back here, after the install that
         // follows `tehas update` and before the undrain, so no cycle
         // reads a label that is not there. `prepare` puts back only what
         // differs, so a resumed upgrade asks them with nothing to send.
-        // Industry's own App, read as the create's login reads it.
-        let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
-        let app = crate::github::App::from(
-            settings::app_id(settings).map_err(|e| format!("{e}{stays}"))?,
-            &settings::app_key(&all).map_err(|e| format!("{e}{stays}"))?,
-        )
-        .map_err(|e| format!("{e}{stays}"))?;
         // The repository the settings loaded and checked with every other
         // value, not a second, lenient read of the file.
-        crate::github::prepare_labels(runner, &app, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+        crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+        // Pinned by the factory's own command, as its user, before the
+        // undrain: a cycle after it counts a person's ready label.
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
+        };
+        create::pin_labels(runner, &m, ids, "upgrade", say).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {
@@ -1486,7 +1715,7 @@ async fn move_at<R: Runner, B: Backend>(
     }
     if let settings::Source::Checkout { .. } = source {
         let staged = staging(user);
-        if let Some(why) = remove(runner, name, &staged)? {
+        if let Some(why) = clear_staging(runner, name, &m.home())? {
             say(&format!(
                 "the old checkout in {staged} was not removed: {why}"
             ));
@@ -1508,12 +1737,14 @@ async fn move_at<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// Remove `path` in `name`'s machine, as root: why it was not, if it was
-/// not. The upgrade is proven by then, so a machine that is gone, stopped
-/// or out of reach is said, as a failed removal is; only a call that got
-/// no answer or lost it stops the upgrade, as before.
-fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String>, String> {
-    let rm = GuestCommand::new("rm", &["-rf", "--", path]).map_err(|e| e.to_string())?;
+/// Take the staged checkout out of `home`, the factory user's in `name`'s
+/// machine: why it was not, if it was not. The upgrade is proven by then,
+/// so a machine that is gone, stopped or out of reach is said, as a failed
+/// removal is; only a call that got no answer or lost it stops the upgrade,
+/// as before.
+fn clear_staging<R: Runner>(runner: &R, name: &str, home: &str) -> Result<Option<String>, String> {
+    let [sh, args @ ..] = create::clear_cmd(home, create::STAGING);
+    let rm = GuestCommand::new(sh, &args).map_err(|e| e.to_string())?;
     match runner
         .machines()
         .exec(&found(name)?, &Run::new(Who::Root, rm, create::ASK_BOUND))
@@ -1527,26 +1758,44 @@ fn remove<R: Runner>(runner: &R, name: &str, path: &str) -> Result<Option<String
     }
 }
 
-/// Fail unless the factory holds a drain and no cycle runs.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
-    let not = || format!("not drained: run industry factory drain {name} first");
-    let s = Factory::new(backend, name)
-        .status_read()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !s.limit.lasts() || s.limit.cycles != Some(0) {
-        return Err(not());
+/// What [`drained`] found: the factory is drained and no cycle runs, or
+/// its own words say it never came up.
+enum Drained {
+    Ran,
+    /// A machine whose create stopped before the instance was pushed: no
+    /// cycle can run on it, so a stop has nothing to wait for.
+    Never,
+}
+
+/// Fail unless the factory holds a drain and no cycle runs. A factory that
+/// answers with its own words for a machine that never came up ([`never_ran`])
+/// is not refused: it has no cycles to wait for.
+async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String> {
+    match Factory::new(backend, name).status_read().await {
+        Err(f) if never_ran(&f) => return Ok(Drained::Never),
+        Err(f) => return Err(f.to_string()),
+        Ok(_) => {}
     }
-    // The status is the last poll's. tehas drain reads the cycles now, and
-    // with the drain already held it changes nothing.
-    let d = Factory::new(backend, name)
-        .drain_read()
-        .await
-        .map_err(|e| e.to_string())?;
+    // The status's limit is the last poll's, older than a drain placed a
+    // moment ago: `tehas limit` reads the one held now. tehas drain cannot
+    // say it, as it places the drain it reports. Past the status read, no
+    // failure of either is the never-ran shape.
+    let held = limit(backend, name).await?;
+    if !held.lasts() || held.cycles != Some(0) {
+        return Err(format!(
+            "not drained: run industry factory drain {name} first"
+        ));
+    }
+    // With the drain held, tehas drain changes nothing and reads the
+    // cycles now.
+    let d = match Factory::new(backend, name).drain_read().await {
+        Err(f) => return Err(f.to_string()),
+        Ok(d) => d,
+    };
     if !d.drained {
         return Err(format!("cycles still run: {}", issues(&d.running)));
     }
-    Ok(())
+    Ok(Drained::Ran)
 }
 
 /// `act` on `name`'s machine, once [`machine`] has found it there.
@@ -1600,13 +1849,24 @@ pub async fn stop<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     match machine(runner, name)? {
-        Machine::Missing => return Err("no machine".to_owned()),
-        Machine::Stopped => say("already stopped"),
-        Machine::Running => {
-            drained(backend, name).await?;
-            change(runner, name, |m, t| m.stop(t))?;
-            say("stopped");
+        // A create that stopped before the launch leaves no machine at
+        // all: the stop is idempotent, and keeps no note, as nothing holds
+        // a machine that is not there.
+        Machine::Missing => {
+            say("no machine, nothing to stop");
+            return Ok(());
         }
+        Machine::Stopped => say("already stopped"),
+        Machine::Running => match drained(backend, name).await? {
+            Drained::Ran => {
+                change(runner, name, |m, t| m.stop(t))?;
+                say("stopped");
+            }
+            Drained::Never => {
+                change(runner, name, |m, t| m.stop(t))?;
+                say("stopped; its factory had no instance, so no cycle ran");
+            }
+        },
     }
     // A note that does not read is replaced: the stop is the newer word.
     let note = hold::stopped(hold::read(runner, name).ok().flatten(), asked);
@@ -1619,11 +1879,39 @@ pub async fn stop<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// Delete the factory's stopped machine. On Incus the disk is the
-/// container's own, so it cannot be kept: `delete_disk` says the owner
-/// asked for it to go too.
-pub fn destroy<R: Runner>(
+/// Ask the port to delete `name`'s machine, and answer as `destroy` does:
+/// a machine that is not there is done, a machine that really runs is
+/// refused the usual way, and anything else is said with `why`, the word
+/// that made this delete a question rather than a routine one.
+fn deleted(did: Did, name: &str, why: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    match did {
+        Ok(()) => {
+            say("destroyed, with its disk");
+            Ok(())
+        }
+        Err(Fault::NotFound(_)) => {
+            say("no machine; nothing to destroy");
+            Ok(())
+        }
+        Err(Fault::Refused(Refusal::Running, _)) => Err(format!(
+            "the machine runs: drain and stop it first (industry factory stop {name})"
+        )),
+        Err(e) if why.is_empty() => Err(e.to_string()),
+        Err(e) => Err(format!("{why}; the delete: {e}")),
+    }
+}
+
+/// Delete the factory's machine. On Incus the disk is the container's own,
+/// so it cannot be kept: `delete_disk` says the owner asked for it to go
+/// too. A machine that is not cleanly stopped is taken when it is half
+/// created: when its state and the host's list disagree, when a read says
+/// the host cannot be reached, or when its factory answers with its own
+/// words for a machine that never came up ([`never_ran`]). A machine that
+/// really runs is still refused (AGENTS.md rule 3): the delete is asked
+/// without force, and the port keeps a running machine.
+pub async fn destroy<R: Runner, B: Backend>(
     runner: &R,
+    backend: &B,
     name: &str,
     delete_disk: bool,
     say: &mut impl FnMut(&str),
@@ -1633,18 +1921,68 @@ pub fn destroy<R: Runner>(
             "on incus the disk goes with the machine: say --delete-disk to destroy both".to_owned(),
         );
     }
-    match machine(runner, name)? {
-        Machine::Missing => {
+    match shape(runner, name)? {
+        Shape::Gone => {
             say("no machine; nothing to destroy");
             Ok(())
         }
-        Machine::Running => Err(format!(
-            "the machine runs: drain and stop it first (industry factory stop {name})"
-        )),
-        Machine::Stopped => {
-            change(runner, name, |m, t| m.delete(t, Force::No))?;
-            say("destroyed, with its disk");
-            Ok(())
+        Shape::There(Machine::Running) => {
+            // The status words say the dispatcher never ran; only the
+            // limit read proves there is no instance at all, and so no
+            // cycle that could be running. Only when both answer their
+            // shape is the machine forced away; otherwise the delete is
+            // asked without force and the port keeps a running machine.
+            let t = found(name)?;
+            match Factory::new(backend, name).status_read().await {
+                Err(f) if never_ran(&f) => {
+                    let proved = matches!(
+                        Factory::new(backend, name).limit_read().await,
+                        Err(l) if never_ran(&l)
+                    );
+                    if proved {
+                        let did = runner.machines().delete(&t, Force::Yes);
+                        match did {
+                            Ok(()) => {
+                                say("destroyed, with its disk; its factory had no instance, \
+                                     so no cycle ran");
+                                Ok(())
+                            }
+                            e => deleted(e, name, "the machine runs", say),
+                        }
+                    } else {
+                        deleted(
+                            runner.machines().delete(&t, Force::No),
+                            name,
+                            "the machine runs",
+                            say,
+                        )
+                    }
+                }
+                _ => Err(format!(
+                    "the machine runs: drain and stop it first (industry factory stop {name})"
+                )),
+            }
+        }
+        Shape::There(Machine::Stopped) => {
+            let t = found(name)?;
+            deleted(runner.machines().delete(&t, Force::No), name, "", say)
+        }
+        // Half created, already gone, or out of reach: not cleanly
+        // stopped either way, and the person asked for it to go. The
+        // delete is asked without force, and the port answers what is
+        // there: a machine that really runs is still refused.
+        Shape::There(Machine::Missing) | Shape::Disagrees => {
+            let t = found(name)?;
+            deleted(
+                runner.machines().delete(&t, Force::No),
+                name,
+                GONE_AND_THERE,
+                say,
+            )
+        }
+        Shape::Unreachable(w) => {
+            let t = found(name)?;
+            deleted(runner.machines().delete(&t, Force::No), name, &w, say)
         }
     }
 }

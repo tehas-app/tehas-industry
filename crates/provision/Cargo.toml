@@ -11,24 +11,27 @@ publish.workspace = true
 # The fake world of the machine port and the replay of recorded Incus
 # samples, and the signed fixture releases of layout::release, for tests.
 # Only dev-dependencies turn it on.
-fakes = ["dep:base64", "dep:blake2", "dep:ring", "dep:tar"]
+fakes = ["dep:blake2", "dep:tar"]
 
 [dependencies]
 # systemctl's and git's words, from their owners (#1978).
 argv-owners = { path = "../argv-owners" }
-# Only with `fakes`: the signed fixture releases sign with a seeded key
-# (ring), prehash as minisign does (blake2) and write base64 lines (base64).
-base64 = { workspace = true, optional = true }
+# The App key the tokens hold is the base64 of a .pem file: the reader
+# decodes it before the push, as the built-in client's reader did
+# (I-P17b). The signed fixture releases write base64 lines with it too.
+base64.workspace = true
 blake2 = { workspace = true, optional = true }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+# The lock and the whole write of the adapter rows file, which `init` and
+# `workshop create` both change (tehas-app/tehas-industry#3113).
+files = { path = "../files" }
 # tehas_member unpacks a tehas release tarball in process, as an annex's does.
 # The zlib-rs backend, not the default one: it refuses a deflate back
 # reference that points further back than the bytes written, as zlib does,
 # where the default backend copies zeros from its zero-filled window.
 flate2 = { workspace = true, features = ["zlib-rs"] }
-github-client = { path = "../github-client" }
 # The download of industry's releases from object storage, with no
 # credential (tehas-industry#1824).
 http-body-util.workspace = true
@@ -43,10 +46,17 @@ libc.workspace = true
 # The check of a release file's signature, industry's and Obeya's.
 minisign-verify.workspace = true
 net = { path = "../net" }
+# The pass over a site and the caller names the meter counts passes
+# under: the release reader runs its passes through it. The seam's
+# rows, vetted entry and sites: the real credential port and the labels
+# site of an upstream factory are opened through them.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
-# Only with `fakes`: the seeded key of the signed fixture releases.
-ring = { workspace = true, optional = true }
+# The decoded App key is checked to be an RSA private key before any
+# machine is touched, the refusal worded as the built-in client's reader
+# worded it (I-P17b). The fakes sign fixture releases with it too.
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
@@ -56,6 +66,9 @@ sha2.workspace = true
 # the tar crate's own builder. The walk reads the raw tar format itself
 # and needs no parser.
 tar = { workspace = true, optional = true }
+# The caller's starter of the child host a release is read through, and
+# the sockets it binds (I-P17b).
+tehas-adapter-api.workspace = true
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true
@@ -63,8 +76,6 @@ toml.workspace = true
 wire = { path = "../wire" }
 
 [dev-dependencies]
-# A tokens file keeps the app's key as the base64 of its .pem.
-base64.workspace = true
 decision = { path = "../decision" }
 # This crate's own fakes, for its integration tests (tests/it).
 provision = { path = ".", features = ["fakes"] }

@@ -38,16 +38,14 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::{App, Sender, person_key};
+use workshop::web::{App, Sender};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item, made_up_sign_ins,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, code_in, frame_path, item};
 
 const CHAT: &str = "chat.example.org";
 const INDUSTRY: &str = LANDING;
@@ -137,8 +135,6 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
-    /// The made-up GitHub app sites, kept while the sign-in arms answer.
-    _sign_dirs: Vec<TestDir>,
     addr: SocketAddr,
     /// The landing site's cookie of the test person.
     cookie: String,
@@ -206,9 +202,10 @@ impl Rig {
             1_762_000_000,
         )
         .unwrap();
+        let person = Person::new(PERSON.into(), "gho_secret".into());
         let world = tehas_ports::fake::World::new()
             .private()
-            .person(person_key(PERSON).as_str(), PERSON);
+            .person(person.key(), PERSON);
         world.clone().ticket(1, |t| t.title("Add the snapshot"));
         world.clone().ticket(42, |t| t.title("The host's ticket"));
         app.keep_tickets(
@@ -223,16 +220,12 @@ impl Rig {
                 FACTORY.to_owned(),
                 Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
             )]),
-            None,
         );
-        // The sign-in arms answer against a made-up GitHub app, as web.rs
-        // does: the token exchange points at a closed port, so GitHub is
-        // never reached and a callback cannot finish here.
-        let (sign_sites, people, sign_dirs) = made_up_sign_ins(&[LANDING_ORIGIN, CHAT_ORIGIN]);
-        app.sign_in_sites(sign_sites, people);
-        let id = auth
-            .session_for(Person::new(PERSON.into(), "gho_secret".into()), net::now())
-            .unwrap();
+        // The sign-in goes through the home row's credential host since
+        // I-P15b: the rig names its client id, as web.rs does, and the
+        // authorize link is the shipped reach table's (tehas-app/tehas-industry#2926).
+        app.sign_in_via("client-id".into());
+        let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{SESSION}={id}");
         let out_cookie = format!(
             "{SESSION}={}",
@@ -292,7 +285,6 @@ impl Rig {
         let pass_state_out = hand_off_state(addr, HOST_SITE, "/ticket/42").await;
         Rig {
             _dir: dir,
-            _sign_dirs: sign_dirs,
             addr,
             cookie,
             out_cookie,
@@ -704,6 +696,11 @@ async fn read_answer(mut resp: Response<Incoming>) -> Got {
                 .and_then(|(_, r)| r.split_once("</title>"))
                 .map(|(t, _)| t.to_owned())
                 .unwrap_or_else(|| "<no title>".to_owned());
+            // The foot names the release (assets/shell-foot.html), so the
+            // length is taken with it at one stand-in: a page that changes
+            // still fails here, a new version alone does not.
+            let foot = format!("tehas industry v{}", workshop::pages::version());
+            let text = text.replace(&foot, "tehas industry v<version>");
             format!("<html title={title} len={}>", text.len())
         } else {
             text
@@ -919,6 +916,28 @@ fn recorded() -> Vec<Record> {
     serde_json::from_value(fixture("route-snapshots.json")).expect("the route snapshot fixture")
 }
 
+/// The answers that moved because something is CUT for now, not because
+/// the record was wrong. Their old records stay in the fixture: a
+/// missing sign-in recorded as right would hide its return. The law
+/// asks that exactly these differ today — a case that differs and is
+/// not here is red, and one that stands here and answers as recorded
+/// again is red too, so it leaves this list in the head that cures it.
+/// Each row names the issue that brings its answer back.
+const CUT_CASES: &[(&str, &str)] = &[
+    // The releases view, its JSON and their gates follow their
+    // repository since the owner's ruling on tehas-app/tehas-industry#2943:
+    // a public repository opens them on GitHub's own word, and the rig
+    // has no GitHub read to ask it with yet. The word comes when the
+    // workshop tests stand on FakeSite (tehas-app/tehas-industry#2921).
+    ("factory releases page", "tehas-app/tehas-industry#2921"),
+    ("factory releases gate", "tehas-app/tehas-industry#2921"),
+    ("factory releases.json", "tehas-app/tehas-industry#2921"),
+    (
+        "factory releases empty name gate",
+        "tehas-app/tehas-industry#2921",
+    ),
+];
+
 /// The route table as it answers today, pinned case by case. A route that
 /// changes its status, its meaning-carrying headers or its body fails here,
 /// so the move to another HTTP framework cannot change one in silence.
@@ -939,7 +958,16 @@ async fn every_route_answers_as_recorded() {
             headers: rec.headers.clone(),
             body: rec.body.clone(),
         };
-        assert_eq!(got, want, "the case {}", c.name);
+        if CUT_CASES.iter().any(|(n, _)| *n == c.name) {
+            assert_ne!(
+                got, want,
+                "the case {} answers as recorded again: its cure has come, \
+                 so it must leave the cut list",
+                c.name
+            );
+        } else {
+            assert_eq!(got, want, "the case {}", c.name);
+        }
         names.push(c.name.to_owned());
     }
     for rec in &records {
@@ -947,6 +975,12 @@ async fn every_route_answers_as_recorded() {
             names.contains(&rec.name),
             "the recorded case {} is not in the table",
             rec.name
+        );
+    }
+    for (name, cure) in CUT_CASES {
+        assert!(
+            names.iter().any(|n| n == name),
+            "the cut case {name} (its cure {cure}) is not in the table",
         );
     }
 }
@@ -1326,7 +1360,8 @@ fn cases() -> Vec<Case> {
         ),
         // The gate's own answers for the landing routes, signed out
         // (#2090, the middleware step): what the gate returns before the
-        // arm, and the releases routes it exempts.
+        // arm, and the releases routes, which the read gate of #2943 hands
+        // to the sign-in's gate when the repository is private.
         case("landing page gate", "GET", INDUSTRY, "/", &[], None),
         case(
             "landing usage.json gate",

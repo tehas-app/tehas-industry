@@ -22,8 +22,8 @@ const GIB: u64 = 1024 * 1024 * 1024;
 const SOURCE: &str = "incus storage get default source";
 const DF: &str = "df -Pk -- /srv/pool";
 const STATE: &str = "incus query /1.0/instances/a/state";
-const USER: &str = "incus exec a --cwd /home/tehas -- runuser -u tehas --";
-const CLEAN: &str = "incus exec a --cwd /home/tehas -- runuser -u tehas -- \
+const USER: &str = "incus exec a --cwd /home/tehas -- /usr/sbin/runuser -u tehas --";
+const CLEAN: &str = "incus exec a --cwd /home/tehas -- /usr/sbin/runuser -u tehas -- \
                      timeout --kill-after=30s 1500 env HOME=/home/tehas \
                      /home/tehas/tehas/bin/tehasbot clean";
 const CYCLES: &str = r#"{"api": 1, "time": "2026-11-12T09:14:07Z", "filesystems": [], "cycles": {"state": "read", "list": []}}"#;

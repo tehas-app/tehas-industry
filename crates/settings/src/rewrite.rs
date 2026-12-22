@@ -20,9 +20,13 @@
 //!   the millwright's grant, the host panel, the spec mark) stays: tehas 2.0
 //!   loads it with a warning, and tehas 1.x still reads it.
 //! - `INDUSTRY_GITHUB_APP_ID`, the secret 1.0 read the app's ID from while
-//!   industry.toml had no `[github]`: moved into `[github] app_id` in
-//!   industry.toml when that is absent ([`Rewrite::move_app_id`]), then unset
-//!   from every layer ([`unused_secrets`]). 1.0 chose `[github] app_id`
+//!   industry.toml had no table for the app: moved into that table in
+//!   industry.toml when the file holds it under neither name
+//!   ([`Rewrite::move_app_id`]), then unset from every layer
+//!   ([`unused_secrets`]). The move edits the table a file already has,
+//!   under the old name or the new, and never moves or renames it: only a
+//!   file with neither gets a table, and that one takes the new name the
+//!   carry table keeps. 1.0 chose `[github] app_id`
 //!   whenever it was set, and the secret only without it, so with both set
 //!   the setting stays and each layer whose secret held another value says
 //!   so as it is unset. Without `[github]`, 1.0 read the shared layer's
@@ -30,16 +34,12 @@
 //!   a part's layer that held another value, or a value only outside the
 //!   shared layer, stops the upgrade: 2.0 acts as one app.
 //!
-//! The upgrade also carries ([`copy_carried`]): 2.1 refuses 2.0's names for
-//! Obeya's settings and 2.0 refuses 2.1's, so a host running Obeya on 2.0
-//! loads nothing under either release while both are written (#2335). The
-//! carry takes 2.0's names out of the copy the upgrade makes, and of the
-//! checkout through [`Rewrite::write_in`], quoting the lines it took so the
-//! person writes them in 2.1's names afterwards: the carried settings are
-//! ones 2.0 reads and 2.1 reads, which is the doctrine above, since nothing
-//! reads the old form once the swap is done. The plain [`copy`] and
-//! [`rewrite`] carry nothing: a check of settings someone was given judges
-//! them as they are.
+//! 2.0's names for Obeya's settings are none of the rewrite's: 2.1 refuses
+//! them and 2.0 refuses 2.1's, so no form of them is read by both. The
+//! load refuses a tree that holds one, and so does the new release's
+//! check of the copy, before anything changes; the person takes them out
+//! by hand and writes them in 2.1's names after the upgrade
+//! (deploy/README.md, "Obeya from 2.0").
 //!
 //! The secrets 2.0 reads none of are unset from every layer of industry's
 //! secrets ([`unused_secrets`]):
@@ -271,7 +271,9 @@ fn why_unused(name: &str) -> Option<String> {
             "{name} unset: the deploy token of an app of [[{APP_TABLE}]], which 2.0 removes"
         ))
     } else if name == OLD_APP_ID {
-        Some(app_id_unset())
+        // No file is in sight to name: the line speaks the era's own name,
+        // as the rest of the unset's words do.
+        Some(app_id_unset(table_names().0))
     } else {
         None
     }
@@ -286,15 +288,47 @@ pub(crate) fn is_unused_secret(name: &str) -> bool {
 /// The secret 1.0 read the app's ID from while industry.toml had no
 /// `[github]`: `industry github setup` wrote it in the shared layer, and a
 /// command read it from the layers it was given, a part's own over the
-/// shared one. 2.0 reads the ID from `[github] app_id` alone. The rewrite
+/// shared one. 2.0 reads the ID from the App's table alone. The rewrite
 /// names the secret to move it, so it stays off retired.names.
 const OLD_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 
+/// The App's table under both of its names, the old one first, as the
+/// carry row keeps the pair: a file holding the table under either name
+/// holds the table, and a command that moves the app's ID edits it there.
+/// The rewrite never moves or renames a table; only a file with neither
+/// name gets one, and that one takes the new name.
+fn table_names() -> (&'static str, &'static str) {
+    crate::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .map_or(("[github]", "[adapter]"), |(_, old, new)| (old, new))
+}
+
+/// A carried table name as the TOML file writes it, without its brackets:
+/// `[adapter]` is the table `adapter`.
+fn table_key(name: &str) -> &str {
+    name.trim_matches(&['[', ']'][..])
+}
+
+/// The run that reads the app's ID out of the old-named secret says the
+/// carry's notice for it, once per run whatever the number of layers and
+/// reads. The line names the variable, never any value it holds.
+fn notice_app_id(layers: &[(String, String)]) {
+    if layers
+        .iter()
+        .any(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID).is_some())
+    {
+        crate::secret_notice(crate::AppSecret::Id);
+    }
+}
+
 /// What the upgrade says as it unsets [`OLD_APP_ID`] from a layer whose
-/// value was the app's ID, or that nothing read.
-fn app_id_unset() -> String {
+/// value was the app's ID, or that nothing read: the ID lives in the table
+/// named, under the name that file holds it. Where no file is in sight, as
+/// in [`unused_secrets`], the name is the era's own.
+fn app_id_unset(table: &str) -> String {
     format!(
-        "{OLD_APP_ID} unset: the app's ID is [github] app_id in industry.toml, and 2.0 reads it only there"
+        "{OLD_APP_ID} unset: the app's ID is {table} app_id in industry.toml, and 2.0 reads it only there"
     )
 }
 
@@ -325,46 +359,71 @@ fn unset_command(layer: &str) -> String {
 /// layer's unset of it says.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Moved {
-    /// industry.toml with `[github] app_id` added, and the change said, when
-    /// the ID moved there.
+    /// industry.toml with the app's ID added to the App table under its new
+    /// name, and the change said, when the ID moved there.
     pub(crate) industry: Option<(String, String)>,
     /// For each layer, in the order given, the secret's name and what its
     /// unset says: None for a layer that does not hold it.
     pub(crate) unset: Vec<Option<(String, String)>>,
 }
 
-/// Move [`OLD_APP_ID`] into industry.toml's `[github] app_id`, keeping 1.0's
+/// Move [`OLD_APP_ID`] into industry.toml's App table, keeping 1.0's
 /// choice. `layers` are the layers 1.0 read the ID from, each by its file name
 /// with its text, the shared layer (`industry.env`) first.
 ///
-/// With `[github]` set, 1.0 acted as its `app_id` and never read the secret,
-/// so industry.toml stays, and a layer whose secret held another value, or no
-/// app ID, says so as it is unset. Without `[github]`, 1.0 acted as the shared
-/// layer's value, and as a part's own layer's for that part: the shared value
-/// goes into `[github] app_id` when every other layer that holds the secret
-/// agrees. A shared value that is no app ID, a value found only outside the
-/// shared layer, or two values that differ, is refused, since 2.0 acts as one
-/// app and the rewrite never picks one.
+/// With the table in the file under either name, the ID is already read
+/// from it, so industry.toml stays, and a layer whose secret held another
+/// value, or no app ID, says so as it is unset; what is said names the
+/// table the file holds, under the name the file holds it. With the table
+/// under neither name, 1.0 acted as the shared layer's value, and as a
+/// part's own layer's for that part: the shared value goes into the table's
+/// `app_id` under the new name, which only such a file then holds, when
+/// every other layer that holds the secret agrees. A shared value that is
+/// no app ID, a value found only outside the shared layer, or two values
+/// that differ, is refused, since 2.0 acts as one app and the rewrite
+/// never picks one.
 pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result<Moved, String> {
-    let mut doc = industry.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let mut doc = industry.parse::<DocumentMut>().map_err(crate::masked)?;
     let held: Vec<Option<String>> = layers
         .iter()
         .map(|(_, text)| crate::envfile::value_of(text, OLD_APP_ID))
         .collect();
     let named = |why: String| (OLD_APP_ID.to_owned(), why);
-    let plain = |h: &Option<String>| h.as_ref().map(|_| named(app_id_unset()));
+    let plain = |h: &Option<String>, table: &str| h.as_ref().map(|_| named(app_id_unset(table)));
+    let (old_table, new_table) = table_names();
     if held.iter().all(Option::is_none) {
         return Ok(Moved {
             industry: None,
-            unset: held.iter().map(plain).collect(),
+            unset: held.iter().map(|h| plain(h, old_table)).collect(),
         });
     }
-    if let Some(github) = doc.get("github") {
-        // A `[github]` the loader refuses is its to judge; 1.0 refused it too.
-        let set = github
-            .get("app_id")
+    // The loader takes the table of the new name when a file holds both,
+    // so the new name answers for the app first. A file holding the table
+    // under either name holds the table: the move edits that table alone,
+    // and no table is ever moved or renamed.
+    let table_held = [
+        (new_table, table_key(new_table)),
+        (old_table, table_key(old_table)),
+    ]
+    .into_iter()
+    .find(|(_, key)| doc.get(key).is_some());
+    if let Some((table, key)) = table_held {
+        // A table the loader refuses is its to judge; 1.0 refused it too.
+        let set = doc
+            .get(key)
+            .and_then(|t| t.get("app_id"))
             .and_then(Item::as_integer)
             .and_then(|i| u64::try_from(i).ok());
+        // A file under the new name was written after the rename, which
+        // 1.0 never read: what is said of a differing layer then names
+        // what 2.0 acts as, not what 1.0 acted as.
+        let acted = |id| {
+            if key == table_key(new_table) {
+                format!("industry.toml holds {table} app_id = {id}, and 2.0 acts as it")
+            } else {
+                format!("1.0 acted as {table} app_id = {id} instead, as 2.0 does")
+            }
+        };
         let unset = held
             .iter()
             .zip(layers)
@@ -372,11 +431,11 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
                 let v = h.as_deref()?;
                 Some(named(match set {
                     Some(id) if app_id_value(v) != Some(id) => format!(
-                        "{OLD_APP_ID} unset: {layer} held {}, and 1.0 acted as [github] app_id = \
-                         {id} instead, as 2.0 does",
-                        shown(v)
+                        "{OLD_APP_ID} unset: {layer} held {}, and {}",
+                        shown(v),
+                        acted(id)
                     ),
-                    _ => app_id_unset(),
+                    _ => app_id_unset(table),
                 }))
             })
             .collect();
@@ -393,16 +452,16 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
             .find(|(h, _)| h.is_some())
             .map_or(shared, |(_, (n, _))| n.as_str());
         return Err(format!(
-            "industry.toml has no [github], and {OLD_APP_ID} is in {layer} but not in {shared}: \
+            "industry.toml has no {new_table}, and {OLD_APP_ID} is in {layer} but not in {shared}: \
              1.0 read the app's ID from {shared} for the upgrade and every part but {layer}'s, \
-             and 2.0 acts as one app; add [github] app_id in a pull request, or {}",
+             and 2.0 acts as one app; add {new_table} app_id in a pull request, or {}",
             unset_command(layer)
         ));
     };
     let Some(id) = app_id_value(&value) else {
         return Err(format!(
-            "industry.toml has no [github], and {OLD_APP_ID} in {shared} is not an app ID: \
-             add [github] app_id = <the app's ID> in a pull request"
+            "industry.toml has no {new_table}, and {OLD_APP_ID} in {shared} is not an app ID: \
+             add {new_table} app_id = <the app's ID> in a pull request"
         ));
     };
     for (h, (layer, _)) in held.iter().zip(layers).skip(1) {
@@ -410,122 +469,38 @@ pub(crate) fn move_app_id(industry: &str, layers: &[(String, String)]) -> Result
             && app_id_value(v) != Some(id)
         {
             return Err(format!(
-                "industry.toml has no [github], and {OLD_APP_ID} is {id} in {shared} but {} in \
+                "industry.toml has no {new_table}, and {OLD_APP_ID} is {id} in {shared} but {} in \
                  {layer}: 1.0 acted as {layer}'s value for its part and as {id} for the rest, \
-                 and 2.0 acts as one app; {} if {id} is the app, or add [github] app_id in a \
+                 and 2.0 acts as one app; {} if {id} is the app, or add {new_table} app_id in a \
                  pull request",
                 shown(v),
                 unset_command(layer)
             ));
         }
     }
-    let mut github = toml_edit::Table::new();
-    github.insert(
+    // Only here, where the file holds the table under neither name, is a
+    // table made: and it takes the new name alone, never the era's old one.
+    let mut adapter = toml_edit::Table::new();
+    adapter.insert(
         "app_id",
         toml_edit::value(i64::try_from(id).map_err(|_| format!("{id} is too large"))?),
     );
-    doc.insert("github", Item::Table(github));
+    doc.insert(table_key(new_table), Item::Table(adapter));
     let what = format!(
-        "[github] app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
-         read while industry.toml had no [github]; 2.0 reads it only here, and the workshop, \
+        "{new_table} app_id = {id} added: the app's ID, from {OLD_APP_ID} in {shared}, which 1.0 \
+         read while industry.toml had no {old_table}; 2.0 reads it only here, and the workshop, \
          which reads its own clone of the settings repository, waits until a pull request adds \
          it there"
     );
     Ok(Moved {
         industry: Some((doc.to_string(), what)),
-        unset: held.iter().map(plain).collect(),
+        unset: held.iter().map(|h| plain(h, new_table)).collect(),
     })
 }
 
-/// What [`Rewrite::move_app_id`] gives: `[github] app_id` as industry.toml
-/// writes it, and each layer's unset of [`OLD_APP_ID`].
+/// What [`Rewrite::move_app_id`] gives: the app's ID as industry.toml
+/// writes it in the App table, and each layer's unset of [`OLD_APP_ID`].
 type AppIdMoved = (Option<u64>, Vec<Option<(String, String)>>);
-
-/// 2.0's names for Obeya's settings taken out of `text`, and what each
-/// taking says ([`copy_carried`], #2335): the `[obeya]` table with its
-/// tables, and the `obeya` line under `[workshop]`, whose value the saying
-/// quotes so the person knows what to write in 2.1's names. `top_level` is
-/// as the refusals have it: industry.toml may hold `[obeya]`, a
-/// factory.toml may not, and its line is left where a factory's own list
-/// belongs. None when the file holds neither name, and for a file that is
-/// no TOML: the loader judges what it cannot parse. A carried file is a
-/// fixed point: it holds no 2.0 name for Obeya after the carry.
-pub(crate) fn carry_obeya_out(text: &str, top_level: bool) -> Option<(String, Vec<String>)> {
-    use crate::view::annex::{GUIDE_FROM_2_0, NAME, PLANT, section};
-    let mut doc = text.parse::<DocumentMut>().ok()?;
-    let guide = format!("deploy/README.md, {GUIDE_FROM_2_0:?}");
-    let mut said: Vec<String> = Vec::new();
-    if top_level && doc.get(NAME).is_some() {
-        let held = doc
-            .remove(NAME)
-            .map_or(String::new(), |item| quote_obeya(text, &item));
-        said.push(format!(
-            "[{NAME}] taken out: 2.1 reads none of it, and 2.0 reads none of 2.1's names, so \
-             what is left is what both releases read. Write these lines in 2.1's names in a \
-             pull request on the settings repository ({guide}): the entry as {}, the plant's \
-             settings under {}, the limits under {} and the release under {}. The lines \
-             were:\n{held}",
-            section(NAME, None),
-            section(NAME, Some(PLANT)),
-            section(NAME, Some("limits")),
-            section(NAME, Some("release")),
-        ));
-    }
-    let mut workshop = false;
-    if let Some(w) = doc.get_mut("workshop").and_then(Item::as_table_mut)
-        && let Some(v) = w.remove(NAME)
-    {
-        workshop = true;
-        let on = v.as_bool().unwrap_or(false);
-        let write = match (on, top_level) {
-            (true, _) => format!("write annexes = [{NAME:?}] under [workshop]"),
-            (false, true) => "nothing to write in its place".to_owned(),
-            (false, false) => "write annexes = [] under [workshop], as without a list the \
-                 factory takes industry.toml's"
-                .to_owned(),
-        };
-        let was = v
-            .as_bool()
-            .map_or_else(|| v.to_string().trim().to_owned(), |b| b.to_string());
-        said.push(format!(
-            "[workshop] {NAME} = {was} taken out: 2.1 reads none of it. {write}, in the \
-             same pull request ({guide})."
-        ));
-    }
-    if workshop
-        && doc
-            .get("workshop")
-            .and_then(Item::as_table)
-            .is_some_and(|w| w.is_empty() && !w.is_dotted())
-    {
-        doc.remove("workshop");
-    }
-    (!said.is_empty()).then(|| (doc.to_string(), said))
-}
-
-/// The lines of the file that held 2.0's `[obeya]`, as the person wrote
-/// them: from its header to the next header that is not one of its tables.
-/// The item's own rendering, when the section was written another way
-/// (dotted keys, an inline table) and no header names it.
-fn quote_obeya(text: &str, item: &Item) -> String {
-    use crate::view::annex::NAME;
-    let mut held: Vec<&str> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let header = line.trim_start();
-        let mine = header == format!("[{NAME}]") || header.starts_with(&format!("[{NAME}."));
-        if header.starts_with('[') {
-            inside = mine;
-        }
-        if inside {
-            held.push(line);
-        }
-    }
-    if held.is_empty() {
-        return format!("[{NAME}]\n{item}");
-    }
-    held.join("\n")
-}
 
 /// A settings tree rewritten to the 2.0 form, read but not written.
 #[derive(Debug)]
@@ -619,16 +594,20 @@ impl Rewrite {
         write_files(&files, |i, _| Ok(kept[i]))
     }
 
-    /// Move [`OLD_APP_ID`] from the secrets into industry.toml's `[github]
-    /// app_id`, as [`move_app_id`] decides from `layers`, each layer 1.0
-    /// read the app's ID from by its file name with its text, the shared
-    /// one first. It gives `[github] app_id` as industry.toml then writes
-    /// it, read as plain TOML for settings the loader cannot read, and, for
-    /// each layer, the secret's name and what its unset says, None where it
-    /// holds none: [`unused_secrets`] lists the secret with a plain line, and
-    /// a layer whose value 1.0 did not act as says so instead. A refusal
-    /// changes nothing.
+    /// Move [`OLD_APP_ID`] from the secrets into industry.toml's App table,
+    /// as [`move_app_id`] decides from `layers`, each layer 1.0 read the
+    /// app's ID from by its file name with its text, the shared one first.
+    /// The table a file already has, under either name, keeps its name: the
+    /// move edits that table alone and never moves or renames it, and only
+    /// a file with neither gets the new name. It gives the app's ID as
+    /// industry.toml then writes it, read as plain TOML for settings the
+    /// loader cannot read, and, for each layer, the secret's name and what
+    /// its unset says, None where it holds none: [`unused_secrets`] lists
+    /// the secret with a plain line, and a layer whose value 1.0 did not
+    /// act as says so instead. A refusal changes nothing. The run that
+    /// reads the old-named secret says its notice once.
     pub fn move_app_id(&mut self, layers: &[(String, String)]) -> Result<AppIdMoved, String> {
+        notice_app_id(layers);
         let moved =
             move_app_id(&self.industry.1, layers).map_err(|e| format!("industry.toml: {e}"))?;
         if let Some((text, what)) = moved.industry {
@@ -653,12 +632,20 @@ impl Rewrite {
             );
             self.industry.1 = text;
         }
+        // The ID is read from the table the file holds it under, the new
+        // name answering when it holds both, as the loader reads it.
+        let (old_table, new_table) = table_names();
         let written = self
             .industry
             .1
             .parse::<DocumentMut>()
             .ok()
-            .and_then(|d| d.get("github")?.get("app_id")?.as_integer())
+            .and_then(|d| {
+                let key = [table_key(new_table), table_key(old_table)]
+                    .into_iter()
+                    .find(|k| d.get(k).is_some())?;
+                d.get(key)?.get("app_id")?.as_integer()
+            })
             .and_then(|i| u64::try_from(i).ok())
             .filter(|id| *id > 0);
         Ok((written, moved.unset))
@@ -673,6 +660,7 @@ impl Rewrite {
     /// It decides from the move's own answer, and changes nothing.
     pub fn unmoved_app_id(&self, shared: &str) -> Option<String> {
         let layers = [("industry.env".to_owned(), shared.to_owned())];
+        notice_app_id(&layers);
         match move_app_id(&self.industry.1, &layers) {
             Err(e) => Some(format!("industry.toml: {e}")),
             Ok(moved) => moved.industry.map(|(_, what)| {
@@ -718,17 +706,11 @@ fn write_files(
 /// read, or is not TOML, or a factory directory the loader would refuse,
 /// stops it with the reason. It writes nothing.
 pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
-    rewrite_with(root, false)
-}
-
-/// [`rewrite`], and, when `carry`, 2.0's names for Obeya taken out of the
-/// tree's files too ([`carry_obeya_out`], #2335).
-fn rewrite_with(root: &Path, carry: bool) -> Result<Rewrite, String> {
     let file = "industry.toml";
     let text = std::fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"))?;
     let doc = text
         .parse::<DocumentMut>()
-        .map_err(|e| format!("{file}: {e}"))?;
+        .map_err(|e| crate::parse_error(file, e))?;
     let (dirs, problems) = crate::factory_dirs(root);
     if !problems.is_empty() {
         return Err(problems.join("; "));
@@ -741,21 +723,7 @@ fn rewrite_with(root: &Path, carry: bool) -> Result<Rewrite, String> {
         changes: Vec::new(),
         copied: None,
     };
-    if carry && let Some((new, said)) = carry_obeya_out(&out.industry.1, true) {
-        out.add(file.to_owned(), root.join(file), new.clone(), said);
-        out.industry.1 = new;
-    }
     for (name, dir) in dirs {
-        if carry {
-            let file = format!("factories/{name}/factory.toml");
-            let path = dir.join("factory.toml");
-            // A factory.toml that cannot be read, or is no TOML, is the loader's to judge.
-            if let Ok(text) = std::fs::read_to_string(&path)
-                && let Some((new, said)) = carry_obeya_out(&text, false)
-            {
-                out.add(file, path, new, said);
-            }
-        }
         let file = format!("factories/{name}/instance.env");
         let path = dir.join("instance.env");
         // A factory with no instance.env of its own is the loader's to judge.
@@ -836,20 +804,51 @@ pub fn copy(root: &Path, copy: &Path, rewritten: bool) -> Result<Option<Rewrite>
     Ok(Some(rewrite))
 }
 
-/// The tree under `root` copied to `copy`, a folder that must not be there
-/// yet, all but `.git`, and carried to the form 2.0 and 2.1 both read: the
-/// [`copy`] rewrite, and 2.0's names for Obeya taken out of the copy
-/// ([`carry_obeya_out`], #2335). `industry upgrade`'s check of a new release
-/// carries the host's settings this way, so the checkout loses 2.0's names
-/// through [`Rewrite::write_in`] before the swap and every part then reads
-/// what the check judged. As [`copy`] otherwise: the tree under `root` is
-/// only read, and the copy's rewrite says every change.
-pub fn copy_carried(root: &Path, copy: &Path) -> Result<Rewrite, String> {
-    let copied = copied(root, copy)?;
-    let mut rewrite = rewrite_with(copy, true)?;
-    rewrite.copied = Some(copied);
-    rewrite.write()?;
-    Ok(rewrite)
+/// The files [`crate::load`] reads under `root` as they stand now: a text that
+/// is another one when one of them changed, came or went, and whether a git
+/// run holds the checkout they are in, which may then be between two commits.
+/// A lock of git's that is older than any pull takes is an error, with the
+/// file and what to do. Nothing is read of a file but its time, inode and
+/// length, so it is cheap enough to ask at each request.
+pub fn files_now(root: &Path) -> (String, Result<bool, String>) {
+    use std::fmt::Write as _;
+    let within = |dir: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect()
+    };
+    let factories = root.join("factories");
+    let mut paths = vec![root.join("industry.toml"), root.join(crate::MODELS)];
+    for dir in within(&factories) {
+        paths.extend(within(&dir));
+        paths.push(dir);
+    }
+    paths.push(factories);
+    paths.sort();
+    let mut stand = String::new();
+    for path in paths {
+        // The change time moves with a file's owner and mode too.
+        let m = path.metadata().ok();
+        let m = m.map(|m| (m.ctime(), m.ctime_nsec(), m.ino(), m.len()));
+        let _ = writeln!(stand, "{path:?} {m:?}");
+    }
+    let git = root.ancestors().map(|at| at.join(".git"));
+    let lock = git.into_iter().find(|git| git.exists());
+    let lock = lock.map(|git| git.join("index.lock"));
+    let made = lock
+        .as_ref()
+        .and_then(|l| l.symlink_metadata().ok()?.modified().ok());
+    let held = match (lock, made) {
+        // A time still to come is no age to wait for.
+        (Some(lock), Some(made)) if !made.elapsed().is_ok_and(|age| age.as_secs() < 60) => {
+            Err(format!(
+                "{} is more than a minute old, so a git run there was cut or is not over; \
+                 remove the file once no git runs there",
+                lock.display()
+            ))
+        }
+        (_, made) => Ok(made.is_some()),
+    };
+    (stand, held)
 }
 
 /// The copy [`copy`] makes, and what it read.
@@ -1336,130 +1335,6 @@ mod tests {
         }
     }
 
-    /// 2.0's industry.toml with Obeya on: its own `[obeya]` with the
-    /// tables, and the `obeya` line under `[workshop]`, beside names both
-    /// releases read.
-    const ON_2_0: &str = "\
-timezone = \"Europe/Berlin\"
-
-[obeya]
-url = \"http://obeya.tehas\"
-listen = \"127.0.0.1:9090\"
-model = \"vipassin\"
-
-[obeya.limits]
-tokens = 100
-
-[obeya.release]
-tag = \"v1.0.0\"
-key = \"obeya-minisign.pub\"
-
-[workshop]
-listen = \"127.0.0.1:9091\"
-url = \"http://workshop.tehas\"
-obeya = true
-";
-
-    /// The carry takes 2.0's Obeya names out of industry.toml, quotes the
-    /// lines it took with their headers, and says the 2.1 names to write,
-    /// beside the guide that holds the way.
-    #[test]
-    fn the_carry_takes_obeya_out_of_industry_toml_and_says_the_lines() {
-        let (text, said) = carry_obeya_out(ON_2_0, true).expect("the names are there");
-        let doc: toml::Table = text.parse().expect("the carried file is TOML");
-        assert!(!doc.contains_key("obeya"), "{text}");
-        let workshop = doc["workshop"].as_table().expect("kept");
-        assert!(!workshop.contains_key("obeya"), "{text}");
-        assert!(workshop.contains_key("listen"), "{text}");
-        assert_eq!(said.len(), 2, "{said:#?}");
-        assert!(
-            said[0].contains("url = \"http://obeya.tehas\""),
-            "{}",
-            said[0]
-        );
-        assert!(said[0].contains("[obeya.limits]"), "{}", said[0]);
-        assert!(
-            said[0].contains("key = \"obeya-minisign.pub\""),
-            "{}",
-            said[0]
-        );
-        assert!(said[0].contains("[annex.obeya]"), "{}", said[0]);
-        assert!(said[0].contains("[annex.obeya.plant]"), "{}", said[0]);
-        assert!(said[0].contains("Obeya from 2.0"), "{}", said[0]);
-        assert!(said[1].contains("[workshop] obeya = true"), "{}", said[1]);
-        assert!(said[1].contains("annexes = [\"obeya\"]"), "{}", said[1]);
-        // What the carry left holds no 2.0 name: a fixed point.
-        assert!(carry_obeya_out(&text, true).is_none());
-        // The tree's other names and the lines before [obeya] stay.
-        assert!(text.contains("timezone"), "{text}");
-        assert!(text.contains("listen = \"127.0.0.1:9091\""), "{text}");
-    }
-
-    /// A factory's `obeya = false` becomes `annexes = []` in what the carry
-    /// says, as the refusal says it too: without a list the factory takes
-    /// industry.toml's. An emptied `[workshop]` goes with the line.
-    #[test]
-    fn the_carry_takes_the_factory_line_out_and_the_empty_table_with_it() {
-        let (text, said) =
-            carry_obeya_out("name = \"acme/api\"\n\n[workshop]\nobeya = false\n", false)
-                .expect("the line is there");
-        let doc: toml::Table = text.parse().expect("the carried file is TOML");
-        assert!(!doc.contains_key("workshop"), "{text}");
-        assert!(doc.contains_key("name"), "{text}");
-        assert_eq!(said.len(), 1, "{said:#?}");
-        assert!(said[0].contains("[workshop] obeya = false"), "{}", said[0]);
-        assert!(said[0].contains("annexes = []"), "{}", said[0]);
-        // A [workshop] with other names keeps them and the table.
-        let (text, _) =
-            carry_obeya_out("[workshop]\nobeya = true\nlabel = \"acme\"\n", false).expect("there");
-        let doc: toml::Table = text.parse().expect("TOML");
-        assert_eq!(
-            doc["workshop"].as_table().expect("kept")["label"].as_str(),
-            Some("acme")
-        );
-        // A factory holds no [obeya] of its own: the carry leaves one for the loader.
-        let factory = "[obeya]\nurl = \"http://obeya.tehas\"\n";
-        assert!(carry_obeya_out(factory, false).is_none());
-    }
-
-    /// A file that holds neither name is no change, and a file that is no
-    /// TOML is the loader's to judge, not the carry's.
-    #[test]
-    fn the_carry_changes_nothing_it_holds_nothing_to_take() {
-        assert!(carry_obeya_out("[mcp]\nport = 1\n", true).is_none());
-        assert!(carry_obeya_out("[annex.obeya]\nurl = \"http://obeya.tehas\"\n", true).is_none());
-        assert!(carry_obeya_out("this is = = no toml", true).is_none());
-    }
-
-    /// The carry of a whole tree: industry.toml and each factory file that
-    /// holds a name, the tree itself untouched, and the changes said per
-    /// file.
-    #[test]
-    fn the_carry_of_a_tree_changes_its_files_and_leaves_the_tree() {
-        let dir = testing::TestDir::new("settings-carry");
-        std::fs::write(dir.join("industry.toml"), ON_2_0).unwrap();
-        let api = dir.join("factories/acme-api");
-        let web = dir.join("factories/acme-web");
-        std::fs::create_dir_all(&api).unwrap();
-        std::fs::create_dir_all(&web).unwrap();
-        std::fs::write(api.join("factory.toml"), "[workshop]\nobeya = true\n").unwrap();
-        std::fs::write(web.join("factory.toml"), "name = \"acme/web\"\n").unwrap();
-        let out = rewrite_with(&dir, true).expect("the tree reads");
-        assert_eq!(
-            out.files(),
-            ["industry.toml", "factories/acme-api/factory.toml"]
-        );
-        assert_eq!(out.changes.len(), 3, "{:#?}", out.changes);
-        assert!(
-            std::fs::read_to_string(dir.join("industry.toml"))
-                .unwrap()
-                .contains("[obeya]")
-        );
-        // The plain rewrite carries nothing.
-        let plain = rewrite_with(&dir, false).expect("the tree reads");
-        assert!(plain.files().is_empty(), "{:?}", plain.files());
-    }
-
     /// The file is read as the shell reads it: a line of a here document
     /// that looks like an old name sets nothing and stays, so the document
     /// keeps its lines, and a line that sets another name too stays whole.
@@ -1479,5 +1354,29 @@ obeya = true
             changes,
             ["TEHAS_FIXER_LOGIN dropped: millwright's name before the rename, which nothing reads"]
         );
+    }
+
+    /// The move of the app's ID refuses an industry.toml it cannot parse
+    /// with the parser's error, which quotes the line: a token on it is
+    /// hidden, plain, behind a written line end or behind a colour code,
+    /// and the line's number is still said.
+    #[test]
+    fn a_broken_line_is_refused_without_its_secret() {
+        let sample = redact::secret_samples()
+            .into_iter()
+            .find(|s| s.shape == redact::Shape::HostToken)
+            .expect("the corpus has a host's token");
+        let layers = [("industry.env".to_owned(), format!("{OLD_APP_ID}=7\n"))];
+        let mut shown = Vec::new();
+        for before in ["", r"x\n", "\u{1b}[31m"] {
+            let broken = format!(
+                "[backend]\nkind = \"incus\"\nnote = {before}{}\n",
+                sample.value
+            );
+            let e = move_app_id(&broken, &layers).unwrap_err();
+            assert!(e.contains("line 3"), "{before:?}: {e}");
+            shown.extend(sample.shows_in(&e).then_some(e));
+        }
+        assert!(shown.is_empty(), "the token shows in {shown:#?}");
     }
 }

@@ -22,3 +22,12 @@ network. The same provenance stands in that law's rustdoc.
 
 Take the two files again from those commits, never by hand: an edit
 here would silently change which tree the create is asked about.
+
+`released-parts.tsv` says what the `bootstrap.sh` of each released tehas
+takes, one line a release: its tag, the sha256 of the script as it stands in
+the release's signed tarball, the parts its last `case` names, and the
+options its `plugins` part reads (`-` where it has none). The fake machine
+of `crates/provision/tests/it/lifecycle.rs` refuses with 64 what the release
+refuses, and `create.rs` holds its first tags to the table. A release with
+no files (v2.1.0-alpha.4) has no line. Add a line from the published
+tarball, never from a checkout.

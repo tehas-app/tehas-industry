@@ -65,7 +65,6 @@ fn ids_read_back() {
     round(MarkId::new("m1"));
     round(AttachmentId::new("a1"));
     round(Revision::new("rev"));
-    round(ChangeToken::new("tok"));
     round(Cursor::new("cur"));
     round(CommitId::new("abc1234").unwrap());
     round(Branch::new("fix/typo").unwrap());
@@ -1351,27 +1350,6 @@ fn the_code_host_reads_back() {
             checks
         });
     }
-    for state in [
-        StatusState::Pending,
-        StatusState::Passed,
-        StatusState::Failed,
-        StatusState::Errored,
-    ] {
-        round(Status {
-            name: "tehas".into(),
-            state,
-            about: "ok".into(),
-            link: Some(link()),
-        });
-    }
-    for c in [
-        Compared::Identical,
-        Compared::Behind(1),
-        Compared::Ahead(2),
-        Compared::Diverged,
-    ] {
-        round(c);
-    }
     round(new_change());
     for how in [
         MergeHow::Merge,
@@ -1404,13 +1382,6 @@ fn the_code_host_reads_back() {
         release.published = Some(At::new(1));
         release.files = vec![ReleaseFile::new(FileName::new("tehas.tar.gz").unwrap(), 10)];
         release
-    });
-    round(NewRelease {
-        tag: TagName::new("v2.0.0").unwrap(),
-        title: "2.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
     });
     round(Access::Fetch);
     round(Access::Push);
@@ -1483,7 +1454,6 @@ fn every_write() -> Vec<Write> {
             ticket: t.clone(),
             reason: CloseReason::Done,
         },
-        Write::Reopen { ticket: t.clone() },
         Write::TicketNote {
             ticket: t.clone(),
             body: text("note"),
@@ -1510,10 +1480,6 @@ fn every_write() -> Vec<Write> {
             ticket: t.clone(),
             kind: None,
         },
-        Write::SetPriority {
-            ticket: t.clone(),
-            priority: Priority::Urgent,
-        },
         Write::WaitOn {
             ticket: t.clone(),
             on: item.clone(),
@@ -1527,10 +1493,6 @@ fn every_write() -> Vec<Write> {
             who: AccountId::new("42"),
         },
         Write::AddPart {
-            parent: t.clone(),
-            child: tkey(3),
-        },
-        Write::RemovePart {
             parent: t.clone(),
             child: tkey(3),
         },
@@ -1575,10 +1537,6 @@ fn every_write() -> Vec<Write> {
             markers: edit.clone(),
             since: rev,
         },
-        Write::CloseBlueprint {
-            no: bp(7),
-            done: true,
-        },
         Write::OpenChange(new_change()),
         Write::EditChange {
             no: change,
@@ -1612,30 +1570,6 @@ fn every_write() -> Vec<Write> {
             name: TagName::new("v2.0.0").unwrap(),
             at: commit(),
         },
-        Write::SetStatus {
-            at: commit(),
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::NewRelease(NewRelease {
-            tag: TagName::new("v2.0.0").unwrap(),
-            title: "2.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        Write::Upload {
-            release: ReleaseId::new("r"),
-            name: FileName::new("tehas.tar.gz").unwrap(),
-            file: sum(),
-        },
-        Write::PublishRelease {
-            release: ReleaseId::new("r"),
-        },
         Write::Unknown,
     ]
 }
@@ -1650,7 +1584,6 @@ fn every_receipt() -> Vec<Receipt> {
         Receipt::Change(Posted::new(ChangeNo::new(4).unwrap(), link())),
         Receipt::Proposed(proposed()),
         Receipt::Target(TargetId::new("t")),
-        Receipt::Release(Posted::new(ReleaseId::new("r"), link())),
         Receipt::Edited(link()),
         Receipt::Unknown,
     ]
@@ -1717,7 +1650,7 @@ fn a_summed_write_keeps_no_text() {
     };
     assert_eq!(
         every_write().iter().map(texts).sum::<usize>(),
-        12,
+        11,
         "every body"
     );
     for w in every_write() {
@@ -1771,7 +1704,7 @@ fn a_body_whose_sum_is_not_given_refuses_the_write() {
             assert_eq!(got, Ok(w));
         }
     }
-    assert_eq!(refused, 12, "every body");
+    assert_eq!(refused, 11, "every body");
     // A lookup that holds other texts makes no guess either.
     let note = Write::Comment {
         on: bp(1),
@@ -2173,4 +2106,64 @@ fn a_merged_change_with_no_merge_commit_reads_back() {
     };
     round(with);
     round(without);
+}
+
+#[test]
+fn the_named_answers_and_the_new_fields_read_back() {
+    round(Named::new(
+        ProjectName::new("acme/b"),
+        false,
+        Item::Change(ChangeNo::new(9).unwrap()),
+        WebLink::new("https://example.test/acme/b/c/9").unwrap(),
+        6,
+        13,
+    ));
+    round(SitePage::Project);
+    round(SitePage::Tickets(Filter {
+        open: Some(true),
+        carrying: vec![Mark::Epic],
+        ..Default::default()
+    }));
+    round(SitePage::Unknown);
+    // A page of a kind this copy does not know reads as its Unknown.
+    let board: SitePage = from_node(map(vec![("type", text("board"))])).unwrap();
+    assert_eq!(board, SitePage::Unknown);
+    // Old records: the fields this copy added read as none.
+    let held: MarkHeld = from_node(map(vec![
+        ("mark", to_node(&Mark::Epic).unwrap()),
+        ("id", to_node(&MarkId::new("m1")).unwrap()),
+    ]))
+    .unwrap();
+    assert_eq!(held.created, None);
+    let part: Part = from_node(map(vec![
+        ("key", to_node(&Ref::Here(tkey(2))).unwrap()),
+        ("open", Node::Bool(true)),
+    ]))
+    .unwrap();
+    assert_eq!(part.title, None);
+    assert_eq!(part.link, None);
+    let change: TicketChange = from_node(map(vec![
+        ("digest", to_node(&digest()).unwrap()),
+        ("text", text("its text")),
+        ("closed", Node::Null),
+    ]))
+    .unwrap();
+    assert!(change.parts.is_empty());
+    // With the fields, they read back as written.
+    let mut part = Part::new(Ref::Here(tkey(2)), true);
+    part.title = Some("a part".into());
+    part.link = Some(link());
+    round(part);
+    let mut held = MarkHeld::new(Mark::Epic, MarkId::new("m1"));
+    held.created = Some(At::new(1_700_000_000));
+    round(held);
+    let mut change = TicketChange::new(digest());
+    change.parts = vec![Part::new(
+        Ref::Elsewhere {
+            project: ProjectName::new("other/project"),
+            item: ItemName::new("other/project 12"),
+        },
+        true,
+    )];
+    round(change);
 }

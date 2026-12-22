@@ -1,14 +1,16 @@
 //! What the ticket pages reach through tehas's ports (I4 slice 17): a
 //! ticket as the board reads it (`Board::work_item`), whether a number is
-//! a ticket (`Tickets::what_is`), and a person's press, applied as them
-//! (`TicketWrites::apply`). Each runs as one pass of `ports::blocking`, its
-//! handles made in it and dropped with it, so a task never shares one.
-//! What comes back is the ports' outcomes, never GitHub's words.
+//! a ticket (`Tickets::what_is`), and a person's press. The press acts as
+//! the person, whose token the workshop's lender lends to the adapter host
+//! for the pass alone: a key of no session answers signed out with nothing
+//! sent. The reads run as one pass of the seam's `blocking`, their handles
+//! made in it and dropped with it, so a task never shares one. What comes
+//! back is the ports' outcomes, never GitHub's words.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use github_client::ports::{self, WORKSHOP_PAGE};
+use port_site::{callers, pass};
 use tehas_ports::{
     Actor, Applied, BoardAsk, Caller, ChangeStates, CommentId, Depth, HappenedKind, Item, Outcome,
     PersonKey, Posted, Scope, Sent, Site, Step, StepPart, Unread, Window, WorkItem,
@@ -44,14 +46,10 @@ pub fn page_ask() -> BoardAsk {
     ask
 }
 
-/// The key a person's user token is held under: one per login, so every
-/// session of theirs presses with the token it was signed in with.
-pub fn person_key(login: &str) -> PersonKey {
-    PersonKey::new(format!("workshop:{}", login.to_ascii_lowercase()))
-}
-
 /// Ticket `n` as the board reads it, as the App; None when there is no
-/// such ticket (a change's number is none).
+/// such ticket (a change's number is none). The board is refused to a
+/// person's own handle on the real host, so this road has no person's
+/// spelling: whoever asks, the read is the App's.
 ///
 /// A ticket the page's ask cannot read whole is read again with less, so
 /// it is never blank: more open changes closing it than [`CHANGES`] (a
@@ -60,22 +58,11 @@ pub fn person_key(login: &str) -> PersonKey {
 /// whole reads its notes cut (`Depth::Cut`), with `more`. Its history and
 /// marks are read as asked either way, so its state and presses stand.
 pub async fn work_item(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
-    work_item_as(site, APP, WORKSHOP_PAGE, n).await
-}
-
-/// [`work_item`], read as `by` under `caller`: Obeya's acts read a ticket
-/// as the person who presses (I4 slice 20b).
-pub async fn work_item_as(
-    site: &Arc<dyn Site>,
-    by: Actor,
-    caller: Caller,
-    n: u64,
-) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
-    let got = ports::blocking(site, caller, move |h| {
-        let mut board = h.board(&by)?;
+    let got = pass::blocking(site, callers::WORKSHOP_PAGE, move |h| {
+        let mut board = h.board(&APP)?;
         let mut ask = page_ask();
         let (mut no_changes, mut cut_notes) = (false, false);
         loop {
@@ -119,7 +106,7 @@ pub async fn is_ticket(site: &Arc<dyn Site>, n: u64) -> Result<bool, Outcome> {
     let Some(number) = NonZeroU64::new(n) else {
         return Ok(false);
     };
-    let got = ports::blocking(site, WORKSHOP_PAGE, move |h| {
+    let got = pass::blocking(site, callers::WORKSHOP_PAGE, move |h| {
         h.tickets(&APP)?.what_is(number)
     })
     .await;
@@ -130,7 +117,8 @@ pub async fn is_ticket(site: &Arc<dyn Site>, n: u64) -> Result<bool, Outcome> {
     }
 }
 
-/// What a press came to.
+/// What a press came to. A press acts as the person, whose token the
+/// workshop's lender lends to the adapter host for the pass alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pressed {
     /// Every part was applied; the note's address, when it posted one.
@@ -150,12 +138,15 @@ pub enum Pressed {
     Failed(Outcome),
 }
 
-/// Applies `step` to ticket `n` as the person whose key is `person`.
+/// Applies `step` to ticket `n` as the person whose session key is `person`.
 pub async fn press(site: &Arc<dyn Site>, person: PersonKey, n: u64, step: Step) -> Pressed {
-    press_as(site, WORKSHOP_PAGE, person, n, step).await
+    press_as(site, callers::WORKSHOP_PAGE, person, n, step).await
 }
 
-/// [`press`], under `caller`.
+/// [`press`], under `caller`. A press acts as the person through
+/// `TicketWrites::apply`; the adapter host asks this workshop's lender for
+/// the person's token on each call, and a key of no session answers signed
+/// out with nothing sent.
 pub async fn press_as(
     site: &Arc<dyn Site>,
     caller: Caller,
@@ -166,7 +157,7 @@ pub async fn press_as(
     let Some(key) = ticket_chat::key(n) else {
         return Pressed::Failed(Outcome::NotFound);
     };
-    let got = ports::blocking(site, caller, move |h| {
+    let got = pass::blocking(site, caller, move |h| {
         Ok(h.ticket_writes(&Actor::Person(person))?.apply(&key, &step))
     })
     .await;
@@ -197,20 +188,58 @@ fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>))
 
 /// What a page says of `o`, in a plain sentence.
 pub fn says(o: &Outcome) -> String {
+    says_as(port_site::entry::label(), o)
+}
+
+/// [`says`], with the adapter's name given.
+fn says_as(adapter: &str, o: &Outcome) -> String {
     match o {
-        Outcome::SignedOut => "GitHub no longer takes your sign-in. Sign in again.".to_owned(),
-        Outcome::Forbidden => "GitHub does not allow this here.".to_owned(),
-        Outcome::NotFound => "GitHub has no such ticket.".to_owned(),
+        Outcome::SignedOut => format!("{adapter} no longer takes your sign-in. Sign in again."),
+        Outcome::Forbidden => format!("{adapter} does not allow this here."),
+        Outcome::NotFound => format!("{adapter} has no such ticket."),
         Outcome::Spent { until, .. } => format!(
-            "GitHub's budget for this is spent until {}. Try again then.",
+            "{adapter}'s budget for this is spent until {}. Try again then.",
             chrono::DateTime::from_timestamp(until.secs(), 0)
                 .map_or_else(|| "later".to_owned(), |t| t.format("%H:%M UTC").to_string())
         ),
         Outcome::Unavailable { .. } => {
-            "GitHub could not be reached just now. Look again in a minute.".to_owned()
+            format!("{adapter} could not be reached just now. Look again in a minute.")
         }
         Outcome::Conflict(_) => "The ticket changed meanwhile. Look again.".to_owned(),
-        Outcome::Refused(_) => "GitHub refused it.".to_owned(),
-        Outcome::Unread(_) => "GitHub's answer could not be read.".to_owned(),
+        Outcome::Refused(_) => format!("{adapter} refused it."),
+        Outcome::Unread(_) => format!("{adapter}'s answer could not be read."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
+
+    use super::says_as;
+
+    /// Every refusal names the adapter by the label given, and a ticket
+    /// that changed meanwhile names nobody.
+    #[test]
+    fn a_refusal_is_said_with_the_label_given() {
+        for o in [
+            Outcome::SignedOut,
+            Outcome::Forbidden,
+            Outcome::NotFound,
+            Outcome::Spent {
+                pool: Pool::Writes,
+                until: At::new(1_793_280_030),
+            },
+            Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::No,
+            },
+            Outcome::Refused(Refusal::Invalid),
+            Outcome::Unread(Unread::Malformed),
+        ] {
+            let said = says_as("Forge", &o);
+            assert!(said.starts_with("Forge"), "{o:?}: {said}");
+        }
+        let said = says_as("Forge", &Outcome::Conflict(Lost::Changed));
+        assert_eq!(said, "The ticket changed meanwhile. Look again.");
     }
 }

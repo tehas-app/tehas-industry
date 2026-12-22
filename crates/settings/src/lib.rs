@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! # industry.toml
-//! [github]
+//! [adapter]
 //! app_id = 123456        # the one GitHub App industry acts as, for every
 //!                        # factory, the workshop and millwright.
 //!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
@@ -207,7 +207,7 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [annex.obeya.release]          # needed by industry annex apply
-//! tag = "v2.0.0-rc.4"            # the release of tehas-obeya to run: one whose
+//! tag = "v2.0.0"                 # the release of tehas-obeya to run: one whose
 //!                                # declaration fits this industry
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
@@ -361,6 +361,10 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
+/// Old public names kept for one release, written by the rename codemod
+/// from its reviewed map: a reader meets an old name, answers with the new
+/// one and says so until the release that stops reading it.
+pub mod carry;
 mod checkout;
 mod edit;
 pub mod envfile;
@@ -383,7 +387,7 @@ pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, copy, copy_carried, is_instance, rewrite, unused_secrets};
+pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -665,8 +669,8 @@ pub struct Settings {
     /// `[models]`: the model of each role for every factory on industry's
     /// models; a factory's own `[models]` wins key by key.
     pub models: RoleModels,
-    /// The GitHub App industry acts as, when `[github]` is there.
-    pub github: Option<Github>,
+    /// The GitHub App industry acts as, when `[adapter]` is there.
+    pub github: Option<AdapterApp>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -682,12 +686,12 @@ pub type Refused = BTreeMap<String, Vec<String>>;
 
 impl Settings {
     /// The login factory `name` posts as: its own app's when its
-    /// `factory.toml` has `[github]`, else `industry`, industry's app's.
+    /// `factory.toml` has `[adapter]`, else `industry`, industry's app's.
     pub fn bot_of(&self, name: &str, industry: &str) -> String {
         self.factories
             .get(name)
             .and_then(|f| f.app.as_ref())
-            .map_or_else(|| industry.to_owned(), FactoryGithub::login)
+            .map_or_else(|| industry.to_owned(), FactoryAdapter::login)
     }
 
     /// How `factory`'s tickets are kept: its own `[workshop] tickets`, else
@@ -1201,7 +1205,7 @@ const WIZARD: &str = "wizard";
 /// factories = ["acme-web"]        # the factories it decides for
 /// ```
 ///
-/// It acts as the app in `[github]`, and its key for the gateway is
+/// It acts as the app in `[adapter]`, and its key for the gateway is
 /// `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Millwright {
@@ -1221,16 +1225,16 @@ pub struct Decides {
 /// Millwright's name as the gateway's caller.
 pub const MILLWRIGHT: &str = "millwright";
 
-/// `[github]`: the one GitHub App industry acts as. Its private key is a
+/// `[adapter]`: the one GitHub App industry acts as. Its private key is a
 /// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Github {
+pub struct AdapterApp {
     pub app_id: u64,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GithubFile {
+struct AdapterFile {
     app_id: u64,
 }
 
@@ -1242,10 +1246,170 @@ pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
 pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// The variable in a factory's own secrets layer, `<factory>.env`, that
-/// holds the private key of the factory's own app (`[github] app_id` in its
+/// holds the private key of the factory's own app (`[adapter] app_id` in its
 /// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
 /// never pushed to the factory as a token.
 pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
+
+/// The new spellings of the App's secret names. The old ones stand beside
+/// them in [`APP_SECRET_PAIRS`]; `INDUSTRY_GITHUB_APP_KEY` is [`GITHUB_APP_KEY`],
+/// `INDUSTRY_GITHUB_CLIENT_ID` is [`GITHUB_CLIENT_ID`] and
+/// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
+pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
+pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
+pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
+pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
+
+/// The owner-held App secrets: the old spelling of each name and its new
+/// one, the five pairs in one place. The renaming is the owner's own hand,
+/// not the codemod's: until that word and for one release after it, industry
+/// reads both spellings and the new name wins. A different word of the owner
+/// moves this table and nothing else. A pair nothing reads today still stands
+/// here: a reader of it will find the pair, the notice and the removal date.
+pub const APP_SECRET_PAIRS: [(&str, &str); 5] = [
+    ("INDUSTRY_GITHUB_APP_ID", ADAPTER_APP_ID),
+    (GITHUB_APP_KEY, ADAPTER_APP_KEY),
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", ADAPTER_APP_INSTALLATION),
+    (GITHUB_CLIENT_ID, ADAPTER_CLIENT_ID),
+    (GITHUB_CLIENT_SECRET, ADAPTER_CLIENT_SECRET),
+];
+
+/// Names that go without a new one, read with a notice until 2.3: (kind,
+/// old). Beside [`APP_SECRET_PAIRS`] and the carry module's table: a name in
+/// any of the three is read with a notice in 2.2 and read no more in 2.3.
+/// A reader that meets one of these says the line of [`gone_notice`].
+#[rustfmt::skip]
+pub const GONE: &[(&str, &str)] = &[
+    ("flag", "--github-api"),
+    ("flag", "--github-web"),
+];
+
+/// The notice for a name that goes without a new one, if it stands in
+/// [`GONE`]: the one line a reader prints or logs when it meets it. The
+/// line names the old name, the release that reads it and the one that
+/// stops, and never any value given with it.
+pub fn gone_notice(kind: &str, old: &str) -> Option<String> {
+    GONE.iter()
+        .any(|(k, o)| *k == kind && *o == old)
+        .then(|| {
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: the name goes without a new one",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+}
+
+/// An owner-held App secret a reader asks for, one of [`APP_SECRET_PAIRS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppSecret {
+    /// The app's ID.
+    Id,
+    /// The app's private key.
+    Key,
+    /// The installation to mint under.
+    Installation,
+    /// The sign-in client's id.
+    ClientId,
+    /// The sign-in client's secret.
+    ClientSecret,
+}
+
+impl AppSecret {
+    /// Both spellings of the name, the new one first: a reader takes
+    /// whichever is set, and the new name wins.
+    pub fn names(self) -> [&'static str; 2] {
+        let i = match self {
+            AppSecret::Id => 0,
+            AppSecret::Key => 1,
+            AppSecret::Installation => 2,
+            AppSecret::ClientId => 3,
+            AppSecret::ClientSecret => 4,
+        };
+        let (old, new) = APP_SECRET_PAIRS[i];
+        [new, old]
+    }
+
+    /// The one line the run says when a loader reads the pair's old
+    /// spelling: the carry module's notice when it carries the name, and
+    /// the carry's own words when it does not. The line names the
+    /// variable, the name it became, the release that reads it and the
+    /// one that stops, and never any value it holds.
+    pub(crate) fn notice(self) -> String {
+        let [new, old] = self.names();
+        carry::notice("variable", old).unwrap_or_else(|| {
+            format!(
+                "variable `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                carry::DEPRECATED_IN,
+                carry::REMOVED_IN
+            )
+        })
+    }
+}
+
+/// The old spellings whose notice this run has said: a loader that reads
+/// an old name says the carry's notice once, whatever the number of reads,
+/// so a person sees one notice per old name per run. True when this read
+/// said it. The line names the variable, never a value.
+pub(crate) fn secret_notice(which: AppSecret) -> bool {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static SAID: LazyLock<Mutex<HashSet<&'static str>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+    let [_, old] = which.names();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.insert(old) {
+        return false;
+    }
+    eprintln!("{}", which.notice());
+    true
+}
+
+/// The value of an App secret read through `secret`, a reader closure over
+/// a name: the new spelling's when it is set, else the old one's, a value
+/// of spaces only being unset. Both names are read, the new first; when
+/// the old spelling answers, the run says the carry's notice once per name.
+pub fn app_secret_of(which: AppSecret, secret: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let [new, old] = which.names();
+    let filled = |n: &str| secret(n).filter(|v| !v.trim().is_empty());
+    let (got_new, got_old) = (filled(new), filled(old));
+    if got_new.is_some() {
+        return got_new;
+    }
+    let v = got_old?;
+    // The old spelling answered: the run says the carry's notice for it,
+    // once per name, naming the variable and never its value.
+    secret_notice(which);
+    Some(v)
+}
+
+/// The value of an App secret from the secrets text, through [`app_secret_of`].
+pub fn app_secret(secrets: &str, which: AppSecret) -> Option<String> {
+    app_secret_of(which, |n| envfile::value_of(secrets, n))
+}
+
+/// The value of an App secret kept as its own file under `dir`: the file of
+/// the new name when it is there, else the old one's. A folder with neither
+/// is a fresh host's: the error names the new file, the one 2.3 keeps.
+pub fn app_secret_file(dir: &Path, which: AppSecret) -> Result<String, String> {
+    let [new, old] = which.names();
+    // The new name's file, when it stands, answers; a broken one there is a
+    // failure, not a cue to take the old one. The old file answers while it
+    // stands, as it has until the owner's hand renames it. A folder with
+    // neither is a fresh host's: the refusal names the new spelling alone,
+    // the one 2.3 keeps reading.
+    if dir.join(new).exists() {
+        secrets::secret(&dir.join(new))
+    } else if dir.join(old).exists() {
+        // The old name's file stands alone: the run says the carry's
+        // notice for it, once per name, naming the variable.
+        secret_notice(which);
+        secrets::secret(&dir.join(old))
+    } else {
+        secrets::secret(&dir.join(new))
+    }
+}
 
 /// The token a factory's cycles used before tehas v0.27.0, which refuses it.
 /// `factory create` leaves it out of the factory's tokens, and
@@ -1271,36 +1435,60 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
         .iter()
         .filter(|(name, _)| name == "GH_TOKEN")
         .map(|_| {
-            "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
+            "GH_TOKEN is refused: industry acts as the app in [adapter], never as a user; take it out"
                 .to_owned()
         })
         .collect()
 }
 
-/// What load says of settings that need the app and have no `[github]`.
-const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+/// What load says of settings that need the app and have no `[adapter]`.
+const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
-/// The ID of the app industry acts as: `[github] app_id`, else
-/// [`NO_GITHUB`]. The one place every command and part gets the ID.
-pub fn app_id(s: &Settings) -> Result<u64, String> {
-    github_app_id(s.github)
+/// The settings file's table kept by the carry: read until 2.3 with the
+/// notice the carry table owns. The load takes the new name; when a file
+/// holds both tables the new name wins, and the notice still says the old
+/// one should come out. The pair of fields stands beside each table the map
+/// carries, and the notice's old name comes from the table itself.
+fn carried_adapter<T>(file: &str, now: Option<T>, old: Option<T>) -> (Option<T>, Vec<String>) {
+    let notes = old
+        .is_some()
+        .then(|| {
+            carry::CARRY
+                .iter()
+                .find(|(kind, _, _)| *kind == "setting")
+                .and_then(|(_, old_name, _)| carry::notice("setting", old_name))
+                .map(|n| format!("{file}: {n}"))
+        })
+        .flatten()
+        .into_iter()
+        .collect();
+    (now.or(old), notes)
 }
 
-/// [`app_id`] of `github`, the settings' `[github]`, for a view that keeps
+/// The ID of the app industry acts as: `[adapter] app_id`, else
+/// [`NO_ADAPTER`]. The one place every command and part gets the ID.
+pub fn app_id(s: &Settings) -> Result<u64, String> {
+    adapter_app_id(s.github)
+}
+
+/// [`app_id`] of `github`, the settings' `[adapter]`, for a view that keeps
 /// it.
-fn github_app_id(github: Option<Github>) -> Result<u64, String> {
-    github.map(|g| g.app_id).ok_or_else(|| NO_GITHUB.to_owned())
+fn adapter_app_id(github: Option<AdapterApp>) -> Result<u64, String> {
+    github
+        .map(|g| g.app_id)
+        .ok_or_else(|| NO_ADAPTER.to_owned())
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`GITHUB_APP_KEY`].
+/// [`ADAPTER_APP_KEY`], else the old [`GITHUB_APP_KEY`]. A host with neither
+/// is a fresh one: the refusal names the new spelling alone, the one 2.3
+/// keeps reading.
 pub fn app_key(secrets: &str) -> Result<String, String> {
-    envfile::value_of(secrets, GITHUB_APP_KEY)
-        .filter(|v| !v.trim().is_empty())
-        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+    app_secret(secrets, AppSecret::Key)
+        .ok_or_else(|| format!("{ADAPTER_APP_KEY} is not in industry's secrets"))
 }
 
 /// The private key of a factory's own app from `secrets` (the factory's
@@ -1310,7 +1498,7 @@ pub fn factory_app_key(secrets: &str, factory: &str) -> Result<String, String> {
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             format!(
-                "{factory} has [github] app_id and {FACTORY_APP_KEY} is not in its secrets: \
+                "{factory} has [adapter] app_id and {FACTORY_APP_KEY} is not in its secrets: \
                  sudo industry secrets set {FACTORY_APP_KEY} --factory {factory}"
             )
         })
@@ -1337,23 +1525,34 @@ pub struct Gateway {
     /// checks of a model in it add nothing.
     pub catalog: Option<Models>,
     /// `adapter_listen`: where the adapter listener takes the factories'
-    /// mutual TLS (issue #1773, building). None: no adapter listener. Set,
-    /// [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`] are too.
+    /// mutual TLS (issue #1773, building). Every industry has the listener:
+    /// None does not take it away, it stands on the gateway's own listen
+    /// address at port 8481 with the name and the certificate industry
+    /// makes. Set, [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`]
+    /// are too, which the load checks; a name without an address is refused
+    /// as well.
     pub adapter_listen: Option<std::net::SocketAddr>,
-    /// `adapter_cert`: the absolute path of the adapter listener's
-    /// certificate chain, PEM.
+    /// `adapter_cert`: the adapter listener's certificate chain, PEM, as
+    /// this reader reads it: the named absolute path, or the named path
+    /// inside the settings checkout joined to the checkout the load read.
+    /// A name inside the checkout is the shape a certificate tracked in
+    /// the settings repository is named by, so each reader finds it in
+    /// its own clone.
     pub adapter_cert: Option<PathBuf>,
     /// `adapter_cert_key`: the absolute path of that certificate's private
-    /// key, PEM. A path only: the key is never in the settings.
+    /// key, PEM. A path only: the key is never in the settings, and a
+    /// relative name is refused, so no settings checkout can hold one.
     pub adapter_cert_key: Option<PathBuf>,
     /// `adapter_name`: the host name factories reach the adapter listener
     /// by, which [`Gateway::adapter_cert`] names; a factory refuses an
-    /// address. Optional: without it no factory is given the listener
-    /// ([`view::adapter_upstream`]).
+    /// address. Optional: the listener still stands, answering the name
+    /// industry's own certificate is made for; without it no factory is
+    /// given the listener ([`view::adapter_upstream`]).
     pub adapter_name: Option<String>,
-    /// `adapter_cert_next`: the absolute path of the certificate the
-    /// listener moves to at its next rotation, PEM, of another key. It is
-    /// read at load for its name, its key type and its pin, as
+    /// `adapter_cert_next`: the path of the certificate the listener moves
+    /// to at its next rotation, PEM, of another key, named absolutely or
+    /// inside the settings checkout and read as [`Gateway::adapter_cert`]
+    /// is. It is read at load for its name, its key type and its pin, as
     /// `adapter_cert` is; the listener serves `adapter_cert`.
     pub adapter_cert_next: Option<PathBuf>,
     /// The sha256 of the listener's server keys, read at load from
@@ -1601,7 +1800,7 @@ pub fn developer_key_env(name: &str) -> String {
 
 /// What every key that reads a factory through industry's MCP is named with:
 /// see [`mcp_key_env`].
-pub const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
+const MCP_KEY_PREFIX: &str = "INDUSTRY_MCP_KEY_";
 /// The variable in industry's secrets holding the key for factory
 /// `project`'s MCP server.
 pub fn mcp_key_env(project: &str) -> String {
@@ -1912,11 +2111,11 @@ pub struct Factory {
     pub remanufacture: Remanufacture,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
-    /// Its own `[github]`: the GitHub App it acts as in place of
+    /// Its own `[adapter]`: the GitHub App it acts as in place of
     /// industry's, with its own installation and rate budget. Its key is
     /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
     /// industry's app.
-    pub app: Option<FactoryGithub>,
+    pub app: Option<FactoryAdapter>,
     /// Its `[om] outbox`: the absolute path of the tehas-om outbox whose
     /// drafts `industry om intake` files on its repository. None: it takes
     /// no field reports.
@@ -1947,21 +2146,23 @@ pub struct Factory {
     /// listener forwards its requests to (issue #1773, building), by host:
     /// each `https://<host>` and its `credential` flag. `person` reaches
     /// only a host whose flag is true, `none` only one whose flag is
-    /// false. Empty, or left out: every request is refused.
-    pub adapter_origins: BTreeMap<String, bool>,
+    /// false. `None`, left out: the origins of the vetted entry. A list
+    /// that is written is held to as it stands: an empty one refuses every
+    /// request.
+    pub adapter_origins: Option<BTreeMap<String, bool>>,
 }
 
-/// A factory's own `[github]`: its app's ID and slug. The slug is written
+/// A factory's own `[adapter]`: its app's ID and slug. The slug is written
 /// down, not looked up, because the hosts that need the factory's login
 /// (the workshop's chat) hold no key of the factory's; `factory create`
 /// checks it against GitHub's answer for the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FactoryGithub {
+pub struct FactoryAdapter {
     pub app_id: u64,
     pub slug: String,
 }
 
-impl FactoryGithub {
+impl FactoryAdapter {
     /// The app's login as REST gives it, `<slug>[bot]`.
     pub fn login(&self) -> String {
         queue::login::bot_login(&self.slug)
@@ -2235,7 +2436,12 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    github: Option<GithubFile>,
+    adapter: Option<AdapterFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<AdapterFile>,
     /// The concierge's table, with its limits and factories.
     #[serde(rename = "concierge")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2563,7 +2769,12 @@ struct FactoryFile {
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
     models: Option<BTreeMap<String, String>>,
-    github: Option<FactoryGithubFile>,
+    adapter: Option<FactoryAdapterFile>,
+    /// The old table name, carried: read until 2.3 with a deprecation
+    /// notice, whose words the carry table owns. `[adapter]` wins when a
+    /// file holds both.
+    #[serde(rename = "github", default)]
+    github_carried: Option<FactoryAdapterFile>,
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
     adapter_spki: Option<Vec<String>>,
@@ -2599,10 +2810,10 @@ struct FactorySandboxFile {
     enabled: Option<bool>,
 }
 
-/// A factory's `[github]` as written.
+/// A factory's `[adapter]` as written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FactoryGithubFile {
+struct FactoryAdapterFile {
     app_id: u64,
     slug: String,
 }
@@ -3944,9 +4155,18 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
 }
 
 /// A parser's error about `file`, with what looks secret in it hidden: the
-/// error quotes the line it stopped at.
+/// error quotes the line it stopped at. Only the error is masked, so the
+/// file is named by its whole path even where a folder's name looks
+/// secret. Every reader of a settings file says its parser's error
+/// through this or [`masked`].
 fn parse_error(file: &str, e: impl std::fmt::Display) -> String {
-    redact::mask(&format!("{file}: {e}"))
+    format!("{file}: {}", masked(e))
+}
+
+/// A parser's error with what looks secret in it hidden, for a caller that
+/// names the file itself.
+fn masked(e: impl std::fmt::Display) -> String {
+    redact::mask(&e.to_string())
 }
 
 /// The factories of the tree under `root`, by name and directory, in name
@@ -4216,11 +4436,13 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = ignored;
     let workshop_file = file.workshop;
-    let github = file.github.map(|g| {
+    let (adapter, carried) = carried_adapter("industry.toml", file.adapter, file.github_carried);
+    notes.extend(carried);
+    let github = adapter.map(|g| {
         if g.app_id == 0 {
-            problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
+            problems.push("industry.toml: [adapter] app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: g.app_id }
+        AdapterApp { app_id: g.app_id }
     });
     let alerts = alerts_of(
         "industry.toml",
@@ -4306,10 +4528,10 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
         // Not a refusal: 1.0 loaded such settings, so 2.0 does too. A host
-        // made with `industry github setup` waits for the pull request that
-        // adds `[github]`, and each command that acts as the app asks for
+        // without an app waits for the pull request that
+        // adds `[adapter]`, and each command that acts as the app asks for
         // it by [`app_id`].
-        notes.push(NO_GITHUB_NOTE.to_owned());
+        notes.push(NO_ADAPTER_NOTE.to_owned());
     }
     let millwright = file
         .millwright
@@ -4554,7 +4776,7 @@ fn renamed_notes(
         .map(|(at, value)| {
             format!(
                 "{at} {value:?} names tehas's old repository; it is {RELEASE_REPO_DEFAULT:?} \
-                 now, and GitHub redirects the old name only until it is used again"
+                 now, and github.com redirects the old name only until it is used again"
             )
         })
         .collect()
@@ -4610,7 +4832,7 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
         let at = format!("industry.toml: skills {:?}", f.repo);
         let mut ok = true;
         if !is_repo(&f.repo) {
-            problems.push(format!("{at}: repo is not owner/name on GitHub"));
+            problems.push(format!("{at}: repo is not owner/name"));
             ok = false;
         } else if out.iter().any(|r| r.repo.eq_ignore_ascii_case(&f.repo)) {
             problems.push(format!("{at}: twice; one [[skills]] per repository"));
@@ -4930,8 +5152,8 @@ struct Given<'a> {
     models: &'a RoleModels,
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
-    /// Industry's `[github]`.
-    github: Option<Github>,
+    /// Industry's `[adapter]`.
+    github: Option<AdapterApp>,
     /// How many plugins `[[plugin]]` offers: the factory's
     /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
     plugins: usize,
@@ -5082,7 +5304,7 @@ fn factory(
                     ));
                 }
             }
-            Err(e) => problems.push(format!("{at}/models.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/{MODELS}"), e)),
         }
         if let Ok(found) = credentials_in_models(models) {
             problems.extend(
@@ -5101,7 +5323,7 @@ fn factory(
                     .iter()
                     .map(|k| credential(&format!("{at}/settings.json"), k)),
             ),
-            Err(e) => problems.push(format!("{at}/settings.json: {e}")),
+            Err(e) => problems.push(parse_error(&format!("{at}/settings.json"), e)),
         }
     }
 
@@ -5120,7 +5342,7 @@ fn factory(
     let Some(file) = file else {
         return Err(problems);
     };
-    let ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
+    let mut ignored = ignored_notes(&format!("{at}/factory.toml"), &raw, &FACTORY_IGNORED);
     if !is_tag(&file.tag) {
         problems.push(format!(
             "{at}/factory.toml: tag {:?} is not a release tag (vX.Y.Z)",
@@ -5277,22 +5499,30 @@ fn factory(
             Remanufacture::default()
         }
     };
-    let app = file.github.map(|g| FactoryGithub {
+    let (app_file, carried) = carried_adapter(
+        &format!("{at}/factory.toml"),
+        file.adapter,
+        file.github_carried,
+    );
+    ignored.extend(carried);
+    let app = app_file.map(|g| FactoryAdapter {
         app_id: g.app_id,
         slug: g.slug,
     });
     if let Some(g) = &app {
         let id = g.app_id;
         if id == 0 {
-            problems.push(format!("{at}/factory.toml: github app_id 0 is not an ID"));
+            problems.push(format!(
+                "{at}/factory.toml: [adapter] app_id 0 is not an ID"
+            ));
         } else if given.github.is_some_and(|i| i.app_id == id) {
             problems.push(format!(
-                "{at}/factory.toml: github app_id {id} is industry's own app; take [github] out to act as it"
+                "{at}/factory.toml: [adapter] app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
         if !is_login(&g.slug) {
             problems.push(format!(
-                "{at}/factory.toml: github slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
+                "{at}/factory.toml: [adapter] slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
                 g.slug
             ));
         }
@@ -5398,16 +5628,17 @@ fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>)
 /// A factory's `adapter_origins` as written, checked, by host: each
 /// origin `https://<host>` alone, with no path, query, user info or port,
 /// its host a lower-case DNS name, none twice, each with its `credential`
-/// flag written. Left out, or empty: none, and the listener refuses every
-/// request.
+/// flag written. Left out: `None`, and the listener takes the origins of
+/// the vetted entry. Written and empty: the empty list, which closes the
+/// factory.
 fn adapter_origins(
     at: &str,
     origins: Option<Vec<AdapterOriginFile>>,
     problems: &mut Vec<String>,
-) -> BTreeMap<String, bool> {
+) -> Option<BTreeMap<String, bool>> {
     let file = format!("{at}/factory.toml");
     let mut out = BTreeMap::new();
-    for o in origins.unwrap_or_default() {
+    for o in origins? {
         let origin = &o.origin;
         let Some(host) = origin.strip_prefix("https://") else {
             problems.push(format!("{file}: adapter_origins {origin:?} is not https"));
@@ -5435,7 +5666,7 @@ fn adapter_origins(
             problems.push(format!("{file}: adapter_origins {origin:?} twice"));
         }
     }
-    out
+    Some(out)
 }
 
 /// A host the adapter listener takes in a request: a DNS name in lower
@@ -5536,7 +5767,8 @@ impl Settings {
         let catalog = if f.has_own_models() {
             let p = f.dir.join(MODELS);
             let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            serde_json::from_str::<Models>(&t).map_err(|e| format!("{}: {e}", p.display()))?
+            serde_json::from_str::<Models>(&t)
+                .map_err(|e| parse_error(&p.display().to_string(), e))?
         } else {
             self.gateway
                 .as_ref()
@@ -5773,7 +6005,7 @@ fn gateway(
                         ));
                     }
                 }
-                Err(e) => problems.push(format!("{MODELS}: {e}")),
+                Err(e) => problems.push(parse_error(MODELS, e)),
             }
             if let Ok(found) = credentials_in_models(&text) {
                 problems.extend(found.iter().map(|k| credential(MODELS, k)));
@@ -5782,7 +6014,7 @@ fn gateway(
             let catalog = match serde_json::from_str::<Models>(&text) {
                 Ok(m) => Some(m),
                 Err(e) if e.is_data() => {
-                    problems.push(format!("{MODELS}: {e}"));
+                    problems.push(parse_error(MODELS, e));
                     None
                 }
                 Err(_) => None,
@@ -5812,7 +6044,17 @@ fn gateway(
         }
     };
     let adapter_listen = adapter_listener(&g, problems);
-    let adapter_server_spki = adapter_server(&g, adapter_listen, problems);
+    let adapter_server_spki = adapter_server(root, &g, adapter_listen, problems);
+    // Each reader reads the certificates from the checkout it loaded: an
+    // absolute path as it stands, a name inside the checkout beside
+    // `root`. One certificate tracked in the settings repository thus
+    // reads for the host and for a workshop's own clone alike, while the
+    // key keeps an absolute host path no clone ever holds.
+    let adapter_cert = g.adapter_cert.as_ref().and_then(|p| cert_read(root, p));
+    let adapter_cert_next = g
+        .adapter_cert_next
+        .as_ref()
+        .and_then(|p| cert_read(root, p));
     Some(Gateway {
         listen: listen.ok()?,
         url,
@@ -5821,20 +6063,50 @@ fn gateway(
         models,
         catalog,
         adapter_listen,
-        adapter_cert: g.adapter_cert,
+        adapter_cert,
         adapter_cert_key: g.adapter_cert_key,
         adapter_name: g.adapter_name,
-        adapter_cert_next: g.adapter_cert_next,
+        adapter_cert_next,
         adapter_server_spki,
     })
+}
+
+/// Whether an adapter certificate path names a file inside the settings
+/// checkout: a relative path of one or more plain names, none of which
+/// leaves the checkout. Such a name is the shape a certificate tracked in
+/// the settings repository is named by, so every reader resolves it
+/// against its own checkout.
+fn in_checkout(p: &Path) -> bool {
+    p.is_relative()
+        && p.components().next().is_some()
+        && p.components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// A configured adapter certificate path as `root`'s checkout reads it:
+/// an absolute path as it stands, a name inside the checkout joined to
+/// `root`, and nothing else. A path that leaves the checkout resolves to
+/// nothing; its own check has already refused it.
+fn cert_read(root: &Path, p: &Path) -> Option<PathBuf> {
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else if in_checkout(p) {
+        Some(root.join(p))
+    } else {
+        None
+    }
 }
 
 /// `[gateway]`'s name for the adapter listener and its next certificate,
 /// checked (#1773), and the pins a factory is given, read from the
 /// certificates: `adapter_name` a host name of the shape a factory takes
 /// (never an address), set only with `adapter_listen`, whose port a
-/// factory takes; `adapter_cert_next` an absolute path, set only with
-/// `adapter_name`; every CERTIFICATE section of each certificate file
+/// factory takes; `adapter_cert_next` an absolute path or a name inside
+/// the checkout, set only with `adapter_name`; each certificate read as
+/// this reader's checkout sees it, an absolute path as it stands and a
+/// name inside the checkout beside `root`, so one certificate tracked in
+/// the settings repository reads for the host and for a workshop's own
+/// clone alike; every CERTIFICATE section of each certificate file
 /// reading, with no other section decoded, so the load never decodes a key
 /// section; its first certificate of a key whose type, curve, RSA modulus
 /// size and exponent the load takes for the listener, and naming the host
@@ -5847,14 +6119,15 @@ fn gateway(
 /// onto it as `adapter_cert`, so for the next certificate such a key is
 /// found only then, after factories already hold its pin.
 fn adapter_server(
+    root: &Path,
     g: &GatewayFile,
     listen: Option<std::net::SocketAddr>,
     problems: &mut Vec<String>,
 ) -> Vec<[u8; 32]> {
     let next = g.adapter_cert_next.as_ref();
-    if let Some(p) = next.filter(|p| !p.is_absolute()) {
+    if let Some(p) = next.filter(|p| !(p.is_absolute() || in_checkout(p))) {
         problems.push(format!(
-            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path"
+            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path or a path inside the settings checkout"
         ));
     }
     let Some(name) = &g.adapter_name else {
@@ -5887,10 +6160,13 @@ fn adapter_server(
         ("adapter_cert_next", next),
     ];
     for (key, path) in certs {
-        let Some(path) = path.filter(|p| p.is_absolute()) else {
+        let Some(path) = path else {
             continue;
         };
-        match view::server_cert(path, name) {
+        let Some(read) = cert_read(root, path) else {
+            continue;
+        };
+        match view::server_cert(&read, name) {
             Ok((_, view::ServerNames::Wildcard)) => problems.push(format!(
                 "industry.toml: gateway {key} {path:?} holds a wildcard over {name}; a factory pins the listener by its exact name"
             )),
@@ -5908,18 +6184,25 @@ fn adapter_server(
 }
 
 /// `[gateway]`'s adapter listener keys, checked (issue #1773, building): an
-/// address and port, with both absolute paths, its certificate and key, or
-/// none of the three.
+/// address and port, with its certificate an absolute path or a name inside
+/// the checkout and its key an absolute path, or none of the three. The
+/// key's rule is stricter on purpose: the key is read by the host's
+/// gateway alone, and never a name a clone could resolve, so no settings
+/// checkout ever holds a private key.
 fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::net::SocketAddr> {
-    for (key, path) in [
-        ("adapter_cert", &g.adapter_cert),
-        ("adapter_cert_key", &g.adapter_cert_key),
-    ] {
-        if let Some(p) = path.as_ref().filter(|p| !p.is_absolute()) {
-            problems.push(format!(
-                "industry.toml: gateway {key} {p:?} is not an absolute path"
-            ));
-        }
+    if let Some(p) = g
+        .adapter_cert
+        .as_ref()
+        .filter(|p| !(p.is_absolute() || in_checkout(p)))
+    {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert {p:?} is not an absolute path or a path inside the settings checkout"
+        ));
+    }
+    if let Some(p) = g.adapter_cert_key.as_ref().filter(|p| !p.is_absolute()) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert_key {p:?} is not an absolute path"
+        ));
     }
     let both = g.adapter_cert.is_some() && g.adapter_cert_key.is_some();
     let Some(listen) = &g.adapter_listen else {
@@ -7063,16 +7346,14 @@ pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec
         )),
     }
     // The machine's address is Incus's to give, and may change; only a
-    // dashboard on every address of the machine is sure to be reached.
-    match env_value(text, "TEHAS_HOST_ADDR") {
-        Some(a) if a == "0.0.0.0" => {}
-        Some(a) => problems.push(format!(
-            "TEHAS_HOST_ADDR is {a:?}; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-        )),
-        None => problems.push(
-            "TEHAS_HOST_ADDR is not set; set it to 0.0.0.0 so the front proxy reaches the dashboard and the edge router"
-                .into(),
-        ),
+    // dashboard on every address of the machine is sure to be reached. A
+    // file that does not set it gets that value from industry's push
+    // (`view::instance_env`), so only a value of the factory's own can miss.
+    use view::{HOST_ADDR, HOST_ADDR_ANY};
+    if let Some(a) = env_value(text, HOST_ADDR).filter(|a| a != HOST_ADDR_ANY) {
+        problems.push(format!(
+            "{HOST_ADDR} is {a:?}; set it to {HOST_ADDR_ANY} so the front proxy reaches the dashboard and the edge router"
+        ));
     }
     problems
 }

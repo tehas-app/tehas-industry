@@ -251,9 +251,9 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
         node: ("https://nodejs.example/node-v1-linux-x64.tar.xz", "aa11"),
         bun: ("https://bun.example/bun-linux-x64.zip", "bb22"),
         bin: Path::new("/opt/industry/bin"),
+        adapters: "/opt/industry/adapter".into(),
         skills: Path::new("/opt/industry/skills"),
         repo_skills: vec!["their-skill".to_owned()],
-        settings_url: "https://github.com/example-org/industry-settings.git".to_owned(),
         gate_command: "/opt/industry/bin/industry millwright-gate".to_owned(),
         gate_keys: "/home/industry-gate/.ssh/authorized_keys".into(),
         industry_keys: "/home/industry/.ssh/authorized_keys".into(),
@@ -293,6 +293,7 @@ fn found() -> Found {
         applied: None,
         digest: "d1".to_owned(),
         repo_skills: vec!["old-skill".to_owned()],
+        at_hosts: true,
     }
 }
 
@@ -303,6 +304,60 @@ fn pin(name: &str, actual: &str, expected: &str) {
         return;
     }
     assert_eq!(actual, expected, "{name}");
+}
+
+/// The settings checkout of a container with none, and of one that has it.
+#[test]
+fn the_settings_checkout_is_made_and_brought_forward_by_these_steps() {
+    let steps = |stands| {
+        let origin = "https://code.example";
+        workshop::settings_steps(origin, "acme/settings", "a-token", stands).unwrap()
+    };
+    let pinned = |stands| {
+        let text = Pins::there(Service::Workshop, &steps(stands));
+        text.replace(
+            &format!(
+                "{:?}",
+                include_str!("../../../../vendor/tehas/host/sandbox/tehas-git-credential")
+            ),
+            "$HELPER",
+        )
+    };
+    let files = r##"say write /usr/local/bin/tehas-git-credential
+put workshop:/usr/local/bin/tehas-git-credential root:root 0755 <<< $HELPER
+say write /var/lib/industry-workshop/pull-adapter/user
+put workshop:/var/lib/industry-workshop/pull-adapter/user millwright:millwright 0600 <<< "x-access-token\n"
+say write /var/lib/industry-workshop/pull-adapter/token
+put workshop:/var/lib/industry-workshop/pull-adapter/token millwright:millwright 0600 <<< "a-token\n"
+"##;
+    let user = "exec workshop as millwright in /home/millwright with HOME=/home/millwright \
+                with USER=millwright";
+    let git = "exec workshop as millwright in /home/millwright with HOME=/home/millwright \
+               with USER=millwright with TEHAS_CREDENTIAL_DIR=/var/lib/industry-workshop/pull-adapter \
+               with GIT_TERMINAL_PROMPT=0: git -c credential.helper= \
+               -c credential.helper=!/usr/local/bin/tehas-git-credential https://code.example";
+    let bounds = "[stream, within 1800s, limit 1710s]";
+    pin(
+        "workshop-settings-clone",
+        &pinned(false),
+        &format!(
+            "{files}say clear /var/lib/industry-workshop/settings.new, where a clone that was cut \
+             is left\n{user}: rm -rf -- /var/lib/industry-workshop/settings.new {bounds}\n\
+             say clone the settings\n{git} clone --quiet --config \
+             remote.origin.pushurl=read-only https://code.example/acme/settings.git \
+             /var/lib/industry-workshop/settings.new {bounds}\n\
+             say put the clone of the settings in its place\n{user}: mv -T -- \
+             /var/lib/industry-workshop/settings.new /var/lib/industry-workshop/settings {bounds}\n"
+        ),
+    );
+    pin(
+        "workshop-settings-pull",
+        &pinned(true),
+        &format!(
+            "{files}say bring the settings checkout forward\n{git} -C \
+             /var/lib/industry-workshop/settings pull --ff-only --quiet {bounds}\n"
+        ),
+    );
 }
 
 #[test]
@@ -332,7 +387,7 @@ exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say install the trusted roots
 exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
-exec obeya: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
+exec obeya: find / -xdev -path /var/lib/tehas-obeya -prune -o -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]
 say make Obeya's user
 exec obeya: useradd --system --home-dir /var/lib/tehas-obeya --no-create-home --shell /usr/sbin/nologin obeya [stream, within 1800s, limit 1710s]
@@ -423,52 +478,100 @@ say make /var/lib/industry-workshop
 exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
-say make /var/lib/industry-workshop/gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/pull-gh [ask, within 25s]
-say make /var/lib/industry-workshop/pull-gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
+say make /var/lib/industry-workshop/pull-adapter
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-keys [ask, within 25s]
+say make /var/lib/industry-workshop-keys
+exec workshop: install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-relay [ask, within 25s]
 say make the relay's user
 exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin workshop-relay [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
+exec workshop: id -u workshop-agent [ask, within 25s]
+say make the agent's user
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
+say make /var/lib/industry-workshop-agent/tmp
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
+say make /var/lib/industry-workshop-agent/keys
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi/agent
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/settings [ask, within 25s]
+say make /var/lib/industry-workshop-agent/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/memory [ask, within 25s]
+say make /var/lib/industry-workshop-agent/memory
+exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/industry-workshop-agent/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
+say make /var/lib/industry-workshop-agent/carry
+exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.ssh [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.config [ask, within 25s]
 say make /home/millwright/.config
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.config [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.config [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.config/millwright [ask, within 25s]
 say make /home/millwright/.config/millwright
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi [ask, within 25s]
 say make /home/millwright/.pi
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.pi [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.pi [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi/agent [ask, within 25s]
 say make /home/millwright/.pi/agent
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.pi/agent [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
-exec workshop: install -d -m 0755 -o millwright -g millwright /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/bun.zip" https://bun.example/bun-linux-x64.zip && echo "bb22  $d/bun.zip" | sha256sum -c --quiet && unzip -q -j "$d/bun.zip" '*/bun' -d "$d" && install -m 0755 "$d/bun" /usr/local/bin/bun && rm -rf "$d" && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(pi --version)" = 1.10.0 [ask, within 25s]
 say install pi 1.10.0
 exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0 [stream, within 1800s, limit 1710s]
@@ -504,34 +607,13 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 }
 
 #[test]
-fn the_settings_are_cloned_by_these_steps() {
-    pin(
-        "workshop-clone",
-        &with_workshop(|c| {
-            Pins::there(
-                Service::Workshop,
-                &workshop::clone_steps(c, "a-token").unwrap(),
-            )
-        }),
-        r##"say write /var/lib/industry-workshop/pull-gh/config.yml
-put workshop:/var/lib/industry-workshop/pull-gh/config.yml millwright:millwright 0600 <<< "version: \"1\"\n"
-say write /var/lib/industry-workshop/pull-gh/hosts.yml
-put workshop:/var/lib/industry-workshop/pull-gh/hosts.yml millwright:millwright 0600 <<< "github.com:\n    oauth_token: a-token\n    git_protocol: https\n"
-exec workshop: test -d /var/lib/industry-workshop/settings/.git [ask, within 25s]
-say clone the settings
-exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright with GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh: git clone --quiet --config credential.helper=!gh auth git-credential --config remote.origin.pushurl=read-only https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings [stream, within 1800s, limit 1710s]
-"##,
-    );
-}
-
-#[test]
 fn the_workshop_is_applied_by_these_steps() {
     pin(
         "workshop-apply",
         &with_workshop(|c| {
             Pins::there(
                 Service::Workshop,
-                &workshop::workshop_steps(c, &found()).unwrap(),
+                &workshop::workshop_steps(c, &found(), Vec::new()).unwrap(),
             )
         }),
         r##"say the gate's sudoers rule, beside the one in use
@@ -547,12 +629,24 @@ say let the gate's key run the gate, and nothing else
 host input: sh -c $PUT_SH put /home/industry-gate/.ssh/authorized_keys root:root 0644 <<< "restrict,command=\"sudo -n -u industry /opt/industry/bin/industry millwright-gate\" ssh-ed25519 AAAAgate industry-workshop-gate\n"
 say take the gate's key off the industry user
 host run: sed -i -e / industry-workshop-gate[[:space:]]*$/d /home/industry/.ssh/authorized_keys
+say forget what was applied before
+exec workshop: rm -f -- /var/lib/industry-workshop.applied [stream, within 1800s, limit 1710s]
+say forget what an earlier release applied
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/applied [stream, within 1800s, limit 1710s]
 say write /var/lib/industry-workshop/secrets/A_TOKEN
 put workshop:/var/lib/industry-workshop/secrets/A_TOKEN millwright:millwright 0600 <<< "a-secret\n"
 say write /var/lib/industry-workshop-relay/gateway-key
 put workshop:/var/lib/industry-workshop-relay/gateway-key workshop-relay:workshop-relay 0600 <<< "gw-secret\n"
 say take the gateway key out of workshop's secrets
-exec workshop: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT [stream, within 1800s, limit 1710s]
+say take the key of the adapter's app out of workshop's secrets
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_APP_KEY.new [stream, within 1800s, limit 1710s]
+say take the key of the adapter's app out of workshop's secrets
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_APP_KEY.new [stream, within 1800s, limit 1710s]
+say take the client id of the adapter's app out of workshop's secrets
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_ADAPTER_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_ADAPTER_CLIENT_ID.new [stream, within 1800s, limit 1710s]
+say take the client id of the adapter's app out of workshop's secrets
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID /var/lib/industry-workshop/secrets/.INDUSTRY_GITHUB_CLIENT_ID.new [stream, within 1800s, limit 1710s]
 say take away 1.x's industry-patrol on the host
 host run: rm -f -- /opt/industry/bin/industry-patrol /opt/industry/bin/industry-patrol.prev
 say push industry-workshop
@@ -565,73 +659,61 @@ say push industry-millwright
 install /opt/industry/bin/industry-millwright as workshop:/usr/local/bin/industry-millwright
 say put industry-millwright in place
 say clear the skill old-skill of before
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/old-skill [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills old-skill [stream, within 1800s, limit 1710s]
+say clear the other repositories' skills
+exec workshop: rm -rf -- /var/lib/industry-workshop-skills [stream, within 1800s, limit 1710s]
+say make the folder of the other repositories' skills, root's
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-skills [stream, within 1800s, limit 1710s]
 say clear the skill millwright
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright [stream, within 1800s, limit 1710s]
 say push the skill millwright
-push tree /opt/industry/skills/millwright workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-audit
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-audit [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-audit [stream, within 1800s, limit 1710s]
 say push the skill millwright-audit
-push tree /opt/industry/skills/millwright-audit workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-audit to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-audit [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-audit workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-brainstorm
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-brainstorm [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-brainstorm [stream, within 1800s, limit 1710s]
 say push the skill millwright-brainstorm
-push tree /opt/industry/skills/millwright-brainstorm workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-brainstorm to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-brainstorm [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-brainstorm workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-diagnose
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-diagnose [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-diagnose [stream, within 1800s, limit 1710s]
 say push the skill millwright-diagnose
-push tree /opt/industry/skills/millwright-diagnose workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-diagnose to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-diagnose [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-diagnose workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-disk
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-disk [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-disk [stream, within 1800s, limit 1710s]
 say push the skill millwright-disk
-push tree /opt/industry/skills/millwright-disk workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-disk to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-disk [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-disk workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-improve
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-improve [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-improve [stream, within 1800s, limit 1710s]
 say push the skill millwright-improve
-push tree /opt/industry/skills/millwright-improve workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-improve to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-improve [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-improve workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-remanufacture
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-remanufacture [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-remanufacture [stream, within 1800s, limit 1710s]
 say push the skill millwright-remanufacture
-push tree /opt/industry/skills/millwright-remanufacture workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-remanufacture to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-remanufacture [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-remanufacture workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-shape
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-shape [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-shape [stream, within 1800s, limit 1710s]
 say push the skill millwright-shape
-push tree /opt/industry/skills/millwright-shape workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-shape to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-shape [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-shape workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-triage
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/millwright-triage [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-triage [stream, within 1800s, limit 1710s]
 say push the skill millwright-triage
-push tree /opt/industry/skills/millwright-triage workshop:/home/millwright/.pi/agent/skills/
-say give the skill millwright-triage to millwright
-exec workshop: chown -R millwright:millwright /home/millwright/.pi/agent/skills/millwright-triage [stream, within 1800s, limit 1710s]
+push tree as millwright /opt/industry/skills/millwright-triage workshop:/home/millwright/.pi/agent/skills/
 say clear the skill their-skill
-exec workshop: rm -rf -- /home/millwright/.pi/agent/skills/their-skill [stream, within 1800s, limit 1710s]
+exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills their-skill [stream, within 1800s, limit 1710s]
 say push the skill their-skill
-push tree /opt/industry/skills/their-skill workshop:/home/millwright/.pi/agent/skills/
+push tree /opt/industry/skills/their-skill workshop:/var/lib/industry-workshop-skills/
 say keep the skill their-skill root's
-exec workshop: chown -R root:root /home/millwright/.pi/agent/skills/their-skill [stream, within 1800s, limit 1710s]
+exec workshop: chown -R root:root /var/lib/industry-workshop-skills/their-skill [stream, within 1800s, limit 1710s]
 say keep the skill their-skill read only
-exec workshop: chmod -R a-w /home/millwright/.pi/agent/skills/their-skill [stream, within 1800s, limit 1710s]
+exec workshop: chmod -R a-w /var/lib/industry-workshop-skills/their-skill [stream, within 1800s, limit 1710s]
+say name the skill their-skill among millwright's
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: ln -s -T -- /var/lib/industry-workshop-skills/their-skill /home/millwright/.pi/agent/skills/their-skill [stream, within 1800s, limit 1710s]
 say clear the skills commit
-exec workshop: rm -f -- /home/millwright/.pi/agent/skills/COMMIT [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /home/millwright/.pi/agent/skills/COMMIT [stream, within 1800s, limit 1710s]
 say clear the skills repositories
-exec workshop: rm -f -- /home/millwright/.pi/agent/skills/REPOS [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -f -- /home/millwright/.pi/agent/skills/REPOS [stream, within 1800s, limit 1710s]
 say write /etc/systemd/system/industry-workshop.service
 put workshop:/etc/systemd/system/industry-workshop.service root:root 0644 <<< "[Service]\n"
 say systemd: read the units
@@ -644,14 +726,38 @@ say start the relay at boot
 exec workshop: systemctl enable industry-workshop-relay.service [stream, within 1800s, limit 1710s]
 say start the relay with what was written
 exec workshop: systemctl restart industry-workshop-relay.service [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say stop the workshop to carry its sessions' records
+exec workshop: systemctl stop industry-workshop.service [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say hand the sessions' records of 2.1 to the agent's user
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: sh -c set -e; umask 027; cd -- "$1"; rm -rf -- memory.db memory.db-journal pseudonyms.tsv pseudonym.salt approvals; skip() { echo "not carried: $1: $2" >&2; }; one() { test -e "$1" || test -L "$1" || return 0; if test -L "$1" || test ! -f "$1"; then skip "$1" "a link or no plain file"; return 0; fi; if test "$(stat -c %h -- "$1")" != 1; then skip "$1" "a file with another name"; return 0; fi; cp -- "$1" "$2"; chmod 0640 -- "$2"; }; one "$2/memory.db-journal" memory.db-journal; one "$2/memory.db" memory.db; one "$2/pseudonyms.tsv" pseudonyms.tsv; one "$3/pseudonym.salt" pseudonym.salt; if test -L "$2/approvals"; then skip "$2/approvals" "a link"; exit 0; fi; test -d "$2/approvals" || exit 0; for d in "$2"/approvals/*; do if test -L "$d"; then skip "$d" "a link"; continue; fi; test -d "$d" || continue; i=${d##*/}; for f in "$d"/*; do mkdir -p -- "approvals/$i"; one "$f" "approvals/$i/${f##*/}"; done; done hand /var/lib/industry-workshop-agent/carry /home/millwright/.local/share/millwright /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say take the sessions' records of 2.1 as the agent's
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: sh -c set -e; umask 027; one() { test ! -e "$2" && test ! -L "$2" || return 0; test -f "$1" && test ! -L "$1" || return 0; cp -- "$1" "$2.carry"; chmod "$3" -- "$2.carry"; mv -f -- "$2.carry" "$2"; }; if test ! -e "$2/memory.db"; then one "$1/memory.db-journal" "$2/memory.db-journal" 0640; one "$1/memory.db" "$2/memory.db" 0640; fi; one "$1/pseudonyms.tsv" "$3/pseudonyms.tsv" 0600; one "$1/pseudonym.salt" "$4/pseudonym.salt" 0600; for d in "$1"/approvals/*; do test -d "$d" && test ! -L "$d" || continue; i=${d##*/}; for f in "$d"/*; do test -f "$f" && test ! -L "$f" || continue; mkdir -p -- "$2/approvals/$i"; one "$f" "$2/approvals/$i/${f##*/}" 0640; done; done take /var/lib/industry-workshop-agent/carry /var/lib/industry-workshop-agent/memory /var/lib/industry-workshop-agent/home/.local/share/millwright /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+say take away the records handed over
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop-agent/carry/memory.db /var/lib/industry-workshop-agent/carry/memory.db-journal /var/lib/industry-workshop-agent/carry/pseudonyms.tsv /var/lib/industry-workshop-agent/carry/pseudonym.salt /var/lib/industry-workshop-agent/carry/approvals [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test -e "$1" && exit 0; shift; for p; do if test -e "$p" || test -L "$p"; then exit 1; fi; done carried /var/lib/industry-workshop-agent/carried /home/millwright/.local/share/millwright/memory.db /home/millwright/.local/share/millwright/approvals /home/millwright/.local/share/millwright/pseudonyms.tsv /home/millwright/.config/millwright/pseudonym.salt [ask, within 25s]
+say write /var/lib/industry-workshop-agent/carried
+put workshop:/var/lib/industry-workshop-agent/carried root:root 0644 <<< "carried\n"
+say listen for agent sessions at boot
+exec workshop: systemctl enable industry-agent.socket [stream, within 1800s, limit 1710s]
+say listen for agent sessions with what was written
+exec workshop: systemctl restart industry-agent.socket [stream, within 1800s, limit 1710s]
 say start the workshop at boot
 exec workshop: systemctl enable industry-workshop.service [stream, within 1800s, limit 1710s]
 say start the workshop with what was written
 exec workshop: systemctl restart industry-workshop.service [stream, within 1800s, limit 1710s]
 say take away what 1.x's patrol left in the container
-exec workshop: sh -c rm -rf -- /etc/sudoers.d/industry-patrol /etc/sudoers.d/.industry-patrol.new /usr/local/bin/industry-patrol /var/lib/industry-patrol /var/lib/industry-workshop/patrol-gh /var/lib/patrol-scan && if id -u patrol-scan >/dev/null 2>&1; then userdel patrol-scan; fi && if getent group patrol-scan >/dev/null; then groupdel patrol-scan; fi [stream, within 1800s, limit 1710s]
+exec workshop: sh -c rm -rf -- /etc/sudoers.d/industry-patrol /etc/sudoers.d/.industry-patrol.new /usr/local/bin/industry-patrol /var/lib/industry-patrol /var/lib/patrol-scan && if id -u patrol-scan >/dev/null 2>&1; then userdel patrol-scan; fi && if getent group patrol-scan >/dev/null; then groupdel patrol-scan; fi [stream, within 1800s, limit 1710s]
+say take away the token of 1.x's patrol
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/patrol-gh [stream, within 1800s, limit 1710s]
+say take away the gh logins of 2.1's agent and of its settings pull
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/gh /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+say write /var/lib/industry-workshop.applied
+put workshop:/var/lib/industry-workshop.applied root:root 0600 <<< "d1\n"
 say write /var/lib/industry-workshop/applied
-put workshop:/var/lib/industry-workshop/applied root:root 0600 <<< "d1\n"
+put workshop:/var/lib/industry-workshop/applied millwright:millwright 0600 <<< "moved\n"
 "##,
     );
 }
@@ -686,7 +792,7 @@ exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say install the trusted roots
 exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
-exec obeya: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
+exec obeya: find / -xdev -path /var/lib/tehas-obeya -prune -o -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]
 say make Obeya's user
 exec obeya: useradd --system --home-dir /var/lib/tehas-obeya --no-create-home --shell /usr/sbin/nologin obeya [stream, within 1800s, limit 1710s]
@@ -729,52 +835,100 @@ say make /var/lib/industry-workshop
 exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/gh [ask, within 25s]
-say make /var/lib/industry-workshop/gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/gh [stream, within 1800s, limit 1710s]
-exec workshop: test -d /var/lib/industry-workshop/pull-gh [ask, within 25s]
-say make /var/lib/industry-workshop/pull-gh
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
+say make /var/lib/industry-workshop/pull-adapter
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/tmp [ask, within 25s]
 say make /var/lib/industry-workshop/tmp
-exec workshop: install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-keys [ask, within 25s]
+say make /var/lib/industry-workshop-keys
+exec workshop: install -d -m 0700 -o root -g root /var/lib/industry-workshop-keys [stream, within 1800s, limit 1710s]
 exec workshop: id -u workshop-relay [ask, within 25s]
 say make the relay's user
 exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin workshop-relay [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop-relay [ask, within 25s]
 say make /var/lib/industry-workshop-relay
 exec workshop: install -d -m 0700 -o workshop-relay -g workshop-relay /var/lib/industry-workshop-relay [stream, within 1800s, limit 1710s]
+exec workshop: id -u workshop-agent [ask, within 25s]
+say make the agent's user
+exec workshop: useradd --system --user-group --no-create-home --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/tmp [ask, within 25s]
+say make /var/lib/industry-workshop-agent/tmp
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/keys [ask, within 25s]
+say make /var/lib/industry-workshop-agent/keys
+exec workshop: install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.pi/agent [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.pi/agent
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.config/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.config/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/home/.local/share/millwright [ask, within 25s]
+say make /var/lib/industry-workshop-agent/home/.local/share/millwright
+exec workshop as workshop-agent in /var/lib/industry-workshop-agent/home with HOME=/var/lib/industry-workshop-agent/home with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/.local/share/millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/settings [ask, within 25s]
+say make /var/lib/industry-workshop-agent/settings
+exec workshop: install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/memory [ask, within 25s]
+say make /var/lib/industry-workshop-agent/memory
+exec workshop: install -d -m 2750 -o workshop-agent -g millwright /var/lib/industry-workshop-agent/memory [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop-agent/carry [ask, within 25s]
+say make /var/lib/industry-workshop-agent/carry
+exec workshop: install -d -m 2750 -o millwright -g workshop-agent /var/lib/industry-workshop-agent/carry [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-agent@.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-agent@.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent@.service.d [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.ssh [ask, within 25s]
 say make /home/millwright/.ssh
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.ssh [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.ssh [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.config [ask, within 25s]
 say make /home/millwright/.config
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.config [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.config [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.config/millwright [ask, within 25s]
 say make /home/millwright/.config/millwright
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.config/millwright [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi [ask, within 25s]
 say make /home/millwright/.pi
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.pi [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.pi [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi/agent [ask, within 25s]
 say make /home/millwright/.pi/agent
-exec workshop: install -d -m 0700 -o millwright -g millwright /home/millwright/.pi/agent [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /home/millwright/.pi/agent [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
-exec workshop: install -d -m 0755 -o millwright -g millwright /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/bun.zip" https://bun.example/bun-linux-x64.zip && echo "bb22  $d/bun.zip" | sha256sum -c --quiet && unzip -q -j "$d/bun.zip" '*/bun' -d "$d" && install -m 0755 "$d/bun" /usr/local/bin/bun && rm -rf "$d" && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(pi --version)" = 1.10.0 [ask, within 25s]
 say install pi 1.10.0
 exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0 [stream, within 1800s, limit 1710s]

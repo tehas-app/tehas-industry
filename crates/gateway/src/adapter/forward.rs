@@ -1,9 +1,7 @@
 //! The forwarding of the `none`, `person` and `adapter` classes to a
 //! supplier (10.4, "What an upstream must do, version 1"): one request,
 //! over a connection of its own, to the origin the request names, which the
-//! factory's list has already let through ([`super::destination`]). The
-//! gateway's own requests to GitHub's API, a mint's, go the same way
-//! ([`own`]).
+//! factory's list has already let through ([`super::destination`]).
 //!
 //! - Where: the host is resolved, and each address is held to 10.3's
 //!   checks ([`super::addr`]) before it is connected to; a name with no
@@ -20,14 +18,26 @@
 //!   factory's `Authorization` goes byte for byte; in `none` none goes; in
 //!   `adapter` the token the listener minted goes, and the factory's own
 //!   never comes (the gate refuses it). The upstream attaches nothing else
-//!   of its own but `Host` and `Accept-Encoding: gzip`.
+//!   of its own but `Host` and `Accept-Encoding: gzip`; a sink call
+//!   ([`is_sink`]) asks `identity`, so its answer rides on uncompressed.
+//! - Streams: a sink call's `200` goes back to the factory as it comes,
+//!   piece by piece, never stored whole. Its bounds are the deadline and
+//!   [`SINK_CALL_MAX`] for the call, [`SINK_SILENT`] for a silence in the
+//!   middle, and [`SINK_MAX`] bytes; past any of them the stream ends
+//!   where it stands, and what was written is what the factory keeps. A
+//!   sink answer that is not a `200`, or not `identity` though
+//!   `identity` was asked, is no stream: it is answered whole or refused
+//!   as any other answer is.
 //! - What comes back: the supplier's status and body as they came, a
 //!   `3xx` among them, never followed, and its headers by
 //!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone, and
 //!   `Content-Length` on the answer to a `HEAD` alone, which has no body
 //!   to count. `X-GitHub-Request-Id` is kept, and recorded beside
-//!   `Tehas-Request-Id`. A `1xx` hyper hands on, a `101` among them, is
-//!   never passed back: it is the upstream's `502`.
+//!   `Tehas-Request-Id`. The supplier's `Date` is kept, so the listener
+//!   writes none of its own: a factory ends a pause at that date plus
+//!   `Retry-After`, which counts from the supplier's clock alone. A `1xx`
+//!   hyper hands on, a `101` among them, is never passed back: it is the
+//!   upstream's `502`.
 //! - Encodings: `gzip` or `identity`, both ways, and no other spelling. A
 //!   body is counted after it is inflated, against [`REQUEST_MAX`] going
 //!   and [`ANSWER_MAX`] coming, so a gzip bomb is cut at the cap; the
@@ -53,11 +63,13 @@ use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Frame;
 use hyper::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
     HeaderMap, HeaderName, HeaderValue, LOCATION, TRANSFER_ENCODING,
@@ -69,10 +81,12 @@ use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, version};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 
-use super::gate::{Class, PROTOCOL, REQUEST_ID};
-use super::{UPSTREAM_ERROR, addr, tls};
+use super::gate::{Class, PORT_METHOD, PROTOCOL, REQUEST_ID};
+use super::mint::Lent;
+use super::{BoxBody, BoxError, UPSTREAM_ERROR, addr, boxed_body, tls};
 
 /// The most bytes of a request body, counted after it is inflated.
 pub(crate) const REQUEST_MAX: usize = 4 << 20;
@@ -88,6 +102,30 @@ pub(crate) const LEFT_MIN: Duration = Duration::from_secs(1);
 const CONNECT_MAX: Duration = Duration::from_secs(5);
 /// The port of every supplier: https.
 const PORT: u16 = 443;
+/// The most bytes of a sink stream, counted as they ride on: past it the
+/// stream is cut, and what came is what the factory keeps.
+pub(crate) const SINK_MAX: usize = 1 << 30;
+/// How long a sink stream may say nothing before it is ended: a supplier
+/// that goes silent mid-answer leaves a cut stream, not a held connection.
+pub(crate) const SINK_SILENT: Duration = Duration::from_secs(30);
+/// The longest a sink call runs, whatever the deadline says: a stream is
+/// not a way to hold a connection for ever.
+pub(crate) const SINK_CALL_MAX: Duration = Duration::from_secs(600);
+/// What a row's sink produces, by the last word of the port method: a
+/// call naming one rides on to the factory as a stream.
+const SINK_VERBS: [&str; 3] = ["download", "archive", "fetch"];
+
+/// Whether `headers` name a sink call: the last dot-segment of the port
+/// method is one of [`SINK_VERBS`].
+pub(crate) fn is_sink(headers: &HeaderMap) -> bool {
+    headers
+        .get(PORT_METHOD)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|method| match method.rsplit_once('.') {
+            Some((_, verb)) => SINK_VERBS.contains(&verb),
+            None => SINK_VERBS.contains(&method),
+        })
+}
 
 /// The headers of the factory's request that go to the supplier, beside
 /// `Authorization` in `person`. Every other header stays: the hop by hop
@@ -109,8 +147,9 @@ pub(crate) const SUPPLIER_REQUEST_ID: &str = "x-github-request-id";
 
 /// The headers of the supplier's answer that go back to the factory, beside
 /// `Location` on a `3xx`. `Set-Cookie`, `WWW-Authenticate` and every other
-/// header stay.
-pub(crate) const ANSWER_HEADERS: [&str; 16] = [
+/// header stay. `Date` is the supplier's, which the plugin reads with
+/// `Retry-After`; without it hyper would write the listener's own.
+pub(crate) const ANSWER_HEADERS: [&str; 17] = [
     SUPPLIER_REQUEST_ID,
     "content-type",
     "content-encoding",
@@ -119,6 +158,7 @@ pub(crate) const ANSWER_HEADERS: [&str; 16] = [
     "cache-control",
     "vary",
     "link",
+    "date",
     "retry-after",
     "x-ratelimit-limit",
     "x-ratelimit-remaining",
@@ -135,19 +175,24 @@ pub(crate) const ANSWER_HEADERS: [&str; 16] = [
 pub(crate) struct Outgoing {
     pub(crate) class: Class,
     /// The `Authorization` the upstream attaches in `adapter`: the token it
-    /// minted, marked sensitive. None in the other classes.
-    pub(crate) credential: Option<HeaderValue>,
+    /// minted, marked sensitive. None in the other classes. Boxed, so that
+    /// work with no such token is not as large as work with one.
+    pub(crate) credential: Option<Box<Lent>>,
     pub(crate) host: String,
     pub(crate) path: String,
     pub(crate) query: Option<String>,
     pub(crate) method: Method,
     pub(crate) headers: HeaderMap,
     pub(crate) deadline: DateTime<Utc>,
+    /// Whether this is a sink call, whose answer rides on as a stream
+    /// ([`is_sink`], read when the request was answered by the gate).
+    pub(crate) sink: bool,
 }
 
-/// The supplier's answer, ready to go back, and its request id.
+/// The supplier's answer, ready to go back, and its request id. A whole
+/// body or a stream: the answer's own shape says which.
 pub(crate) struct Answered {
-    pub(crate) response: Response<Full<Bytes>>,
+    pub(crate) response: Response<BoxBody>,
     pub(crate) supplier_request_id: Option<String>,
 }
 
@@ -253,6 +298,12 @@ pub(crate) struct Supplier {
     answer_max: usize,
     /// How long one address has to take the connection.
     pub(super) connect_max: Duration,
+    /// The most bytes of a sink stream.
+    pub(super) sink_max: usize,
+    /// How long a sink stream may say nothing before it is ended.
+    pub(super) sink_silent: Duration,
+    /// The longest a sink call runs.
+    pub(super) sink_call_max: Duration,
     /// The loopback addresses the tests' fake suppliers listen on, let past
     /// the address checks. The binary has no such field: nothing in the
     /// settings or the binary can make an exemption.
@@ -277,6 +328,9 @@ impl Supplier {
             request_max: REQUEST_MAX,
             answer_max: ANSWER_MAX,
             connect_max: CONNECT_MAX,
+            sink_max: SINK_MAX,
+            sink_silent: SINK_SILENT,
+            sink_call_max: SINK_CALL_MAX,
             #[cfg(test)]
             exempt: Vec::new(),
         })
@@ -302,6 +356,9 @@ impl Supplier {
             request_max: caps.0,
             answer_max: caps.1,
             connect_max: CONNECT_MAX,
+            sink_max: SINK_MAX,
+            sink_silent: SINK_SILENT,
+            sink_call_max: SINK_CALL_MAX,
             exempt: exempt
                 .into_iter()
                 .filter(|a| a.ip().is_loopback())
@@ -316,6 +373,12 @@ impl Supplier {
             return true;
         }
         !addr::refused(addr.ip())
+    }
+
+    /// The cap of a request body: the same figure the shared reader of
+    /// [`read_request_body`] counts every forwarded body against.
+    pub(crate) fn request_max(&self) -> usize {
+        self.request_max
     }
 }
 
@@ -389,56 +452,88 @@ pub(crate) async fn bounded<T>(
 async fn call<B>(supplier: &Supplier, out: Outgoing, body: B) -> Result<Answered, Failure>
 where
     B: hyper::body::Body<Data = Bytes> + Send,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    B::Error: Into<BoxError>,
 {
     let body = read_request_body(body, &out.headers, supplier.request_max).await?;
     let request = outgoing_request(&out, body)?;
-    let (head, raw) = exchange(supplier, &out.host, request).await?;
-    match encoding(&head.headers) {
-        Some(Encoding::Identity) => {}
-        // An empty body has nothing to inflate: the answer to a `HEAD`, a
-        // `204` or a `304` goes back as it came, its encoding named.
-        Some(Encoding::Gzip) if raw.is_empty() => {}
-        Some(Encoding::Gzip) => match inflated(raw.clone(), supplier.answer_max).await {
-            Inflated::Within => {}
-            Inflated::Over => return Err(ANSWER_CAP),
-            Inflated::Broken => return Err(ENCODING),
-        },
-        None => return Err(ENCODING),
-    }
+    let (head, raw) = exchange(supplier, &out.host, request, out.credential.as_deref()).await?;
     let supplier_request_id = request_id_of(&head.headers);
-    let mut response = Response::new(Full::new(raw));
-    *response.status_mut() = head.status;
-    *response.headers_mut() = answer_headers(head.status, &head.headers);
-    // A `HEAD` answer has no body, so its length is the supplier's to say.
-    if out.method == Method::HEAD
-        && let Some(v) = head.headers.get(CONTENT_LENGTH)
-    {
-        response.headers_mut().insert(CONTENT_LENGTH, v.clone());
-    }
+    let response = whole_answer(head, raw, &out.method, supplier.answer_max).await?;
     Ok(Answered {
         response,
         supplier_request_id,
     })
 }
 
-/// One request to `host` and its whole answer, its body capped and not yet
-/// inflated: a connection of its own, by the address checks and the roots
-/// of `supplier`.
-async fn exchange(
+/// The whole answer to a request of `method`: the supplier's status and
+/// body as they came, its headers by the allow-list, and its length kept
+/// for a `HEAD` alone. A gzip body must inflate within `answer_max` to
+/// pass at all; an empty one has nothing to inflate.
+async fn whole_answer(
+    head: hyper::http::response::Parts,
+    raw: Bytes,
+    method: &Method,
+    answer_max: usize,
+) -> Result<Response<BoxBody>, Failure> {
+    match encoding(&head.headers) {
+        Some(Encoding::Identity) => {}
+        // An empty body has nothing to inflate: the answer to a `HEAD`, a
+        // `204` or a `304` goes back as it came, its encoding named.
+        Some(Encoding::Gzip) if raw.is_empty() => {}
+        Some(Encoding::Gzip) => match inflated(raw.clone(), answer_max).await {
+            Inflated::Within => {}
+            Inflated::Over => return Err(ANSWER_CAP),
+            Inflated::Broken => return Err(ENCODING),
+        },
+        None => return Err(ENCODING),
+    }
+    let mut response = Response::new(boxed_body(Full::new(raw)));
+    *response.status_mut() = head.status;
+    *response.headers_mut() = answer_headers(head.status, &head.headers);
+    // A `HEAD` answer has no body, so its length is the supplier's to say.
+    if method == Method::HEAD
+        && let Some(v) = head.headers.get(CONTENT_LENGTH)
+    {
+        response.headers_mut().insert(CONTENT_LENGTH, v.clone());
+    }
+    Ok(response)
+}
+
+/// One request to `host` and the head of its answer, the body still to be
+/// read: a connection of its own, by the address checks and the roots of
+/// `supplier`, driven beside the answer and dropped with it, so a cut call
+/// leaves nothing running. The body is capped at `cap` bytes.
+struct Opened {
+    head: hyper::http::response::Parts,
+    body: Limited<hyper::body::Incoming>,
+    /// Kept until the body is spent: dropping it early ends the request's
+    /// standing on the connection.
+    _send: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    driver: Abort<Result<(), hyper::Error>>,
+}
+
+/// Sends `request`, which carries the minted token `lent` when there is
+/// one. A `401` is told to it here, at the head: the token is turned away
+/// whatever becomes of the rest of the answer.
+async fn open(
     supplier: &Supplier,
     host: &str,
     request: Request<Full<Bytes>>,
-) -> Result<(hyper::http::response::Parts, Bytes), Failure> {
+    lent: Option<&Lent>,
+    cap: usize,
+) -> Result<Opened, Failure> {
     let stream = connect(supplier, host).await?;
     let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| ANSWER)?;
-    // The connection is driven beside the request and dropped with it, so a
-    // cut call leaves nothing running.
     let driver = Abort(tokio::spawn(conn));
     let answer = send.send_request(request).await.map_err(|_| ANSWER)?;
     let (head, incoming) = answer.into_parts();
+    if head.status == StatusCode::UNAUTHORIZED
+        && let Some(lent) = lent
+    {
+        lent.turned_away();
+    }
     // A `1xx` hyper hands on, a `101` above all, is no answer to a request
     // that asked no upgrade.
     if head.status.is_informational() {
@@ -447,7 +542,29 @@ async fn exchange(
     if !transfer_coding_taken(&head.headers) {
         return Err(ENCODING);
     }
-    let raw = Limited::new(incoming, supplier.answer_max)
+    Ok(Opened {
+        head,
+        body: Limited::new(incoming, cap),
+        _send: send,
+        driver,
+    })
+}
+
+/// One request to `host` and its whole answer, its body capped and not yet
+/// inflated.
+async fn exchange(
+    supplier: &Supplier,
+    host: &str,
+    request: Request<Full<Bytes>>,
+    lent: Option<&Lent>,
+) -> Result<(hyper::http::response::Parts, Bytes), Failure> {
+    let Opened {
+        head,
+        body,
+        _send,
+        driver,
+    } = open(supplier, host, request, lent, supplier.answer_max).await?;
+    let raw = body
         .collect()
         .await
         .map_err(|e| {
@@ -462,6 +579,177 @@ async fn exchange(
     Ok((head, raw))
 }
 
+/// Forward the sink call `out`: its `200` goes back as a stream, each
+/// piece as it comes, and anything else is answered whole as any other
+/// answer is. The head is bound by `deadline` and [`SINK_CALL_MAX`],
+/// whichever comes first; the stream then runs under the same pair,
+/// [`SINK_SILENT`] silences and [`SINK_MAX`] bytes.
+pub(crate) async fn forward_stream<B>(
+    supplier: &Supplier,
+    out: Outgoing,
+    body: B,
+    now: DateTime<Utc>,
+) -> Result<Answered, Failure>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<BoxError>,
+{
+    let left = (out.deadline - now).to_std().unwrap_or(Duration::ZERO);
+    if left < LEFT_MIN {
+        return Err(NO_TIME);
+    }
+    let bound = left.min(supplier.sink_call_max);
+    let (cut, began) = (
+        if left <= supplier.sink_call_max {
+            DEADLINE
+        } else {
+            TIMEOUT
+        },
+        tokio::time::Instant::now(),
+    );
+    match tokio::time::timeout(bound, stream_call(supplier, out, body, bound, began)).await {
+        Ok(answer) => answer,
+        Err(_) => Err(cut),
+    }
+}
+
+/// The sink call itself: the head first, then the stream or the whole
+/// answer. What the stream had already ridden on when a bound cut it
+/// stands: a cut file leaves what was written.
+async fn stream_call<B>(
+    supplier: &Supplier,
+    out: Outgoing,
+    body: B,
+    bound: Duration,
+    began: tokio::time::Instant,
+) -> Result<Answered, Failure>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<BoxError>,
+{
+    let body = read_request_body(body, &out.headers, supplier.request_max).await?;
+    let request = outgoing_request(&out, body)?;
+    let Opened {
+        head,
+        body,
+        _send,
+        driver,
+    } = open(
+        supplier,
+        &out.host,
+        request,
+        out.credential.as_deref(),
+        supplier.sink_max,
+    )
+    .await?;
+    let supplier_request_id = request_id_of(&head.headers);
+    if head.status != StatusCode::OK {
+        // What is not the stream is an answer whole, capped as the others
+        // are and never left a stream's byte.
+        let raw = Limited::new(body, supplier.answer_max)
+            .collect()
+            .await
+            .map_err(|e| {
+                if e.downcast_ref::<LengthLimitError>().is_some() {
+                    ANSWER_CAP
+                } else {
+                    ANSWER
+                }
+            })?
+            .to_bytes();
+        drop(driver);
+        let response = whole_answer(head, raw, &out.method, supplier.answer_max).await?;
+        return Ok(Answered {
+            response,
+            supplier_request_id,
+        });
+    }
+    // A stream is what was asked for: `identity`, and nothing else rides on.
+    if encoding(&head.headers) != Some(Encoding::Identity) {
+        return Err(ENCODING);
+    }
+    let (tx, rx) = mpsc::channel::<Result<Bytes, BoxError>>(8);
+    let rest = bound.saturating_sub(began.elapsed());
+    tokio::spawn(pump(tx, body, _send, driver, supplier.sink_silent, rest));
+    let mut response = Response::new(Streamed { rx }.boxed());
+    *response.status_mut() = StatusCode::OK;
+    *response.headers_mut() = answer_headers(StatusCode::OK, &head.headers);
+    Ok(Answered {
+        response,
+        supplier_request_id,
+    })
+}
+
+/// Carries the pieces of a stream from the supplier to the factory, each
+/// chunk as it comes, until the answer ends, breaks, or is cut: by a
+/// silence of `silent`, by the call's `rest`, or by the byte cap `Limited`
+/// holds on the body. What rode on before a cut stands: the factory keeps
+/// what was written. Dropping the sender ends the body where it stands.
+async fn pump(
+    tx: mpsc::Sender<Result<Bytes, BoxError>>,
+    mut body: Limited<hyper::body::Incoming>,
+    _send: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    // Held for the pump's whole life: dropping it ends the connection.
+    _driver: Abort<Result<(), hyper::Error>>,
+    silent: Duration,
+    rest: Duration,
+) {
+    let overall = tokio::time::sleep(rest);
+    tokio::pin!(overall);
+    loop {
+        let frame = tokio::select! {
+            biased;
+            frame = body.frame() => frame,
+            () = &mut overall => {
+                let _ = tx.send(Err("the sink call ran past its bound".into())).await;
+                return;
+            }
+            () = tokio::time::sleep(silent) => {
+                let _ = tx.send(Err("the supplier went silent mid-answer".into())).await;
+                return;
+            }
+        };
+        match frame {
+            None => return,
+            // A frame that carries no bytes rides on with it.
+            Some(Ok(frame)) => {
+                if let Ok(chunk) = frame.into_data() {
+                    // The factory is gone: the stream and the connection end.
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Some(Err(_)) => {
+                let _ = tx.send(Err("the supplier broke its answer".into())).await;
+                return;
+            }
+        }
+    }
+}
+
+/// A body that rides on as it comes: the pieces the pump caught, in the
+/// order they came, ending at its bound or its break.
+struct Streamed {
+    rx: mpsc::Receiver<Result<Bytes, BoxError>>,
+}
+
+impl hyper::body::Body for Streamed {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match self.get_mut().rx.poll_recv(cx) {
+            Poll::Ready(Some(chunk)) => Poll::Ready(Some(chunk.map(Frame::data))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 /// The answer to one of the gateway's own requests: its status, the
 /// supplier's request id, whether its content coding is `identity`, and
 /// its body, which no failure ever holds.
@@ -469,14 +757,25 @@ pub(crate) struct Own {
     pub(crate) status: StatusCode,
     pub(crate) supplier_request_id: Option<String>,
     pub(crate) identity: bool,
+    /// The seconds the answer's `Retry-After` held out, when it named a
+    /// plain number: the spent refusal's moment to come back is drawn
+    /// from it.
+    pub(crate) retry_after: Option<u64>,
+    /// Whether the answer said GitHub's budget is spent: GitHub says it
+    /// with `x-ratelimit-remaining` at zero, on `403` as on `429`.
+    pub(crate) budget_spent: bool,
+    /// The epoch second the answer's `x-ratelimit-reset` named, when it
+    /// named one: the spent refusal's moment to come back, ahead of
+    /// `Retry-After`.
+    pub(crate) rate_reset: Option<i64>,
     pub(crate) body: Bytes,
 }
 
-/// One request of the gateway's own to `host`, GitHub's API for a mint, the
-/// way a forwarded one goes: the address checks, the roots and the answer
-/// cap of `supplier`. It asks no encoding, so an answer in any but
-/// `identity` is the caller's to refuse, by its own word, with GitHub's
-/// request id still read. Its bound is the caller's.
+/// One request of the gateway's own to `host`, GitHub's API for a mint or
+/// the sign-in exchange, the way a forwarded one goes: the address checks,
+/// the roots and the answer cap of `supplier`. It asks no encoding, so an
+/// answer in any but `identity` is the caller's to refuse, by its own
+/// word, with GitHub's request id still read. Its bound is the caller's.
 pub(crate) async fn own(
     supplier: &Supplier,
     host: &str,
@@ -484,13 +783,43 @@ pub(crate) async fn own(
 ) -> Result<Own, Failure> {
     let value = HeaderValue::from_str(host).map_err(|_| Failure::body("not a host name"))?;
     request.headers_mut().insert(HOST, value);
-    let (head, body) = exchange(supplier, host, request).await?;
+    let (head, body) = exchange(supplier, host, request, None).await?;
     Ok(Own {
         status: head.status,
         supplier_request_id: request_id_of(&head.headers),
         identity: encoding(&head.headers) == Some(Encoding::Identity),
+        retry_after: retry_after_of(&head.headers),
+        budget_spent: remaining_zero(&head.headers),
+        rate_reset: rate_reset_of(&head.headers),
         body,
     })
+}
+
+/// Whether the answer's `x-ratelimit-remaining` reads zero.
+fn remaining_zero(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-ratelimit-remaining")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        == Some(0)
+}
+
+/// The epoch second the answer's `x-ratelimit-reset` named, when it
+/// named one worth heeding.
+fn rate_reset_of(headers: &HeaderMap) -> Option<i64> {
+    headers
+        .get("x-ratelimit-reset")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|n| *n > 0)
+}
+
+/// The seconds of an answer's `Retry-After`, when it is a plain number.
+fn retry_after_of(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get("retry-after")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
 }
 
 /// The supplier's request id in `headers`, when it is one worth recording.
@@ -573,15 +902,24 @@ fn outgoing_request(out: &Outgoing, body: Bytes) -> Result<Request<Full<Bytes>>,
     }
     let credential = match out.class {
         Class::Person => out.headers.get(AUTHORIZATION),
-        Class::Adapter => out.credential.as_ref(),
+        Class::Adapter => out.credential.as_deref().map(Lent::credential),
         Class::None => None,
+        // The open class is the credential host's way back: it is answered
+        // before any forward, so nothing of it is ever sent here, and it
+        // would carry no credential if it were.
+        Class::Open => None,
     };
     if let Some(v) = credential {
         headers.insert(AUTHORIZATION, v.clone());
     }
     let host = HeaderValue::from_str(&out.host).map_err(|_| Failure::body("not a host name"))?;
     headers.insert(HOST, host);
-    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    // A sink answer rides on as it came: what was asked for is what
+    // stands, and a supplier that still compresses is refused.
+    headers.insert(
+        ACCEPT_ENCODING,
+        HeaderValue::from_static(if out.sink { "identity" } else { "gzip" }),
+    );
     Ok(request)
 }
 
@@ -636,6 +974,13 @@ fn encoding(headers: &HeaderMap) -> Option<Encoding> {
         },
         (Some(_), Some(_)) => None,
     }
+}
+
+/// Whether the body's `Content-Encoding` is none or `identity` alone:
+/// what the board of the persisted document takes, refusing a body that
+/// would have to be inflated to be judged.
+pub(crate) fn identity_body(headers: &HeaderMap) -> bool {
+    matches!(encoding(headers), Some(Encoding::Identity))
 }
 
 /// Whether the body's `Transfer-Encoding` is none, or `chunked` alone, in
@@ -823,6 +1168,7 @@ mod tests {
             ("content-type", "application/json"),
             ("x-github-request-id", "ABCD:1234"),
             ("etag", "\"e\""),
+            ("date", "Sat, 01 Jan 2005 00:00:00 GMT"),
             ("set-cookie", "s=1"),
             ("www-authenticate", "Basic"),
             ("location", "https://supplier.test/elsewhere"),
@@ -833,7 +1179,11 @@ mod tests {
         }
         let ok = answer_headers(StatusCode::OK, &from);
         let names: Vec<&str> = ok.keys().map(HeaderName::as_str).collect();
-        assert_eq!(names, ["x-github-request-id", "content-type", "etag"]);
+        assert_eq!(
+            names,
+            ["x-github-request-id", "content-type", "etag", "date"]
+        );
+        assert_eq!(ok["date"], "Sat, 01 Jan 2005 00:00:00 GMT");
         let moved = answer_headers(StatusCode::FOUND, &from);
         assert_eq!(moved[LOCATION], "https://supplier.test/elsewhere");
         for gone in ["set-cookie", "www-authenticate", "connection", "x-other"] {

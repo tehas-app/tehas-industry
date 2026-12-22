@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use tehas_ports::{Act, BlueprintNo, Depth, Mark, Site, TicketKey};
+use tehas_ports::{Act, BlueprintNo, Depth, Mark, PortName, Site, TicketKey};
 
 use crate::pulls::iso;
 use crate::site::{self, OPERATOR, Said};
@@ -273,10 +273,10 @@ pub async fn read(
         let got = (|| {
             let mut b = h.blueprints(&OPERATOR)?;
             let blueprints = b.several(&nos, Depth::Cut { notes: 0 });
-            reports.extend(b.take_reports());
+            reports.extend(site::taken(PortName::Blueprints, &mut *b));
             let mut t = h.tickets(&OPERATOR)?;
             let tickets = t.several(&keys);
-            reports.extend(t.take_reports());
+            reports.extend(site::taken(PortName::Tickets, &mut *t));
             Ok((blueprints, tickets))
         })();
         (got, reports)

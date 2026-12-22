@@ -5,11 +5,13 @@
 
 use std::io::Read;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use tehas_ports::fake::{
-    self, Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, IdentityOp,
-    MemoryLedger, MemoryTokens, Op, TicketsOp, Watch, World, Wrote, FACTORY, OPERATOR,
+    self, Asked, BlueprintsOp, BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Gate, IdentityOp,
+    MemoryLedger, MemoryTokens, Op, Status, StatusState, TicketsOp, Watch, World, Wrote, FACTORY,
+    OPERATOR,
 };
 use tehas_ports::laws::{self, code_host::Left, code_host::Leftover, health::Wiring};
 use tehas_ports::*;
@@ -1204,7 +1206,7 @@ fn tickets_a_name_a_mark_gives_is_one_label() {
 }
 
 #[test]
-fn tickets_recent_and_recently_closed_are_newest_updated_first() {
+fn tickets_recent_is_newest_updated_first() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("oldest").mark(Mark::Epic));
         w.advance(10);
@@ -1234,11 +1236,6 @@ fn tickets_recent_and_recently_closed_are_newest_updated_first() {
                 b(50),
             ));
         }
-        ok(laws::tickets::recently_closed_is_newest_updated_first(
-            h.as_mut(),
-            n32(2),
-            b(50),
-        ));
         let page = h.recent(&Filter::default(), n32(2)).unwrap();
         assert_eq!(
             page.items.iter().map(|d| d.key.clone()).collect::<Vec<_>>(),
@@ -1371,6 +1368,29 @@ fn tickets_a_count_it_cannot_express_is_refused() {
         };
         assert!(laws::tickets::a_count_it_cannot_express_is_refused(h.as_mut(), &any).is_err());
     }
+}
+
+/// The faulty fake answers the readings it was told to fail with the
+/// fault's own end, and forwards the rest to the good site.
+#[test]
+fn the_faulty_fake_fails_the_reads_it_is_told_to_fail() {
+    let w = World::new();
+    let site = Faulty::new(FakeSite::new(&w)).on_reads(Fault::Timeout);
+    let cut = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::No,
+    };
+    assert_eq!(site.read_names("read ticket 7 here"), Err(cut.clone()));
+    assert_eq!(site.read_page(&SitePage::Project), Err(cut));
+    // Untold, the readings pass to the site.
+    let site = Faulty::new(FakeSite::new(&w));
+    assert!(site.read_names("read ticket 7 here").is_ok());
+    assert_eq!(
+        site.read_page(&SitePage::Project)
+            .unwrap()
+            .map(|l| l.as_str().to_string()),
+        Some("https://fake.test/fake/project".to_string())
+    );
 }
 
 #[test]
@@ -2132,9 +2152,14 @@ fn code_host_the_marked_release_is_the_latest() {
 fn code_host_a_release_gives_its_notes() {
     for w in both() {
         let at = w.head("main").unwrap();
-        let w = w.tag("v3.0.0", &at).tag("v3.0.1", &at);
+        let w = w
+            .tag("v3.0.0", &at)
+            .release("v3.0.0", &[])
+            .release_notes("v3.0.0", "What changed.")
+            .tag("v3.0.1", &at)
+            .release("v3.0.1", &[]);
         let site = FakeSite::new(&w);
-        let mut h = site.code_host_writes(&full(), C).unwrap();
+        let mut h = site.code_host(&full(), C).unwrap();
         ok(laws::code_host::a_release_gives_its_notes(
             h.as_mut(),
             &TagName::new("v3.0.0").unwrap(),
@@ -2199,6 +2224,28 @@ fn anonymous_reads_public_releases_and_writes_nothing() {
             &at,
             1 << 20,
         ));
+    }
+}
+
+#[test]
+fn a_sink_asked_past_its_limit_gives_no_whole_file() {
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let body = vec![7u8; 64];
+        let w = w
+            .tag("v2.0.0", &at)
+            .release("v2.0.0", &[("tehas.tar.gz", &body)]);
+        let site = FakeSite::new(&w);
+        ok(
+            laws::sinks::a_sink_asked_past_its_limit_gives_no_whole_file(
+                &site,
+                C,
+                &TagName::new("v2.0.0").unwrap(),
+                &FileName::new("tehas.tar.gz").unwrap(),
+                63,
+                &body,
+            ),
+        );
     }
 }
 
@@ -2555,18 +2602,8 @@ fn identity_standings_are_ranked() {
 }
 
 #[test]
-fn a_sign_in_link_may_be_refused_and_a_marker_names_its_text() {
-    let w = World::new();
-    let site = FakeSite::new(&w);
-    let h = site.identity(&full(), C).unwrap();
-    assert!(h.sign_in_link(&SignInState::new("s1")).is_ok());
-    let off = World::new().without_sign_in();
-    let site_off = FakeSite::new(&off);
-    let h = site_off.identity(&full(), C).unwrap();
-    assert_eq!(
-        h.sign_in_link(&SignInState::new("s1")),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
+fn a_marker_names_its_text() {
+    let site = FakeSite::new(&World::new());
     let cleared = Marker::HoldCleared;
     let text = site.marker_text(&cleared);
     assert_eq!(text, fake::marker_text(&cleared));
@@ -2604,13 +2641,6 @@ fn faulty_passes_the_plural_edit_reads_whole_and_fails_each_item() {
     assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
     // The read together fails whole.
     assert!(h.body_edits_together(&nos, ALL_MAX).is_err());
-    let ids = [CommentId::new("c1"), CommentId::new("c2")];
-    let site = Faulty::new(FakeSite::new(&w))
-        .on(Op::Blueprints(BlueprintsOp::CommentEditsOf), Fault::Timeout);
-    let mut h = site.blueprints(&full(), C).unwrap();
-    let got = h.comment_edits_of(&ids, ALL_MAX);
-    assert_eq!(got.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(), ids);
-    assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
 }
 
 #[test]
@@ -2792,17 +2822,6 @@ fn blueprints_several_edits_are_each_ones() {
             h.edit(bp(no), None, Some(body), &MarkerEdit::default(), &rev)
                 .unwrap();
         }
-        let edited = h.comment(bp(no), "first", &[]).unwrap().id;
-        let plain = h.comment(bp(no), "second", &[]).unwrap().id;
-        for body in ["first, edited", "first, edited again"] {
-            let rev = h.comments_by_id(std::slice::from_ref(&edited))[0]
-                .1
-                .clone()
-                .unwrap()
-                .revision;
-            h.edit_comment(&edited, body, &MarkerEdit::default(), &rev)
-                .unwrap();
-        }
         let one = Bound::new(1).unwrap();
         assert_eq!(
             h.body_edits(bp(no), ALL_MAX).map(|e| e.into_items().len()),
@@ -2812,22 +2831,11 @@ fn blueprints_several_edits_are_each_ones() {
             h.body_edits(bp(no), one).map(drop),
             Err(Outcome::Unread(Unread::Cut))
         );
-        assert_eq!(
-            h.comment_edits(&edited, one).map(drop),
-            Err(Outcome::Unread(Unread::Cut))
-        );
         let nos = [bp(no), bp(no + 1), bp(9999), bp(no)];
-        let ids = [
-            edited.clone(),
-            plain,
-            CommentId::new("no-such-comment"),
-            edited,
-        ];
         for bound in [ALL_MAX, one] {
             ok(laws::blueprints::several_edits_are_each_ones(
                 h.as_mut(),
                 &nos,
-                &ids,
                 bound,
             ));
         }
@@ -2875,7 +2883,7 @@ fn blueprints_attachments_in_a_text_are_the_blueprints() {
         let held = h.attachments(bp(no)).unwrap().into_items();
         let sent = w.sent();
         let quoted = format!("> approved with ({})", held[0].link.as_str());
-        let found = h.attachments_in(&quoted);
+        let found = h.attachments_in(&quoted).unwrap();
         assert_eq!(found, held[..1]);
         assert_eq!(w.sent(), sent);
     }
@@ -3178,199 +3186,6 @@ fn the_weak_fixtures_of_the_marker_laws_are_refused() {
 }
 
 #[test]
-fn identity_a_token_covers_its_set_alone() {
-    let w = World::new().grant(&["fake/project", "fake/other"]);
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site.identity(&full(), C).unwrap();
-    let set = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/other"),
-    ];
-    ok(laws::identity::a_token_covers_its_set_alone(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Agent,
-        &set,
-        &ProjectName::new("fake/elsewhere"),
-    ));
-    assert!(matches!(
-        tokens.asked().as_slice(),
-        [Asked::Keep(Covers::Projects { .. }, Scope::Agent)]
-    ));
-}
-
-#[test]
-fn identity_a_given_token_is_never_minted() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site
-        .identity(&Actor::Given(PersonKey::new("fresh")), C)
-        .unwrap();
-    ok(laws::identity::a_given_token_is_never_minted(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        || site.identity(&Actor::Given(PersonKey::new("old")), C),
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    ));
-    assert_eq!(w.signed_out_keys(), vec![PersonKey::new("old")]);
-}
-
-/// An identity handle that answers its given token for any scope asked,
-/// the bug the given-token law must catch.
-struct AnyScope {
-    inner: Box<dyn Identity + Send>,
-}
-
-impl Reports for AnyScope {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Identity for AnyScope {
-    fn me(&mut self) -> Got<Account> {
-        self.inner.me()
-    }
-    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
-        self.inner.standing(who)
-    }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.inner.account(who)
-    }
-    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
-        self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.inner.is_organisation(name)
-    }
-    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
-        self.inner.assignable(who)
-    }
-    fn token(&mut self, _scope: Scope) -> Got<Token> {
-        self.inner.token(Scope::Cycle)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.inner.token_over(scope, projects)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.inner.signed_in(code)
-    }
-}
-
-#[test]
-fn the_given_token_law_breaks_where_a_wider_scope_is_answered() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = AnyScope {
-        inner: site
-            .identity(&Actor::Given(PersonKey::new("fresh")), C)
-            .unwrap(),
-    };
-    let broke = laws::identity::a_given_token_is_never_minted(
-        &mut h,
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        || site.identity(&Actor::Given(PersonKey::new("old")), C),
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    );
-    assert!(broke.is_err(), "the law passed a token answered for Full");
-}
-
-#[test]
-fn the_given_token_law_breaks_where_a_sign_out_is_told_every_time() {
-    let w = World::new();
-    let now = w.now();
-    let given = Token::new(Secret::new("handed-in"), At::new(now.secs() + 1200));
-    let w = w.given("fresh", Scope::Cycle, given.clone()).given(
-        "old",
-        Scope::Cycle,
-        Token::new(Secret::new("stale"), At::new(now.secs() - 1)),
-    );
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone());
-    let mut h = site
-        .identity(&Actor::Given(PersonKey::new("fresh")), C)
-        .unwrap();
-    // A site that tells the keyring each time the expired token is asked.
-    let tells_every_time = || {
-        let made = site.identity(&Actor::Given(PersonKey::new("old")), C);
-        if made.is_err() {
-            Keyring::signed_out(&w, &PersonKey::new("old"));
-        }
-        made
-    };
-    let broke = laws::identity::a_given_token_is_never_minted(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        &given,
-        tells_every_time,
-        || {
-            w.signed_out_keys()
-                .iter()
-                .filter(|k| **k == PersonKey::new("old"))
-                .count()
-        },
-        || calls(&site),
-    );
-    assert!(broke.is_err(), "the law passed a keyring told every time");
-}
-
-#[test]
-fn identity_a_keyless_site_never_mints() {
-    let w = World::new();
-    let tokens = Arc::new(MemoryTokens::new(w.clock()));
-    let site = FakeSite::new(&w).with_tokens(tokens.clone()).keyless();
-    let mut h = site.identity(&full(), C).unwrap();
-    ok(laws::identity::a_keyless_site_never_mints(
-        h.as_mut(),
-        tokens.as_ref(),
-        Scope::Cycle,
-        || calls(&site),
-    ));
-    // A token kept elsewhere is answered from the store.
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    let kept = Token::new(Secret::new("kept"), At::new(w.now().secs() + 3600));
-    tokens.seed(covers, Scope::Cycle, kept);
-    assert_eq!(h.token(Scope::Cycle).unwrap().secret.expose(), "kept");
-}
-
-#[test]
 fn scopes_an_agent_makes_no_file_write_and_no_push() {
     for w in both() {
         let (blobs, files) = version_file();
@@ -3396,126 +3211,85 @@ fn scopes_an_agent_makes_no_file_write_and_no_push() {
 }
 
 /// A world with change 50 the factory opened, carrying `Refreshing`, and
-/// change 51 alice opened; tag `v1.0.0` on main without a release, and that
-/// release to make; tag `v0.9.0` with a release that holds no file.
-fn scope_world(w: World) -> (World, NewRelease) {
+/// change 51 alice opened; tag `v1.0.0` on main without a release; tag
+/// `v0.9.0` with a release that holds no file.
+fn scope_world(w: World) -> World {
     let w = w
         .change(50, "work", |c| {
             c.title("work").mark(Mark::State(State::Refreshing))
         })
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
     let main = w.head("main").unwrap();
-    let w = w
-        .tag("v1.0.0", &main)
+    w.tag("v1.0.0", &main)
         .tag("v0.9.0", &main)
-        .release("v0.9.0", &[]);
-    let release = NewRelease {
-        tag: TagName::new("v1.0.0").unwrap(),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    };
-    (w, release)
+        .release("v0.9.0", &[])
 }
 
-fn merge_world() -> (World, NewRelease) {
+fn merge_world() -> World {
     scope_world(World::new())
 }
 
-/// What the refused writes on a change and a release ask with, owned.
+/// What the refused writes on a change ask with, owned.
 struct Asks {
     on: Mark,
     off: Mark,
-    status: Status,
-    tag: TagName,
-    name: FileName,
-    sum: Sum,
 }
 
 fn asks() -> Asks {
     Asks {
         on: Mark::State(State::Refreshing),
         off: Mark::State(State::AwaitingMerge),
-        status: Status {
-            name: "tehas/verify".into(),
-            state: StatusState::Passed,
-            about: "the gate passed".into(),
-            link: None,
-        },
-        tag: TagName::new("v0.9.0").unwrap(),
-        name: FileName::new("tehas.tar.gz").unwrap(),
-        sum: Sum {
-            sha256: sha('a'),
-            len: 3,
-        },
     }
 }
 
 impl Asks {
-    fn of<'a>(&'a self, at: &'a CommitId) -> laws::scopes::Refusals<'a> {
+    fn of(&self) -> laws::scopes::Refusals<'_> {
         laws::scopes::Refusals {
             no: cn(50),
             on: &self.on,
             off: &self.off,
-            at,
-            status: &self.status,
-            upload: (&self.tag, &self.name, &self.sum),
         }
     }
 }
 
 #[test]
-fn scopes_a_cycle_merges_tags_and_releases_nothing() {
+fn scopes_a_cycle_merges_and_tags_nothing() {
     let tag = TagName::new("v2.0.0").unwrap();
     for scope in [Scope::Cycle, Scope::Session] {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&Actor::Ours(scope), C).unwrap();
-        ok(laws::scopes::a_cycle_merges_tags_and_releases_nothing(
+        ok(laws::scopes::a_cycle_merges_and_tags_nothing(
             h.as_mut(),
             cn(50),
             &head,
             &tag,
-            &release,
         ));
     }
     // A fake that allows too much breaks it: the full scope, and a cycle's
     // with the merge grant.
     for actor in [full(), Actor::Ours(Scope::CycleMerge)] {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut wide = site.code_host_writes(&actor, C).unwrap();
-        let e = laws::scopes::a_cycle_merges_tags_and_releases_nothing(
-            wide.as_mut(),
-            cn(50),
-            &head,
-            &tag,
-            &release,
-        )
-        .unwrap_err();
-        assert_eq!(e.law, "scopes::a_cycle_merges_tags_and_releases_nothing");
+        let e = laws::scopes::a_cycle_merges_and_tags_nothing(wide.as_mut(), cn(50), &head, &tag)
+            .unwrap_err();
+        assert_eq!(e.law, "scopes::a_cycle_merges_and_tags_nothing");
     }
 }
 
 #[test]
-fn scopes_an_agent_merges_tags_and_releases_nothing() {
-    const LAW: &str = "scopes::an_agent_merges_tags_and_releases_nothing";
+fn scopes_an_agent_merges_and_tags_nothing() {
+    const LAW: &str = "scopes::an_agent_merges_and_tags_nothing";
     let tag = TagName::new("v2.0.0").unwrap();
     let run = |w: World, actor: Actor| {
-        let (w, release) = scope_world(w);
+        let w = scope_world(w);
         let head = w.head("work").unwrap();
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&actor, C).unwrap();
-        laws::scopes::an_agent_merges_tags_and_releases_nothing(
-            h.as_mut(),
-            cn(50),
-            &head,
-            &tag,
-            &release,
-        )
+        laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), cn(50), &head, &tag)
     };
     for w in both() {
         ok(run(w, Actor::Ours(Scope::Agent)));
@@ -3528,15 +3302,14 @@ fn scopes_an_agent_merges_tags_and_releases_nothing() {
 }
 
 #[test]
-fn scopes_a_cycle_marks_closes_and_uploads_nothing() {
-    const LAW: &str = "scopes::a_cycle_marks_closes_and_uploads_nothing";
+fn scopes_a_cycle_marks_and_closes_nothing() {
+    const LAW: &str = "scopes::a_cycle_marks_and_closes_nothing";
     let run = |w: World, actor: Actor| {
-        let (w, _) = scope_world(w);
-        let head = w.head("work").unwrap();
+        let w = scope_world(w);
         let site = FakeSite::new(&w);
         let mut h = site.code_host_writes(&actor, C).unwrap();
         let a = asks();
-        laws::scopes::a_cycle_marks_closes_and_uploads_nothing(h.as_mut(), &a.of(&head), &NoBlobs)
+        laws::scopes::a_cycle_marks_and_closes_nothing(h.as_mut(), &a.of())
     };
     for scope in [Scope::Cycle, Scope::CycleMerge, Scope::Session] {
         for w in both() {
@@ -3555,7 +3328,7 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
     const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_its_own_change";
     let tag = TagName::new("v2.0.0").unwrap();
     let run = |actor: Actor| {
-        let (w, release) = merge_world();
+        let w = merge_world();
         let own = w.head("work").unwrap();
         let other = w.head("theirs").unwrap();
         let site = FakeSite::new(&w);
@@ -3565,7 +3338,6 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
             (cn(50), &own),
             (cn(51), &other),
             &tag,
-            &release,
         )
     };
     ok(run(Actor::Ours(Scope::CycleMerge)));
@@ -3703,7 +3475,6 @@ fn each_scope_writes_on_blueprints_what_it_may() {
             cycle.open(&plan(vec![Marker::HoldCleared])).map(|_| ()),
             Err(Outcome::Forbidden)
         );
-        assert_eq!(cycle.close(bp(n), true), Err(Outcome::Forbidden));
         // A session writes no blueprint.
         assert_eq!(
             site.blueprint_writes(&Actor::Ours(Scope::Session), C)
@@ -3856,28 +3627,6 @@ fn a_site_seen_until_a_time_answers_a_timeout_from_then() {
 }
 
 #[test]
-fn a_view_past_its_deadline_mints_and_answers_no_token() {
-    let w = World::new().given("p", Scope::Full, good_token(&World::new(), "given"));
-    let site = FakeSite::new(&w);
-    let view = site.until(w.now());
-    let timeout = Outcome::Unavailable {
-        why: Passing::Timeout,
-        sent: Sent::No,
-    };
-    let mut ours = view.identity(&full(), C).unwrap();
-    assert_eq!(ours.token(Scope::Full).err(), Some(timeout.clone()));
-    assert_eq!(
-        ours.token_over(Scope::Full, &[w.project()]).err(),
-        Some(timeout.clone())
-    );
-    let given = Actor::Given(PersonKey::new("p"));
-    let mut theirs = view.identity(&given, C).unwrap();
-    assert_eq!(theirs.token(Scope::Full).err(), Some(timeout));
-    assert_eq!(w.sent(), 0, "a view past its deadline mints nothing");
-    assert_eq!(calls(&site), 0);
-}
-
-#[test]
 fn a_view_of_a_view_keeps_the_earlier_deadline() {
     let w = World::new().ticket(1, |t| t.title("a"));
     let early = At::new(w.now().secs() + 10);
@@ -3905,223 +3654,6 @@ fn a_view_of_a_view_keeps_the_earlier_deadline() {
 /// Every call the site's meter counted: its requests.
 fn calls(site: &FakeSite) -> u32 {
     site.meter().iter().map(|r| r.calls).sum()
-}
-
-/// A token good for an hour, as the store keeps it.
-fn good_token(w: &World, secret: &str) -> Token {
-    Token::new(Secret::new(secret), At::new(w.now().secs() + 3600))
-}
-
-/// A `Faulty` `FakeSite` whose tokens are `tokens`, watched by `wired`.
-fn token_site(wired: &Wired, tokens: &Arc<MemoryTokens>) -> Faulty<FakeSite> {
-    Faulty::new(FakeSite::new(&wired.world).with_tokens(tokens.clone())).watch(wired.watch(None))
-}
-
-#[test]
-fn the_world_logs_each_request_and_no_local_answer() {
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    h.token(Scope::Cycle).unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "a mint");
-    h.token(Scope::Cycle).unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "kept");
-    assert!(matches!(
-        h.token_over(Scope::Cycle, &[]),
-        Err(Outcome::Forbidden)
-    ));
-    assert_eq!((wired.world.sent(), faulty.requests()), (1, 1), "refused");
-    h.me().unwrap();
-    assert_eq!((wired.world.sent(), faulty.requests()), (2, 2), "a call");
-    assert_eq!(wired.world.sent_by(&full()), 2);
-    assert_eq!(wired.world.sent_by(&Actor::Anonymous), 0);
-}
-
-#[test]
-fn health_a_kept_token_raises_no_recovered() {
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    tokens.seed(covers, Scope::Cycle, good_token(&wired.world, "kept"));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    ok(laws::health::a_kept_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "a kept token sends nothing");
-}
-
-#[test]
-fn health_an_expired_token_raises_no_recovered() {
-    // A kept token past its time, on a site that cannot mint.
-    let wired = Wired::new(World::new());
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    let old = Token::new(Secret::new("old"), At::new(wired.world.now().secs() - 1));
-    tokens.seed(covers, Scope::Cycle, old);
-    let site = FakeSite::new(&wired.world)
-        .with_tokens(tokens.clone())
-        .keyless();
-    let faulty = Faulty::new(site).watch(wired.watch(None));
-    let mut h = faulty.identity(&full(), C).unwrap();
-    ok(laws::health::an_expired_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "an expired kept token sends nothing");
-    // A given token that ran out after its handle was made.
-    let w = World::new();
-    let soon = good_token(&w, "handed-in");
-    let w = w.given("soon", Scope::Cycle, soon);
-    let wired = Wired::new(w);
-    let faulty = Faulty::new(FakeSite::new(&wired.world)).watch(wired.watch(None));
-    let mut h = faulty
-        .identity(&Actor::Given(PersonKey::new("soon")), C)
-        .unwrap();
-    wired.world.advance(3601);
-    ok(laws::health::an_expired_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Cycle,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "an expired given token sends nothing");
-}
-
-#[test]
-fn health_an_out_of_set_token_raises_no_recovered() {
-    let wired = Wired::new(World::new().grant(&["fake/project", "fake/other"]));
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let faulty = token_site(&wired, &tokens);
-    let mut h = faulty.identity(&full(), C).unwrap();
-    let wider = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/elsewhere"),
-    ];
-    ok(laws::health::an_out_of_set_token_raises_no_recovered(
-        h.as_mut(),
-        wired.wiring(&|| faulty.requests()),
-        Scope::Agent,
-        &wider,
-        wired.world.now(),
-    ));
-    assert_eq!(faulty.requests(), 0, "a refused set sends nothing");
-}
-
-/// A wiring that gives every token answer to `health::next`, those made
-/// with no request among them: what the token health laws catch.
-struct SeesAll<'a> {
-    inner: Box<dyn Identity + Send>,
-    wired: &'a Wired,
-}
-
-impl SeesAll<'_> {
-    fn seen<T>(&mut self, answer: Got<T>) -> Got<T> {
-        let seen = answer.as_ref().map(|_| ()).map_err(Clone::clone);
-        let w = self.wired;
-        let was = w.ledger.health(&w.host, &Whose::Host).unwrap();
-        let now = w.world.now();
-        let (new, notice) = next(&w.host, &Whose::Host, Realm::CodeHost, now, &was, &seen);
-        if w.ledger.swap_health(&w.host, &Whose::Host, &was, &new) == Ok(true) {
-            notice.into_iter().for_each(|n| w.sink.notice(n));
-        }
-        answer
-    }
-}
-
-impl Reports for SeesAll<'_> {
-    fn take_reports(&mut self) -> Vec<Report> {
-        self.inner.take_reports()
-    }
-}
-
-impl Identity for SeesAll<'_> {
-    fn me(&mut self) -> Got<Account> {
-        self.inner.me()
-    }
-    fn standing(&mut self, who: &AccountId) -> Got<Standing> {
-        self.inner.standing(who)
-    }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.inner.account(who)
-    }
-    fn account_by_login(&mut self, login: &Login) -> Got<Account> {
-        self.inner.account_by_login(login)
-    }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.inner.is_organisation(name)
-    }
-    fn assignable(&mut self, who: &AccountId) -> Got<bool> {
-        self.inner.assignable(who)
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        let answer = self.inner.token(scope);
-        self.seen(answer)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        let answer = self.inner.token_over(scope, projects);
-        self.seen(answer)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.inner.signed_in(code)
-    }
-}
-
-#[test]
-fn the_token_health_laws_break_where_local_answers_are_seen() {
-    let w = World::new().grant(&["fake/project", "fake/other"]);
-    let soon = good_token(&w, "handed-in");
-    let w = w.given("soon", Scope::Cycle, soon);
-    let wired = Wired::new(w);
-    let tokens = Arc::new(MemoryTokens::new(wired.world.clock()));
-    let covers = Covers::Site(SiteId::new("fake/project"));
-    tokens.seed(covers, Scope::Cycle, good_token(&wired.world, "kept"));
-    let site = FakeSite::new(&wired.world).with_tokens(tokens.clone());
-    let sees = |actor: &Actor| SeesAll {
-        inner: site.identity(actor, C).unwrap(),
-        wired: &wired,
-    };
-    let now = wired.world.now();
-    let e = laws::health::a_kept_token_raises_no_recovered(
-        &mut sees(&full()),
-        wired.wiring(&|| calls(&site)),
-        Scope::Cycle,
-        now,
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::a_kept_token_raises_no_recovered");
-    let wider = [
-        ProjectName::new("fake/project"),
-        ProjectName::new("fake/elsewhere"),
-    ];
-    let e = laws::health::an_out_of_set_token_raises_no_recovered(
-        &mut sees(&full()),
-        wired.wiring(&|| calls(&site)),
-        Scope::Agent,
-        &wider,
-        now,
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::an_out_of_set_token_raises_no_recovered");
-    let mut given = sees(&Actor::Given(PersonKey::new("soon")));
-    wired.world.advance(3601);
-    let e = laws::health::an_expired_token_raises_no_recovered(
-        &mut given,
-        wired.wiring(&|| calls(&site)),
-        Scope::Cycle,
-        wired.world.now(),
-    )
-    .unwrap_err();
-    assert_eq!(e.law, "health::an_expired_token_raises_no_recovered");
 }
 
 #[test]
@@ -4233,7 +3765,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         // A close answers the site's time of it, as `Tickets::close_at` does.
         closed,
     );
-    send(&mut writer, Write::Reopen { ticket: k(2) }, done);
     send(
         &mut writer,
         Write::TicketNote {
@@ -4279,14 +3810,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     );
     send(
         &mut writer,
-        Write::SetPriority {
-            ticket: k(1),
-            priority: Priority::Urgent,
-        },
-        done,
-    );
-    send(
-        &mut writer,
         Write::WaitOn {
             ticket: k(1),
             on: Item::Ticket(k(2)),
@@ -4312,14 +3835,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     send(
         &mut writer,
         Write::AddPart {
-            parent: k(1),
-            child: k(2),
-        },
-        done,
-    );
-    send(
-        &mut writer,
-        Write::RemovePart {
             parent: k(1),
             child: k(2),
         },
@@ -4403,14 +3918,6 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
             since: Revision::new("r1"),
         },
         edited,
-    );
-    send(
-        &mut writer,
-        Write::CloseBlueprint {
-            no: bp(1),
-            done: false,
-        },
-        done,
     );
     w.push("other", "other work", FACTORY);
     send(
@@ -4496,53 +4003,12 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         },
         done,
     );
-    send(
-        &mut writer,
-        Write::SetStatus {
-            at: head.clone(),
-            status: Status {
-                name: "plugin".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        done,
-    );
-    send(
-        &mut writer,
-        Write::NewRelease(NewRelease {
-            tag: TagName::new("v1.0.0").unwrap(),
-            title: "1.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        |r| matches!(r, Receipt::Release(_)),
-    );
-    let release = site
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&TagName::new("v1.0.0").unwrap())
-        .unwrap()
-        .id;
-    send(
-        &mut writer,
-        Write::Upload {
-            release: release.clone(),
-            name: FileName::new("VERSION").unwrap(),
-            file: files[0].1.clone(),
-        },
-        done,
-    );
-    send(&mut writer, Write::PublishRelease { release }, done);
-
     // Every kind but `Unknown` was sent once.
     let mut kinds = sent.clone();
     kinds.sort_by_key(|k| format!("{k:?}"));
     kinds.dedup();
     assert_eq!(kinds.len(), sent.len());
-    assert_eq!(sent.len(), 37);
+    assert_eq!(sent.len(), 29);
     assert!(!sent.contains(&WriteKind::Unknown));
 }
 
@@ -4558,17 +4024,6 @@ fn writes_a_write_is_idempotent_by_its_inputs() {
         code_host: site.code_host_writes(&full(), C).unwrap(),
     };
     let (blobs, files) = version_file();
-    let draft = Write::NewRelease(NewRelease {
-        tag: TagName::new("v1.0.0").unwrap(),
-        title: "1.0.0".into(),
-        notes: Body::Text("notes".into()),
-        draft: true,
-        prerelease: false,
-    });
-    let Ok(Receipt::Release(release)) = writer.send(&draft, &blobs) else {
-        panic!("no draft release");
-    };
-    let release = release.id;
     let writes = [
         Write::Prepare,
         Write::EnsureMark(MarkSpec {
@@ -4581,21 +4036,6 @@ fn writes_a_write_is_idempotent_by_its_inputs() {
             name: TagName::new("v1.1.0").unwrap(),
             at: head.clone(),
         },
-        Write::SetStatus {
-            at: head.clone(),
-            status: Status {
-                name: "plugin".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::Upload {
-            release: release.clone(),
-            name: FileName::new("VERSION").unwrap(),
-            file: files[0].1.clone(),
-        },
-        Write::PublishRelease { release },
     ];
     let mut kinds: Vec<WriteKind> = writes.iter().map(Write::kind).collect();
     kinds.sort_by_key(|k| format!("{k:?}"));
@@ -4689,35 +4129,6 @@ fn the_writer_refuses_an_unknown_write_and_a_summed_body_before_any_request() {
     assert!(site.meter().is_empty(), "no request went out");
 }
 
-#[test]
-fn the_writer_answers_an_upload_whose_bytes_are_gone_refused() {
-    let w = World::new();
-    let head = w.head("main").unwrap();
-    let w = w.tag("v1", &head).release("v1", &[]);
-    let site = FakeSite::new(&w);
-    let release = site
-        .code_host(&full(), C)
-        .unwrap()
-        .release(&TagName::new("v1").unwrap())
-        .unwrap()
-        .id;
-    let mut writer = Writer {
-        tickets: site.ticket_writes(&full(), C).unwrap(),
-        blueprints: site.blueprint_writes(&full(), C).unwrap(),
-        code_host: site.code_host_writes(&full(), C).unwrap(),
-    };
-    let (_, files) = version_file();
-    let upload = Write::Upload {
-        release,
-        name: FileName::new("VERSION").unwrap(),
-        file: files[0].1.clone(),
-    };
-    assert_eq!(
-        writer.send(&upload, &NoBlobs),
-        Err(Outcome::Refused(Refusal::Invalid))
-    );
-}
-
 // The fake checks writes as a site would.
 
 #[test]
@@ -4737,10 +4148,11 @@ fn the_fake_refuses_as_a_site_would() {
         t.wait_on(&w.key(2), &Item::Ticket(w.key(1))),
         Err(Outcome::Refused(Refusal::Cycle))
     );
-    assert_eq!(
-        t.mark(&w.key(3), &Mark::Epic),
-        Err(Outcome::Refused(Refusal::Invalid))
-    );
+    // A closed ticket takes its marks as an open one does: the host this
+    // fake models answers the label of a closed issue, which is how the
+    // shipped mark of tehas reaches a closed ticket.
+    t.mark(&w.key(3), &Mark::Epic)
+        .expect("a site takes the mark of a closed issue");
     assert_eq!(
         t.mark(&w.key(1), &Mark::Unknown),
         Err(Outcome::Refused(Refusal::Invalid))
@@ -4760,29 +4172,16 @@ fn the_fake_refuses_as_a_site_would() {
     // Anonymous asks identity about others alone.
     let mut anon = site.identity(&Actor::Anonymous, C).unwrap();
     let ghost_login = Login::new("ghost");
-    assert!(anon.is_organisation(&ghost_login).is_ok());
     assert!(anon.account_by_login(&ghost_login).is_ok());
-    assert!(anon.account(&ghost).is_ok());
-    assert!(anon.signed_in(&SignInCode::new("code-2")).is_ok());
     let forbidden = Err(Outcome::Forbidden);
     assert_eq!(anon.me().map(|_| ()), forbidden, "anonymous has no self");
     assert_eq!(anon.standing(&ghost).map(|_| ()), forbidden);
-    assert_eq!(anon.token(Scope::Read).map(|_| ()), forbidden);
-    let own = [ProjectName::new("fake/project")];
-    assert_eq!(anon.token_over(Scope::Read, &own).map(|_| ()), forbidden);
     let mut id = site.ticket_writes(&Actor::Anonymous, C).map(|_| ());
     assert_eq!(id, Err(Outcome::Forbidden));
     id = site
         .tickets(&Actor::Person(PersonKey::new("nobody")), C)
         .map(|_| ());
     assert_eq!(id, Err(Outcome::SignedOut));
-    let mut ident = site.identity(&full(), C).unwrap();
-    assert!(ident.signed_in(&SignInCode::new("code-1")).is_ok());
-    assert_eq!(
-        ident.signed_in(&SignInCode::new("code-1")).map(|_| ()),
-        Err(Outcome::Refused(Refusal::Invalid)),
-        "a used code"
-    );
     let split = World::split();
     let tickets_only = FakeSite::realm(&split, Realm::Tickets);
     assert_eq!(
@@ -4794,10 +4193,19 @@ fn the_fake_refuses_as_a_site_would() {
         tickets_only.code_host(&full(), C).map(|_| ()),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
-    // Only the writes that were applied are recorded, as the account.
+    // Only the writes that were applied are recorded, as the account: the
+    // wait, and the mark of the closed ticket the site took.
     let wrote: Vec<Wrote> = w.wrote();
-    assert_eq!(wrote.len(), 1);
+    assert_eq!(wrote.len(), 2);
     assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    assert_eq!(wrote[1].by.login.as_str(), FACTORY);
+    assert!(matches!(
+        wrote[1].what,
+        Write::Mark {
+            ticket: tehas_ports::TicketKey::Number(_),
+            mark: Mark::Epic,
+        }
+    ));
 }
 
 #[test]
@@ -4967,9 +4375,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
                 .changes(&ChangeFilter::default(), b(5))
                 .map(drop)
         }),
-        (Op::Identity(IdentityOp::Token), Fault::Timeout, |s, _| {
-            s.identity(&full(), C)?.token(Scope::Cycle).map(drop)
-        }),
         (Op::Board(BoardOp::OpenWork), Fault::Timeout, |s, _| {
             s.board(&full(), C)?.open_work(&board_ask(), b(5)).map(drop)
         }),
@@ -5088,15 +4493,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
             },
         ),
         (
-            Op::Identity(IdentityOp::SignedIn),
-            Fault::Refused(Refusal::Invalid),
-            |s, _| {
-                s.identity(&full(), C)?
-                    .signed_in(&SignInCode::new("used"))
-                    .map(drop)
-            },
-        ),
-        (
             Op::Board(BoardOp::OpenChanges),
             Fault::Refused(Refusal::Unsupported),
             |s, _| {
@@ -5136,9 +4532,6 @@ fn cells() -> Vec<(Op, Fault, Call)> {
         }),
         (Op::CodeHost(Ch::Remote), Fault::Forbidden, |s, _| {
             s.code_host(&full(), C)?.remote(Access::Push).map(drop)
-        }),
-        (Op::Identity(IdentityOp::Token), Fault::Forbidden, |s, _| {
-            s.identity(&full(), C)?.token(Scope::Cycle).map(drop)
         }),
         (Op::Board(BoardOp::OpenWork), Fault::Forbidden, |s, _| {
             s.board(&full(), C)?.open_work(&board_ask(), b(5)).map(drop)
@@ -5351,7 +4744,7 @@ fn a_fault_answers_its_calls_then_lets_them_through() {
         Err(Outcome::Unread(Unread::Malformed))
     );
     assert!(t.ticket(&w.key(1), Depth::All, None).is_ok());
-    let reports = t.take_reports();
+    let reports = t.take_reports().unwrap();
     assert_eq!(
         reports,
         vec![{
@@ -5398,7 +4791,7 @@ fn an_outage_is_reported_once_and_its_end_once_across_processes_and_projects() {
             .watch(wired.watch_of(project, None));
         let mut board = faulty.board(&full(), C).unwrap();
         assert!(board.open_work(&board_ask(), b(5)).is_err());
-        let reports = board.take_reports();
+        let reports = board.take_reports().unwrap();
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].calls, 1);
         wired.world.advance(1);
@@ -5561,7 +4954,7 @@ fn odd_answers_and_refusals_raise_no_notice() {
         .is_err());
     assert!(t.mark(&wired.world.key(1), &Mark::Epic).is_err());
     assert!(wired.sink.all().is_empty());
-    let mut reports = t.take_reports();
+    let mut reports = t.take_reports().unwrap();
     reports.sort_by_key(|r| format!("{:?}", r.outcome));
     assert_eq!(reports.len(), 3);
 }
@@ -5927,7 +5320,7 @@ fn a_batch_is_answered_when_the_site_answered() {
 
 #[test]
 fn triage_is_below_write_and_maintain_is_not() {
-    let w = World::split()
+    let w = World::new()
         .person("tia-key", "tia")
         .person("max-key", "max")
         .with_account("tia", AccountKind::Person, Standing::Triage)
@@ -5937,10 +5330,14 @@ fn triage_is_below_write_and_maintain_is_not() {
     let site = FakeSite::new(&w);
     let tia = Actor::Person(PersonKey::new("tia-key"));
     let max = Actor::Person(PersonKey::new("max-key"));
-    let mut bl = site.blueprint_writes(&tia, C).unwrap();
-    assert_eq!(bl.close(bp(101), true), Err(Outcome::Forbidden));
-    let mut bl = site.blueprint_writes(&max, C).unwrap();
-    assert_eq!(bl.close(bp(102), true), Ok(()));
+    let mut tw = site.ticket_writes(&tia, C).unwrap();
+    assert_eq!(
+        tw.mark(&w.key(101), &Mark::Epic),
+        Err(Outcome::Forbidden),
+        "a mark is a write, and triage is below write"
+    );
+    let mut tw = site.ticket_writes(&max, C).unwrap();
+    assert_eq!(tw.mark(&w.key(102), &Mark::Epic), Ok(()));
     let mut id = site.identity(&full(), C).unwrap();
     let tia = id.account_by_login(&Login::new("tia")).unwrap();
     let standing = id.standing(tia.id.as_ref().unwrap()).unwrap();
@@ -6102,7 +5499,6 @@ fn a_person_below_write_comments_files_and_edits_their_own() {
         Err(Outcome::Forbidden),
         "a person's handle edits no comment, its own neither"
     );
-    assert_eq!(bl.close(bp(102), true), Err(Outcome::Forbidden));
     let mut t = site.ticket_writes(&bob, C).unwrap();
     assert!(t.file(&new_ticket()).is_ok());
     let mut c = site.code_host_writes(&bob, C).unwrap();
@@ -6113,6 +5509,11 @@ fn a_person_below_write_comments_files_and_edits_their_own() {
         "no merge below Write"
     );
     assert_eq!(c.remote(Access::Push).map(drop), Err(Outcome::Forbidden));
+}
+
+/// A token good for an hour, as the store keeps it.
+fn good_token(w: &World, secret: &str) -> Token {
+    Token::new(Secret::new(secret), At::new(w.now().secs() + 3600))
 }
 
 #[test]
@@ -6334,7 +5735,7 @@ fn a_pinned_handle_asks_the_id_once_and_a_refused_one_asks_again() {
     assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), refused);
     assert_eq!(ticket_calls(&other, Pool::Calls), 2, "asked each time");
     assert_eq!(ticket_calls(&other, Pool::Writes), 0, "nothing sent");
-    let reports = h.take_reports();
+    let reports = h.take_reports().unwrap();
     assert!(
         reports
             .iter()
@@ -6350,4 +5751,475 @@ fn an_unpinned_site_asks_no_id_before_a_write() {
     let mut h = site.ticket_writes(&full(), C).unwrap();
     assert_eq!(h.mark(&key, &Mark::Act(Act::Pause)), Ok(()));
     assert_eq!(ticket_calls(&site, Pool::Calls), 0);
+}
+
+// The `Faulty`'s own laws: the log of calls it was handed, the faults it
+// answers for one item or one mark, the world it changes at the nth call,
+// and the calls it holds at a gate.
+
+#[test]
+fn faulty_the_log_holds_each_call_once_in_order() {
+    let w = World::new()
+        .named("acme/widget")
+        .ticket(7, |t| t.title("a ticket"));
+    let faulty = Faulty::new(FakeSite::new(&w));
+    // Two connections to one fake, and a view made of it: every call is
+    // kept once, in the order they came.
+    let mut one = faulty.tickets(&full(), C).unwrap();
+    let mut two = faulty.tickets(&full(), C).unwrap();
+    let mut writer = faulty.ticket_writes(&full(), C).unwrap();
+    let later = faulty.until(At::new(2_000_000));
+    one.ticket(&w.key(7), Depth::All, None).unwrap();
+    two.marks(b(10)).unwrap();
+    writer.note(&w.key(7), "a note", &[]).unwrap();
+    later.tickets(&full(), C).unwrap().several(&[w.key(7)]);
+
+    let asked = faulty.asked();
+    assert_eq!(
+        asked.iter().map(|a| a.op).collect::<Vec<_>>(),
+        [
+            Op::Tickets(TicketsOp::Ticket),
+            Op::Tickets(TicketsOp::Marks),
+            Op::Tickets(TicketsOp::Note),
+            Op::Tickets(TicketsOp::Several),
+        ],
+        "one entry per call, in the order they came"
+    );
+    assert!(asked.iter().all(|a| a.sent), "every call reached the world");
+    assert_eq!(asked[0].by, full());
+    assert_eq!(asked[0].item, Some(Item::Ticket(w.key(7))));
+    assert_eq!(asked[1].item, None, "a list names no item");
+    assert_eq!(
+        asked[2].write,
+        Some(Write::TicketNote {
+            ticket: w.key(7),
+            body: Body::Text("a note".into()),
+            markers: vec![],
+        }),
+        "the note is kept as the write it would have made"
+    );
+    assert_eq!(faulty.asked().len(), 4, "no call is kept twice");
+}
+
+#[test]
+fn faulty_a_fault_for_one_item_spares_every_other_item() {
+    let w = World::new()
+        .ticket(7, |t| t.title("one"))
+        .ticket(8, |t| t.title("two"));
+    let faulty = Faulty::new(FakeSite::new(&w))
+        .on(Op::Tickets(TicketsOp::Unmark), Fault::Forbidden)
+        .only(Item::Ticket(w.key(7)));
+    let mut h = faulty.ticket_writes(&full(), C).unwrap();
+    assert_eq!(h.unmark(&w.key(7), &Mark::Epic), Err(Outcome::Forbidden));
+    assert_eq!(
+        h.unmark(&w.key(8), &Mark::Epic),
+        Ok(()),
+        "the other item is spared"
+    );
+    let asked = faulty.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[0].sent, "a fault stands for an answer sent");
+    assert_eq!(
+        asked[1].write,
+        Some(Write::Unmark {
+            ticket: w.key(8),
+            mark: Mark::Epic,
+        })
+    );
+    assert_eq!(
+        w.wrote()[0].what,
+        Write::Unmark {
+            ticket: w.key(8),
+            mark: Mark::Epic,
+        },
+        "the spared item really was written to"
+    );
+}
+
+#[test]
+fn faulty_a_fault_for_one_mark_spares_every_other_mark() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let faulty = Faulty::new(FakeSite::new(&w))
+        .on(Op::CodeHost(CodeHostOp::MarkChange), Fault::Forbidden)
+        .mark(Mark::Epic);
+    let mut h = faulty.code_host_writes(&full(), C).unwrap();
+    assert_eq!(h.mark_change(cn(no), &Mark::Epic), Err(Outcome::Forbidden));
+    assert_eq!(
+        h.mark_change(cn(no), &Mark::State(State::Shipped)),
+        Ok(()),
+        "the other mark is spared"
+    );
+    let asked = faulty.asked();
+    assert_eq!(asked[0].item, Some(Item::Change(cn(no))));
+    assert_eq!(
+        asked[0].write,
+        Some(Write::MarkChange {
+            no: cn(no),
+            mark: Mark::Epic,
+        }),
+        "the refused write is kept as what it would have said"
+    );
+    assert!(asked[1].sent);
+    assert_eq!(
+        w.wrote().len(),
+        1,
+        "only the spared write reached the world"
+    );
+}
+
+#[test]
+fn faulty_a_change_of_the_world_at_the_nth_call_runs_before_the_answer() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let fired = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&fired);
+    let faulty =
+        Faulty::new(FakeSite::new(&w)).when(Op::CodeHost(CodeHostOp::Change), 1, move |world| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            world.close_change(no);
+        });
+    let mut h = faulty.code_host(&full(), C).unwrap();
+    // The change runs before the site answers, so even the first read of
+    // the change sees it closed.
+    let c = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(c.digest.state, ChangeState::Closed { .. }),
+        "the read answers after the change: {:?}",
+        c.digest.state
+    );
+    h.change(cn(no), b(10)).unwrap();
+    h.change(cn(no), b(10)).unwrap();
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "the change ran once, at the first call"
+    );
+}
+
+#[test]
+fn faulty_a_change_of_the_world_arms_exactly_at_the_nth_call() {
+    let w = World::new();
+    let no = first_change(&w);
+    let w = w.change(no, "a-branch", |c| c.title("open"));
+    let base_head = w.head("main").unwrap();
+    let faulty =
+        Faulty::new(FakeSite::new(&w)).when(Op::CodeHost(CodeHostOp::Change), 2, move |world| {
+            world.merge_change(no, "a-person");
+        });
+    let mut h = faulty.code_host(&full(), C).unwrap();
+    let first = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(first.digest.state, ChangeState::Open),
+        "the first call answers before the change"
+    );
+    let second = h.change(cn(no), b(10)).unwrap();
+    assert!(
+        matches!(second.digest.state, ChangeState::Merged { .. }),
+        "the second answers after the change merged it: {:?}",
+        second.digest.state
+    );
+    assert_ne!(
+        w.head("main").unwrap(),
+        base_head,
+        "the base branch moved to the merge commit"
+    );
+}
+
+#[test]
+fn faulty_a_held_call_answers_after_the_test_lets_go() {
+    let w = World::new()
+        .same_item_notes()
+        .ticket(7, |t| t.title("a ticket"));
+    let gate = Gate::new();
+    let faulty = Arc::new(
+        Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Note), Fault::Held(gate)),
+    );
+    let posting = {
+        let faulty = Arc::clone(&faulty);
+        let key = w.key(7);
+        std::thread::spawn(move || {
+            let mut h = faulty.ticket_writes(&full(), C).unwrap();
+            h.note(&key, "a note, late", &[])
+        })
+    };
+    gate.arrived();
+    assert!(
+        w.wrote().is_empty(),
+        "the call waits before the site sees it"
+    );
+    assert!(!faulty.asked()[0].sent, "the log holds it as not yet sent");
+    gate.open();
+    posting.join().unwrap().unwrap();
+    let wrote = w.wrote();
+    assert_eq!(wrote.len(), 1, "it answered as it would have");
+    assert_eq!(
+        wrote[0].what,
+        Write::TicketNote {
+            ticket: w.key(7),
+            body: Body::Text("a note, late".into()),
+            markers: vec![],
+        }
+    );
+    let mut r = faulty.tickets(&full(), C).unwrap();
+    let notes = r.notes(&w.key(7), Window::Whole(b(10))).unwrap();
+    assert_eq!(notes.items.len(), 1, "the note is on the ticket");
+    assert!(faulty.asked()[0].sent, "after the open it went out");
+}
+
+/// A site that answers nothing but the handles it cannot make: the trait's
+/// own defaults, which are what a caller may safely read from a site that
+/// cannot tell.
+struct NoSite {
+    realms: Vec<Realm>,
+}
+
+impl NoSite {
+    fn new() -> Self {
+        NoSite {
+            realms: vec![Realm::Tickets],
+        }
+    }
+}
+
+impl Site for NoSite {
+    fn realms(&self) -> &[Realm] {
+        &self.realms
+    }
+    fn mark_name(&self, _: &Mark) -> String {
+        String::new()
+    }
+    fn read_names(&self, _: &str) -> Got<Vec<Named>> {
+        Ok(Vec::new())
+    }
+    fn read_page(&self, _: &SitePage) -> Got<Option<WebLink>> {
+        Ok(None)
+    }
+    fn tickets(&self, _: &Actor, _: Caller) -> Got<Box<dyn Tickets + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn ticket_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn blueprints(&self, _: &Actor, _: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn blueprint_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn identity(&self, _: &Actor, _: Caller) -> Got<Box<dyn Identity + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn board(&self, _: &Actor, _: Caller) -> Got<Box<dyn Board + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        vec![]
+    }
+    fn until(&self, _: At) -> Arc<dyn Site> {
+        Arc::new(NoSite::new())
+    }
+}
+
+#[test]
+fn named_the_fake_names_its_links_cites_remotes_pages_and_emails() {
+    for w in both() {
+        let w = w.ticket(7, |t| t.title("seven"));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h
+            .several(&[w.key(7)])
+            .into_iter()
+            .next()
+            .unwrap()
+            .1
+            .unwrap();
+        ok(laws::named::an_items_own_link_names_it(
+            &site,
+            &d.link,
+            &w.project(),
+            &Item::Ticket(w.key(7)),
+        ));
+        let said = match &w.key(7) {
+            TicketKey::Number(n) => n.to_string(),
+            TicketKey::Key(k) => k.as_str().to_string(),
+        };
+        ok(laws::named::a_cite_names_its_item(
+            &site,
+            &format!("ticket {said}"),
+            &w.project(),
+            true,
+            &Item::Ticket(w.key(7)),
+        ));
+        ok(laws::named::a_cite_names_its_item(
+            &site,
+            "change 9 of acme/b",
+            &ProjectName::new("acme/b"),
+            false,
+            &Item::Change(cn(9)),
+        ));
+        ok(laws::named::nothing_in_code_is_named(
+            &site,
+            &format!("ticket {said}"),
+        ));
+        ok(laws::named::nothing_in_code_is_named(
+            &site,
+            "change 9 of acme/b",
+        ));
+        let mut ch = site.code_host(&full(), C).unwrap();
+        ok(laws::named::the_remote_of_a_project_names_it(
+            &site,
+            ch.as_mut(),
+            &w.project(),
+        ));
+        let other = GitRemote::new("https://other.test/a/b.git").unwrap();
+        assert_eq!(site.project_of(&other), None);
+        ok(laws::named::a_page_is_on_the_sites_host(&site));
+        let filter = Filter {
+            open: Some(true),
+            carrying: vec![Mark::Act(Act::Approve)],
+            ..Default::default()
+        };
+        let page = site
+            .page(&SitePage::Tickets(filter))
+            .expect("the fake has a page of its tickets");
+        assert!(page.as_str().contains("carrying="), "{page:?}");
+        let mut account = w.account("alice", Realm::Tickets);
+        assert!(account.id.is_some());
+        assert_eq!(
+            site.commit_email(&account).as_deref(),
+            Some("alice@fake.test")
+        );
+        account.id = None;
+        assert_eq!(site.commit_email(&account), None);
+    }
+}
+
+/// Every marker the table can write, one of each kind.
+fn every_writable_marker(key: &TicketKey) -> Vec<Marker> {
+    vec![
+        Marker::Question {
+            kind: QuestionKind::Plan,
+            blueprint: bp(1),
+            turn: n32(1),
+        },
+        Marker::Blocked {
+            by: vec![Ref::Here(key.clone())],
+        },
+        Marker::HoldCleared,
+        Marker::Park(ParkMarker::new(bp(1), sha('a'))),
+        Marker::Finish(FinishMarker::new(bp(1), FinishResult::Opened)),
+        Marker::LastAttempt(LastAttemptMarker::new(sha('b'))),
+        Marker::Millwright(MillwrightMarker::new(bp(1), MillwrightAction::Retry)),
+        Marker::TicketOf(Ref::Here(key.clone())),
+        Marker::Link {
+            blueprint: bp(1),
+            remove: false,
+        },
+        Marker::Declined {
+            question: CommentId::new("9"),
+        },
+        Marker::Project {
+            name: MarkName::new("own").unwrap(),
+            key: None,
+            fields: vec![],
+        },
+    ]
+}
+
+#[test]
+fn markers_a_written_marker_is_held_on_the_fake() {
+    let w = World::new().ticket(2, |t| t.title("a"));
+    let site = FakeSite::new(&w);
+    let markers = every_writable_marker(&w.key(2));
+    ok(laws::markers::a_written_marker_is_held(&site, &markers));
+    for m in &markers {
+        assert!(site.holds_marker(&site.marker_text(m)), "{m:?}");
+    }
+    assert!(!site.holds_marker("plain prose about ticket 7"));
+}
+
+#[test]
+fn named_a_site_that_cannot_tell_answers_the_safe_side() {
+    let s = NoSite::new();
+    assert!(s
+        .names_in("read ticket 7 and https://fake.test/a/b/t/7 here")
+        .is_empty());
+    assert_eq!(
+        s.project_of(&GitRemote::new("https://x.test/a/b.git").unwrap()),
+        None
+    );
+    assert_eq!(s.page(&SitePage::Project), None);
+    assert_eq!(s.page(&SitePage::Tickets(Filter::default())), None);
+    assert_eq!(s.page(&SitePage::Unknown), None);
+    assert!(s.holds_marker("any text at all"));
+    let who = Account::new(Realm::Tickets, Login::new("alice"), AccountKind::Person);
+    assert_eq!(s.commit_email(&who), None);
+    let link = WebLink::new("https://fake.test/a/b/t/7").unwrap();
+    assert_eq!(tehas_ports::named(&s, &link), None);
+}
+
+#[test]
+fn marks_a_mark_keeps_its_time_over_a_rename() {
+    for w in both() {
+        let bug = Mark::Project(MarkName::new("bug").unwrap());
+        let w = w.ticket(1, |t| t.title("a").mark(bug.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.ticket_writes(&full(), C).unwrap();
+        let ready = Mark::Act(Act::Approve);
+        ok(laws::marks::a_mark_keeps_its_time_over_a_rename(
+            h.as_mut(),
+            &bug,
+            &ready,
+            b(100),
+            &mut || w.rename_mark(&bug, &ready),
+        ));
+    }
+}
+
+#[test]
+fn tickets_a_part_has_its_own_title_and_the_delta_holds_its_parts() {
+    for w in both() {
+        let k2 = w.key(2);
+        let w = w
+            .ticket(2, |t| t.title("a part"))
+            .ticket(1, |t| t.title("the whole").part(k2.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        ok(laws::tickets::a_part_has_its_own_title(
+            h.as_mut(),
+            &w.key(1),
+            &k2,
+        ));
+        ok(laws::delta::a_changed_ticket_has_its_parts(
+            h.as_mut(),
+            &w.key(1),
+        ));
+        let parts = h.parts(&w.key(1)).unwrap().into_items();
+        assert_eq!(parts[0].title.as_deref(), Some("a part"));
+        assert_eq!(parts[0].link, Some(w_link(&w, 2)));
+        // A part the state does not hold names none of itself.
+        let t = h.ticket(&w.key(1), Depth::All, None).unwrap();
+        assert_eq!(t.parts[0].title.as_deref(), Some("a part"));
+    }
+}
+
+fn w_link(w: &World, n: u64) -> WebLink {
+    WebLink::new(format!(
+        "https://fake.test/{}/t/{}",
+        w.project().as_str(),
+        match w.key(n) {
+            TicketKey::Number(k) => k.to_string(),
+            TicketKey::Key(k) => k.as_str().to_string(),
+        }
+    ))
+    .unwrap()
 }

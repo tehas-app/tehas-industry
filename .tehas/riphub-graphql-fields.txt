@@ -1,0 +1,94 @@
+# GitHub's GraphQL and REST vocabulary that the cores read, for riphub-count.
+# Built 2026-12-14 from what console/github (factory) and crates/github-client
+# (industry) use and what appears outside them. One entry per line, matched
+# whole (no letter, digit or underscore beside it), case kept.
+# A leading "?" marks a name GitHub uses but so does any other API (time stamps,
+# Relay paging): counted in the column "maybe", never in the total.
+
+# pull requests
+pullRequest
+pullRequests
+issueOrPullRequest
+headRefOid
+headRefName
+baseRefOid
+baseRefName
+headRepository
+baseRepository
+isCrossRepository
+isDraft
+mergeStateStatus
+mergeCommit
+mergedAt
+mergedBy
+changedFiles
+closingIssuesReferences
+closedByPullRequestsReferences
+viewerDefaultMergeMethod
+committedDate
+checkSuites
+checkRuns
+workflowRun
+# issues
+databaseId
+nameWithOwner
+authorAssociation
+stateReason
+issueType
+issueTypes
+subIssues
+subIssue
+blockedBy
+blockingIssue
+timelineItems
+itemTypes
+userContentEdits
+lastEditedAt
+currentTitle
+previousTitle
+milestoneTitle
+milestoneNumber
+issueCount
+dueOn
+clientMutationId
+# mutations
+addSubIssue
+removeSubIssue
+addBlockedBy
+removeBlockedBy
+updateIssueComment
+updateIssueIssueType
+# timeline item types
+RENAMED_TITLE_EVENT
+CLOSED_EVENT
+REOPENED_EVENT
+CROSS_REFERENCED_EVENT
+LABELED_EVENT
+UNLABELED_EVENT
+ASSIGNED_EVENT
+UNASSIGNED_EVENT
+MILESTONED_EVENT
+DEMILESTONED_EVENT
+ISSUE_TYPE_ADDED_EVENT
+ISSUE_TYPE_CHANGED_EVENT
+ISSUE_TYPE_REMOVED_EVENT
+BLOCKED_BY_ADDED_EVENT
+BLOCKED_BY_REMOVED_EVENT
+# the login form of an App's account
+[bot]
+
+# shared with other APIs: column "maybe"
+?createdAt
+?updatedAt
+?closedAt
+?startedAt
+?editedAt
+?deletedAt
+?submittedAt
+?totalCount
+?pageInfo
+?hasNextPage
+?hasPreviousPage
+?endCursor
+?startCursor
+?orderBy

@@ -4,23 +4,31 @@
 //! put the front `vendor/tehas-front.pin` names in place as
 //! `/usr/local/bin/tehas`, a link to the file in `/usr/local/lib/industry`.
 //! The pin holds the front's hash, taken by `cargo xtask tehas front <tag>`
-//! after it checked tehas's signature, so the host checks its download
-//! against a hash industry's own signed release carries.
+//! from the member `libexec/front/tehas-front` of the signed release
+//! tarball, so the host reads the member out of that same tarball and
+//! checks it against the pin before the link stands. A release of the 2.2
+//! line holds no tehas-front file of its own: the front stands inside the
+//! signed package alone (tehas-app/tehas-industry#3101).
 //!
 //! A `tehas` that is not that link is someone else's and is left.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use provision::create::Runner;
 use provision::layout::{self, Layout};
+use tehas_ports::Site;
+
+/// The most bytes the front member may unpack to: the front is a small
+/// program, and a tar that claims more is refused where it stands.
+const FRONT_MEMBER_MAX: u64 = 64 * 1024 * 1024;
 
 /// The command a person types.
 pub const PROGRAM: &str = "tehas";
 
 const PIN: &str = include_str!("../../../vendor/tehas-front.pin");
 
-/// The front a pin names: its tag, its file in that release, and the file's
-/// SHA-256 in lowercase hex.
+/// The front a pin names: its tag, the member of the signed release
+/// tarball that carries it, and the member's SHA-256 in lowercase hex.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub tag: String,
@@ -33,9 +41,9 @@ pub fn pinned() -> Result<Pin, String> {
     parse(PIN)
 }
 
-/// A pin's text: `tag <tag>` and `file <sha256> tehas-front-<tag>-linux-x86_64`.
-/// Anything else is refused, so a pin cannot name a file outside the
-/// directory or a front of another tag.
+/// A pin's text: `tag <tag>` and `file <sha256> libexec/front/tehas-front`.
+/// Anything else is refused, so a pin cannot name a member outside the
+/// release or a front of another tag.
 pub fn parse(text: &str) -> Result<Pin, String> {
     let (mut tag, mut file) = (None, None);
     for line in text
@@ -58,9 +66,9 @@ pub fn parse(text: &str) -> Result<Pin, String> {
     if !good_tag {
         return Err(format!("the front's pin: {tag:?} is not a tag"));
     }
-    if file != layout::tehas_front(&tag) {
+    if file != layout::TEHAS_FRONT_MEMBER {
         return Err(format!(
-            "the front's pin: {file:?} is not the front of {tag}"
+            "the front's pin: {file:?} is not the front member of a tehas release"
         ));
     }
     if sha256.len() != 64
@@ -79,9 +87,10 @@ pub fn dir(l: &Layout) -> PathBuf {
 }
 
 /// What `<bin>/tehas` points at when it is industry's: relative, so a host
-/// under a test's root reads the same.
-fn link_text(file: &str) -> PathBuf {
-    Path::new("../lib/industry").join(file)
+/// under a test's root reads the same. The placed file carries the tag, as
+/// the 2.1 front did, so an upgrade from 2.1 finds the old one beside it.
+fn link_text(tag: &str) -> PathBuf {
+    Path::new("../lib/industry").join(layout::tehas_front(tag))
 }
 
 /// Whether a link's text is one industry wrote.
@@ -96,15 +105,24 @@ fn is_ours(text: &Path) -> bool {
 /// Put the front of `pin` in place, for a host of `arch`. What to say when
 /// something changed or was left, `None` when all was as it should be. An
 /// error is said by the caller and stops nothing: `industry` still runs.
-pub fn install<R: Runner>(
-    r: &R,
+pub fn install(l: &Layout, pin: &Pin, arch: &str) -> Result<Option<String>, String> {
+    install_from(l, pin, arch, || {
+        provision::releases::stranger_site(l, settings::RELEASE_REPO_DEFAULT)
+    })
+}
+
+/// [`install`] over a release reader made only where bytes are wanted:
+/// production arrives through [`install`], the child host of the pinned
+/// adapter, and the laws hand their fake site over the fake world.
+pub fn install_from(
     l: &Layout,
     pin: &Pin,
     arch: &str,
+    site: impl FnOnce() -> Result<Arc<dyn Site>, String>,
 ) -> Result<Option<String>, String> {
     let link = l.bin().join(PROGRAM);
     let shown = link.display();
-    let want = link_text(&pin.file);
+    let want = link_text(&pin.tag);
     let current = match std::fs::symlink_metadata(&link) {
         Err(_) => None,
         Ok(m) if m.file_type().is_symlink() => {
@@ -130,64 +148,134 @@ pub fn install<R: Runner>(
         )));
     }
     let dir = dir(l);
-    let target = dir.join(&pin.file);
-    let have = std::fs::read(&target).ok();
-    let fetched = if have.as_deref().map(sha256_hex) == Some(pin.sha256.clone()) {
+    let target = dir.join(layout::tehas_front(&pin.tag));
+    let placed = std::fs::read(&target)
+        .ok()
+        .filter(|bytes| sha256_hex(bytes) == pin.sha256)
+        .is_some();
+    let fresh = if placed {
         false
     } else {
-        fetch(r, &dir, pin)?;
+        fetch(&dir, pin, site)?;
         true
     };
-    if current.as_deref() == Some(want.as_path()) && !fetched {
+    if current.as_deref() == Some(want.as_path()) && !fresh {
         return Ok(None);
     }
     std::fs::create_dir_all(l.bin()).map_err(|e| format!("{}: {e}", l.bin().display()))?;
-    let fresh = l.bin().join(".tehas.new");
-    let _ = std::fs::remove_file(&fresh);
-    std::os::unix::fs::symlink(&want, &fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
-    std::fs::rename(&fresh, &link).map_err(|e| format!("{shown}: {e}"))?;
-    remove_others(&dir, &pin.file);
+    let fresh_link = l.bin().join(".tehas.new");
+    let _ = std::fs::remove_file(&fresh_link);
+    std::os::unix::fs::symlink(&want, &fresh_link)
+        .map_err(|e| format!("{}: {e}", fresh_link.display()))?;
+    std::fs::rename(&fresh_link, &link).map_err(|e| format!("{shown}: {e}"))?;
+    remove_others(&dir, &layout::tehas_front(&pin.tag));
     Ok(Some(format!(
         "{shown}: the front of tehas {}, for tehas industry",
         pin.tag
     )))
 }
 
-/// Download the front into `dir`, check it against the pin's hash, and make
-/// it the pin's file, mode 755. A download that does not match is removed.
-fn fetch<R: Runner>(r: &R, dir: &Path, pin: &Pin) -> Result<(), String> {
+/// What `check` says of `<bin>/tehas`, for a host of `arch`: nothing when
+/// the link stands at the front of the pin, and one line naming what to
+/// mend when it is missing on an arch whose release has a front, is
+/// someone else's, or stands at a file that is not the front of the pin.
+/// On an arch the release has no front for the installation puts no
+/// program in place, so its absence is health and nothing is refused
+/// (tehas-app/tehas-industry#3106); a link that is there and is someone
+/// else's is refused on every arch.
+pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
+    let link = l.bin().join(PROGRAM);
+    let shown = link.display();
+    match std::fs::symlink_metadata(&link) {
+        Err(_) if arch != "x86_64" => None,
+        Err(_) => Some(format!(
+            "{shown} is missing: the front of tehas {} is not in place (industry init)",
+            pin.tag
+        )),
+        Ok(m) if m.file_type().is_symlink() => {
+            let text = match std::fs::read_link(&link) {
+                Ok(text) => text,
+                Err(e) => return Some(format!("{shown}: {e}")),
+            };
+            if !is_ours(&text) {
+                return Some(format!(
+                    "{shown} is a link to {}, not industry's",
+                    text.display()
+                ));
+            }
+            if text != link_text(&pin.tag) {
+                return Some(format!(
+                    "{shown} is not the front of tehas {} (industry upgrade)",
+                    pin.tag
+                ));
+            }
+            let good = std::fs::read(dir(l).join(layout::tehas_front(&pin.tag)))
+                .ok()
+                .filter(|bytes| sha256_hex(bytes) == pin.sha256)
+                .is_some();
+            (!good).then(|| {
+                format!(
+                    "{shown} does not read as the front of tehas {} (industry upgrade)",
+                    pin.tag
+                )
+            })
+        }
+        Ok(_) => Some(format!("{shown} is a tehas of its own, not industry's")),
+    }
+}
+
+/// Read the front member out of the signed release tarball of the pin's
+/// tag, check it against the pin's hash, and make it the placed file,
+/// mode 755. A member that does not match is refused and nothing stands.
+fn fetch(
+    dir: &Path,
+    pin: &Pin,
+    site: impl FnOnce() -> Result<Arc<dyn Site>, String>,
+) -> Result<(), String> {
+    let what = format!("read the front of tehas {}", pin.tag);
     let part = dir.join(".download");
     let _ = std::fs::remove_dir_all(&part);
-    let what = format!("download the front of tehas {}", pin.tag);
-    let got = provision::github::download_release(
-        r,
-        settings::RELEASE_REPO_DEFAULT,
-        &pin.tag,
-        std::slice::from_ref(&pin.file),
-        &part,
-        &provision::github::Reach::Anonymous,
-    )
-    .map_err(|e| format!("{what}: {e}"))
-    .and_then(|()| {
-        let path = part.join(&pin.file);
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if sha256_hex(&data) != pin.sha256 {
+    let got = (|| {
+        std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let tar = layout::tehas_tarball(&pin.tag);
+        let site = site()?;
+        provision::releases::download_release(
+            &site,
+            settings::RELEASE_REPO_DEFAULT,
+            &pin.tag,
+            std::slice::from_ref(&tar),
+            &part,
+        )
+        .map_err(|e| format!("{what}: {e}"))?;
+        let bytes = std::fs::read(part.join(&tar)).map_err(|e| format!("{tar}: {e}"))?;
+        let member = provision::layout::tehas_member(
+            bytes.as_slice(),
+            &pin.tag,
+            &pin.file,
+            FRONT_MEMBER_MAX,
+        )
+        .map_err(|e| format!("{what}: {e}; nothing was put in place"))?;
+        if sha256_hex(&member) != pin.sha256 {
             return Err(format!(
-                "{what}: {} is not the file industry pins; nothing was put in place",
+                "{what}: {} is not the member industry pins; nothing was put in place",
                 pin.file
             ));
         }
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let target = dir.join(&pin.file);
-        std::fs::rename(&path, &target).map_err(|e| format!("{}: {e}", target.display()))
-    });
+        std::fs::write(dir.join(".member"), &member)
+            .map_err(|e| format!("the front member: {e}"))?;
+        std::fs::set_permissions(dir.join(".member"), std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("the front member: {e}"))?;
+        let target = dir.join(layout::tehas_front(&pin.tag));
+        std::fs::rename(dir.join(".member"), &target)
+            .map_err(|e| format!("{}: {e}", target.display()))
+    })();
     let _ = std::fs::remove_dir_all(&part);
     got
 }
 
-/// The fronts of other tags, which no link names any more.
+/// The fronts of other tags, which no link names any more: the old front
+/// an upgrade from 2.1 left goes with them (tehas-app/tehas-industry#3101).
 fn remove_others(dir: &Path, keep: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

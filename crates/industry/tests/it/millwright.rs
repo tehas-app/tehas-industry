@@ -2,13 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
+use port_site::testing::{ById, Hosts};
 use provision::Output;
 use settings::{Decides, Millwright};
-use tehas_ports::Site;
-use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::{AccountKind, BoardAsk, Depth, Site, Standing, TicketKey};
 
 fn decides(repo: &str) -> Decides {
     Decides {
@@ -29,9 +31,10 @@ fn millwright() -> Millwright {
     }
 }
 
-/// A factory's site on tehas's fake: its own account is `factory`.
-fn site(w: &World) -> Arc<dyn Site> {
-    Arc::new(FakeSite::new(w))
+/// The test host of the first factory's repository, whose fake site's own
+/// account is `factory`.
+fn hosts(w: &World) -> Hosts {
+    Hosts::of(&[("acme/api", Arc::new(FakeSite::new(w)))])
 }
 
 /// The App's login is the bot account `Identity::me` answers, read through
@@ -40,7 +43,7 @@ fn site(w: &World) -> Arc<dyn Site> {
 #[tokio::test(flavor = "current_thread")]
 async fn millwright_runs_when_bot_is_me() {
     let w = World::new().named("acme/api");
-    let a = act_as(&site(&w), &millwright()).await.unwrap();
+    let a = act_as(&hosts(&w).sites(), &millwright()).await.unwrap();
     assert_eq!(a.me, "factory[bot]");
     let fs = factories(&millwright(), &a.me);
     assert_eq!(fs.len(), 2);
@@ -52,13 +55,53 @@ async fn millwright_runs_when_bot_is_me() {
     assert!(w.wrote().is_empty());
 }
 
+/// On a host that tells the App's own account by the id each call names, as
+/// a real one does, the run's reads know millwright's own comment: the id
+/// the run read at its start is its sites' (tehas-app/tehas-industry#3114).
+#[tokio::test(flavor = "current_thread")]
+async fn the_runs_sites_know_the_apps_own_comments() {
+    let site = |kind| -> Arc<dyn Site> {
+        let w = World::new()
+            .named("acme/api")
+            .with_account(FACTORY, kind, Standing::Write)
+            .ticket(7, |t| t.title("parked").comment(FACTORY, "a decision"));
+        Arc::new(FakeSite::new(&w))
+    };
+    let row = ById {
+        id: FACTORY_ID,
+        named: site(AccountKind::Ours),
+        unnamed: site(AccountKind::Bot),
+    };
+    let hosts = Hosts::by_id(&[("acme/api", row)], None);
+    let sites = hosts.sites();
+    let author = || async {
+        port_site::pass::blocking(
+            &sites.site("acme/api").unwrap(),
+            port_site::callers::MILLWRIGHT,
+            |h| {
+                let key = TicketKey::Number(NonZeroU64::new(7).unwrap());
+                let item = h
+                    .board(&millwright::BATCH)?
+                    .work_item(&key, &BoardAsk::new(Depth::All))?;
+                Ok(item.ticket_comments().items[0].author.clone())
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let a = act_as(&sites, &millwright()).await.unwrap();
+    let f = factories(&millwright(), &a.me).remove(0);
+    assert!(f.is_me(author().await.as_ref()), "{:?}", author().await);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_read_of_the_apps_account_stops_the_run() {
     let w = World::new().named("acme/api");
     let faulty: Arc<dyn Site> =
         Arc::new(Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Me), Fault::Timeout));
+    let hosts = Hosts::of(&[("acme/api", faulty)]);
     assert!(matches!(
-        act_as(&faulty, &millwright()).await,
+        act_as(&hosts.sites(), &millwright()).await,
         Err(industry::millwright::Stop::Failed(_))
     ));
 }
@@ -71,7 +114,7 @@ async fn millwright_with_no_factory_is_a_setting_missing() {
         ..millwright()
     };
     assert!(matches!(
-        act_as(&site(&w), &none).await,
+        act_as(&hosts(&w).sites(), &none).await,
         Err(industry::millwright::Stop::Settings(_))
     ));
     assert_eq!(w.sent(), 0);
@@ -235,7 +278,7 @@ fn incus_runs_tehas_start_as_the_factory_s_user() {
             "--cwd",
             "/home/tehas",
             "--",
-            "runuser",
+            "/usr/sbin/runuser",
             "-u",
             "tehas",
             "--",

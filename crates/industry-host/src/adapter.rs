@@ -1,0 +1,1133 @@
+//! The adapter hosts of an industry machine: the pinned program, the
+//! certificates, the rows file, the records, and the units.
+//!
+//! One host program per row, run by systemd under its own user. Root's
+//! `init --units-only` stands all of this up through [`sync`], and nothing
+//! else starts or restarts a host: the words are always systemctl's.
+//!
+//! The program is the factory's own released adapter, taken only whole from
+//! the pinned files: the folder holds exactly them, each a plain file with
+//! no link followed, and each is hashed on the copy that will run against
+//! the pin compiled into this program. The rows file is written whole and
+//! renamed into place; keys it does not know are refused, never kept.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use provision::create::{Runner, Step};
+use provision::layout::Layout;
+use settings::Settings;
+use settings::view::Named;
+use settings::view::{Place, RowId, credential_row, listener_of, row_id, rows};
+
+/// The name the release carries the adapter's files under at the top of
+/// the package: one uncompressed tar, so a host of 2.1, which puts in
+/// place every top-level file named `industry-` and lower-case words,
+/// carries them as one file.
+pub const ADAPTER_FILES: &str = "industry-adapter-files";
+
+/// The rules the adapter hosts stand by are provision's one copy, called
+/// here and by the workshop's container alike: the certificate making and
+/// renewal, the pin shape and the one run shift, and the rules a rows
+/// file must pass. These names stand here as the machine's own words, so
+/// every caller keeps asking them of this module.
+pub use provision::{
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, ensure_cert, parse_pin,
+    parse_rows, read_rows, render_rows, rows_file, shift_pins, spki,
+};
+
+/// Whether a factory's tag is of the 2.2 line or later, pre-releases and
+/// all: provision's one answer, which the create and the upgrade ask too.
+pub use provision::create::crosses_2_2;
+
+/// Where the adapter's folders live under a layout's root.
+fn at(l: &Layout, path: &str) -> PathBuf {
+    l.root.join(path)
+}
+
+/// The base folder of the adapter's installed files.
+pub fn lib(l: &Layout) -> PathBuf {
+    at(l, "usr/local/lib/industry")
+}
+
+/// The program folder of one pinned release: it holds exactly the pinned
+/// members, keyed by the release's tag so the old one stays for a rollback.
+pub fn program_dir(l: &Layout, tag: &str) -> PathBuf {
+    lib(l).join("adapter").join(tag)
+}
+
+/// The folder of the rows file and of the rows' client files.
+pub fn etc(l: &Layout) -> PathBuf {
+    at(l, "etc/industry/adapter")
+}
+
+/// The client pair of one row.
+pub fn cert_dir(l: &Layout, id: &str) -> PathBuf {
+    etc(l).join(id)
+}
+
+/// The client pair industry made for one factory.
+pub fn upstream_dir(l: &Layout, factory: &str) -> PathBuf {
+    upstream_base(l).join(factory)
+}
+
+/// The folder holding each factory pair industry made.
+pub fn upstream_base(l: &Layout) -> PathBuf {
+    at(l, "etc/industry/upstream")
+}
+
+/// The folder holding each row's socket folder.
+pub fn tehas_home(l: &Layout) -> PathBuf {
+    at(l, "var/lib/tehas")
+}
+
+/// The folder holding each host's one-line record.
+pub fn instances_base(l: &Layout) -> PathBuf {
+    at(l, "etc/tehas/instances")
+}
+
+/// The socket folder of one row: the five sockets the host binds.
+pub fn sock_dir(l: &Layout, id: &str) -> PathBuf {
+    tehas_home(l).join(id).join("sock")
+}
+
+/// The folder of one row's sockets' parent.
+pub fn row_home(l: &Layout, id: &str) -> PathBuf {
+    at(l, "var/lib/tehas").join(id)
+}
+
+/// The home one row's record names: the line in
+/// `/etc/tehas/instances/<id>`, which the host's own files live under.
+pub fn instance_home(l: &Layout, id: &str) -> PathBuf {
+    at(l, "var/lib/industry/adapter").join(id)
+}
+
+/// There while the pinned files were put in place and the hosts that run
+/// have not been told: a run that ends waiting for a person tells them
+/// nothing, and the next one finds the files already standing.
+pub fn hosts_stale(l: &Layout) -> PathBuf {
+    at(l, "etc/industry/adapter-stale")
+}
+
+/// The record of one host: one line, the absolute path of its folder.
+pub fn instance_record(l: &Layout, id: &str) -> PathBuf {
+    at(l, "etc/tehas/instances").join(id)
+}
+
+/// Whether the folder at `dir` holds exactly the pinned members, each a
+/// plain file, no link, with the hash its pin names.
+pub fn folder_holds(dir: &Path, pin: &Pin) -> bool {
+    if std::fs::read_dir(dir).is_err() {
+        return false;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for (member, hash) in &pin.files {
+        let at = dir.join(member);
+        let Ok(meta) = std::fs::symlink_metadata(&at) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let Ok(bytes) = std::fs::read(&at) else {
+            return false;
+        };
+        if sha256_hex(&bytes) != *hash {
+            return false;
+        }
+        seen.push(member.clone());
+    }
+    // Nothing else may stand in the folder: walk it and check every file
+    // is a pinned member, no link anywhere.
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(top) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&top) else {
+            return false;
+        };
+        for e in entries.flatten() {
+            let meta = match std::fs::symlink_metadata(e.path()) {
+                Ok(m) => m,
+                Err(_) => return false,
+            };
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else if !meta.is_file() {
+                return false;
+            } else {
+                let rel = match e.path().strip_prefix(dir) {
+                    Ok(r) => r.display().to_string(),
+                    Err(_) => return false,
+                };
+                if !seen.contains(&rel) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether every pinned member that must run carries the executable bit,
+/// as the write below leaves them: a folder of 0644 files can hold the
+/// pinned bytes and still answer [`folder_holds`], yet a program that
+/// cannot run is no program. Such a folder may not take the fast return,
+/// it must go through the swap that ends it executable.
+fn folder_endures(dir: &Path, pin: &Pin) -> bool {
+    pin.files.keys().all(|member| {
+        if member.ends_with(".wasm") || member.ends_with(".json") {
+            return true;
+        }
+        std::fs::symlink_metadata(dir.join(member))
+            .is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0)
+    })
+}
+
+/// Stand the program folder of the pinned release, taking the members from
+/// `src` when given (the package's `adapter/` folder or its adapter tar), else from
+/// what this host keeps ([`members_here`]). True when the folder was made
+/// anew. A folder that already holds exactly the pinned files is left; with
+/// no good folder and no source the run says what to do instead.
+/// `own_tag` is the tag of the release the running program is, when its
+/// caller knows it.
+pub fn place_program(
+    l: &Layout,
+    pin: &Pin,
+    src: Option<&Path>,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, String> {
+    let dir = program_dir(l, &pin.tag);
+    if folder_holds(&dir, pin) && folder_endures(&dir, pin) {
+        return Ok(false);
+    }
+    let members: BTreeMap<String, Vec<u8>> = match src {
+        Some(from) => {
+            // A plain file is the release's own adapter tar.
+            let meta = std::fs::symlink_metadata(from).map_err(|e| format!("{from:?}: {e}"))?;
+            if meta.is_file() {
+                let bytes = std::fs::read(from).map_err(|e| format!("{from:?}: {e}"))?;
+                untar_plain(&bytes)?
+            } else {
+                read_members(from, pin)?
+            }
+        }
+        None => match members_here(l, pin, own_tag)? {
+            Some(members) => members,
+            // The release's own paths put its files here: a host whose
+            // init runs before them says so and lets each row answer for
+            // itself, the check naming those that do not.
+            None => {
+                say(&format!(
+                    "{}: no adapter files here yet; install this release with its own install script or with bootstrap",
+                    l.bin().join(ADAPTER_FILES).display()
+                ));
+                return Ok(false);
+            }
+        },
+    };
+    check_members(&members, pin)?;
+    let fresh = dir.with_extension("new");
+    let _ = std::fs::remove_dir_all(&fresh);
+    for (member, bytes) in &members {
+        let at = fresh.join(member);
+        if let Some(p) = at.parent() {
+            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+        // Hash on the copy that will run, not on the bytes that came in.
+        let back = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        if sha256_hex(&back) != pin.files[member] {
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(format!("{}: its hash is not the pin's", at.display()));
+        }
+        std::fs::set_permissions(
+            &at,
+            std::os::unix::fs::PermissionsExt::from_mode(
+                if member.ends_with(".wasm") || member.ends_with(".json") {
+                    0o644
+                } else {
+                    0o755
+                },
+            ),
+        )
+        .map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    if let Some(p) = dir.parent() {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    std::fs::rename(&fresh, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    say(&format!(
+        "{}: the pinned adapter program, hashed where it runs",
+        dir.display()
+    ));
+    Ok(true)
+}
+
+/// The pinned members from the files this host keeps, read whole: the
+/// installer folder of the running release's own tag first, then the flat
+/// tar in the programs folder. The tar may be an older release's: a 2.1
+/// upgrade puts it there and never takes it away. So one that does not
+/// answer the pin is passed over where the folder answers. `None` when
+/// neither is there; where what is there does not answer, the error names
+/// each, for a person to look at.
+fn members_here(
+    l: &Layout,
+    pin: &Pin,
+    own_tag: Option<&str>,
+) -> Result<Option<BTreeMap<String, Vec<u8>>>, String> {
+    let mut refused = Vec::new();
+    let folder = own_tag
+        .map(|t| program_dir(l, t))
+        .filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    if let Some(folder) = folder {
+        match read_members(&folder, pin).and_then(|m| check_members(&m, pin).map(|()| m)) {
+            Ok(members) => return Ok(Some(members)),
+            Err(e) => refused.push(format!("{}: {e}", folder.display())),
+        }
+    }
+    match flat_members(l, pin) {
+        Some(Ok(members)) => return Ok(Some(members)),
+        Some(Err(e)) => refused.push(e),
+        None => {}
+    }
+    if refused.is_empty() {
+        Ok(None)
+    } else {
+        Err(refused.join("\n"))
+    }
+}
+
+/// The members of the flat tar in the programs folder, where one stands
+/// there, or why it does not answer the pin, naming it.
+fn flat_members(l: &Layout, pin: &Pin) -> Option<Result<BTreeMap<String, Vec<u8>>, String>> {
+    let tar = l.bin().join(ADAPTER_FILES);
+    let read = match std::fs::read(&tar) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        read => read.map_err(|e| e.to_string()),
+    };
+    Some(
+        read.and_then(|bytes| untar_plain(&bytes))
+            .and_then(|m| check_members(&m, pin).map(|()| m))
+            .map_err(|e| format!("{}: {e}", tar.display())),
+    )
+}
+
+/// The pinned members read from a folder, each a plain file and no link.
+fn read_members(from: &Path, pin: &Pin) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut out = BTreeMap::new();
+    for member in pin.files.keys() {
+        let at = from.join(member);
+        let meta = std::fs::symlink_metadata(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{}: not a plain file", at.display()));
+        }
+        out.insert(
+            member.clone(),
+            std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?,
+        );
+    }
+    Ok(out)
+}
+
+/// The members must hold exactly the pinned files: none missing, none
+/// extra, and each its pin's hash.
+fn check_members(members: &BTreeMap<String, Vec<u8>>, pin: &Pin) -> Result<(), String> {
+    for member in pin.files.keys() {
+        if !members.contains_key(member) {
+            return Err(format!("the adapter source has no {member}"));
+        }
+    }
+    for (member, bytes) in members {
+        if !pin.files.contains_key(member) {
+            return Err(format!(
+                "the adapter source has {member}, which the pin does not name"
+            ));
+        }
+        if sha256_hex(bytes) != pin.files[member] {
+            return Err(format!("{member}: its hash is not the pin's"));
+        }
+    }
+    Ok(())
+}
+
+/// The regular files of an uncompressed tar, by path: plain files and
+/// folders only, no link of any kind, no path that leaves the folder, and
+/// every header checked. Anything else refuses the whole tar.
+fn untar_plain(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut out = BTreeMap::new();
+    let mut at = 0usize;
+    loop {
+        if at + 512 > bytes.len() {
+            return Err("the adapter tar ends inside a header".to_owned());
+        }
+        let block = &bytes[at..at + 512];
+        if block.iter().all(|b| *b == 0) {
+            return Ok(out);
+        }
+        if !header_sum_holds(block) {
+            return Err("the adapter tar has a header whose checksum does not hold".to_owned());
+        }
+        let name_field = &block[0..100];
+        let end = name_field.iter().position(|b| *b == 0).unwrap_or(100);
+        let name = String::from_utf8(name_field[..end].to_vec())
+            .map_err(|_| "the adapter tar holds a name that is not text".to_owned())?;
+        let kind = block[156];
+        let size = octal(&block[124..136]).ok_or("the adapter tar has a size it cannot read")?;
+        let pad = (512 - size % 512) % 512;
+        let data_end = at + 512 + size as usize;
+        if data_end + pad as usize > bytes.len() {
+            return Err(format!("the adapter tar ends inside {name:?}"));
+        }
+        match kind {
+            b'0' | 0 => {
+                let clean = name
+                    .split('/')
+                    .all(|c| !c.is_empty() && c != "." && c != ".." && !name.starts_with('/'));
+                if !clean {
+                    return Err(format!("the adapter tar holds the path {name:?}"));
+                }
+                out.insert(name, bytes[at + 512..data_end].to_vec());
+            }
+            b'5' => {}
+            _ => {
+                return Err(format!(
+                    "the adapter tar holds {name:?}, which is no plain file"
+                ));
+            }
+        }
+        at = data_end + pad as usize;
+    }
+}
+
+/// The tar header's own checksum rule: the sum of the block with the
+/// checksum field read as spaces.
+fn header_sum_holds(block: &[u8]) -> bool {
+    let mut sum = 0u32;
+    for (i, b) in block.iter().take(512).enumerate() {
+        sum += if (148..156).contains(&i) {
+            b' ' as u32
+        } else {
+            *b as u32
+        };
+    }
+    let field = &block[148..156];
+    let digits: Vec<u8> = field
+        .iter()
+        .copied()
+        .take_while(|b| b.is_ascii_digit())
+        .collect();
+    let given = u32::from_str_radix(&String::from_utf8_lossy(&digits), 8).unwrap_or(u32::MAX);
+    given == sum
+}
+
+/// An octal tar field: digits 0 to 7, spaces and NULs around.
+fn octal(field: &[u8]) -> Option<u64> {
+    let digits: Vec<u8> = field
+        .iter()
+        .copied()
+        .skip_while(|b| *b == b' ' || *b == 0)
+        .take_while(|b| (b'0'..=b'7').contains(b))
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let rest_ok = field
+        .iter()
+        .skip_while(|b| **b == b' ' || **b == 0)
+        .skip(digits.len())
+        .all(|b| *b == b' ' || *b == 0);
+    if !rest_ok {
+        return None;
+    }
+    u64::from_str_radix(&String::from_utf8_lossy(&digits), 8).ok()
+}
+
+/// The hex of the SHA-256 of `bytes`.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The pins of a listener whose certificate `[gateway]` names: the server
+/// keys the load read from `adapter_cert` and `adapter_cert_next`.
+fn hex32(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a run of [`sync`] says: whether anything changed, and the rows
+/// that failed.
+#[derive(Debug, Default)]
+pub struct Sync {
+    pub changed: bool,
+    pub failures: Vec<String>,
+    /// The systemd words to say after `daemon-reload`: what to say, and
+    /// the command, its program first.
+    pub actions: Vec<(String, Vec<String>)>,
+    /// The paths of rows that are gone, to take away once their units are
+    /// disabled.
+    pub cleanup: Vec<PathBuf>,
+}
+
+/// The settings repository's `owner/name` from its git URL: the last two
+/// path segments, with a trailing `.git` and slash left out.
+pub fn settings_repo(url: &str) -> Result<String, String> {
+    let cut = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let parts: Vec<&str> = cut.rsplit(['/', ':']).take(2).collect();
+    if parts.len() != 2 {
+        return Err(format!(
+            "{url:?} names no settings repository of owner/name"
+        ));
+    }
+    let name = format!("{}/{}", parts[1], parts[0]);
+    if !queue::login::is_repo(&name) {
+        return Err(format!(
+            "{url:?} names no settings repository of owner/name"
+        ));
+    }
+    Ok(name)
+}
+
+/// Take the installer folder of the running release's own tag away, once
+/// the folder of the pin stands, holds the pinned bytes and ends its
+/// members runnable: the init read the adapter files from the installer
+/// folder to stand that folder, and its work there is done. Only where
+/// the two are not one folder: a release that pins a factory of its own
+/// name has its installer folder BE the folder of the pin, and that one
+/// stays while the units run on it. This is the sweep the upgrade may not
+/// make: the old program cannot know the new release's pin, and would
+/// take the folder the units run on. True when a folder was taken away.
+pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool {
+    let installer = program_dir(l, own_tag);
+    let home = program_dir(l, &pin.tag);
+    if installer == home || !folder_holds(&home, pin) || !folder_endures(&home, pin) {
+        return false;
+    }
+    std::fs::remove_dir_all(&installer).is_ok()
+}
+
+/// The sweep the upgrade may not make, made by the one who knows both
+/// folders: once the folder of the pin stands, answers the pin and ends its
+/// members runnable, what stood it has served its turn. That is the
+/// installer folder of the running release's own tag
+/// ([`take_installer_folder_away`]) and the flat tar of this release, which
+/// 2.1 puts in the programs folder and neither reads nor takes away. A tar
+/// that does not answer the pin is another release's: an upgrade whose
+/// check fails may put that release back, so it stays until the upgrade has
+/// settled. True when a source was taken away.
+pub fn sweep_sources(l: &Layout, pin: &Pin, own_tag: Option<&str>) -> bool {
+    let mut swept = own_tag.is_some_and(|tag| take_installer_folder_away(l, tag, pin));
+    let home = program_dir(l, &pin.tag);
+    if folder_holds(&home, pin)
+        && folder_endures(&home, pin)
+        && matches!(flat_members(l, pin), Some(Ok(_)))
+    {
+        swept |= std::fs::remove_file(l.bin().join(ADAPTER_FILES)).is_ok();
+    }
+    swept
+}
+
+/// Stand the adapter hosts of these settings up, on the program's folder
+/// that `init` placed before ([`place_program`]): the users, the
+/// certificates and the factories' pairs, the directories and records, the
+/// rows file, the units, and then systemd's word on each row. A row that
+/// fails is said and does not stop the others.
+pub fn sync<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    named: &Named,
+    pin: &Pin,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<Sync, String> {
+    let mut out = Sync::default();
+    // The program's files are new under the hosts that run: each is
+    // restarted below, though its unit may read the same.
+    let placed = hosts_stale(l).exists();
+    let swept = sweep_sources(l, pin, own_tag);
+    out.changed |= placed || swept;
+    let host_rows = rows(s, Place::Host, named).map_err(|e| format!("the rows: {e}"))?;
+    let (name, port, address) = listener_of(s);
+    // The address a host is told to reach: the name, and the port when it
+    // is not the https one.
+    let host = if port == 443 {
+        name.clone()
+    } else {
+        format!("{name}:{port}")
+    };
+    let login_uid = uid_of(r, l)?;
+    let had = read_rows(l)?;
+
+    // One user per row, named as the factory's own bootstrap names it. The
+    // sockets' group is the caller's own: the industry user, so a new row
+    // needs no new group and a running program reaches it without a
+    // restart.
+    let ids: Vec<String> = host_rows.iter().map(|x| x.id.as_str().to_owned()).collect();
+    for id in &ids {
+        let user = format!("tehas-ad-{id}");
+        if !r
+            .ask("id", std::slice::from_ref(&user))
+            .is_ok_and(|o| o.ok())
+        {
+            let add = vec![
+                "--system".to_owned(),
+                "--no-create-home".to_owned(),
+                "--home-dir".to_owned(),
+                "/nonexistent".to_owned(),
+                "--shell".to_owned(),
+                provision::layout::SHELL.to_owned(),
+                "--user-group".to_owned(),
+                user.clone(),
+            ];
+            let o = r.ask("useradd", &add).map_err(|e| format!("{user}: {e}"))?;
+            if !o.ok() {
+                out.failures.push(format!("{user}: {}", o.stderr));
+            }
+            out.changed = true;
+        }
+    }
+
+    // Certificates, the factories' pairs with them.
+    let listener_dir = etc(l);
+    let operator_cert = s
+        .gateway
+        .as_ref()
+        .filter(|g| g.adapter_cert.is_some() && g.adapter_cert_key.is_some())
+        .and_then(|g| g.adapter_cert.clone());
+    let mut listener_spki: Vec<String> = had
+        .as_ref()
+        .map(|h| h.listener.spki.clone())
+        .unwrap_or_default();
+    // True when this run made the industry's own listener certificate anew:
+    // the gateway holds the old bytes until it is made to serve the new.
+    let mut listener_made = false;
+    if let Some(cert) = operator_cert.as_ref() {
+        // The file is the operator's, never industry's to write. Its bytes
+        // are only asked: one line names what it lacks, and the sync goes
+        // on without it.
+        let asked = provision::cert_names(&cert.display().to_string(), &name);
+        if !r.ask("sh", &["-c".to_owned(), asked]).is_ok_and(|o| o.ok()) {
+            out.failures.push(format!(
+                "{}: its certificate names no subject alternative name for {name}",
+                cert.display()
+            ));
+        }
+        listener_spki = s
+            .gateway
+            .as_ref()
+            .map(|g| g.adapter_server_spki.iter().map(hex32).collect())
+            .unwrap_or_default();
+    } else {
+        let renewed = ensure_cert(r, &listener_dir, &CertSpec::listener(&name), say)?;
+        if let Some(pin_now) = spki(r, &listener_dir.join("listener.pem"))? {
+            listener_spki = shift_pins(&listener_spki, &pin_now);
+        }
+        out.changed |= renewed;
+        listener_made = renewed;
+    }
+    // Rows whose certificate or unit changed this run are restarted; the
+    // others are left alone.
+    let mut touch: BTreeMap<String, bool> = BTreeMap::new();
+    let mut row_spki: BTreeMap<String, Vec<String>> = had
+        .as_ref()
+        .map(|h| {
+            h.rows
+                .iter()
+                .map(|x| (x.id.clone(), x.spki.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for row in &host_rows {
+        let id = row.id.as_str();
+        let renewed = match ensure_cert(r, &cert_dir(l, id), &CertSpec::client(id), say) {
+            Ok(renewed) => renewed,
+            Err(e) => {
+                out.failures.push(e);
+                continue;
+            }
+        };
+        let pin_now = match spki(r, &cert_dir(l, id).join("client.pem")) {
+            Ok(p) => p,
+            Err(e) => {
+                out.failures.push(e);
+                continue;
+            }
+        };
+        let have = row_spki.get(id).cloned().unwrap_or_default();
+        let Some(pin_now) = pin_now else {
+            // No certificate to read a pin from: the row keeps what it had.
+            row_spki.insert(id.to_owned(), have);
+            out.changed |= renewed;
+            continue;
+        };
+        let now = shift_pins(&have, &pin_now);
+        if now != have {
+            *touch.entry(id.to_owned()).or_default() = true;
+        }
+        row_spki.insert(id.to_owned(), now);
+        out.changed |= renewed;
+    }
+    let mut factory_spki: BTreeMap<String, Vec<String>> = had
+        .as_ref()
+        .map(|h| {
+            h.factories
+                .iter()
+                .map(|f| (f.factory.clone(), f.spki.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (factory, f) in &s.factories {
+        if !crosses_2_2(&f.tag) || f.app.is_some() || f.adapter_client_cert.is_some() {
+            continue;
+        }
+        let dir = upstream_dir(l, factory);
+        let renewed = match ensure_cert(r, &dir, &CertSpec::client(factory), say) {
+            Ok(renewed) => renewed,
+            Err(e) => {
+                out.failures.push(e);
+                continue;
+            }
+        };
+        let pin_now = match spki(r, &dir.join("client.pem")) {
+            Ok(p) => p,
+            Err(e) => {
+                out.failures.push(e);
+                continue;
+            }
+        };
+        let have = factory_spki.get(factory).cloned().unwrap_or_default();
+        let Some(pin_now) = pin_now else {
+            factory_spki.insert(factory.clone(), have);
+            out.changed |= renewed;
+            continue;
+        };
+        factory_spki.insert(factory.clone(), shift_pins(&have, &pin_now));
+        out.changed |= renewed;
+    }
+    // A factory gone from the settings, or gone back below 2.2, or given an
+    // App of its own again, loses its pin here and the files with it.
+    let keep: BTreeSet<&str> = s
+        .factories
+        .iter()
+        .filter(|(_, f)| crosses_2_2(&f.tag) && f.app.is_none() && f.adapter_client_cert.is_none())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    for gone in had
+        .as_ref()
+        .map(|h| {
+            h.factories
+                .iter()
+                .map(|f| f.factory.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    {
+        if !keep.contains(gone.as_str()) {
+            factory_spki.remove(&gone);
+            out.changed = true;
+            // A factory that names a pair of its own keeps the two files in
+            // this very folder, the one place the settings take them from.
+            if s.factories
+                .get(&gone)
+                .is_none_or(|f| f.adapter_client_cert.is_none())
+            {
+                out.cleanup.push(upstream_dir(l, &gone));
+            }
+        }
+    }
+
+    // Directories and records.
+    for id in &ids {
+        let home = row_home(l, id);
+        for step in [
+            Step::new(
+                &format!("the row folder of {id}"),
+                "install",
+                vec![
+                    "-d".into(),
+                    "-m".into(),
+                    "0755".into(),
+                    "-o".into(),
+                    "root".into(),
+                    home.display().to_string(),
+                ],
+            ),
+            Step::new(
+                &format!("the sockets of {id}"),
+                "install",
+                vec![
+                    "-d".into(),
+                    "-m".into(),
+                    "2750".into(),
+                    "-o".into(),
+                    format!("tehas-ad-{id}"),
+                    "-g".into(),
+                    provision::layout::USER.to_owned(),
+                    sock_dir(l, id).display().to_string(),
+                ],
+            ),
+        ] {
+            let line = step
+                .line()
+                .ok_or("a directory step without a line")?
+                .clone();
+            let o = r
+                .ask(line.program, &line.args)
+                .map_err(|e| format!("{}: {e}", step.what))?;
+            if !o.ok() {
+                out.failures.push(format!("{}: {}", step.what, o.stderr));
+            }
+        }
+        let record = instance_record(l, id);
+        if let Some(p) = record.parent() {
+            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        let line = format!("{}\n", instance_home(l, id).display());
+        if std::fs::read_to_string(&record).ok().as_deref() != Some(&line) {
+            std::fs::write(&record, &line).map_err(|e| format!("{}: {e}", record.display()))?;
+            std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+                .map_err(|e| format!("{}: {e}", record.display()))?;
+            out.changed = true;
+        }
+    }
+
+    // The rows file, whole. The rows' units dial by these same listener
+    // pins, new first with the old beside after a renewal; the rows' own
+    // client pins stand in the entries below alone.
+    let unit_pins = listener_spki.clone();
+    let mut doc = RowsDoc {
+        listener: Listener {
+            name: name.clone(),
+            port,
+            addresses: vec![address.clone()],
+            spki: listener_spki,
+        },
+        also: Vec::new(),
+        rows: host_rows
+            .iter()
+            .map(|x| RowEntry {
+                id: x.id.as_str().to_owned(),
+                place: x.place.word().to_owned(),
+                repository: x.repository.clone(),
+                spki: row_spki.get(x.id.as_str()).cloned().unwrap_or_default(),
+            })
+            .collect(),
+        factories: factory_spki
+            .iter()
+            .map(|(factory, spki)| FactoryPin {
+                factory: factory.clone(),
+                spki: spki.clone(),
+            })
+            .collect(),
+    };
+    // The workshop's rows are `workshop create`'s to write, and their pins
+    // are in the container: each one that still stands is kept, from the
+    // file as it is under the lock. A container that is not there has no
+    // row, but one made since the question has pins of its own, so only
+    // what was read before the question goes. The host's own entries come
+    // first: a row of the workshop that clashes with one is left out, so
+    // the container cannot hold them up.
+    let before: Vec<RowEntry> = had
+        .map(|h| h.rows)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row.place == Place::Workshop.word())
+        .collect();
+    let away =
+        !before.is_empty() && matches!(service_containers::workshop::has_container(r), Ok(false));
+    let shown =
+        provision::workshop_rows(s, named.settings, say).map_err(|e| format!("the rows: {e}"))?;
+    let mut left = Vec::new();
+    provision::change_rows(l, s, |standing| {
+        for row in standing.map(|d| d.rows).unwrap_or_default() {
+            if row.place != Place::Workshop.word() {
+                continue;
+            }
+            let Some(x) = shown.iter().find(|x| x.id.as_str() == row.id) else {
+                left.push(format!(
+                    "{}: the workshop's row is taken out: the settings give it none",
+                    row.repository
+                ));
+                continue;
+            };
+            let repository = x.repository.clone();
+            if away && before.contains(&row) {
+                left.push(format!(
+                    "{repository}: the workshop's row is taken out: its container is gone"
+                ));
+                continue;
+            }
+            doc.rows.push(RowEntry {
+                repository: repository.clone(),
+                ..row
+            });
+            if let Err(e) = provision::check_rows(&doc, s) {
+                doc.rows.pop();
+                left.push(format!(
+                    "{repository}: the workshop's row is taken out: {e}"
+                ));
+            }
+        }
+        Ok(doc)
+    })?;
+    out.changed |= !left.is_empty();
+    left.iter().for_each(|line| say(line));
+
+    // The units, one per row, each with its drop-in. The credential host is
+    // gone: a machine that still carries its unit loses it below, beside
+    // the rows that are gone, where the scan of the units folder finds it.
+    let lib = lib(l).display().to_string();
+    let mut want: BTreeMap<String, String> = BTreeMap::new();
+    let mut rows_text = Vec::new();
+    for row in &host_rows {
+        let id = row.id.as_str();
+        let extra_env: Vec<String> = if row.files {
+            vec!["Environment=TEHAS_ADAPTER_FOR=files".to_owned()]
+        } else {
+            Vec::new()
+        };
+        for (name, text) in provision::layout::adapter_unit(&provision::layout::AdapterSpec {
+            id,
+            repo: &row.repository,
+            lib: &lib,
+            tag: &pin.tag,
+            login_uid,
+            listener: &host,
+            pins: &unit_pins,
+            listener_addresses: std::slice::from_ref(&address),
+            extra_env: &extra_env,
+            extra_paths: &[],
+        }) {
+            want.insert(name.clone(), text.clone());
+            rows_text.push((name, text));
+        }
+    }
+    // A row whose unit file stands already and changes is restarted; one
+    // whose file is written for the first time is new, and systemd is told
+    // to enable and start it.
+    let mut fresh: Vec<String> = Vec::new();
+    for (name, text) in &rows_text {
+        let at = l.units().join(name);
+        let stood = at.exists();
+        let changed = put(&at, text)?;
+        out.changed |= changed;
+        if let Some(id) = row_id_of_unit(name) {
+            if !stood && name.ends_with(".service") {
+                fresh.push(id.to_owned());
+            } else if changed {
+                *touch.entry(id.to_owned()).or_default() = true;
+            }
+        }
+    }
+
+    // Rows gone from the settings lose their unit, their key and their
+    // sockets; rows new are enabled and started; rows whose unit,
+    // certificate or program changed are restarted.
+    let wanted: Vec<String> = want
+        .keys()
+        .filter_map(|n| row_id_of_unit(n))
+        .map(str::to_owned)
+        .collect();
+    let mut gone: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(l.units()).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("industry-adapter@") else {
+            continue;
+        };
+        let Some(id) = rest
+            .strip_suffix(".service")
+            .or_else(|| rest.strip_suffix(".service.d"))
+        else {
+            continue;
+        };
+        if !id.is_empty() && !wanted.iter().any(|w| w == id) && !gone.iter().any(|g| g == id) {
+            gone.push(id.to_owned());
+        }
+    }
+    for id in &gone {
+        out.actions.push((
+            format!("{}: no row speaks for it any more", adapter_unit_name(id)),
+            systemctl("disable", &["--now"], &adapter_unit_name(id)),
+        ));
+        for p in [
+            l.units().join(adapter_unit_name(id)),
+            l.units().join(format!("{}.d", adapter_unit_name(id))),
+            cert_dir(l, id),
+            row_home(l, id),
+        ] {
+            out.cleanup.push(p);
+        }
+        out.changed = true;
+    }
+    // The order of a renewal: the certificate made again, the rows file
+    // written, then the listener made to serve the new certificate, and
+    // only then the rows. The pin stays the same across a renewal from the
+    // same key, so the rows file may stand equal byte for byte and the row
+    // rules alone never move the listener, which would answer with the old
+    // bytes until it reloads: this is the turn that bites, so it stands in
+    // the plan before the rows', even on a run where nothing else moves.
+    if listener_made {
+        out.actions.push((
+            format!("{GATEWAY}: the listener certificate stands again, its turn to serve it"),
+            systemctl("try-restart", &[], GATEWAY),
+        ));
+    }
+    for row in &host_rows {
+        let id = row.id.as_str();
+        let unit = adapter_unit_name(id);
+        let enabled = {
+            let probe = systemctl("is-enabled", &["--quiet"], &unit);
+            r.ask(&probe[0], &probe[1..]).is_ok_and(|o| o.ok())
+        };
+        let (verb, flags, what): (&str, &[&str], String) =
+            if !enabled || fresh.iter().any(|f| f == id) {
+                ("enable", &["--now"], format!("enable and start {unit}"))
+            } else if placed || touch.get(id).is_some_and(|t| *t) {
+                ("try-restart", &[], format!("restart {unit}"))
+            } else {
+                continue;
+            };
+        out.actions.push((what, systemctl(verb, flags, &unit)));
+    }
+    Ok(out)
+}
+
+/// The gateway's unit: the listener it serves reads its certificate only at
+/// its start, so a made-again certificate asks this turn (`sync`).
+const GATEWAY: &str = "industry-gateway.service";
+
+/// Run what [`sync`] planned, after systemd has read the units: each
+/// enable, restart and disable in turn. A row that fails is said and does
+/// not stop the others; the failures are returned with the rest.
+pub fn sync_start<R: Runner>(r: &R, out: &mut Sync, say: &mut impl FnMut(&str)) {
+    for (what, cmd) in out.actions.clone() {
+        say(&what);
+        match r.ask(&cmd[0], &cmd[1..]) {
+            Ok(o) if o.ok() => {}
+            Ok(o) => out.failures.push(format!("{what}: {}", o.stderr.trim())),
+            Err(e) => out.failures.push(format!("{what}: {e}")),
+        }
+    }
+    out.actions.clear();
+    for p in std::mem::take(&mut out.cleanup) {
+        let _ = std::fs::remove_dir_all(&p);
+    }
+}
+
+/// The uid of the `industry` user, which every host admits as a peer.
+/// `id` answers it; where the question cannot be answered, the owner of
+/// the host's folder stands in, which a host `init` made is that user too.
+fn uid_of(r: &impl Runner, l: &Layout) -> Result<u32, String> {
+    if let Ok(o) = r.ask("id", &["-u".to_owned(), provision::layout::USER.to_owned()])
+        && o.ok()
+    {
+        let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+        if let Ok(uid) = said.parse() {
+            return Ok(uid);
+        }
+    }
+    std::fs::metadata(&l.root)
+        .map(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.uid()
+        })
+        .map_err(|e| {
+            format!(
+                "{}: {e}: {} has no known uid",
+                l.root.display(),
+                provision::layout::USER
+            )
+        })
+}
+
+/// The unit name of one row.
+pub fn adapter_unit_name(id: &str) -> String {
+    provision::layout::adapter_unit_name(id)
+}
+
+/// Write a file when its contents differ. True when it changed.
+fn put(path: &Path, text: &str) -> Result<bool, String> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// The credential host's socket, beside the rows'.
+pub fn credential_socket(l: &Layout) -> PathBuf {
+    sock_dir(l, credential_row().as_str()).join("console.sock")
+}
+
+/// Whether a socket answers: someone has bound it. The check opens every
+/// row this way and says which do not answer.
+pub fn answers(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+/// The row one unit or drop-in file belongs to: the identifier between
+/// `industry-adapter@` and `.service`, None for any other name.
+pub fn row_id_of_unit(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("industry-adapter@")?;
+    let id = rest
+        .strip_suffix(".service")
+        .or_else(|| rest.strip_suffix(".service.d/zzzz-tehas.conf"))?;
+    (!id.is_empty()).then_some(id)
+}
+
+/// The units of the host's adapter hosts whose files stand, by name and
+/// in order: every row's, whatever the settings name now.
+pub fn host_units(l: &Layout) -> Vec<String> {
+    let mut units: Vec<String> = std::fs::read_dir(l.units())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".service") && row_id_of_unit(n).is_some())
+        .collect();
+    units.sort();
+    units
+}
+
+/// The units of the workshop's adapter hosts that the host's own rows file
+/// names, in its order: `workshop create` keeps the workshop's rows there
+/// beside the host's, so the host can name them when the container cannot
+/// be asked. None when the file does not read or names no workshop row.
+pub fn workshop_units(l: &Layout) -> Option<Vec<String>> {
+    let units: Vec<String> = read_rows(l)
+        .ok()
+        .flatten()?
+        .rows
+        .into_iter()
+        .filter(|row| row.place == Place::Workshop.word() && provision::is_row_id(&row.id))
+        .map(|row| format!("industry-adapter@{}.service", row.id))
+        .collect();
+    (!units.is_empty()).then_some(units)
+}
+
+/// `systemctl <verb> <flags> <unit>`, owned, so it can stand in a plan
+/// until systemd is told: the words are the owner's.
+fn systemctl(verb: &str, flags: &[&str], unit: &str) -> Vec<String> {
+    argv_owners::systemd_argv(verb, flags, unit)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The id of one repository's row at one place, for the tests and the
+/// renderer alike.
+pub fn id_for(place: Place, repository: &str) -> RowId {
+    row_id(place, repository)
+}

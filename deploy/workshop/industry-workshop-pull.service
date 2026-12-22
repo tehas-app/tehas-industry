@@ -1,13 +1,14 @@
 # Bring the container's clone of the settings to its merged default branch,
 # as industry-pull does for the host's checkout. Fast-forward only. git asks
-# gh for the app's token. The pull has a gh directory of its own, whose
-# token only reads the settings repository: industry-workshop keeps it fresh
-# there. pi's directory, @STATE@/gh, holds a token of the factories only.
+# tehas's credential helper, which answers for @ORIGIN@ alone with a token
+# that only reads the settings repository: industry-workshop keeps it fresh in
+# a folder of its own. The empty helper first takes out the one that a clone of
+# 2.1 names.
 [Unit]
 Description=industry-workshop: pull the settings clone
 
 [Service]
 Type=oneshot
 User=millwright
-Environment=GH_CONFIG_DIR=@STATE@/pull-gh
-ExecStart=/usr/bin/git -C @CLONE@ pull --ff-only --quiet
+Environment=TEHAS_CREDENTIAL_DIR=@STATE@/pull-adapter GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/git -c credential.helper= -c "credential.helper=!@GIT_HELPER@ @ORIGIN@" -C @CLONE@ pull --ff-only --quiet

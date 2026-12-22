@@ -98,7 +98,7 @@ const BAD_EDIT: &str = "a change takes a title, one line of 1 to 256 characters,
      whole new text of at most 60000 bytes, and nothing else";
 const ONE_EDIT: &str = "this turn has proposed a change already";
 const EDIT_SHOWN: &str = "shown to the person as a card with the whole new title and text; \
-     nothing is saved until they press Save to GitHub, and a yes in the chat does not save it";
+     nothing is saved until they press the save button on the card, and a yes in the chat does not save it";
 const SHOWN: &str = "shown to the person as a button in their chat; nothing is done \
      until they press it, and the page checks it again then";
 
@@ -251,7 +251,7 @@ pub fn schemas() -> Vec<Tool> {
         ),
         tool(
             PROPOSE_CHANGE,
-            "Propose a new title and text for this ticket on GitHub, when the person asks to \
+            "Propose a new title and text for this ticket, when the person asks to \
              change it. Give the whole new title and the whole new text, not only what \
              changes. The person sees it as a card and saves it with a press of their own.",
             json!({
@@ -372,7 +372,7 @@ pub fn entry_whole(item: &WorkItem, id: &str) -> Option<Value> {
         "text": text,
     });
     if of > WHOLE_MAX {
-        let url = e["url"].as_str().unwrap_or("GitHub");
+        let url = e["url"].as_str().unwrap_or("the ticket's own page");
         out["text"] = json!(format!(
             "{}\n[clipped: {WHOLE_MAX} of {of} characters shown; the rest is at {url}]",
             cut(text, WHOLE_MAX)

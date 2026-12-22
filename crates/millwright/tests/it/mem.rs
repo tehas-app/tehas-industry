@@ -1565,7 +1565,7 @@ fn ask_open_names_an_ask_it_could_not_read_and_never_shows_it_live() {
     assert!(o.stdout.starts_with("1\t"), "the issue that read is shown");
     assert_eq!(
         o.stderr.trim(),
-        "millwright: 1 of the asks could not be read on GitHub, so they are named, not shown as live"
+        "millwright: 1 of the asks could not be read, so they are named, not shown as live"
     );
 
     m.down.store(true, Ordering::SeqCst);

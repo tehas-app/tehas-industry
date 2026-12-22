@@ -19,7 +19,7 @@ fn issue(n: u64) -> tehas_ports::WorkItem {
 }
 
 fn number(i: &tehas_ports::WorkItem) -> u64 {
-    workshop_sync::github::number_of(&i.ticket.digest.key).unwrap()
+    workshop_sync::open_work::number_of(&i.ticket.digest.key).unwrap()
 }
 
 /// The gate printed the lines of the window, oldest first, and workshop keeps

@@ -154,11 +154,11 @@ const USAGE: &str = "usage: MW_FACTORY=<name> reserved <verb> [args]
               wins over the shared one, so the shared list stays as it is
   drop <n>    stop reserving issue n in the local settings file: the list
               loaded less n, written there. A number only a range covers is
-              refused: edit the range where it is written. A hold on GitHub
-              stays: only its person lifts it
+              refused: edit the range where it is written. A hold stays:
+              only its person lifts it
   why <n>     where n's reservation comes from, one line a source: local
               (the local file's list), shared (millwright.env's list, when
-              the local file sets none), the hold of a person on GitHub as
+              the local file sets none), the hold of a person as
               industry-millwright held prints it, or none";
 
 /// Exit codes, as `scripts/reserved` gives them.
@@ -271,7 +271,7 @@ pub fn run(args: &[String], var: &dyn Fn(&str) -> Option<String>, held: &HoldRea
                 Ok(words) => write(&s, &words),
                 Err(NotDropped::NotListed) => {
                     eprintln!(
-                        "millwright: #{n} is not in the list; a hold on GitHub is its person's to lift"
+                        "millwright: #{n} is not in the list; a hold is its person's to lift"
                     );
                     NOT_RESERVED
                 }

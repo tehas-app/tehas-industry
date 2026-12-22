@@ -28,6 +28,7 @@
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},
     "store": {"description": "The id of the state store, made once when it was first laid and kept by pack, unpack and load; a cycle id is unique within one store. null when the store cannot answer.", "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$"},
+    "project": {"description": "Whether the project's id is on record in the state store, asked the way the poll and the store id are. The id itself is never printed. recorded is true when the store answers an id and false when it answers none; the whole project is null when the store answers nothing at all (#5226).", "type": ["object", "null"], "required": ["recorded"], "additionalProperties": false, "properties": {"recorded": {"type": "boolean"}}},
     "poll": {
       "type": ["object", "null"],
       "required": ["last", "hour"],
@@ -35,13 +36,15 @@
       "properties": {
         "last": {
           "type": "object",
-          "required": ["at", "wallMs", "cpuMs", "gh", "writes", "starts", "kinds", "ageMin"],
+          "required": ["at", "wallMs", "cpuMs", "calls", "gh", "writes", "starts", "kinds", "ageMin"],
           "additionalProperties": false,
           "properties": {
             "at": {"type": "integer", "minimum": 0},
             "wallMs": {"type": "integer", "minimum": 0},
             "cpuMs": {"type": "integer", "minimum": 0},
+            "calls": {"type": "integer", "minimum": 0},
             "gh": {"type": "integer", "minimum": 0},
+            "adapter": {"type": "integer", "minimum": 0},
             "writes": {"type": ["integer", "null"], "minimum": 0},
             "starts": {"type": ["integer", "null"], "minimum": 0},
             "kinds": {

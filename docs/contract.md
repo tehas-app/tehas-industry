@@ -58,8 +58,11 @@ for them.
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /annex/obeya/f/<factory>/skills` ("What is building").
-- A public name is one line of `api/surface-2.1.txt`. A name that is not
-  there is internal or building, and may change in any release.
+- A public name is one line of `api/surface-2.3.txt`, the list of the
+  release the tree is on; `api/surface-2.2.txt` is 2.2's list, written by
+  the 2.2 line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
+  release has it and never written again. A name that is not there is
+  internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
   release has it and never written again. `api/surface-1.0.txt`, the 1.x
   list, is in git's history from before I9.
@@ -69,8 +72,8 @@ for them.
   1.0 plan's "Before the freeze" (`docs/plans/2026-11-19-v1.0.0.md`) lists
   those that will. From rc.1 on, nothing on
   the list goes in 1.x.
-- On `refactor/coding-standard-v2`, the branch industry 2.0 is made on, a
-  public name may go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
+- On `v22_riphub`, the branch industry 2.0 is made on, a public name may
+  go until v2.0.0-beta.1, the 2.0 freeze, when the owner's
   2.0 decision removes the thing it names and "Changed in 2.0" below lists
   it with its readers. Such a pull request writes the list again and adds
   the name to `retired.names`, with exceptions by design. These leave the
@@ -88,6 +91,21 @@ for them.
   host but the owner's runs: tehas-obeya is a private repository). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
+- **What 2.2 renames.** The rule above is lifted once, for the names that
+  spoke of GitHub and now speak of the adapter. 2.2 reads each old name, with
+  a notice that names the new one, and 2.3 reads it no more:
+  - the table `[github]` in the settings of industry and of a factory, now `[adapter]`
+  - the secrets `INDUSTRY_GITHUB_APP_ID`, `INDUSTRY_GITHUB_APP_KEY`,
+    `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_GITHUB_CLIENT_ID` and
+    `INDUSTRY_GITHUB_CLIENT_SECRET`, now `INDUSTRY_ADAPTER_` with the same ending
+  - the state word `pull-gh` of the settings pull, the folder that its unit
+    names, now `pull-adapter`: it held the pull's gh, and holds the two files
+    of git's credential helper. The folder is industry's own: the next
+    workshop create makes the new one and takes the old one away
+  - the flags `--github-api` and `--github-web` of the workshop, which go
+    without a new name
+
+  For every other public name the rule holds: within 2.x a name is only added.
 
 ## Amendment of 2026-12-07: the upgrade path to the rc set (the owner, 2026-12-07)
 
@@ -134,11 +152,13 @@ supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
-`api/surface-2.1.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.3.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current. `api/surface-2.0.txt` is industry 2.0's list as v2.0.2
-released it, and is never written again. `api/surface-2.1-departures.txt`
+is current. `api/surface-2.2.txt` is 2.2's list, written by the 2.2 line
+alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
+it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
+v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
 has it, a tab, and the issue that removes it.
 
@@ -210,6 +230,8 @@ stops the generator with its path rather than dropping names.
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
 | The routes Obeya calls on the workshop (`/annex/obeya/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
 | The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /annex/obeya/take` with the verifier. It answers 404 when Obeya is not configured, 400 when `origin` is not Obeya's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method` and `x-industry-framed` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for the one annex whose access industry holds when its view site is served now with its release pinned. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, or of a type the relay does not pass on). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head | `route`, `header` |
+| The page of a view opened as a page, `GET /v/<part>/<view>` on the landing site | Public from industry 2.1.1 (#2587, `docs/specs/2026-12-01-ui-layer.md`, section 5). `<part>` is the annex whose embedded plugin gives the view and `<view>` its id; only a view the vouched manifest opens as a page (`"open": "page"`) has one, and a view id two plugins of the annex give has none. A `factory` query names the factory it is opened for, when the annex is on for it. The page holds one `<tehas-plugin-view>` the size of the page, with the attributes `data-annex`, `view`, `theme`, `locale` and, with a factory, `part`, and nothing of the person; signed out it is the sign-in's page. A view, an annex or a factory not served is 404. The page's markup is internal | `route` |
 | What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
@@ -240,7 +262,7 @@ parser takes them.
 tehas-obeya reads industry's answers through its own client, from copies of
 the samples in `crates/workshop/tests/samples/obeya/`. The owner made what
 it reads public (2026-11-22), from industry 2.0.0, the release
-`refactor/coding-standard-v2` ships as: each public sample's status and its
+`v22_riphub` ships as: each public sample's status and its
 field names, and the four sentences it matches. The other parts of an
 answer, its values and the order of its fields, are not promised.
 
@@ -754,17 +776,21 @@ generator's `NOT_PUBLIC` as building.
   routes and the core-only routes, its headers and statuses, and its
   `adapter.jsonl` records. It takes mutual TLS alone, on a socket of its
   own apart from the pool listener, and gates every request. The `none`
-  and `person` classes forward, to the origins of the factory's interim
-  `adapter_origins` list alone (`person` to those whose `credential` is
+  and `person` classes forward, to the origins of the plugin's entry, each
+  request on a row of that entry. A factory whose settings write the interim
+  `adapter_origins` list is held to that list alone, and one that writes it
+  empty reaches nothing (`person` goes to those whose `credential` is
   true, `none` to those whose `credential` is false; any other host is
-  `403`, and so is an `adapter` request to a host not listed with the
-  credential), after 10.3's address checks and with TLS from the webpki
+  `403`, and so is an `adapter` request to a host without the
+  credential, but for the read of a public file in version 2: a `GET`
+  with no query and no body on an exact row of the entry for the files
+  of an issue, which goes on with no token), after 10.3's address checks and with TLS from the webpki
   roots;
   the supplier's answer comes back with its headers by an allow-list, a
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and
   `mint/cycle` take an installation token the gateway mints as
-  industry's App (`[github]` in industry.toml with
+  industry's App (`[adapter]` in industry.toml with
   `INDUSTRY_GITHUB_APP_KEY` in industry's secrets), narrowed to the
   factory's one repository and to exactly the permissions
   `Tehas-Permissions` names. Those names are GitHub's repository
@@ -815,7 +841,10 @@ generator's `NOT_PUBLIC` as building.
   factory's own repository, a search of it alone or the GraphQL endpoint
   written exactly so. A
   token is kept per
-  factory and exact permission set until ten minutes before it expires.
+  factory and exact permission set until ten minutes before it expires,
+  or until GitHub answers a request that carried it with `401`. At most
+  one token a minute is dropped that way for each factory, repository
+  and permission set: until the minute is over the newest one stays.
   `mint/cycle` answers `200` with a JSON object of exactly four keys,
   in this order: `token`, the installation token as GitHub gave it (a
   string of visible ASCII, never empty); `expires_at`, its expiry as
@@ -846,7 +875,11 @@ generator's `NOT_PUBLIC` as building.
   body of the form is exchanged with the App's sign-in client
   (`INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET` in
   industry's secrets, beside the App's key) at GitHub's web root alone,
-  the code and the redirect URI as given, by `Tehas-Deadline`, and
+  the code and the redirect URI as given, by `Tehas-Deadline`. The one
+  redirect URI not sent as given is one on the host and port of
+  `[workshop] url`, or on the chat's, where that `url` is `http`: GitHub is
+  named the same address on `http`, which is the one registered for the App.
+  One on the same host and another port is sent as given. It is
   answered `200` with `{"token": ..., "expires_at": ...}`, the person's
   token and its expiry, `Content-Type: application/json` and
   `Cache-Control: no-store`. A code GitHub refuses, by its word for a
@@ -865,12 +898,49 @@ generator's `NOT_PUBLIC` as building.
   `Tehas-Request-Id`; the record of an exchange cut before GitHub
   answered has no request id. The client secret never appears in an
   answer, and neither the secret, the code nor the token in a record.
-  The fetch route, `adapter` to any host but GitHub's API, `adapter` and
+  The fetch route, `adapter` to any host but GitHub's API (but for the
+  read of a public file in version 2, above), `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
   are answered `503` with `Tehas-Upstream-Error: not-served`. A factory
-  with an App of its own (`[github]` in its factory.toml) is answered
+  with an App of its own (`[adapter]` in its factory.toml) is answered
   `503` with
-  `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. Each `400`
+  `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. That is the
+  factory's own certificate: a row of the rows file on the same repository
+  is industry's, and its `signin/exchange` is served. The workshop's row of
+  the settings repository is served `POST /v2/mint/files` alone, for the
+  token its checkout is pulled with: all else it asks is `403` with `scope`,
+  as is all that a row of the workshop asks while the settings checkout
+  names no repository, or for a repository that is not one of a factory in
+  `[workshop] factories`, nor the annex's, nor one that the `millwright.env`
+  of such a factory names in `MW_BACKLOG` or `MW_COMPONENTS`. A row of the
+  workshop for a repository that only those two settings name is served
+  `adapter` in version 2 asking the scope `agent` or `read`, and all else it
+  asks is `403` with `scope` (tehas-app/tehas-industry#3131). The scope
+  `agent`, on any row of the workshop, reads code and pull requests and
+  writes issues, their comments and their labels. The issues' routes take
+  a pull request's number too, so on a pull request a token of it can
+  comment, label, retitle, change the body, close and reopen. It can not
+  open a pull request, change its base, merge, review or approve one, push
+  or tag. tehas's `open-change`, `edit-change` and `close-change` go by the
+  pull requests' routes, so the adapter refuses them over `agent`, a known
+  issue of v2.2.0. The gateway judges each request of a row of the workshop by one reading of the
+  settings: a project, a repository those two settings name, or neither,
+  which is held as the settings repository's row. The gateway reads that list
+  while it runs, again when a settings file changed; while the settings do not load
+  or name no factory, no repository is on it, the annex's neither. While git
+  writes the checkout the list stays as it was read before. A git lock there,
+  `.git/index.lock`, that is more than a minute old counts as settings that do
+  not load once a settings file has changed. A change of the list decides the
+  requests that come after it: one already judged runs on to its end, 120 s at
+  most, or 600 s for a download. A factory's own certificate does not depend
+  on it. The host's row of the settings
+  repository, and of a repository whose files the settings have the host read
+  (a `[[skills]]` entry, `[backend] release_repo`, an annex's), is served
+  `POST /v2/mint/files` for that repository; any other row of the host, and
+  every factory, is answered `403` with `scope`. The gateway reads those
+  repositories from the settings while it runs too, by the same reading and the
+  same lock; while the settings do not load, the settings repository is the
+  only one. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
@@ -890,10 +960,18 @@ generator's `NOT_PUBLIC` as building.
   (the generator's `NOT_PUBLIC`).
 - The upstream a factory is given for the adapter listener (#1773):
   `[gateway]` `adapter_name` in industry.toml, the host name factories
-  reach the listener by, and `adapter_cert_next`, the absolute path of the
+  reach the listener by, and `adapter_cert_next`, the path of the
   certificate the listener moves to at its next rotation, which is read
   at load, as `adapter_cert` is, for its name, its key type and its pin,
-  while the listener serves `adapter_cert`. The name is checked at load
+  while the listener serves `adapter_cert`. `adapter_cert` and
+  `adapter_cert_next` are named by an absolute path, read as it stands
+  from the host's filesystem, or by a path inside the settings checkout:
+  such a name is read beside the checkout the reader loaded, so every
+  reader of the same settings, a workshop's own clone among them, reads
+  the same tracked certificate from its own copy, and a name that leaves
+  the checkout is refused; `adapter_cert_key` is named by an absolute
+  path alone and no load reads a key, so no settings checkout holds a
+  private key. The name is checked at load
   to the factory's shape (lower case labels of letters, digits and inner
   hyphens, 1 to 253 bytes, never an IP address in any spelling) and is
   set only with `adapter_listen`, whose port may not be `0`;
@@ -927,11 +1005,21 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.5 kit's do, so it writes
-  them: with no upstream to give, create and upgrade stop with 78 before
+  list `adapter-upstream` and the factory asked for the path: a factory
+  takes it only where its own `factory.toml` names its adapter client
+  pair, one of `adapter_client_cert` and `adapter_client_key` named
+  means it asked. One of the two named means everything else stands as
+  it was, refused by name when the other half is missing: never half the
+  lines, and never a fall back while the factory asked. A factory that
+  names neither is given no upstream whatever the words and the release,
+  and takes the App key path as on 2.0: the path is still being built,
+  the GitHub plugin cannot yet serve the reads a factory makes to poll,
+  and a factory that has to work names neither. The v2.1.0 kit's do
+  list the word, so it writes them for a factory that asked: with no
+  upstream to give, create and upgrade of it stop with 78 before
   anything is pushed, and nothing falls back to the App key. The pair goes
-  only to a release at or past the vendored kit's tag,
-  which takes it: industry reads no factory's own words for this, so a
+  only to a release that takes it, v2.1.0-beta.3 or later, whatever the
+  vendored kit's tag: industry reads no factory's own words for this, so a
   factory on an older release, or on a tag that is no release, gets
   neither line and keeps the App key path. The pair comes as a block of
   its own after the plugin block and before `TEHAS_MAX_CYCLES`, each
@@ -939,10 +1027,11 @@ generator's `NOT_PUBLIC` as building.
   tehas sources the file. `factory create` and the render write it for
   the factory's tag. An upgrade writes it in the push after `tehas
   update` for the tag it moves to, and in the push before the update
-  only when the release the factory runs then is at or past the kit's
-  tag too: an older one stops on it. That push gives back the lines the
-  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed and no
-  upstream to give (no `[gateway]`, no `adapter_listen`, or
+  only when the release the factory runs then is one that takes it
+  too: an older one stops on it. That push gives back the lines the
+  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed, a
+  factory that named its client pair, and no upstream to give (no
+  `[gateway]`, no `adapter_listen`, or
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
@@ -969,7 +1058,8 @@ generator's `NOT_PUBLIC` as building.
   `factory upgrade` and the render, and never without them; with
   `adapter-upstream` alone the block stays the four lines under their
   own comment, since a release without the newer word refuses a
-  settings file that sets it. The render, which asks GitHub nothing,
+  settings file that sets it: v2.1.0-beta.3 takes the four and is never
+  given the fifth. The render, which asks GitHub nothing,
   writes a stand-in login of the same form. Industry looks the login up
   from GitHub only for a push that will write the line, before anything
   is touched.
@@ -1024,8 +1114,11 @@ generator's `NOT_PUBLIC` as building.
   the word too).
 - The client certificate and key a factory is given for the adapter
   upstream (#2634), on the path the previous entry names: the vendored
-  kit's words list `adapter-upstream` and the factory's release is at or
-  past the kit's tag. The operator makes them, and industry makes none
+  kit's words list `adapter-upstream`, the factory's release is
+  v2.1.0-beta.3 or later, and the factory asked by naming one of the two
+  settings below: the two settings are the ask itself, and a factory
+  whose `factory.toml` names neither never takes the path and keeps its
+  App key. The operator makes them, and industry makes none
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
@@ -1156,14 +1249,19 @@ generator's `NOT_PUBLIC` as building.
   of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every upgrade from a
-  release runs the root step below, and only after this run's own
+  release, to one whose `bootstrap.sh` has the `plugins` part, runs the
+  root step below, and only after this run's own
   `tehas update` of the tag exited 0: a resumed upgrade runs that
   update again first, and when it fails again the upgrade stops there,
   drained and named by the update, running no step of the release; an
   install asked to run the step otherwise refuses by
   name. A create always installs the release from a fresh folder root
-  makes with `mktemp`, and runs no root step: its installer renders the
-  root's unit itself. `~/tehas/current` is run, not read: the link lives
+  makes with `mktemp`, and its installer renders the root's unit itself.
+  It then runs the root step too for a factory on the path, and for every
+  factory of tehas v2.2.0-alpha.9 or later, which reaches GitHub through
+  its adapter host alone. Off the path tehas v2.2.0-alpha.16 is the first
+  whose root step also writes the drop ins that lead the factory's units
+  to that host. `~/tehas/current` is run, not read: the link lives
   under the factory's own home, which its login user can write; the
   update its tehas runs tells when root runs the root step, and nothing
   a login user can write decides what root runs.
@@ -1171,21 +1269,23 @@ generator's `NOT_PUBLIC` as building.
   its address, pins or client paths, leaves it, or was never on it. An
   upgrade with `--no-drain` runs no root step, so with the word listed
   it is refused with `64` before anything is asked or touched (above). A
-  create always runs the release's installer and runs no root step: on
+  create always runs the release's installer: on
   the path the installer is given the four options and renders the
   root's unit with them, and off it the installer is given none of the
   four. A release that does not take the upstream is one
-  before the vendored kit's tag, one whose tag does not read as a
-  version, and, while the vendored kit is pinned by a commit and not
-  by a tag, one at any version. Only the first of these has a
-  `bootstrap.sh` that can know none of the four; the others may know
-  them and still be given none. On the path a create
+  before v2.1.0-beta.3, or one whose tag does not read as a version. Only
+  the first of these has a `bootstrap.sh` that can know none of the four;
+  the other may know them and still be given none. On the path a create
   puts on the client files, then runs the installer with the four
-  options, then restarts the factory user's systemd manager when the
-  machine says it runs, then writes the new
+  options, then writes the new
   four lines. Off the path
   it runs the installer plain, then pushes `instance.env` with none of the
-  four lines, then removes the client files if they are there. An
+  four lines, then removes the client files if they are there. The root
+  step of a create, where it has one, comes after these and before `tehas
+  setup`: it looks for the instance, which is not there before the push.
+  After it the create restarts the factory user's systemd manager, asked
+  for as on an upgrade, below, since the step puts the user in the group
+  that may reach the adapter host. An
   upgrade runs in this order: the push
   before `tehas update` carries the four lines the factory's
   `instance.env` holds then, byte for byte, read from the machine as the
@@ -1196,10 +1296,13 @@ generator's `NOT_PUBLIC` as building.
   step is never read from that file, which the factory's user can
   write. Then `tehas
   update`; then the client files; then the root step; then, on the
-  path, the restart of the factory user's systemd manager, asked for
+  path and off it from tehas v2.2.0-alpha.9 on, the restart of the
+  factory user's systemd manager, asked for
   only when the machine says the manager runs and its groups lack the
   group of the factory's own instance, the one the machine records at
-  the factory's instance path; then the new four
+  the factory's instance path. Drain the factory first: the restart ends
+  every cycle that runs. The command asks which run, and where one does it
+  stops, names the factory and says to drain it; then the new four
   lines, or none when the factory leaves the path; then the install's
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
@@ -1232,11 +1335,15 @@ generator's `NOT_PUBLIC` as building.
   factory off the path at a release that takes the upstream is given
   `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
-  v2.1.0-beta.3, and the vendored kit is v2.1.0-beta.6), and an older
-  one refuses them with `64`, so a release
-  before the vendored kit's tag is never given one: a factory off the
-  path at it, whether it leaves the path or was never on it, gets the
-  plain `bootstrap.sh plugins <user>`, which renders no upstream line.
+  v2.1.0-beta.3, and the vendored kit is v2.1.0), and an older
+  one refuses them with `64`, so a release before it is never given
+  one: a factory off the path at a 2.1 release before it, whether it
+  leaves the path or was never on it, gets the plain `bootstrap.sh
+  plugins <user>`, which renders no upstream line. A release before
+  v2.1.0-alpha.1 has no `plugins` part and ends the call with `64`, so a
+  move to 2.0 runs no root step. What the part of a 2.1 release made
+  stays on the machine: 2.0 reads none of it, and the next move to 2.1
+  takes it up again.
   The work directory is removed whether the step succeeds or
   fails. A failed step, the plugins call among them, puts the previous
   client files back, leaves `instance.env`'s previous four lines, since
@@ -1460,7 +1567,7 @@ usage text names some of them where it describes a command.
   setting may name one of them for a live key. `GH_CYCLE_TOKEN`, warned
   of in 1.0, is unset by 2.0's `industry upgrade`, and `factory create`
   never pushes it. 2.0 reads the app's ID from
-  `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
+  `[adapter] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
 - 2.0's names for Obeya's settings, `[obeya]` (its `.limits` and
   `.release` inside it) and `[workshop] obeya`, are refused with 78 since
@@ -1942,7 +2049,7 @@ factory's `instance.env`, which tehas 2.0 loads with a warning.
 
 ### The per-role apps' refusals are gone
 
-Industry acts as the one app of `[github]`. 1.0 refused the settings and
+Industry acts as the one app of `[adapter]`. 1.0 refused the settings and
 secrets of the per-role apps before it, each with a fix. 2.0 drops the
 refusals (#1598).
 
@@ -2212,7 +2319,7 @@ sessions (`TERMINAL_TTL`, `TERMINAL_ASKS_MAX`, `TerminalPoll`,
 routes, so they are not affected. The distinctive names are in
 `retired.names`.
 
-### The app's ID is `[github] app_id` alone
+### The app's ID is `[adapter] app_id` alone
 
 1.0 read the app's ID from `[github] app_id`, else, while `industry.toml`
 had no `[github]`, from the secret `INDUSTRY_GITHUB_APP_ID`: the stand-in
@@ -2224,7 +2331,7 @@ app_id`, and `industry github setup` no longer writes the secret.
 | Removed | Kind | Readers |
 | --- | --- | --- |
 | `INDUSTRY_GITHUB_APP_ID` | `secret` (outside the surface, as an old name) | Hosts set up with `industry github setup` before `[github]` was merged, and every command and part that acts as the app. `industry upgrade` keeps 1.0's choice: with `[github] app_id` set it stays, and each layer whose secret held another value, or no app ID, says so as the secret is unset. Without `[github]`, the shared layer's value goes into `[github] app_id` in the host's checkout, said as a change for the settings repository. It stops with nothing changed when that value is no app ID, when only a part's own layer holds the secret, or when a part's layer, millwright's, the 1.x concierge's or a factory's, holds another value: 1.0 acted as that part's value there, and 2.0 acts as one app. Then the secret is unset from every layer, each named. The move and the unset run only when 2.0 or later runs `industry upgrade`. The jump from 1.0.x is run by the 1.0.x program, which runs no rewrite, so 2.0's `industry settings check`, run as root on a host, refuses while `industry.env` holds the secret and `industry.toml` has no `[github]`: that upgrade stops with nothing changed until `[github] app_id` is merged. A secret left after the jump is unset at the next upgrade, or by `industry secrets unset INDUSTRY_GITHUB_APP_ID [--factory <name>]` |
-| The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[github] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [github] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop reads no such file |
+| The first run's stand-in | behaviour | Operators. `industry github setup` stores the app's key and the sign-in's client ID and secret, prints the `[adapter] app_id` lines for a pull request, and keeps the ID nowhere else. Nothing acts as the app until that merge reaches the host: `industry init` waits for it (`waiting for [adapter] app_id in industry.toml`), and a second `industry github setup` stops and says the same instead of checking. `industry workshop create` no longer puts the ID in the workshop's secrets, and the workshop reads no such file |
 
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
@@ -2324,7 +2431,7 @@ changes:
 | A filing whose answer was lost | behaviour | Operators. Before, a time limit or a failure after the issue was sent was an error, and filing again could make a second issue. Now a filing whose answer did not come (`Unavailable` with the request maybe sent, or an answer that did not read), the filing's own or the pass's around it, says at once that it may have been filed and to search the backlog before filing again, exit 1. The operator files, and an operator's issue cannot be told from another person's, so nothing reads the backlog to settle it. It is never sent again. A comment whose answer was lost says it may have been posted, exit 1, and is not posted again |
 | The component's label | behaviour | Operators. Before, it was made, and on any failure its colour set. Now it is read first, then made or its colour put back only when it differs; a label already right sends nothing. The other labels are asked for on the filing, as before, and not read back: they are asked, not promised (Decided 118), and a filing GitHub made is the filing whatever labels it dropped |
 | A component whose label can be no mark's name | setting | Operators. An `MW_COMPONENTS` name whose `component:<name>` is past 50 characters, or holds a character other than letters, digits, `-`, `_`, `:`, `.`, `/` and space, is left out, said on stderr (`MW_COMPONENTS leaves out <names>: ...`); a finding about it is not a component's. Before, it was taken: GitHub refuses a label past 50 characters, and took the other characters |
-| A text holding one of the factory's markers | behaviour | Operators. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry, in any form (`ports::holds_marker`, the adapter's own check), is refused before any request: no search, no label, no write. `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says the body holds a marker. The adapter writes markers alone |
+| A text holding one of the factory's markers | behaviour | Operators. A finding (its title or its filed text) or a comment whose text holds a marker of tehas or industry is refused before any request: no search, no label, no write. The backlog's site says what a marker is (`Site::holds_marker`, the adapter's own check). `file-issue` exits 65 (`file_issue::MARKER`, the code of a body that holds a token) and says why: the body holds a marker, the site could not be asked about markers, or the body is too long to be asked about (about 1 MiB). The adapter writes markers alone |
 | The words of a failure | log line | Operators. GitHub's own text is our words: `<repository>: the search: <outcome>`, `the filing: <outcome>`, `the label <name>: <outcome>`, and the visibility notice names why the facts did not read |
 | A component left out of `MW_COMPONENTS` | behaviour | Operators. A component whose name is left out (the row on a label that can be no mark's name) is no component at all: its repository is not searched by `file-issue search`, where 1.x searched it. A finding already filed there is not seen, so a duplicate may be filed in the backlog |
 
@@ -2339,16 +2446,18 @@ without an App of their own post as, through the adapter's
 `Identity::me`, as the batch run's agent on the first factory's site (I4
 slice 21's millwright glue). Before, it was the App's setup through the
 host's runner (`provision::github::login`, `Runner::app_login`, since slice
-22c), which reads `GET /app`.
+22c), which reads `GET /app`; #2817 retired both with the other reads of
+App facts.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| The App's login | behaviour | Operators. Read as the App's bot account: `GET /app` with the App's key, then the bot account `<slug>[bot]` by its login, which the adapter checks is a bot of the id it knows, so a later read of the run tells the App's own comments by id. A failure stops the run before any factory, as before, in our words: `the App's account: <outcome>` |
+| The App's login | behaviour | Operators. Read as the App's bot account: `GET /app` with the App's key, then the bot account `<slug>[bot]` by its login, which the adapter checks is a bot of the id it knows, so a later read of the run tells the App's own comments by id. A failure stops the run before any factory, as before, in our words: `the account of the adapter's app: <outcome>` |
 | A factory with an App of its own | none | As slice 14 left it: the run acts as industry's App on every factory's site, its agent token minted over that repository alone, and reads the factory's own App's bot account by its login (`Identity::account_by_login`), so its comments are told by id. The factory's own App's key is in its own layer, so the run never acts as that App, and no token over several repositories (`token_over`) is minted |
 
 No public name of the surface changes. `millwright::act_as` takes the
 first factory's site in place of a runner and the App; it is not in the
-surface. `provision::github::login` stays for provision's own callers. No `factory-api` item changes, so the end-to-end tests are not
+surface. `provision::github::login` stood for provision's own callers
+until #2817 cut the reads of App facts; it is in `retired.names`. No `factory-api` item changes, so the end-to-end tests are not
 affected.
 
 ### om's field reports file through tehas's ports
@@ -2372,7 +2481,7 @@ What going through the ports changes:
 | --- | --- | --- |
 | The look for a pending write | behaviour | Operators. Before, the om issues were listed (open and closed) and one whose body held the marker's text anywhere, by anyone, was the filing. Now the App's bot account is read first (`Identity::me`), and the adapter reads each om issue whole, its text and every comment: a marker it reads there is the filing only in a text or comment written by the App's bot (its type and numeric id), unedited or last edited by the bot or by an account whose standing on the repository is Triage or higher (read through the adapter's identity, by the one rule of who may act). A marker in a quote or code, one a person wrote, or one in a text anyone else last edited, even an edit that kept the marker, is not; nor is one edited by an account GitHub names no permission of. Past 200 issues carrying `om`, or in an issue past 1000 comments whose text holds no marker of ours, that read is cut (`Unread(Cut)`), and om then reads the newest updated om issues made since the write began, less an hour for the clocks, for the marker in their text. When neither finds one, a search for the fingerprint stands beside them: a hit is the filing only when it carries `om`, is the App's bot's own text by the same rule, and holds `tehas-om fingerprint=<fingerprint>` as visible text (the draft's own marker, escaped by the neutral pass, as 1.0's bodies hold it). Of several, the lowest number is the filing. A failure of any read files nothing, and the write stays pending |
 | The labels | behaviour | Operators. Before, the labels were asked for on the filing and GitHub made those missing. Now each is made first if it is missing (`ensure_mark`, its name alone, so a colour or text a person gave it is kept), then asked for on the filing or put on after the note. A label that cannot be made fails the write before anything else is sent |
-| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`skipped: the text holds a marker of tehas's or industry's`), with nothing sent; that version of the file is recorded, so a later pass does not say it again. Before, it was filed, and the marker in it read as the factory's |
+| A draft whose text holds a marker after the neutral pass | behaviour | Operators. A title or text that still holds a marker of tehas or industry (in a fence the pass keeps as written) is skipped and said once (`<file>: skipped: the <title or body> still holds a marker: the adapter writes markers alone`); that version of the file is recorded, so a later pass does not say it again. The repository's site says what a marker is (`Site::holds_marker`), and it is asked before anything is looked for or sent on GitHub. A site that cannot tell files nothing: `<file>: the site could not be asked whether the <title or body> holds a marker; not filed`, said on each pass while it lasts, and the draft is filed once the site answers. Before, it was filed, and the marker in it read as the factory's |
 | An elevation's writes | behaviour | Operators. The label is made and put on first, then the note with the marker: a pass that fails after the label tries again with no second note. Before, the comment went first, then the label |
 | The words of a failure | log line | Operators. `<factory>: <file>: open the issue: <outcome>`, `raise the issue: <outcome>` or `the search for its marker: <outcome>`, in our words, never GitHub's text |
 | GitHub's tokens and budgets | behaviour | Operators. Each factory's site mints its own agent token over its repository alone, kept in memory for the run. The reads spend GitHub's GraphQL budget, and a spent budget or an outage is held in the ledger under the parent of `om intake`'s `--state`, said once on stderr. That is the loop's ledger, shared with it, only when both `--state` folders are parts of the same state root, as the units set them (`/var/lib/industry/state/<part>`) |
@@ -2410,7 +2519,7 @@ added to it.
 
 The owner renamed tehas's repository. It was
 `tehas-app/tehas` and is `tehas-app/tehas-factory` now. The product and
-the `tehas` command keep their names. GitHub redirects the old name only
+the `tehas` command keep their names. github.com redirects the old name only
 until it is used again, so industry's own code names the new one
 everywhere. A host's settings may still name the old one: the backend's
 `release_repo` is refused (the owner's call), and every other setting
@@ -2419,7 +2528,7 @@ that names it loads with a note.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[backend] release_repo` defaults to `tehas-app/tehas-factory`. An explicit `tehas-app/tehas`, in any case, is refused with 78 by `industry settings check` and every command that loads the settings, and the line names the new name: `industry.toml: backend release_repo "tehas-app/tehas" is tehas's old name; it is "tehas-app/tehas-factory" now`. No rewrite turns it into the new name: the host's settings repository changes it in a pull request of its own | `setting` (its default, and a value refused) | Hosts' `industry.toml` |
-| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name) and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and GitHub redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
+| A factory's `TEHAS_REPO`, `[backend] platform` (a clone of the old name) and `[[skills]] repo` that name `tehas-app/tehas`, in any case, still load, each with a note every command that loads the settings says: `factories/<name>/instance.env: TEHAS_REPO "tehas-app/tehas" names tehas's old repository; it is "tehas-app/tehas-factory" now, and github.com redirects the old name only until it is used again`. The factory whose own project is tehas is the one most likely to name it | `setting` (a note) | Hosts' settings repositories |
 
 Not on the list, all internal: the host's front and `cargo xtask tehas`
 download from the same constant, `settings::RELEASE_REPO_DEFAULT`, in
@@ -2457,13 +2566,13 @@ reads the same. What going through the ports changes:
 | A busy list of comments | behaviour | Operators. The two deltas read one list of comments, by time, from where the last read ended. Comments of the other kind, and one whose address names no item of this project (a renamed or moved repository, said once), are passed over and the mark moves past them, so a busy list never stalls a delta; a list cut by the most pages a read takes says `more`, and a read that gave nothing says no more and reads on next time. A comment edited while the list is read is read where it moved to. The pull requests are read oldest updated first from the page the last read got to, so neither a pull request opened meanwhile nor a history of more than 10,000 fails the delta |
 | The index's pull requests | behaviour | The model. A pull request is kept with its title, its marks and how it ended, not its text: the code host's delta reads digests. Its conversation comments are kept, as before |
 | `millwright-decisions` and `millwright-inbox` | output | The millwright's agent and Obeya's readers of the MCP verbs. A comment's `comment` and `id` are the site's id as a JSON string (`"70"`), where they were a number. A decision's action is the index's `decision` column, the word of millwright's marker; the words a comment shows are its text without markers. An index of schema 1 is refused (`millwright's tickets index of an older schema; its next run reads it again`) until millwright's next run |
-| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, read by `Identity::me` at the start of each factory's run), never by login. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
+| Which comments are millwright's | behaviour | Operators. Its decisions and questions count only from the App's own account (`AccountKind::Ours`: GitHub types it `Bot` and its id is the App's bot account's, which the run reads by `Identity::me` once, on the first factory's site, and names with each call to every factory's site), never by login. A factory whose site does not answer `Identity::me` stops its run after its tickets are read; when the first factory's does not, the whole run stops. A factory with an App of its own has its bot account read by login once a run (`Identity::account_by_login`), and its parks count only from a `Bot` of that id; one that is not a bot account stops the run |
 | Where a marker stands | behaviour | Operators. The adapter's reader takes a wrapped marker wherever it stands outside a quote and code: millwright's decision on a later line of its own comment counts, a park written inline counts, a quoted one does not, and a marker of millwright's that does not read still makes the comment millwright's. Before, the decision was the first line alone and a park a line of its own. Obeya reads the same way: an ask on a later line is an ask |
 | The escalation's mark | behaviour | Operators. The run sets up `tehas:millwright-escalated` alone first (`TicketWrites::prepare_one`, Decided 127: made, or brought to the colour and text of tehas's labels table), then puts it on by `mark`. A label that cannot be set up never blocks an escalation or a question (the industry lead's ruling on #1708): on any refusal the mark goes on all the same, and stderr says `<repo>#<n>: tehas:millwright-escalated not set up (<outcome>); marked all the same`; only where that setup failed does GitHub make a missing label as the mark goes on, with no colour and no text. Before 2.0 the run made that label with its colour and text first and stopped when it could not |
 | A decision's text holding a marker | behaviour | Operators. A text the model wrote that still holds a marker of tehas's or industry's in any form, after its HTML comments are shown, is refused by the adapter before any request (`Refused(Invalid)`), and the run fails there |
 | Who may answer | behaviour | Operators. A candidate's standing is `Write`, `Maintain` or `Admin`; `Triage` is not. A custom role GitHub gives no evidence for fails the run, as an unknown permission word did |
 | The words of a failure | log line | Operators. `<repo>#<n>: <outcome>` and `the tickets' changes: <outcome>` in our words, never GitHub's text; what each factory's site met is said once at the end of its run, `<factory>: the board: <outcome> (<n> calls)` |
-| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login alone |
+| GitHub's tokens | behaviour | Operators. Each factory's site mints its own agent token over that repository alone, where one token over all the factories' repositories was minted; `act_as` reads the App's login and the id of its bot account, and nothing else |
 | `held`'s login | output | `scripts/reserved` and the sweep. `held #<n> by=<login>` names the login folded, lower case, as the ports fold every account |
 
 No public name of the surface changes; the surface generator reads the
@@ -2562,7 +2671,7 @@ through the ports changes:
 | The `epic` mark | behaviour | People. Written with `TicketWrites::mark`, that one mark made sure of first with `prepare_one`, never a preparation of the project's whole set on the sync's path; the set is prepared when a factory is made, adopted or checked. A mark that cannot be made sure of is still put on. A mark that cannot be written is said and tried on the next sync |
 | A recent read reused | behaviour | People. A sync takes a read of the open tickets made at most 180 s before by a site of the workshop (the milestones' pass's), as the milestones' pass took the sync's in 1.x. A write through any site of the workshop drops it, the milestones' writes among them since I4 slice 19 and the wizard's and Obeya's since slice 20b; a write by anyone else is seen by the next read past it, at most 180 s on. The queue's `generatedAt` and `age` (`/api/<f>/queue`, `/obeya/f/<f>/tickets`, `/obeya/f/<f>/releases`) are those of the read the sync took, a kept read's own time, not the sync's |
 | The fields pass | behaviour | People. It reads the sync's answer, no read of its own; the project's types come from `Tickets::kinds`. A link is the App's when the factory's own account added it (`AccountKind::Ours`: GitHub types it a bot and its id is the App's bot's, which the workshop reads with `Identity::me` at its start and gives its sites; the login decides nothing. A read that fails is said once, and with no id known no account is the App's, so no link is retracted (fail closed): the queues' sites ask again at the start of each sync, quietly, until one reads it, and say once that it did; every site of the workshop, the ticket pages' and the milestones' among them, takes the id as soon as a sync reads it, since a program's sites of one App hold it in one cell (I4 slice 19), and no other queue asks again); a type is a person's unless the factory's account or another program set it last. A write GitHub refuses for good is held as before; any other failure stops the pass, as before. The types are the enabled issue types the project offers (`Repository.issueTypes`, the field 1.x read with the App's installation token), read whole (at most 1000) where 1.x read the first 25; a person's project offers GitHub's own (Task, Bug, Feature), as in 1.x; a type turned off, or whose name no kind can be, is left out (#1736) |
-| The changed files of a refreshed pull request | behaviour | Operators. Read only for the pull requests a held ticket's refresh is asked for or runs on, through `Board::open_changes` with each change's files up to 100; a change past it is read apart (`CodeHost::changed_files`, REST's list), and only that one counts as changing every path. A change whose files GitHub will not list, past the bound or not found counts as changing every path too, and its hold stands; it never fails the files' read (#1736). The loop's read of a factory's open changes does the same, and reads a change whose files' answer cannot be read (malformed, a path twice) as cut too: such a change may change anything, and the factory's count stands; a failure of GitHub itself (unreachable, late, spent, signed out, forbidden) fails that turn's read, as the list's own read does |
+| The changed files of a refreshed pull request | behaviour | Operators. Read only for the pull requests a held ticket's refresh is asked for or runs on, each by itself through `CodeHost::changed_files`, one request for each such pull request, its files up to 100. One with more files, or whose files GitHub will not list, do not read or are not found, counts as changing every path, alone, and its hold stands; it never fails the files' read (#1736). A failure of GitHub itself (unreachable, late, spent, signed out, forbidden) does: then each of them counts as changing every path, and the log says so. The board's read by their numbers is asked no more, because the adapter host sends nothing for it (tehas-app/tehas-industry#3113). The loop's read of a factory's open changes asks the board first and reads each change's files by themselves only where that answer is cut; it reads a change whose files' answer cannot be read (malformed, a path twice) as cut too: such a change may change anything, and the factory's count stands; a failure of GitHub itself (unreachable, late, spent, signed out, forbidden) fails that turn's read, as the list's own read does |
 | The achievements read | behaviour | People. `Board::closed_work` since the window, with each ticket's two newest merged changes and their sizes, where 1.x took the first two closing pull requests and counted the merged among them. A card is a ticket closed as done (`CloseReason::Done`). A ticket that does not read fails the read, as a page of 1.x's did |
 | A milestone and its rank | behaviour | People. A ticket's release is its target's title while the target is open (`TargetName.open`); a target whose openness the read does not say counts as none. A milestone kept by hand ranks by its number as the adapter reads it from the target's id (`ports::milestone_of`); the workshop never parses one |
 | The epics the milestones read | behaviour | People. Read through the board, a fresh read for a person's press and a read at most 180 s old for the background pass; a ticket that does not read fails that read, never a short list of epics |
@@ -2644,7 +2753,9 @@ filing is `TicketWrites::file`, a lost press is found with
 one `TicketWrites::apply` of its note and its close, and a change or an
 added point is `TicketWrites::edit` since the revision read. A filing's
 parts are `TicketWrites::add_part` and its problem mark `TicketWrites::mark`
-of the project's `bug`. Who may answer the millwright is read with
+of the project's `bug`, which since 2.2 is not the person's write but the
+App's, under `workshop.sync` (tehas-app/tehas-industry#3115). Who may
+answer the millwright is read with
 `Identity::account_by_login` and `standing`, as the App. The debug output's
 history is the board's `work_item` as the person under `workshop.report`,
 and its report is filed in `tehas-app/tehas-annex-obeya` through a site of that
@@ -2654,7 +2765,7 @@ repository of its own, as the person, never as the App. workshop-sync's
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | A change or an added point made while the ticket changed | behaviour, wizard's wire, Obeya's wire | People, the wizard and Obeya. A change (`/wizard/change`, a ticket's `change` on Obeya and the ticket page) and an added point (`/obeya/f/<f>/ticket/<n>/text`) write only if the issue's title and text are still as the press read them (`edit` since that revision). One edited on GitHub between the read and the write is refused with `409` (`the issue changed meanwhile, so it was not asked to change the issue. Look again.`) and nothing is written over it. 1.x wrote with no condition, and lost such an edit. The workshop's own two points pressed at once still wait on each other, as before |
-| A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on, as the person; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent |
+| A filed problem's mark | behaviour | People. A ticket filed on Obeya as a problem carries the project's own `bug` mark (`Mark::Project`), the label 1.x put on; the queue's urgency reads that mark, so it counts as urgent as before. It is never the `Bug` type. A mark already on it is done with nothing sent. Since 2.2 the App puts it on, since the adapter host lets no person set a mark, and only for a person whose standing is triage or above, read and kept as for a withdrawal; 2.1 put it on as the person, and GitHub held them to the same. For anyone else, or where the standing cannot be read, nothing is marked. The standing is kept for five minutes, so a right given or taken counts after that at the latest. The release is set as the person, in 2.2 as before, and GitHub sets it only for triage or above: somebody below triage gets neither the mark nor the release from this press, and it is answered `502` with `#N was filed, but could not be marked as a problem, and could not be put in <title>.` Where the mark alone did not go on, the ticket is put in its release all the same, where 2.1 left it out, and the press is answered `502` with `#N was filed, but could not be marked as a problem.` Whatever of a filing fails once a ticket of it is made, the next sync is woken and shows the ticket (tehas-app/tehas-industry#3115) |
 | Who may triage | behaviour | People. Withdraw and "Change it" on a ticket another person filed are the person's when GitHub's standing for them on the repository is triage or above (`Standing::Triage`), read as the App. 1.x read the person's own `permissions` on the repository; the levels are the same, but a custom role is now never above reading, so it no longer triages, and a standing that cannot be read is no triage (fail closed). Filing, withdrawing and changing one's own ticket need no standing, as before |
 | A lost press found again | behaviour | People. A filing whose answer was lost is looked for among the issues the person filed since the press less a minute (`Tickets::filed_by`, as many as 100), on its title and the wizard's first line. Of two alike, the newest by number is taken, where 1.x took the first of GitHub's newest-first list: two filed in one second share a time, never a number. A press with no time looks for nothing and asks GitHub nothing. A filing GitHub may have made (no answer in time, or a server's failure after the request went out) stays pending and the next press looks first, as before; one GitHub refused made nothing and is forgotten, so the next press files anew |
 | A withdrawal | behaviour | People. Its note and its close are one press, as the ticket page's are; a close that fails after the note was posted is said with the close's words, and the next press finds the note and only closes, as before |
@@ -2698,7 +2809,7 @@ going through the ports changes:
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | Whose pull requests are the factory's | behaviour | Operators. `stuck`, `titles` and `stale` read `MW_FACTORY_LOGIN` as an account (`Identity::account_by_login`) once a verb: a `<slug>[bot]` login must name a bot account with an id, any other a person's. The rule for every bot millwright resolves, the batch run's factory with an App of its own too: a bot is asked by its full login with the `[bot]` suffix, never by the bare slug folded from it, since the slug may be an organisation's (`tehas-app` the organisation, `tehas-app[bot]` the App), and is then compared by its numeric id. A pull request is the factory's when its author is that account, by id and kind, never by the login's text; the factory's pull requests are asked by that author, so others' open pull requests never push the read past its bound. A login that names no such account stops the verb with exit 2 (`the factory's login <login>: not found`) |
-| The millwright's own touches | behaviour | Operators. `stale --ignore <login>` reads each login as an account once a verb, as given, and passes over the touches of that account, by id and kind; a login GitHub has no account of passes over nothing, so every touch counts, and stderr says so (`--ignore <login>: GitHub has no such account; its touches count`). A pull request closed between the list and its events' read is left out, not the run |
+| The millwright's own touches | behaviour | Operators. `stale --ignore <login>` reads each login as an account once a verb, as given, and passes over the touches of that account, by id and kind; a login GitHub has no account of passes over nothing, so every touch counts, and stderr says so (`--ignore <login>: no account has that login; its touches count`). A pull request closed between the list and its events' read is left out, not the run |
 | What touches an issue | behaviour | Operators. An issue's touches are its last 50 comments and its last 50 events, of every kind the ports read (a mark on or off, an assignment, a reopen, a title, a target, a blocker), and the last edit of its text; a cross reference from elsewhere no longer counts on an issue, since the ports have no word for it. The touches are cut when either list held more. A pull request's touches are its newest 50 timeline items of every kind (`CodeHost::activity`, Decided 124 as tehas-84 ruled): a subscription, a review asked for or a base branch changed counts now too, where 1.x read 13 kinds; a pending review and a mark event whose label is gone are left out. An item GitHub gives no time for (a review thread) takes the next item's time, else the previous one's, and a read with no dated item fails |
 | Two jobs of one name | behaviour | `stuck`'s readers, and People and Obeya through the version bump's gate (`Whether a bump can be merged`). Every check run is read (`filter=all`) and the newest of each App, workflow, event and name is kept where GitHub's workflow runs place the suite, else of each App, check suite and name, the ports' law (Decided 129 as amended by tehas#3251): a failed `test` of one workflow beside a passing `test` of another is `failing`, whatever GitHub's own latest fold would take, and a newer run of the same workflow and event, a re-run's later attempt among them, supersedes the older. A run waits when its status is not completed or in progress, and a run that waits and names no start is not started. Where any run of one App, workflow, event and name that does not wait names no start, those runs are ordered by id alone, since ids rise with creation, so a newer failure with no start is never read as older. Where one App has two runs of one name, the commit's workflow runs and each earlier attempt of a re-run are read too, at most 20 requests: a refusal of them is `Forbidden`, an answer that cannot place the suites or more than 20 requests `Unread`, and so `checks=unreadable` where v2.0.0-beta.5 answered. The workshop's version bump reads the same fold (workshop-sync's milestones, through `reach.rs`): its Release gate and `release.can` refuse with `Whether the version bump can be merged is not known yet.` there, and a bump whose failed job passed in a newer run of the same workflow and event now passes where nothing else failed. Two limits of the amended law as this adapter reads it, which the port does not name: a check run's writer sets its start, so a run that says it started in the far future stays the newest of its workflow and event wherever every run of it that does not wait names a start; and the key has no branch, so a later pass of the same workflow and event on the same commit, from another branch or pull request, supersedes a failure; on a public repository a fork's pull request of the same commit can do that from outside |
 | An unknown end of a check | output | `stuck`'s readers. A check that ended in a word industry does not fold (GitHub's `action_required` or `stale`, and any word GitHub adds) is `checks=unreadable`, where 1.x read it as `failing`; a failed check beside it is still `failing`. A cancelled check is `failing`, as before |
@@ -2708,8 +2819,8 @@ going through the ports changes:
 | The sweep's stops | behaviour | `scripts/industry` and the millwright's agent. `status --sweep`'s `stopped` lines are `Board::open_work` of the open issues carrying `needs-human-attention`, read whole up to 200, where 1.x took the first 50 of a search; past 200, or with one stopped issue that does not read, or more than 20 open pull requests closing one, the sweep fails (exit 1, `<factory>: the stops not read: <why>`). An issue is in review only when an open pull request of the same repository closes it. A stop's time is the newest of the 20 newest times the mark went on, else the issue's last update, in UTC to the second |
 | The sweep's `queued` | behaviour | `scripts/industry`. The ready issues are read whole up to 1000, where 1.x counted the first 200; past 1000 the sweep fails rather than count short |
 | `park-evidence`'s GitHub part | output | The millwright's agent. The label changes and the park comment come from one read of the issue (every comment and every mark event, whole up to 1000). A change counts as a person's when its account is a person's, by kind; the factory's account, bots and deleted accounts are left out, and the login is printed folded. The park comment is its text without tehas's markers. A read that fails says `<factory>: #<n> not read: <why>` once, prints nothing under those two headings, still prints the host's sections, and exits 2, where 1.x printed `none` and exited with the last host command's code |
-| `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `GitHub not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `GitHub shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
-| The words of a failure | log line | Operators. `<repo>: <verb>: GitHub not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
+| `chain`'s reads | behaviour | The millwright's agent. The epic, its parts and their blockers are read through the ports: an epic that is not there says `the adapter was not read (epic): #<n>: <outcome>`; its sub-issues are read whole (1.x took 50); a sub-issue of another repository is named as the site names it, `done` or `elsewhere`, with no title; a part of another repository is read on that repository's own operator site, and one the token cannot see still says `the code host shows no such repository to this token`; up to 20 open closing pull requests a part are read (1.x read 5) and more fails the chain; a part's blocked-by list too long to read whole fails the chain (exit 2), where 1.x printed it as held. Reading part by part costs more requests than 1.x's one question |
+| The words of a failure | log line | Operators. `<repo>: <verb>: the adapter was not read: <what>: <outcome>` in industry's words, never GitHub's text; what the verb's handles met is said once at its end, `<repo>: the board: <outcome> (<n> calls)` |
 ### The host's releases, tags and tarballs are read through tehas's ports
 
 `industry upgrade`, `industry bootstrap`, the front's download, `industry
@@ -2721,8 +2832,9 @@ with no credential when a stranger sees the repository (`CodeHost::facts`
 as `Actor::Anonymous`), else as the App with a token that reads code over
 that one repository alone (`Actor::Ours(Scope::Files)`). A laptop reads
 as the operator (`Actor::Operator`, its `gh` sign-in) or as a stranger.
-The App's tokens (`provision::github::mint`) come from the identity port
-(`Identity::token`, `token_over`), and the App's setup (the manifest's
+The App's tokens come from the identity port
+(`Identity::token`, `token_over`); the runner wrapper that carried them
+(`provision::github::mint`) is retired at #2817, in `retired.names`, and the App's setup (the manifest's
 code traded for the App, its installations, its login, its installation
 on an owner, an owner's kind) is github-client's App setup
 (`github_client::app`), not a port. The operator may write a change's
@@ -2735,12 +2847,12 @@ ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository, as before |
+| A skills repository that is public | behaviour | Operators. `industry upgrade` reads a public `[[skills]]` repository with no credential, where it minted the App's read token for every one; a private one is read with the App's token over that one repository. In 2.2 that token comes over the repository's row of the host, and the tag of a public one is asked with `git` and no account |
 | A tehas release `industry factory create` downloads | behaviour | Operators. A public release repository is read with no credential, where the token of the operator's `gh` sign-in on the host went with it when there was one. A private one is read with the App's token over that one repository, as before |
 | Industry's own release `industry upgrade`, `industry bootstrap` and `deploy/install` download | behaviour | Operators. Read with no credential from object storage, public read and listing off: `<root>/<tag>/<file>`, and `<root>/latest` naming the newest stable tag, the root `provision::layout::release::ROOT` (tehas-industry#1824). Each tarball's signature is checked as before. `industry github check` no longer asks for the App on tehas-industry. `deploy/install` takes no `--app-id`, `--app-key-file` or `--token-file` (64), and refuses a `latest` that names a pre-release. The release workflow never moves `latest` to a tag older than the one it names |
 | A token of the App with no scope | behaviour | Operators. `industry github check`'s test token reads code alone, over the one repository it was made for, where it had every permission of the installation over every repository. A token of permissions industry does not mint (other than code read, or an agent's) is refused before any request |
 | The words of a failed read or token | log line | Operators. A refused or failed release, tag, tarball or token read says the ports' outcome in our words after what was read (`the release v1.2.0 of tehas-app/tehas-industry: not found, or not visible to this actor`), where it said GitHub's status (`GitHub answered 404 to ...`) |
-| A tag of a skills repository | behaviour | Operators. An annotated tag is followed to its commit by the code host's own read. It follows a tag of a tag of a commit, two annotated tags deep, and refuses a deeper chain as an answer that does not read, where industry followed three annotated tags deep itself; a tag of anything but a commit is still refused |
+| A tag of a skills repository | behaviour | Operators. Industry followed an annotated tag itself, three deep. Where the repository is private, the code host's own read follows it to its commit: two annotated tags deep, a deeper chain refused as an answer that does not read, and a tag of anything but a commit still refused. Where the repository is public, `git` follows it, with no account and to any depth, and nothing checks that what it ends at is a commit |
 | A release file past 1 GiB, or a pass past fifteen minutes | behaviour | Operators. Unchanged in size. In time, a release's files and the reads before them (whether the repository is public, the token, the release) share one pass of fifteen minutes, where each file had fifteen minutes of its own. A release file is now held in memory whole before it is written, so 1 GiB is also what one may cost there. It is written beside its name with `.part` added and renamed once whole, as before, and a disk that will not take it says the file and the disk's own error |
 
 No public name of the surface changes. `provision::github::release_token`,
@@ -2750,9 +2862,12 @@ end-to-end tests are not affected.
 
 ### The fleet's GitHub goes through tehas's ports
 
-`industry workshop create` reads the App's key with github-client's App
-setup and mints the settings clone's token through the identity port, as
-22b's `provision::github::mint_read` (I4 slice 22c). The fleet crate's
+`industry workshop create` read the App's key with github-client's App
+setup and minted the settings clone's token through the identity port, as
+22b's `provision::github::mint_read` (I4 slice 22c) did before #2817
+retired it. Since #2923 it reads no key for it: the machine's adapter host,
+on the row of the settings repository, gives a token that reads the files of
+that repository alone. The fleet crate's
 library had a release check and a pull request on the ports too, which no
 command called; they went before 2.0 (slice 23's preparation), and a
 rollout's pull request is a 2.1 feature on the ports.
@@ -2761,7 +2876,8 @@ No public name of the surface changes. `provision::github::app`,
 `blocking` and `get_anonymous` and `fleet::github::blocking` go; they are
 in `retired.names`. testing's shared fake GitHub of the host's commands
 (`fake_github_app`) goes: the tests read from tehas's fake site over a
-`World`, and the App's login is asked through `Runner::app_login`. No
+`World`, and the App's login was then asked through `Runner::app_login`,
+a method #2817 retired with the other reads of App facts. No
 `factory-api` item changes, so the end-to-end tests are not affected.
 ### The millwright reaches a factory through factory-api's handle
 
@@ -2858,7 +2974,7 @@ once while it stands (I4 slice 23b), as they said a spent budget: a code
 host that times out says `queue paused: the open tickets' read: GitHub
 could not be reached` once, not on every sync, and `queue: it works
 again` when a sync works. An outage whose words change is said again. A
-failure an operator must act on (GitHub no longer takes the App's token,
+failure an operator must act on (GitHub no longer takes the adapter's app's token,
 does not allow it, has no such project) is said on every pass, as in 1.x.
 The closed issues' history read asks the gate, not GitHub, and is logged
 on every failed pass as before.
@@ -2927,7 +3043,7 @@ note, as `[[app]]` and `app = []` do.
 
 `industry upgrade` no longer edits `industry.toml` or `factory.toml` for
 them. Its one change there is the move of `INDUSTRY_GITHUB_APP_ID` into
-`[github] app_id`. In a factory's `instance.env` it keeps every line tehas
+`[adapter] app_id`. In a factory's `instance.env` it keeps every line tehas
 2.0 loads with a warning (energy use, a cycle's attachments, the review
 loop, the wiki, the prototype lab, outsource, the millwright's grant, the
 host panel and the spec mark), since tehas 1.x still reads them, and drops
@@ -3385,7 +3501,7 @@ GitLab's, Slack's and AWS's tokens, a model key's `sk-`, a private key
 block, a JWT, a `Bearer` or `Authorization` value, a password in an
 address and the value of a name that names a secret. Where a person or a
 model wrote the text and can take the value out, the exit refuses it,
-naming the place and the shape (`GithubToken`, `PrivateKey` and so on,
+naming the place and the shape (`HostToken`, `PrivateKey` and so on,
 redact's `Shape`), never the value. Where the text is a log or a model's
 answer, the exit masks it, each match `[hidden]`. What changes:
 
@@ -3442,7 +3558,7 @@ bound.
 | A filing the workshop did not make | behaviour | People on the wizard's page. Its count is given back only on 400, 401, 403, 404 or 422. A timeout, a 5xx, a 409, or a 200 or 201 without a number keeps it counted, since the issue may exist (#2039 keys it to the draft in 2.1) |
 | The relay's wait for the gateway | refusal | pi in a workshop session. The relay answers 502, `the gateway did not answer in time`, when the gateway's answer has not started within 120 s. A body that has started is not cut. The relay's own refusals are plain text for pi to show a person, and say so: `text/plain; charset=utf-8` (#2093); the gateway's answer it forwards keeps its own headers as they came |
 | `industry remanufacture` and a git that does not answer | exit status | Operators. Each git read that runs past 10 minutes is a failure, exit 1, where a refusal (78) or no end was possible |
-| The settings clone's GitHub token | refusal | Operators. The workshop's setup refuses a settings-pull token that is empty or not one word, before gh's `config.yml` and `hosts.yml` are written |
+| The settings clone's GitHub token | refusal | Operators. The workshop's setup refuses a settings-pull token that is empty or not one word, before the two files of git's credential helper, `user` and `token`, are written (before #2923, gh's `config.yml` and `hosts.yml`) |
 | `tehas export`'s answer | refusal | Operators. `industry factory archive` takes it only with `api` 1 and a `next`, as tehas 2.0 prints it. A non-UTF-8 answer reads `tehas export: not UTF-8`, where it read `export the cycles: its answer is not UTF-8` |
 | An App's private key that does not read | output | Operators. github-client's errors say `the app's private key`, where they named `INDUSTRY_GITHUB_APP_KEY`; the workshop's own words, which name the setting, are as before |
 
@@ -3530,7 +3646,7 @@ Obeya's unit's environment under that name (`key_variable` of
 `install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
-"Obeya from 2.0", step 8). `industry annex apply` asks
+"Obeya from 2.0", step 6). `industry annex apply` asks
 `/annex/obeya/serves` with Obeya's name and key. `GET
 /host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
 until #2103.
@@ -4006,8 +4122,8 @@ the test that reads it (#2584).
 
 ### The ticket wizard is removed
 
-The ticket wizard is an abandoned feature: Obeya files tickets with its
-own chat, through the workshop's person acts and not the wizard's routes,
+The ticket wizard is an abandoned feature: Obeya is to file tickets with
+its own chat once its room has its data (#2586), through the workshop's person acts and not the wizard's routes,
 and holds its own per person limits in `[annex.obeya.limits]`. Industry
 2.1 removes the wizard and its whole surface (#2745), the one exception
 to the add only rule its issue names; the rest of the 2.x surface stays
@@ -4037,8 +4153,8 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 
 - `industry wizard create`, with any arguments, answers `wizard create:
   the ticket wizard was removed in industry 2.1, and there is nothing to
-  create; Obeya files tickets (deploy/README.md, "The ticket wizard from
-  2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
+  create; file tickets as issues of the product repository (deploy/README.md,
+  "The ticket wizard from 2.0")` and exits 1. `industry wizard` alone is no command: 64 with the
   usage.
 - A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` (in
   industry.toml or a factory.toml) loads ignored, nothing in it checked,
@@ -4050,8 +4166,12 @@ Two leftovers stay, each deprecated, for removal in v3.0:
 The factory name `wizard` stays refused, as `concierge` is, while a host
 upgraded from 2.0 may still hold the wizard's container; it is deprecated
 with the leftovers. The bridge address the wizard had stays held, so
-Obeya's does not move. The next `init --units-only` of an upgrade takes
-`/usr/local/bin/industry-wizard` away with its `.prev`.
+Obeya's does not move. A release of 2.1 still carries an
+`industry-wizard`, a stub that says the wizard is gone and exits 1, since
+the upgrade of 2.0 installs that name from the release (#2868). No host
+keeps it: the `init --units-only` of an upgrade takes
+`/usr/local/bin/industry-wizard` away, and its `.prev` goes with the first
+`init --units-only` after the upgrade, as a rollback needs it until then.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -4059,12 +4179,23 @@ Obeya's does not move. The next `init --units-only` of an upgrade takes
 | `industry wizard create` answers that the wizard was removed and exits 1 | behaviour, deprecated | Operators and scripts of a 2.0 host |
 | A 2.0 `[wizard]`, `[wizard.limits]` or `[workshop] wizard` loads ignored with a note | behaviour, deprecated | Settings repository authors and `industry settings check` |
 
+### The doctor and the gateway name a secret that is not there
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry doctor` names a secret that is not set, with the command that sets it, and exits 1: the App's key, the sign-in client's ID and secret with `[workshop]`, each model server's `token_env`, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` with `[warehouse]`, and `INDUSTRY_FACTORY_APP_KEY` in the layer of a factory with an App of its own. A layer of the secrets that it cannot decrypt, `millwright.env` and each factory's among them, is told as that and exits 1 too. Before, it passed all of this | behaviour, log line | Operators. The check that `industry init` and `industry upgrade` end with says the same lines and does not fail on them. No line holds a value (tehas-app/tehas-industry#3112) |
+| A gateway that is given no `industry.env`, or one that lacks a secret it cannot start without, still stops with 78, and now names each secret it wants from a person with the command that sets it. A file that does not read is told as that alone. What it says of a file that is not there or does not read begins with `the gateway's secrets: `, where it began with the path of the settings | log line | Operators reading the gateway's journal. No line holds a value (tehas-app/tehas-industry#3112) |
+| A line of a secrets file that the grammar refuses is told as `line <N>: <why>`, with none of its text: what stands before its `=` may be a part of a value. The line had another form before | log line | Operators, and readers of what `industry settings check`, `industry factory create`, `industry factory upgrade` and the gateway say (tehas-app/tehas-industry#3112) |
+| `industry secrets list` names no line that the grammar refuses, nor one that may be a value with no name (on the raw line: a name followed by `==` or `=#`, or by `=` and then nothing but more `=`, blanks or a comment, unless the name is written as programs name their variables; a value in quotes keeps the line listed): it tells the first as `<layer>: line <N>: <why>` and the second as `note: <layer>: line <N>: <why>`, on standard error, and exits 0. Such a line stood on standard output before. A name in upper case with a `_`, one that ends in `_proxy`, and one with an empty value in quotes are listed | behaviour, log line | Operators, and scripts that read the list (tehas-app/tehas-industry#3112) |
+| `industry settings check` and `industry doctor` say a line that may be a value with no name (on the raw line: a name followed by `==` or `=#`, or by `=` and then nothing but more `=`, blanks or a comment, unless the name is written as programs name their variables; a value in quotes keeps the line listed) by its layer and number, with `note: ` in front: it may be a value with no name. The note says that the line stays in use, for `industry.env` that it goes on to every factory, and what can be done. The exit status is as it was. Nothing is said of a line that the list names | log line | Operators (tehas-app/tehas-industry#3112) |
+| `industry secrets unset --line <N> [--factory <project>]` takes out one line that `industry secrets list` tells by its number, and says the number alone. The number of any other line is refused with 1, and `--line` beside a name, twice, or with no number with 64. The readers restart and the previous layer is kept as for a name | `flag` | Operators. `flag industry secrets unset --line` joins `api/surface-2.2.txt` (tehas-app/tehas-industry#3112) |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
 public surface, or an answer or refusal a reader sees, by the day it
-landed (OD 16). A date is that day on `refactor/coding-standard-v2`, in
-UTC. A pull request carried by a merge train names the train's commit and
+landed (OD 16). A date is that day on `v22_riphub`, in UTC. A pull
+request carried by a merge train names the train's commit and
 the train. The last column says whether "Changed in 2.0" above says the
 change. This list says when; the sections above say what each change
 means and who reads it, and win where the two differ.

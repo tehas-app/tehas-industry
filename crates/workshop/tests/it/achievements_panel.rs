@@ -423,7 +423,7 @@ fn the_panel_and_the_queue_call_the_same_node_an_epic() {
         let open = json!({"number": issue, "__typename": "Issue", "state": "OPEN",
                          "title": "x", "labels": node["labels"].clone(),
                          "subIssues": node["subIssues"].clone()});
-        let view = workshop_sync::github::view(
+        let view = workshop_sync::open_work::view(
             &crate::ports_fake::queue_items(&[open]),
             "acme/acme-web",
             &BTreeSet::new(),

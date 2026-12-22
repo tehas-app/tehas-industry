@@ -284,16 +284,21 @@ impl Image {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NameSuffix(String);
 
+/// Whether `name` is lowercase DNS labels joined by dots.
+fn dns_labels(name: &str) -> bool {
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    name.len() <= 253 && name.split('.').all(label)
+}
+
 impl NameSuffix {
     pub fn new(suffix: &str) -> Result<NameSuffix, Invalid> {
-        let label = |l: &str| {
-            (1..=63).contains(&l.len())
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        };
-        if suffix.len() > 253 || !suffix.split('.').all(label) {
+        if !dns_labels(suffix) {
             return Err(Invalid::new(
                 "a name suffix",
                 suffix,
@@ -301,6 +306,28 @@ impl NameSuffix {
             ));
         }
         Ok(NameSuffix(suffix.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The name of a host outside, which a machine is asked to reach: lowercase
+/// DNS labels joined by dots, so it is one plain word of a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostName(String);
+
+impl HostName {
+    pub fn new(name: &str) -> Result<HostName, Invalid> {
+        if !dns_labels(name) {
+            return Err(Invalid::new(
+                "a host's name",
+                name,
+                "is not lowercase DNS labels joined by dots",
+            ));
+        }
+        Ok(HostName(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {

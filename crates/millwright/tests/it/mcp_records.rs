@@ -32,7 +32,7 @@ fn settings_dir_as(name: &str, bot: &str) -> TestDir {
     // The path is written into the settings, which require an absolute one.
     let toml = format!(
         r#"
-[github]
+[adapter]
 app_id = 123456
 
 [backend]
@@ -113,7 +113,7 @@ fn index(dir: &Path) -> Connection {
          CREATE TABLE IF NOT EXISTS cursors (
            project TEXT NOT NULL, what TEXT NOT NULL, since TEXT NOT NULL,
            PRIMARY KEY (project, what));
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )
     .unwrap();
     db
@@ -1092,27 +1092,6 @@ fn a_factory_still_being_read_says_its_records_may_be_partial() {
     assert!(String::from_utf8(quiet.stderr).unwrap().is_empty());
 }
 
-/// A comment a 1.x index brought over is told by its login for one
-/// release: millwright's is a decision, another's of the same words not.
-#[test]
-fn a_decision_brought_over_from_a_one_x_index_is_told_by_its_login() {
-    let out = ok(&records("legacy", &["millwright-decisions"], |db| {
-        rows(db);
-        db.execute("UPDATE comments SET author_kind = 'legacy'", [])
-            .unwrap();
-    }));
-    assert!(!out.is_empty());
-    let alone = ok(&records("legacy-other", &["millwright-decisions"], |db| {
-        rows(db);
-        db.execute(
-            "UPDATE comments SET author_kind = 'legacy', author = 'mallory'",
-            [],
-        )
-        .unwrap();
-    }));
-    assert!(alone.is_empty(), "{alone:?}");
-}
-
 /// A factory with an App of its own: its parks are a Bot account's of the
 /// id millwright's run read for it, never of its login. A Bot of the right
 /// login and another id is not its bot, and with no id known no park is.
@@ -1122,7 +1101,7 @@ fn the_factorys_own_app_is_known_by_its_bot_id_never_its_login() {
         let dir = settings_dir_as(name, "acme-own[bot]");
         std::fs::write(
             dir.join("factories/acme-web/factory.toml"),
-            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[github]\napp_id = 9\nslug = \"acme-own\"\n",
+            "tag = \"v0.5.0\"\npool = \"main\"\nsize = \"small\"\n\n[adapter]\napp_id = 9\nslug = \"acme-own\"\n",
         )
         .unwrap();
         let db = index(&dir);

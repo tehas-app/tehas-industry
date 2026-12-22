@@ -976,6 +976,65 @@ async fn every_page_names_the_release_in_its_foot() {
     }
 }
 
+/// The pages whose scripts say the adapter's name hand it to them on the
+/// body: the workshop names the Interface's pages the label of the entry
+/// the release carries, beside the version, when it starts.
+#[tokio::test]
+async fn the_shell_gives_the_scripts_the_label() {
+    let _s = server().await;
+    assert_eq!(pages::adapter_label(), port_site::entry::label());
+    assert_eq!(pages::adapter_host(), port_site::entry::web_host());
+    let body = format!("<body data-adapter=\"{}\">", port_site::entry::label());
+    let host = pages::TicketHome::Host;
+    for (page, html) in [
+        ("chat", pages::chat(None, None)),
+        ("ticket", pages::ticket(FACTORY, 7, None, None)),
+        ("ticket_at", pages::ticket_at(host, FACTORY, 7, None, None)),
+        ("milestones", pages::milestones(FACTORY, None, None)),
+        ("releases", pages::releases(FACTORY, None, None)),
+    ] {
+        assert!(html.contains(&body), "{page}: {html}");
+    }
+}
+
+/// The sign-in page's button names the adapter by the label of the entry
+/// the release carries, as the person signs in with it.
+#[tokio::test]
+async fn the_sign_in_page_names_the_entrys_label() {
+    let _s = server().await;
+    let html = pages::signin("/auth/signin?back=%2F", None);
+    let button = format!("Sign in with {}</a>", port_site::entry::label());
+    assert!(html.contains(&button), "{html}");
+}
+
+/// The texts that name the adapter take its label, and the rest a fixed
+/// word: no line but a comment writes a provider's name in the workshop's
+/// files that hold them. The pages' templates and scripts are the
+/// Interface's, which holds the same rule over them.
+#[test]
+fn the_labelled_texts_name_no_provider() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        ("web.rs", include_str!("../../src/web.rs")),
+        (
+            "web/ticket_port.rs",
+            include_str!("../../src/web/ticket_port.rs"),
+        ),
+        (
+            "web/debug_output.rs",
+            include_str!("../../src/web/debug_output.rs"),
+        ),
+        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
+                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
+}
+
 // --- the achievements panel on the server -------------------------------------
 
 #[tokio::test]

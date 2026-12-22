@@ -286,9 +286,9 @@
       }
     },
     "links": {
-      "description": "Where the queries behind the four lists and all issues of the repository live on GitHub, beside the lists. Left out when the queue's file gives one of them incompletely.",
+      "description": "Where the queries behind the four lists and all issues of the repository live on GitHub, beside the lists. The object carries the pages the site answered and leaves out the ones it did not. Left out when the queue's own file gives the links incompletely.",
       "type": "object",
-      "required": ["queued", "awaiting", "stopped", "completed", "all"],
+      "required": [],
       "additionalProperties": false,
       "properties": {
         "queued": {"type": "string", "pattern": "^https://"},

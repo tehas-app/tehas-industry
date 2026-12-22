@@ -77,6 +77,47 @@ pub mod tickets {
         Within,
     };
 
+    /// A part of this project reads with its own title and its own
+    /// link: both agree with the digest of the part's own ticket.
+    /// `key` holds `part` as a part; the fixture holds both.
+    pub fn a_part_has_its_own_title(t: &mut dyn Tickets, key: &TicketKey, part: &TicketKey) -> Law {
+        const LAW: &str = "tickets::a_part_has_its_own_title";
+        let parts = got(LAW, "the parts", t.parts(key))?.into_items();
+        let held = match parts.iter().find(|p| p.key == Ref::Here(part.clone())) {
+            Some(p) => p,
+            None => {
+                return super::broken(
+                    LAW,
+                    format!("the parts of {key:?} are {parts:?}, without {part:?}"),
+                )
+            }
+        };
+        let answers = t.several(std::slice::from_ref(part));
+        let digest = match answers.into_iter().next() {
+            Some((_, Ok(d))) => d,
+            Some((_, Err(o))) => {
+                return super::broken(LAW, format!("the part's own read answered {}", o.line()))
+            }
+            None => return super::broken(LAW, "the part was not answered"),
+        };
+        hold(
+            held.title.as_deref() == Some(digest.title.as_str()),
+            LAW,
+            || {
+                format!(
+                    "the part reads titled {:?}, its ticket {:?}",
+                    held.title, digest.title
+                )
+            },
+        )?;
+        hold(held.link.as_ref() == Some(&digest.link), LAW, || {
+            format!(
+                "the part reads linked {:?}, its ticket {:?}",
+                held.link, digest.link
+            )
+        })
+    }
+
     /// A newest-first page against the whole list it is cut from: each
     /// held once and listed, `updated` never rising, none left out newer
     /// than the last held, as many as fit, and `more` exactly when some
@@ -146,36 +187,6 @@ pub mod tickets {
         let room = NonZeroU32::new(bound.get()).unwrap_or(first);
         let all = got(LAW, "recent, all of it", h.recent(filter, room))?;
         newest_of(LAW, &all, &whole, room)
-    }
-
-    /// `recently_closed` holds the newest `first` closed tickets, newest
-    /// `updated` first, with `more` exact, each as `closed_since` answers
-    /// it. The fixture holds more closed tickets than `first`, within
-    /// `bound`.
-    pub fn recently_closed_is_newest_updated_first(
-        h: &mut dyn Tickets,
-        first: NonZeroU32,
-        bound: Bound,
-    ) -> Law {
-        const LAW: &str = "tickets::recently_closed_is_newest_updated_first";
-        let since = got(
-            LAW,
-            "closed_since",
-            h.closed_since(&Filter::default(), At::new(0), bound),
-        )?
-        .into_items();
-        let page = got(LAW, "recently_closed", h.recently_closed(first))?;
-        for c in &page.items {
-            hold(since.contains(c), LAW, || {
-                format!("{:?} is not as closed_since gives it", c.digest.key)
-            })?;
-        }
-        let whole: Vec<TicketDigest> = since.into_iter().map(|c| c.digest).collect();
-        let digests = Took {
-            items: page.items.into_iter().map(|c| c.digest).collect(),
-            more: page.more,
-        };
-        newest_of(LAW, &digests, &whole, first)
     }
 
     /// `count` is the length of the list the filter takes, for each
@@ -591,10 +602,9 @@ pub mod tickets {
     /// Every read that builds a ticket's digest names its `parent` as
     /// `parts` does, or refuses: `ticket` at every depth, `several`,
     /// `several_with_closers`, `list` with the default filter within
-    /// `bound`, `recent` and `recently_closed` of `bound`'s size,
+    /// `bound`, `recent` of `bound`'s size,
     /// `closed_since(since)`, `delta` from the start within `bound`,
-    /// `search` of each ticket's title and `members` of each target a
-    /// ticket names. A read answered
+    /// `search` of each ticket's title. A read answered
     /// `Refused(_)` holds nothing to check; any other failure breaks the
     /// law. The fixture's `keys` hold the parent of every ticket among
     /// them; a digest of a ticket outside them is not checked.
@@ -634,9 +644,6 @@ pub mod tickets {
         if let Some(t) = answered(LAW, "recent", h.recent(&Filter::default(), first))? {
             digests.extend(t.items.into_iter().map(|d| ("recent", d)));
         }
-        if let Some(t) = answered(LAW, "recently_closed", h.recently_closed(first))? {
-            digests.extend(t.items.into_iter().map(|c| ("recently_closed", c.digest)));
-        }
         if let Some(w) = answered(
             LAW,
             "closed_since",
@@ -652,24 +659,15 @@ pub mod tickets {
             digests.extend(d.tickets.into_iter().map(|c| ("delta", c.digest)));
         }
         let mut titles = Vec::new();
-        let mut targets = Vec::new();
         for (_, d) in &digests {
             if keys.contains(&d.key) && !titles.contains(&d.title) {
                 titles.push(d.title.clone());
-            }
-            if let Some(t) = d.target.as_ref().filter(|t| !targets.contains(&t.id)) {
-                targets.push(t.id.clone());
             }
         }
         for title in titles {
             let hits = h.search(&title, Within::Titles, None, first);
             if let Some(t) = answered(LAW, "search", hits)? {
                 digests.extend(t.items.into_iter().map(|d| ("search", d)));
-            }
-        }
-        for id in targets {
-            if let Some(w) = answered(LAW, "members", h.members(&id, bound))? {
-                digests.extend(w.into_items().into_iter().map(|d| ("members", d)));
             }
         }
         for (read, d) in digests.iter().filter(|(_, d)| keys.contains(&d.key)) {
@@ -957,14 +955,11 @@ pub mod writes {
 
     /// The writes the journal sends again when it cannot tell whether they
     /// landed: each idempotent by its inputs.
-    pub const IDEMPOTENT: [WriteKind; 7] = [
+    pub const IDEMPOTENT: [WriteKind; 4] = [
         WriteKind::Prepare,
         WriteKind::EnsureMark,
         WriteKind::Propose,
         WriteKind::Tag,
-        WriteKind::SetStatus,
-        WriteKind::Upload,
-        WriteKind::PublishRelease,
     ];
 
     /// A write is idempotent by its inputs: sent twice, it answers the
@@ -1108,24 +1103,16 @@ pub mod code_host {
         })
     }
 
-    /// A release made with notes reads them back, and one made without
-    /// reads `""`. The fixture holds tags `with` and `without`, with no
-    /// release yet.
+    /// A release of notes reads them back, and one made without reads
+    /// `""`. The fixture holds releases of tags `with` and `without`, the
+    /// first with notes and the second without.
     pub fn a_release_gives_its_notes(
-        h: &mut dyn CodeHostWrites,
+        h: &mut dyn crate::CodeHost,
         with: &crate::TagName,
         without: &crate::TagName,
     ) -> Law {
         const LAW: &str = "code_host::a_release_gives_its_notes";
         for (tag, notes) in [(with, "What changed."), (without, "")] {
-            let new = crate::NewRelease {
-                tag: tag.clone(),
-                title: tag.as_str().to_string(),
-                notes: crate::Body::Text(notes.to_string()),
-                draft: false,
-                prerelease: false,
-            };
-            got(LAW, "the new release", h.new_release(&new))?;
             let read = got(LAW, "the release", h.release(tag))?;
             hold(read.notes == notes, LAW, || {
                 format!("{tag:?} reads notes {:?}, not {notes:?}", read.notes)
@@ -2039,7 +2026,7 @@ pub mod blueprints {
         let body = got(LAW, "the blueprint", h.blueprint(no, Depth::All))?.body;
         let held = got(LAW, "the attachments", h.attachments(no))?.into_items();
         hold(!held.is_empty(), LAW, || "the fixture links no file".into())?;
-        let found = h.attachments_in(&body);
+        let found = got(LAW, "the text's links", h.attachments_in(&body))?;
         let ids = |all: &[crate::Attachment]| -> Vec<(String, String)> {
             all.iter()
                 .map(|a| (a.id.as_str().to_string(), a.link.as_str().to_string()))
@@ -2052,11 +2039,12 @@ pub mod blueprints {
                 ids(&held)
             )
         })?;
-        let twice = h.attachments_in(&format!("{body}\n{body}"));
+        let twice_text = format!("{body}\n{body}");
+        let twice = got(LAW, "links twice", h.attachments_in(&twice_text))?;
         hold(ids(&twice) == ids(&held), LAW, || {
             "a link given twice is given twice".into()
         })?;
-        let none = h.attachments_in("no link here");
+        let none = got(LAW, "plain text", h.attachments_in("no link here"))?;
         hold(none.is_empty(), LAW, || {
             format!("plain text gives {none:?}")
         })
@@ -2124,7 +2112,6 @@ pub mod blueprints {
     pub fn several_edits_are_each_ones(
         h: &mut dyn Blueprints,
         nos: &[BlueprintNo],
-        ids: &[CommentId],
         bound: Bound,
     ) -> Law {
         const LAW: &str = "blueprints::several_edits_are_each_ones";
@@ -2136,14 +2123,6 @@ pub mod blueprints {
         let together = h.body_edits_together(nos, bound);
         hold(together.as_ref().is_ok_and(|t| *t == each), LAW, || {
             format!("body_edits_together gave {together:?}, one by one {each:?}")
-        })?;
-        let each: Vec<_> = ids
-            .iter()
-            .map(|id| (id.clone(), h.comment_edits(id, bound)))
-            .collect();
-        let several = h.comment_edits_of(ids, bound);
-        hold(several == each, LAW, || {
-            format!("comment_edits_of gave {several:?}, one by one {each:?}")
         })
     }
 
@@ -2377,9 +2356,49 @@ pub mod cites {
 pub mod marks {
     use super::{got, hold, Law};
     use crate::{
-        Act, BlueprintNo, BlueprintWrites, Choice, Cite, Mark, MarkName, Outcome, Refusal, Site,
-        State, TicketWrites,
+        Act, BlueprintNo, BlueprintWrites, Bound, Choice, Cite, Mark, MarkHeld, MarkName, Outcome,
+        Refusal, Site, State, TicketWrites,
     };
+
+    /// The marks read keeps a mark's making time across a rename: the
+    /// fixture's spec made `mark` and `marks` answers a time for it, and
+    /// after `rename` renames it to `renamed` on the site the mark
+    /// stands under the new name at the same time. A site that says
+    /// nothing of when a mark was made breaks this law: it is the site's
+    /// own word of the making.
+    pub fn a_mark_keeps_its_time_over_a_rename(
+        h: &mut dyn TicketWrites,
+        mark: &Mark,
+        renamed: &Mark,
+        bound: Bound,
+        rename: &mut dyn FnMut(),
+    ) -> Law {
+        const LAW: &str = "marks::a_mark_keeps_its_time_over_a_rename";
+        let made_at =
+            |marks: &[MarkHeld], m: &Mark| marks.iter().find(|x| x.mark == *m).map(|x| x.created);
+        let before = got(LAW, "the marks", h.marks(bound))?.into_items();
+        let made = match made_at(&before, mark) {
+            Some(Some(at)) => at,
+            other => {
+                return super::broken(
+                    LAW,
+                    format!("{mark:?} is held made at {other:?}, not at a time"),
+                )
+            }
+        };
+        hold(made_at(&before, renamed).is_none(), LAW, || {
+            format!("the site holds {renamed:?} before the rename")
+        })?;
+        rename();
+        let after = got(LAW, "the marks after", h.marks(bound))?.into_items();
+        hold(made_at(&after, mark).is_none(), LAW, || {
+            format!("marks still holds {mark:?} after the rename")
+        })?;
+        let now = made_at(&after, renamed).flatten();
+        hold(now == Some(made), LAW, || {
+            format!("{renamed:?} is made at {now:?} after the rename, {mark:?} stood at {made:?}")
+        })
+    }
 
     /// `prepare_one` makes the one factory mark held: `marks` then names
     /// it, whatever the others; a second call is done too; a project's own
@@ -2502,8 +2521,28 @@ pub mod delta {
 
     use super::{got, hold, Law};
     use crate::{
-        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, Tickets, ALL_MAX,
+        Blueprints, Bound, ChangeNo, CodeHost, CodeHostWrites, Cursor, Got, TicketKey, Tickets,
+        ALL_MAX,
     };
+
+    /// A ticket in the delta carries its parts, whole: the `parts` of
+    /// its change are the `parts` read of the same ticket, in the same
+    /// order. The fixture holds `key` with at least one part.
+    pub fn a_changed_ticket_has_its_parts(t: &mut dyn Tickets, key: &TicketKey) -> Law {
+        const LAW: &str = "delta::a_changed_ticket_has_its_parts";
+        let delta = got(LAW, "the delta", t.delta(None, ALL_MAX))?;
+        let change = match delta.tickets.iter().find(|c| c.digest.key == *key) {
+            Some(c) => c,
+            None => return super::broken(LAW, format!("the delta holds no change of {key:?}")),
+        };
+        let parts = got(LAW, "the parts", t.parts(key))?.into_items();
+        hold(change.parts == parts, LAW, || {
+            format!(
+                "the delta holds {:?} as the parts of {key:?}, the read holds {parts:?}",
+                change.parts
+            )
+        })
+    }
 
     /// A comment written on a change after a cursor is in the code host's
     /// delta from that cursor, with its change, and in neither the tickets'
@@ -2785,8 +2824,30 @@ pub mod markers {
     use super::{got, hold, Broken, Law};
     use crate::{
         BlueprintNo, BlueprintWrites, Blueprints, Cite, CommentId, Depth, Marker, MarkerEdit,
-        MarkerKind, TicketKey, Tickets, Window, ALL_MAX,
+        MarkerKind, Site, TicketKey, Tickets, Window, ALL_MAX,
     };
+
+    /// A text that stands in one of the site's own writable markers
+    /// reads as holding a marker of ours: `holds_marker` is true for the
+    /// text `Site::marker_text` answers for each. A site that cannot
+    /// tell answers true as ever, so a text is never written out because
+    /// the site was silent.
+    pub fn a_written_marker_is_held(site: &dyn Site, markers: &[Marker]) -> Law {
+        const LAW: &str = "markers::a_written_marker_is_held";
+        for m in markers {
+            if !m.writable() {
+                continue;
+            }
+            let text = site.marker_text(m);
+            if text.is_empty() {
+                continue;
+            }
+            hold(site.holds_marker(&text), LAW, || {
+                format!("{m:?} stands as {text:?}, which the site says holds no marker")
+            })?;
+        }
+        Ok(())
+    }
 
     /// The text a marker law reads, through the handle that reads it.
     pub enum Text<'a> {
@@ -3039,14 +3100,12 @@ pub mod scopes {
     use super::{got, hold, Law};
     use crate::{
         Access, Actor, Blobs, Caller, ChangeNo, ChangeState, CloseReason, CodeHostWrites, CommitId,
-        Depth, FileName, Filter, Mark, MergeHow, NewRelease, NewTicket, Outcome, Proposal, Scope,
-        Site, Status, Sum, TagName, TicketKey, TicketWrites, ALL_MAX,
+        Depth, Filter, Mark, MergeHow, NewTicket, Outcome, Proposal, Scope, Site, TagName,
+        TicketKey, TicketWrites, ALL_MAX,
     };
 
-    /// What a scope's refused writes on a change and a release are asked
-    /// with: an open change `no` that carries `on` and not `off`, a status
-    /// to set at `at`, and a file to upload to the release of
-    /// `upload.0`, which is there and does not hold it.
+    /// What a scope's refused writes on a change are asked with: an open
+    /// change `no` that carries `on` and not `off`.
     pub struct Refusals<'a> {
         /// An open change.
         pub no: ChangeNo,
@@ -3054,12 +3113,6 @@ pub mod scopes {
         pub on: &'a Mark,
         /// A mark it does not carry.
         pub off: &'a Mark,
-        /// The commit a status is set at.
-        pub at: &'a CommitId,
-        /// The status to set.
-        pub status: &'a Status,
-        /// The release's tag, the file's name and its sum.
-        pub upload: (&'a TagName, &'a FileName, &'a Sum),
     }
 
     /// An agent's token makes no file write and no push: a proposal is
@@ -3091,65 +3144,55 @@ pub mod scopes {
         })
     }
 
-    /// An agent's token merges, tags and releases nothing: each is
-    /// `Forbidden` and leaves the change open, the tag absent and no
-    /// release. `h` acts as `Ours(Agent)`; the rest as for
-    /// `a_cycle_merges_tags_and_releases_nothing`.
-    pub fn an_agent_merges_tags_and_releases_nothing(
+    /// An agent's token merges and tags nothing: each is `Forbidden` and
+    /// leaves the change open and the tag absent. `h` acts as
+    /// `Ours(Agent)`; the rest as for `a_cycle_merges_and_tags_nothing`.
+    pub fn an_agent_merges_and_tags_nothing(
         h: &mut dyn CodeHostWrites,
         no: ChangeNo,
         head: &CommitId,
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
-        const LAW: &str = "scopes::an_agent_merges_tags_and_releases_nothing";
+        const LAW: &str = "scopes::an_agent_merges_and_tags_nothing";
         refused_merge(h, LAW, no, head)?;
-        tags_and_releases_nothing(h, LAW, head, tag, release)
+        tags_nothing(h, LAW, head, tag)
     }
 
-    /// A cycle's or a session's token merges, tags and releases nothing:
-    /// each is `Forbidden` and leaves the change open, the tag absent and
-    /// no release. A merge needs the product's grant (`Scope::CycleMerge`).
-    /// `h` acts as `Ours(Cycle)` or `Ours(Session)`; `no` is an open change
-    /// that can merge at `head`; `tag` is absent; `release` is of a tag
-    /// that is there and has no release.
-    pub fn a_cycle_merges_tags_and_releases_nothing(
+    /// A cycle's or a session's token merges and tags nothing: each is
+    /// `Forbidden` and leaves the change open and the tag absent. A merge
+    /// needs the product's grant (`Scope::CycleMerge`). `h` acts as
+    /// `Ours(Cycle)` or `Ours(Session)`; `no` is an open change that can
+    /// merge at `head`; `tag` is absent.
+    pub fn a_cycle_merges_and_tags_nothing(
         h: &mut dyn CodeHostWrites,
         no: ChangeNo,
         head: &CommitId,
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
-        const LAW: &str = "scopes::a_cycle_merges_tags_and_releases_nothing";
+        const LAW: &str = "scopes::a_cycle_merges_and_tags_nothing";
         refused_merge(h, LAW, no, head)?;
-        tags_and_releases_nothing(h, LAW, head, tag, release)
+        tags_nothing(h, LAW, head, tag)
     }
 
-    /// A cycle's or a session's token marks, unmarks and closes no change,
-    /// sets no status and uploads nothing: each is `Forbidden` and leaves
-    /// the change as it was. Those are the factory's own writes. `h` acts
-    /// as `Ours(Cycle)`, `Ours(CycleMerge)` or `Ours(Session)`; `refused`
-    /// as `Refusals` says.
-    pub fn a_cycle_marks_closes_and_uploads_nothing(
-        h: &mut dyn CodeHostWrites,
-        refused: &Refusals,
-        files: &dyn Blobs,
-    ) -> Law {
-        const LAW: &str = "scopes::a_cycle_marks_closes_and_uploads_nothing";
-        marks_closes_and_uploads_nothing(h, LAW, refused, files)
+    /// A cycle's or a session's token marks, unmarks and closes no change:
+    /// each is `Forbidden` and leaves the change as it was. Those are the
+    /// factory's own writes. `h` acts as `Ours(Cycle)`, `Ours(CycleMerge)`
+    /// or `Ours(Session)`; `refused` as `Refusals` says.
+    pub fn a_cycle_marks_and_closes_nothing(h: &mut dyn CodeHostWrites, refused: &Refusals) -> Law {
+        const LAW: &str = "scopes::a_cycle_marks_and_closes_nothing";
+        marks_and_closes_nothing(h, LAW, refused)
     }
 
     /// A cycle's token with the product's merge grant merges its own change
-    /// and no other, and still tags and releases nothing. `h` acts as
-    /// `Ours(CycleMerge)`; `own` is an open change its account opened and
-    /// `other` one another account opened, each able to merge at its head;
-    /// `tag` and `release` as for `a_cycle_merges_tags_and_releases_nothing`.
+    /// and no other, and still tags nothing. `h` acts as `Ours(CycleMerge)`;
+    /// `own` is an open change its account opened and `other` one another
+    /// account opened, each able to merge at its head; `tag` as for
+    /// `a_cycle_merges_and_tags_nothing`.
     pub fn a_cycle_with_the_merge_grant_merges_its_own_change(
         h: &mut dyn CodeHostWrites,
         own: (ChangeNo, &CommitId),
         other: (ChangeNo, &CommitId),
         tag: &TagName,
-        release: &NewRelease,
     ) -> Law {
         const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_its_own_change";
         refused_merge(h, LAW, other.0, other.1)?;
@@ -3163,7 +3206,7 @@ pub mod scopes {
         hold(matches!(state, ChangeState::Merged { .. }), LAW, || {
             format!("its own change is {state:?} after the merge")
         })?;
-        tags_and_releases_nothing(h, LAW, own.1, tag, release)
+        tags_nothing(h, LAW, own.1, tag)
     }
 
     /// A merge of `no` is `Forbidden` and leaves it open.
@@ -3178,14 +3221,9 @@ pub mod scopes {
         })
     }
 
-    /// A mark, an unmark and a close of a change, a status and an upload are
-    /// each `Forbidden`, and leave the change as it was.
-    fn marks_closes_and_uploads_nothing(
-        h: &mut dyn CodeHostWrites,
-        law: &str,
-        r: &Refusals,
-        files: &dyn Blobs,
-    ) -> Law {
+    /// A mark, an unmark and a close of a change are each `Forbidden`, and
+    /// leave the change as it was.
+    fn marks_and_closes_nothing(h: &mut dyn CodeHostWrites, law: &str, r: &Refusals) -> Law {
         let forbidden = Err(Outcome::Forbidden);
         let before = got(law, "the change", h.change(r.no, ALL_MAX))?.digest;
         let marked = h.mark_change(r.no, r.off);
@@ -3203,28 +3241,11 @@ pub mod scopes {
         let after = got(law, "the change again", h.change(r.no, ALL_MAX))?.digest;
         hold(after == before, law, || {
             format!("the refused writes left {after:?}, not {before:?}")
-        })?;
-        let status = h.set_status(r.at, r.status);
-        hold(status == forbidden, law, || {
-            format!("a status answered {status:?}")
-        })?;
-        let (tag, name, sum) = r.upload;
-        let release = got(law, "the release", h.release(tag))?;
-        let uploaded = h.upload(&release.id, name, sum, files);
-        hold(uploaded == forbidden, law, || {
-            format!("an upload answered {uploaded:?}")
         })
     }
 
-    /// A tag and a release are each `Forbidden`, and leave the tag absent
-    /// and no release.
-    fn tags_and_releases_nothing(
-        h: &mut dyn CodeHostWrites,
-        law: &str,
-        head: &CommitId,
-        tag: &TagName,
-        release: &NewRelease,
-    ) -> Law {
+    /// A tag is `Forbidden`, and leaves the tag absent.
+    fn tags_nothing(h: &mut dyn CodeHostWrites, law: &str, head: &CommitId, tag: &TagName) -> Law {
         let forbidden = Err(Outcome::Forbidden);
         let tagged = h.tag(tag, head);
         hold(tagged == forbidden, law, || {
@@ -3233,14 +3254,6 @@ pub mod scopes {
         let there = h.resolve_tag(tag);
         hold(there == Err(Outcome::NotFound), law, || {
             format!("the refused tag reads {there:?}")
-        })?;
-        let made = h.new_release(release).map(|_| ());
-        hold(made == forbidden, law, || {
-            format!("a release answered {made:?}")
-        })?;
-        let read = h.release(&release.tag).map(|_| ());
-        hold(read == Err(Outcome::NotFound), law, || {
-            format!("the refused release reads {read:?}")
         })
     }
 
@@ -3378,6 +3391,70 @@ pub mod anonymous {
     }
 }
 
+/// Laws of the sinks: the methods that hand a file to the caller's writer
+/// one `limit` at a time. A sink asks for at most what it can hold, so a
+/// file past that limit is never the whole file, and the bytes it did take
+/// are the file's own beginning.
+pub mod sinks {
+    use super::{broken, got, hold, Law};
+    use crate::{Actor, Caller, FileName, Outcome, Site, TagName};
+
+    /// `download` of a file longer than `limit` is refused, and what its
+    /// writer holds is no whole file: not the answer, and not the file's
+    /// bytes. At `limit` and above the file's length it is the file, whole.
+    /// `file` names a file on the release `tag`, longer than `limit`.
+    pub fn a_sink_asked_past_its_limit_gives_no_whole_file(
+        site: &dyn Site,
+        caller: Caller,
+        tag: &TagName,
+        file: &FileName,
+        limit: u64,
+        whole: &[u8],
+    ) -> Law {
+        const LAW: &str = "sinks::a_sink_asked_past_its_limit_gives_no_whole_file";
+        hold((whole.len() as u64) > limit, LAW, || {
+            format!(
+                "the fixture's file is {} bytes, not past {limit}",
+                whole.len()
+            )
+        })?;
+        let mut h = got(
+            LAW,
+            "a code host read handle",
+            site.code_host(&Actor::Ours(crate::Scope::Full), caller),
+        )?;
+        let mut cut = Vec::new();
+        match h.download(tag, file, limit, &mut cut) {
+            Err(Outcome::Unread(crate::Unread::TooLarge)) => {}
+            other => {
+                return broken(
+                    LAW,
+                    format!("download past its limit answered {other:?}, not too large"),
+                )
+            }
+        }
+        hold((cut.len() as u64) <= limit, LAW, || {
+            format!("the cut wrote {} bytes, past the limit {limit}", cut.len())
+        })?;
+        hold(cut.as_slice() != whole, LAW, || {
+            "the cut holds the whole file".to_string()
+        })?;
+        hold(whole.starts_with(&cut), LAW, || {
+            "the bytes it holds are no beginning of the file".to_string()
+        })?;
+        let mut full = Vec::new();
+        got(
+            LAW,
+            "download at the file's length",
+            h.download(tag, file, whole.len() as u64, &mut full),
+        )?;
+        hold(full.as_slice() == whole, LAW, || {
+            "the file at its own length is no whole file".to_string()
+        })?;
+        Ok(())
+    }
+}
+
 /// Laws of the pin: setup records the project's id, and a write handle of a
 /// site pinned to it asks the project's id before its first write and
 /// writes only where the two are one. A project renamed keeps its id; one
@@ -3485,9 +3562,10 @@ pub mod pin {
     }
 
     /// A site pinned to an id that is not its project's writes nothing: a
-    /// mark on a ticket, a close of a blueprint and a mark on a change are
-    /// each `Unread(Inconsistent)`, no write is sent, and each item reads
-    /// as it did. `site` is pinned to an id its code host does not give.
+    /// mark on a ticket, a comment on a blueprint and a mark on a change
+    /// are each `Unread(Inconsistent)`, no write is sent, and each item
+    /// reads as it did. `site` is pinned to an id its code host does not
+    /// give. The blueprint holds no comment before the ask.
     pub fn another_projects_id_writes_nothing(
         site: &dyn Site,
         caller: Caller,
@@ -3519,13 +3597,13 @@ pub mod pin {
             "a blueprints write handle",
             site.blueprint_writes(&by, caller),
         )?;
-        let closed = b.close(aimed.blueprint, true);
-        hold(closed == refused, LAW, || {
-            format!("a close of the blueprint answered {closed:?}")
+        let commented = b.comment(aimed.blueprint, "past the pin", &[]).map(|_| ());
+        hold(commented == refused, LAW, || {
+            format!("a comment on the blueprint answered {commented:?}")
         })?;
-        let open = got(LAW, "the blueprint", b.blueprint(aimed.blueprint, depth))?.open;
-        hold(open, LAW, || {
-            "the refused close closed the blueprint".to_string()
+        let comments = got(LAW, "the comments", b.comments(aimed.blueprint, ALL_MAX))?.into_items();
+        hold(comments.is_empty(), LAW, || {
+            format!("the refused comment left {:?}", comments.len())
         })?;
 
         let mut c = got(
@@ -3553,10 +3631,8 @@ pub mod pin {
 
 /// Laws of identity and its tokens.
 pub mod identity {
-    use super::{got, hold, Law, TokenLog};
-    use crate::{
-        AccountId, Covers, Got, Identity, Login, Outcome, ProjectName, Scope, Standing, Token,
-    };
+    use super::{got, hold, Law};
+    use crate::{AccountId, Identity, Login, Standing};
 
     /// Every spelling the site has for one account, an app's among them,
     /// names the same account: one login and one id. The fixture's
@@ -3622,146 +3698,6 @@ pub mod identity {
             format!("the standings sort as {sorted:?}, the ranks as {ranks:?}")
         })
     }
-
-    fn kept_since(tokens: &dyn TokenLog, from: usize) -> Vec<(Covers, Scope)> {
-        tokens.kept().into_iter().skip(from).collect()
-    }
-
-    /// One token over a set of projects covers that set alone: asked with a
-    /// project the grant does not cover, it is `Forbidden` and nothing is
-    /// kept; asked with the set, it is kept under that set and no other.
-    /// `set` is the fixture's grant's, the handle's project among them.
-    pub fn a_token_covers_its_set_alone(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        set: &[ProjectName],
-        outside: &ProjectName,
-    ) -> Law {
-        const LAW: &str = "identity::a_token_covers_its_set_alone";
-        let from = tokens.kept().len();
-        let mut wider = set.to_vec();
-        wider.push(outside.clone());
-        let refused = h.token_over(scope, &wider).map(|_| ());
-        hold(refused == Err(Outcome::Forbidden), LAW, || {
-            format!("a set with a project outside the grant answered {refused:?}")
-        })?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a refused set was kept".into()
-        })?;
-        got(LAW, "a token over the set", h.token_over(scope, set))?;
-        let mut sorted = set.to_vec();
-        sorted.sort();
-        sorted.dedup();
-        let kept = kept_since(tokens, from);
-        hold(!kept.is_empty(), LAW, || {
-            "a token over the set was not kept".into()
-        })?;
-        for asked in kept {
-            let ok = matches!(
-                &asked,
-                (Covers::Projects { projects, .. }, s)
-                    if projects.as_slice() == sorted.as_slice() && *s == scope
-            );
-            hold(ok, LAW, || format!("kept as {asked:?}"))?;
-        }
-        Ok(())
-    }
-
-    /// A given token is answered as it was handed in, never minted, renewed
-    /// or kept. Past its time, its handle is `SignedOut`, made or asked,
-    /// and `Keyring::signed_out` is called once for its key. `h` acts as
-    /// `Given` with `given`; `expired` is the making of a handle whose
-    /// given token is past its time; `signed_out` counts the keyring's
-    /// `signed_out` calls for that handle's key; `requests` counts the
-    /// requests the site was sent, so a mint shows.
-    pub fn a_given_token_is_never_minted(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        given: &Token,
-        mut expired: impl FnMut() -> Got<Box<dyn Identity + Send>>,
-        signed_out: impl Fn() -> usize,
-        requests: impl Fn() -> u32,
-    ) -> Law {
-        const LAW: &str = "identity::a_given_token_is_never_minted";
-        let from = tokens.kept().len();
-        let sent = requests();
-        let t = got(LAW, "the token", h.token(scope))?;
-        let now = requests();
-        hold(now == sent, LAW, || {
-            format!("a given token sent {} requests", now - sent)
-        })?;
-        hold(
-            t.secret.expose() == given.secret.expose() && t.until == given.until,
-            LAW,
-            || "the token is not the one handed in".into(),
-        )?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a given token was kept".into()
-        })?;
-        // A given token answers for its own scope alone: a wider one is
-        // refused, as `token_over` refuses, with no request.
-        if scope != Scope::Full {
-            let sent = requests();
-            let wide = h.token(Scope::Full).map(|_| ());
-            hold(wide == Err(Outcome::Forbidden), LAW, || {
-                format!("a given token of {scope:?} answered {wide:?} for Full")
-            })?;
-            let now = requests();
-            hold(now == sent, LAW, || {
-                format!("a refused wider scope sent {} requests", now - sent)
-            })?;
-        }
-        // Asked twice, by two handles, each asked twice: the keyring is told
-        // once, however often the token is asked for.
-        for _ in 0..2 {
-            let late = match expired() {
-                Err(o) => Err(o),
-                Ok(mut h) => {
-                    let first = h.token(scope).map(|_| ());
-                    let again = h.token(scope).map(|_| ());
-                    hold(again == first, LAW, || {
-                        format!("a given token past its time answered {first:?}, then {again:?}")
-                    })?;
-                    first
-                }
-            };
-            hold(late == Err(Outcome::SignedOut), LAW, || {
-                format!("a given token past its time answered {late:?}")
-            })?;
-        }
-        let n = signed_out();
-        hold(n == 1, LAW, || {
-            format!("the keyring was told of the sign-out {n} times, not once")
-        })
-    }
-
-    /// A site built without the factory's key answers its tokens from the
-    /// store alone: none kept is `SignedOut`, and nothing is minted or
-    /// kept. The store holds no token of `scope` for the handle's project;
-    /// `requests` counts the requests the site was sent.
-    pub fn a_keyless_site_never_mints(
-        h: &mut dyn Identity,
-        tokens: &dyn TokenLog,
-        scope: Scope,
-        requests: impl Fn() -> u32,
-    ) -> Law {
-        const LAW: &str = "identity::a_keyless_site_never_mints";
-        let from = tokens.kept().len();
-        let sent = requests();
-        let t = h.token(scope).map(|_| ());
-        hold(t == Err(Outcome::SignedOut), LAW, || {
-            format!("with none kept it answered {t:?}")
-        })?;
-        let now = requests();
-        hold(now == sent, LAW, || {
-            format!("a keyless site sent {} requests", now - sent)
-        })?;
-        hold(kept_since(tokens, from).is_empty(), LAW, || {
-            "a keyless site kept a token".into()
-        })
-    }
 }
 
 /// Laws of health: `health::next` takes every attempt the adapter made to
@@ -3770,8 +3706,8 @@ pub mod identity {
 pub mod health {
     use super::{broken, hold, Law, Told};
     use crate::{
-        Actor, At, Caller, CodeHost, Depth, Health, HealthState, Holder, HostId, Identity, Ledger,
-        Outcome, Passing, Pool, ProjectName, Scope, Sent, Site, TicketKey, Tickets, Whose, ALL_MAX,
+        Actor, At, Caller, CodeHost, Depth, Health, HealthState, Holder, HostId, Ledger, Outcome,
+        Passing, Pool, Sent, Site, TicketKey, Tickets, Whose, ALL_MAX,
     };
 
     /// What the handle's site was wired with: the ledger, the sink and the
@@ -3896,65 +3832,6 @@ pub mod health {
         hold(host_now.as_ref() == Ok(failing), law, || {
             format!("the host is {host_now:?} after {what}")
         })
-    }
-
-    /// During an outage, a token answered from the store makes no request,
-    /// and raises no `Recovered`: the host stays failing. The store the
-    /// handle's site reads holds a good token of `scope` for its project.
-    pub fn a_kept_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::a_kept_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token(scope).map(|_| ());
-        hold(answer.is_ok(), LAW, || {
-            format!("a kept token answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "a kept token")
-    }
-
-    /// During an outage, an expired token, kept or given, answers
-    /// `SignedOut` with no request, and raises no `Recovered`: the host
-    /// stays failing. The handle's token of `scope` is past its time, and
-    /// no other is kept or can be minted.
-    pub fn an_expired_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::an_expired_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token(scope).map(|_| ());
-        hold(answer == Err(Outcome::SignedOut), LAW, || {
-            format!("an expired token answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "an expired token")
-    }
-
-    /// During an outage, a token over a set with a project outside the
-    /// grant answers `Forbidden` with no request, and raises no
-    /// `Recovered`: the host stays failing. `wider` holds such a project.
-    pub fn an_out_of_set_token_raises_no_recovered(
-        h: &mut dyn Identity,
-        wired: Wiring<'_>,
-        scope: Scope,
-        wider: &[ProjectName],
-        now: At,
-    ) -> Law {
-        const LAW: &str = "health::an_out_of_set_token_raises_no_recovered";
-        let failing = outage(wired, LAW, now)?;
-        let told = (wired.sink.told().len(), (wired.requests)());
-        let answer = h.token_over(scope, wider).map(|_| ());
-        hold(answer == Err(Outcome::Forbidden), LAW, || {
-            format!("a set outside the grant answered {answer:?}")
-        })?;
-        still_failing(wired, LAW, told, &failing, "an out-of-set token")
     }
 
     /// A call past its deadline answers `Unavailable { why: Timeout, sent:
@@ -4246,5 +4123,163 @@ pub mod ledger {
         an_unkept_state_is_healthy(l, &on("unkept"))?;
         a_swap_writes_only_on_a_match(l, &on("swap"), now)?;
         failures_are_kept_within_keep_oldest_first(l, &on("failures"), now)
+    }
+}
+
+/// Laws of the pure answers: what a text names, what a remote reads
+/// back to, and what a page answers. They ask nothing of a supplier:
+/// the same text and the same address read the same over the fake as
+/// over a site.
+pub mod named {
+    use super::{got, hold, Law};
+    use crate::{Access, CodeHost, Filter, Item, ProjectName, Site, SitePage, WebLink};
+
+    /// The host of a link: what stands between `https://` and the first
+    /// `/`, `?` or `#`.
+    fn host(link: &WebLink) -> &str {
+        let rest = link
+            .as_str()
+            .strip_prefix("https://")
+            .unwrap_or(link.as_str());
+        rest.split(['/', '?', '#']).next().unwrap_or("")
+    }
+
+    /// An item's own link names that item and nothing else: the whole
+    /// address is the name, of `project`'s `item`, standing from the
+    /// first byte to the last, and `named` answers the same name.
+    pub fn an_items_own_link_names_it(
+        site: &dyn Site,
+        link: &WebLink,
+        project: &ProjectName,
+        item: &Item,
+    ) -> Law {
+        const LAW: &str = "named::an_items_own_link_names_it";
+        let text = link.as_str();
+        let names = site.names_in(text);
+        let name = match names.as_slice() {
+            [one] => one,
+            many => return super::broken(LAW, format!("{text:?} names {many:?}, not one item")),
+        };
+        hold(name.at == 0, LAW, || {
+            format!("{text:?} is named from {}", name.at)
+        })?;
+        hold(
+            usize::try_from(name.len).is_ok_and(|l| l == text.len()),
+            LAW,
+            || format!("{text:?} is named {} bytes long", name.len),
+        )?;
+        hold(&name.project == project, LAW, || {
+            format!("{text:?} names {name:?} of another project")
+        })?;
+        hold(name.here, LAW, || {
+            format!("{text:?} names a project that is not this site's")
+        })?;
+        hold(&name.item == item, LAW, || {
+            format!("{text:?} names {:?}, not {item:?}", name.item)
+        })?;
+        hold(&name.link == link, LAW, || {
+            format!("{text:?} is opened at {:?}", name.link)
+        })?;
+        let whole = crate::named(site, link);
+        hold(whole.as_ref() == Some(name), LAW, || {
+            format!("the whole address reads {whole:?}, the text read {name:?}")
+        })
+    }
+
+    /// The site's own word for an item, held in a sentence, names that
+    /// item: `names_in` answers it once, at the place the cite stands,
+    /// of `project`, and `here` as it is asked.
+    pub fn a_cite_names_its_item(
+        site: &dyn Site,
+        cite: &str,
+        project: &ProjectName,
+        here: bool,
+        item: &Item,
+    ) -> Law {
+        const LAW: &str = "named::a_cite_names_its_item";
+        let text = format!("read {cite} here");
+        let names = site.names_in(&text);
+        let name = match names.as_slice() {
+            [one] => one,
+            many => return super::broken(LAW, format!("{text:?} names {many:?}, not one item")),
+        };
+        hold(name.at as usize == 5, LAW, || {
+            format!("{cite:?} in {text:?} stands at {}, not 5", name.at)
+        })?;
+        hold(
+            usize::try_from(name.len).is_ok_and(|l| l == cite.len()),
+            LAW,
+            || format!("{cite:?} in {text:?} is named {} bytes long", name.len),
+        )?;
+        hold(&name.project == project, LAW, || {
+            format!("{cite:?} in {text:?} names {name:?} of another project")
+        })?;
+        hold(name.here == here, LAW, || {
+            format!(
+                "{cite:?} in {text:?} names it here {}, asked {here}",
+                name.here
+            )
+        })?;
+        hold(&name.item == item, LAW, || {
+            format!("{cite:?} in {text:?} names {:?}, not {item:?}", name.item)
+        })
+    }
+
+    /// A cite inside code names nothing: the site reads the text whole
+    /// and leaves what stands between backticks alone.
+    pub fn nothing_in_code_is_named(site: &dyn Site, cite: &str) -> Law {
+        const LAW: &str = "named::nothing_in_code_is_named";
+        let text = format!("a text with `{cite}` in code");
+        let names = site.names_in(&text);
+        hold(names.is_empty(), LAW, || {
+            format!("{text:?} names {names:?}")
+        })
+    }
+
+    /// A project's own remote, as the code host answers it, reads back
+    /// to that project: `project_of` names the same project the site
+    /// holds. `h` is a handle of `site`'s realm.
+    pub fn the_remote_of_a_project_names_it(
+        site: &dyn Site,
+        h: &mut dyn CodeHost,
+        project: &ProjectName,
+    ) -> Law {
+        const LAW: &str = "named::the_remote_of_a_project_names_it";
+        let remote = got(LAW, "the remote", h.remote(Access::Fetch))?.url;
+        let read = match site.project_of(&remote) {
+            Some(p) => p,
+            None => return super::broken(LAW, format!("{remote:?} reads back to no project")),
+        };
+        hold(&read == project, LAW, || {
+            format!("{remote:?} reads back to {read:?}, not {project:?}")
+        })
+    }
+
+    /// The project's page stands, its ticket list stands on the same
+    /// host, and a page this copy does not know is none: the site
+    /// answers None, never a guess.
+    pub fn a_page_is_on_the_sites_host(site: &dyn Site) -> Law {
+        const LAW: &str = "named::a_page_is_on_the_sites_host";
+        let project = match site.page(&SitePage::Project) {
+            Some(link) => link,
+            None => return super::broken(LAW, "the site has no page of its own"),
+        };
+        let tickets = match site.page(&SitePage::Tickets(Filter::default())) {
+            Some(link) => link,
+            None => return super::broken(LAW, "the site has no page of its tickets"),
+        };
+        hold(host(&project) == host(&tickets), LAW, || {
+            format!(
+                "the project page is on {:?} and the ticket page on {:?}",
+                host(&project),
+                host(&tickets)
+            )
+        })?;
+        hold(site.page(&SitePage::Unknown).is_none(), LAW, || {
+            format!(
+                "a page this copy does not know answers {:?}",
+                site.page(&SitePage::Unknown)
+            )
+        })
     }
 }

@@ -1,6 +1,8 @@
 //! What runs beside the sessions: the factory's events handed to its
-//! session, its queue kept in step with GitHub, the App's token kept fresh
-//! for pi's `gh`, and industry's status and token use for the landing page.
+//! session, its queue kept in step with GitHub, and industry's status and
+//! token use for the landing page. The token keeper is a loop over the
+//! credential port, for the settings pull's files token over the settings
+//! alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,11 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::mcp::Event;
-use github_client::limit::Notice;
 use mcp::{FactoryTool, McpError};
-use queue::View;
+use queue::{Notice, View};
 use serde_json::Value;
-use tehas_ports::Site;
+use tehas_ports::{At, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
@@ -20,14 +21,14 @@ use crate::achievements;
 use crate::activity;
 use crate::board::{Board, read_live};
 use crate::fields;
-use crate::github;
 use crate::news::News;
+use crate::open_work;
 use crate::ports::{AnswerFault, Answering, Floor, Orders};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
 use redact::Known;
-use workshop_sessions::{Input, Reading, Sink};
+use workshop_sessions::{AppLogin, Input, Reading, Sink};
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -41,8 +42,9 @@ pub const FEATURES_EVERY: Duration = Duration::from_secs(600);
 pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
 /// How often industry's status is read for the landing page.
 pub const STATUS_EVERY: Duration = Duration::from_secs(30);
-/// How often the App's token is checked; it is renewed five minutes before
-/// it expires, so this must be shorter than that.
+/// How often a token keeper checks the directory it keeps: what a keeper
+/// sleeps between checks. The time of the next ask is never this, only the
+/// mint's answered end.
 pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
 /// How often `/tmp` and the sessions' scratch are measured. Under the time
 /// a session takes to write a gigabyte of clones, and a walk of both is
@@ -62,18 +64,18 @@ pub struct Watched {
     pub lanes: u32,
     /// `MW_RESERVED`, expanded.
     pub reserved: BTreeSet<u64>,
-    /// The accounts whose blocked marker tehas counts: its allowed
-    /// labellers and the chat's login.
+    /// The accounts whose blocked marker tehas counts beside `login`: its
+    /// allowed labellers.
     pub markers: BTreeSet<String>,
     /// How its tickets are kept: by labels alone, or managed in the store.
     pub tickets: settings::Tickets,
     /// Who keeps its milestones, which the queue ranks by.
     pub milestones: settings::Milestones,
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
-    pub login: String,
+    pub login: AppLogin,
     pub mcp: Arc<mcp::Client>,
     /// The site its tickets are read and written through (tehas's ports).
-    pub queue: github::QueueSite,
+    pub queue: open_work::QueueSite,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
     /// Where this factory sits in the workshop's list, and how many are read: the
@@ -392,6 +394,9 @@ pub async fn keep_milestones(
                 if let Some(r) = refilled {
                     app.refilled(&setup.factory, r);
                 }
+                if let Some(why) = &view.dropped {
+                    app.note(&setup.factory, why);
+                }
                 if let Err(e) = crate::milestones::write_extra(&state, &setup, &view) {
                     eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
@@ -423,7 +428,6 @@ pub async fn keep_milestones(
 /// sent, and the next sync records what this one missed.
 pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pass, String> {
     let order = store.order(&f.name)?;
-    let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory that lacks a feature industry needs is older than industry
     // manages (`factory_api::LOWEST`): its queue waits, it takes no answer,
     // and nothing is written.
@@ -438,20 +442,24 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     app.board().sync_started(&f.name, net::now());
     let refreshes = refreshes_asked(app.board().status().as_ref(), &f.name, net::now());
     let stalls = app.board().stalls(&f.name);
-    let rules = github::Rules {
+    // Asked first, so this sync reads the App's login as it stands now.
+    if let Some(said) = open_work::ask_me(&f.queue).await {
+        eprintln!("industry-workshop: {}: {said}", f.name);
+    }
+    let mut markers = f.markers.clone();
+    markers.extend((!f.login.is_empty()).then(|| f.login.to_string()));
+    let managed = (f.tickets == settings::Tickets::Managed).then_some(&*f.login);
+    let rules = open_work::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
-        markers: &f.markers,
+        markers: &markers,
         managed,
         orders: f.ordering.orders(),
         refreshes: &refreshes,
         milestones: f.milestones,
         stalls: &stalls,
     };
-    if let Some(said) = github::ask_me(&f.queue).await {
-        eprintln!("industry-workshop: {}: {said}", f.name);
-    }
-    let r = github::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
+    let r = open_work::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
@@ -471,7 +479,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let left_out = r
         .unread
         .iter()
-        .map(|(n, o)| (*n, github::outcome_clause(o, github::Speaker::Plain)))
+        .map(|(n, o)| (*n, open_work::outcome_clause(o, open_work::Speaker::Plain)))
         .collect();
     let changed = app.board().open_read(&f.name, r.open, left_out);
     app.tickets_changed(&f.name, &changed);
@@ -510,9 +518,9 @@ pub fn held_says(
 ) -> BTreeMap<u64, String> {
     let mut out: BTreeMap<u64, String> = skipped
         .iter()
-        .map(|(&n, why)| (n, github::stalled_says(why)))
+        .map(|(&n, why)| (n, open_work::stalled_says(why)))
         .collect();
-    out.extend(held.iter().map(|(&n, o)| (n, github::overlap_says(o))));
+    out.extend(held.iter().map(|(&n, o)| (n, open_work::overlap_says(o))));
     out
 }
 
@@ -567,145 +575,118 @@ pub fn unsure_lines(
     lines
 }
 
-/// Where the workshop's tokens are minted: the site of a repository
-/// (`owner/name`) on tehas's ports, as the program builds it on its one
-/// `Program` (I4 slice 20a).
+/// The site of a repository (`owner/name`) on tehas's ports, as the program
+/// builds it on its one `Program` (I4 slice 20a). Each keeper reads the row
+/// of the repository it keeps through it and asks the credential port
+/// beside it ([`open_work::pull_pass`]).
 pub type SiteOf = Arc<dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync>;
 
-/// A token a keeper holds a `gh` directory on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Want {
-    /// pi's: what an agent may do over `projects`, `home` first, one
-    /// grant's (`Identity::token_over`, `Scope::Agent`).
-    Pi { home: String, projects: Vec<String> },
-    /// The settings pull's: code read over `repo` alone (`Scope::Files`).
-    Pull { repo: String },
-}
-
-/// Keeps pi's `gh` configuration in `dir` on a fresh token of the
-/// factory's, over the factories' repositories of the first one's owner
-/// (`Identity::token_over`, `Scope::Agent`), and tells `scrub` each one
-/// before pi can read it. The token is checked every `every`; the port
-/// renews it, never a wider one.
-pub async fn keep_token(
-    sites: SiteOf,
-    dir: PathBuf,
-    scrub: Known,
-    repos: Vec<String>,
-    every: Duration,
-) {
-    match pi_want(&repos) {
-        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
-        Err(e) => eprintln!("industry-workshop: {e}"),
-    }
-}
-
-/// Keeps the settings pull's own `gh` configuration in `dir` on a fresh
-/// token that only reads `settings_repo` (`owner/name`). The pull timer
-/// uses this directory, never pi's, whose token covers the factories only.
-/// pi runs as the same user, so `scrub` is told each token too.
+/// Keeps the settings pull's own folder `dir` on a fresh files token over
+/// `settings_repo` alone: each check reads that repository's row through
+/// `sites` and asks the credential port for it, opened at the rows of the
+/// run, `rows` ([`open_work::keeper_port`], None being the shipped road). A
+/// held token is renewed by its TRUE end, from the mint's answer, while a good part of its life is left; the renewed answer reaches
+/// git's credential helper, which reads the folder at each question, on this
+/// pass or the next. A check that holds no token takes the written pair away
+/// and says why the pull stands, one line through the queue's `Notice` said
+/// once while it stands ([`open_work::Stood`]); `scrub` is told each token
+/// before the files go, and no token stands in any line.
 pub async fn keep_pull_token(
     sites: SiteOf,
+    rows: Option<PathBuf>,
     dir: PathBuf,
     scrub: Known,
     settings_repo: String,
     every: Duration,
 ) {
-    match pull_want(&settings_repo) {
-        Ok(want) => keep(&sites, &dir, &scrub, &want, every).await,
-        Err(e) => eprintln!("industry-workshop: the settings repository: {e}"),
-    }
-}
-
-/// pi's token: the factories' repositories of the first one's owner, whose
-/// installation it is, the first one first.
-pub fn pi_want(repos: &[String]) -> Result<Want, String> {
-    let home = repos
-        .first()
-        .cloned()
-        .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
-    let (owner, _) = github::split_repo(&home)?;
-    let mut projects = vec![home.clone()];
-    for r in repos {
-        if github::split_repo(r).is_ok_and(|(o, _)| o == owner) && !projects.contains(r) {
-            projects.push(r.clone());
+    let repo = match pull_want(&settings_repo) {
+        Ok(repo) => repo,
+        Err(e) => {
+            eprintln!("industry-workshop: the settings repository: {e}");
+            return;
         }
-    }
-    Ok(Want::Pi { home, projects })
-}
-
-/// The settings pull's: code read over `settings_repo` alone.
-pub fn pull_want(settings_repo: &str) -> Result<Want, String> {
-    github::split_repo(settings_repo)?;
-    Ok(Want::Pull {
-        repo: settings_repo.to_owned(),
-    })
-}
-
-/// The token `want` names, minted or kept by the port.
-async fn mint(sites: &SiteOf, want: &Want) -> Result<String, String> {
-    let token = |t: tehas_ports::Got<tehas_ports::Token>| {
-        t.map(|t| t.secret.expose().to_owned())
-            .map_err(|o| format!("the App's token: {o:?}"))
     };
-    use tehas_ports::{Actor, ProjectName, Scope};
-    match want {
-        Want::Pi { home, projects } => {
-            let site = sites(home)?;
-            let projects: Vec<ProjectName> = projects
-                .iter()
-                .map(|p| ProjectName::new(p.as_str()))
-                .collect();
-            let got = github_client::ports::blocking(
-                &site,
-                github_client::ports::WORKSHOP_TOKENS,
-                move |h| {
-                    h.identity(&Actor::Ours(Scope::Agent))?
-                        .token_over(Scope::Agent, &projects)
-                },
-            )
-            .await;
-            token(got)
-        }
-        Want::Pull { repo } => {
-            let site = sites(repo)?;
-            let got =
-                github_client::ports::blocking(&site, github_client::ports::WORKSHOP_TOKENS, |h| {
-                    h.identity(&Actor::Ours(Scope::Files))?.token(Scope::Files)
-                })
-                .await;
-            token(got)
-        }
-    }
+    let keeper = PullKeeper {
+        open: open_work::keeper_port(rows),
+        sites,
+        dir,
+        scrub,
+        repo,
+    };
+    keep(keeper, every).await;
 }
 
-/// One check of the token in `dir`: the token `want` names, written when
-/// it is not `written` (the one written last), and told to `scrub` first.
-/// Returns the token the directory holds now.
-pub async fn token_once(
-    sites: &SiteOf,
-    dir: &Path,
-    scrub: &Known,
-    want: &Want,
-    written: &str,
-) -> Result<String, String> {
-    let token = mint(sites, want).await?;
-    if token != written {
-        scrub.rotate(&token);
-        github::write_gh_config(dir, &token).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    Ok(token)
-}
-
-async fn keep(sites: &SiteOf, dir: &Path, scrub: &Known, want: &Want, every: Duration) {
-    let mut written = String::new();
+/// The keeper's loop: the step outside the sleep, the held state carried
+/// from check to check, and the second read at the check itself, so the step stays the only writer of an ask time. A line the step
+/// hands back is said once through the keeper's `Stood`.
+async fn keep(keeper: PullKeeper, every: Duration) {
+    let mut stood = open_work::Stood::default();
+    let mut held: Option<(String, At, i64)> = None;
     loop {
-        match token_once(sites, dir, scrub, want, &written).await {
-            Ok(token) => written = token,
-            Err(e) => eprintln!("industry-workshop: {e}"),
+        let now = net::now();
+        let (next, line) = pull_keeper_step(&keeper, held, now, &mut stood).await;
+        held = next;
+        if let Some(line) = line {
+            eprintln!("industry-workshop: {line}");
         }
         tokio::time::sleep(every).await;
     }
+}
+
+/// The keeper's world, fixed for the life of its loop: the port that answers
+/// its asks, the site builder, the folder it keeps, the scrubber each
+/// token is told to before the files go, and the settings repository, whose
+/// files the token reads. The step takes this beside the held state and the
+/// second it runs at.
+#[derive(Clone)]
+pub struct PullKeeper {
+    pub open: open_work::PortOf,
+    pub sites: SiteOf,
+    pub dir: PathBuf,
+    pub scrub: Known,
+    pub repo: String,
+}
+
+/// One check of the keeper's loop, outside the sleep: the step takes
+/// the keeper, the held state and the second it runs at and gives the next
+/// held state and the line to say out. It is the only writer of an ask time:
+/// the pass carries it, so the loop stores what the step hands back and can
+/// never write a `now` it did not witness. The check itself is
+/// [`open_work::pull_pass`].
+pub async fn pull_keeper_step(
+    keeper: &PullKeeper,
+    held: Option<(String, At, i64)>,
+    now: i64,
+    stood: &mut open_work::Stood,
+) -> (Option<(String, At, i64)>, Option<String>) {
+    let (open, sites, dir, scrub, repo, last) = (
+        keeper.open.clone(),
+        keeper.sites.clone(),
+        keeper.dir.clone(),
+        keeper.scrub.clone(),
+        keeper.repo.clone(),
+        held.clone(),
+    );
+    let pass = tokio::task::spawn_blocking(move || {
+        let last = last.as_ref().map(|(t, u, a)| (t.as_str(), *u, *a));
+        open_work::pull_pass(&sites, &open, &dir, &scrub, &repo, last, now)
+    })
+    .await
+    .unwrap_or_else(|e| open_work::PullPass::Stands(format!("the keeper died: {e}")));
+    match pass {
+        open_work::PullPass::Holds(token, until, asked) => {
+            (Some((token, until, asked)), stood.pass(None))
+        }
+        open_work::PullPass::Passes(why) => (held, stood.pass(Some(&why))),
+        open_work::PullPass::Stands(why) => (None, stood.pass(Some(&why))),
+    }
+}
+
+/// The repository whose files the pull's token reads: `settings_repo`, when
+/// it is an `owner/name`.
+pub fn pull_want(settings_repo: &str) -> Result<String, String> {
+    queue::split_repo(settings_repo)?;
+    Ok(settings_repo.to_owned())
 }
 
 use factory_api::factory::AnswerAsk;
@@ -907,7 +888,7 @@ pub async fn keep_live(app: Arc<impl Hub>, gate: Gate) {
 /// else the gate's exit code.
 async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     use tokio::io::AsyncBufReadExt;
-    let mut child = tokio::process::Command::new(&gate.program)
+    let mut child = tokio::process::Command::from(bounded::program(&gate.program))
         .args(&gate.args)
         .args(gate_client::LIVE.split(' '))
         .stdin(std::process::Stdio::null())

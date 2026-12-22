@@ -242,7 +242,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             adapter_spki: Vec::new(),
             adapter_client_cert: None,
             adapter_client_key: None,
-            adapter_origins: std::collections::BTreeMap::new(),
+            adapter_origins: None,
             app: None,
         }
     };
@@ -295,7 +295,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.workshop = None;
     s.notes = Vec::new();
     s.refused = BTreeMap::new();
-    s.github = Some(settings::Github { app_id: 1 });
+    s.github = Some(settings::AdapterApp { app_id: 1 });
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();

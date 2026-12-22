@@ -3,8 +3,8 @@
 //! notices.
 
 use std::num::{NonZeroU32, NonZeroU64};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,19 +14,18 @@ use super::world::{Clock, World};
 use crate::{
     health, Access, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
-    BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
+    BoardAsk, Body, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest,
+    ChangeEvent, ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite,
     Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
-    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
-    HappenedKind, HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark,
-    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow,
-    NewBlueprint, NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, Pool,
-    PortName, Posted, Priority, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal,
-    Release, ReleaseId, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope,
-    Secret, Sent, SignInCode, SignInState, Site, SiteId, Standing, Status, Step, StepPart, Sum,
-    Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Whose,
-    Window, WithCloser, Within, WorkItem,
+    CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind,
+    HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
+    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, Proposal,
+    ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev,
+    ReviewComment, Revision, Sent, Site, SiteId, Standing, Step, StepPart, Tag, TagName, Target,
+    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
+    Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem,
+    Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -62,8 +61,6 @@ pub enum TicketsOp {
     ClosedSince,
     /// `Tickets::recent`.
     Recent,
-    /// `Tickets::recently_closed`.
-    RecentlyClosed,
     /// `Tickets::count`.
     Count,
     /// `Tickets::search`.
@@ -78,10 +75,6 @@ pub enum TicketsOp {
     Marks,
     /// `Tickets::targets`.
     Targets,
-    /// `Tickets::members`.
-    Members,
-    /// `Tickets::changed`.
-    Changed,
     /// `Tickets::delta`.
     Delta,
     /// `TicketWrites::apply`.
@@ -104,12 +97,8 @@ pub enum TicketsOp {
     File,
     /// `TicketWrites::edit`.
     Edit,
-    /// `TicketWrites::reopen`.
-    Reopen,
     /// `TicketWrites::set_kind`.
     SetKind,
-    /// `TicketWrites::set_priority`.
-    SetPriority,
     /// `TicketWrites::wait_on`.
     WaitOn,
     /// `TicketWrites::stop_waiting`.
@@ -118,8 +107,6 @@ pub enum TicketsOp {
     Assign,
     /// `TicketWrites::add_part`.
     AddPart,
-    /// `TicketWrites::remove_part`.
-    RemovePart,
     /// `TicketWrites::new_target`.
     NewTarget,
     /// `TicketWrites::edit_target`.
@@ -141,20 +128,14 @@ pub enum BlueprintsOp {
     CommentsById,
     /// `Blueprints::body_edits`.
     BodyEdits,
-    /// `Blueprints::comment_edits`.
-    CommentEdits,
     /// `Blueprints::body_edits_of`.
     BodyEditsOf,
-    /// `Blueprints::comment_edits_of`.
-    CommentEditsOf,
     /// `Blueprints::search`.
     Search,
     /// `Blueprints::attachments`.
     Attachments,
     /// `Blueprints::fetch`.
     Fetch,
-    /// `Blueprints::changed`.
-    Changed,
     /// `Blueprints::delta`.
     Delta,
     /// `BlueprintWrites::open`.
@@ -165,8 +146,6 @@ pub enum BlueprintsOp {
     Comment,
     /// `BlueprintWrites::edit_comment`.
     EditComment,
-    /// `BlueprintWrites::close`.
-    Close,
 }
 
 /// A method of the code host port, reads and writes.
@@ -176,8 +155,6 @@ pub enum CodeHostOp {
     Facts,
     /// `CodeHost::branch`.
     Branch,
-    /// `CodeHost::compare`.
-    Compare,
     /// `CodeHost::file`.
     File,
     /// `CodeHost::changes`.
@@ -216,8 +193,6 @@ pub enum CodeHostOp {
     Download,
     /// `CodeHost::archive`.
     Archive,
-    /// `CodeHost::changed`.
-    Changed,
     /// `CodeHost::delta`.
     Delta,
     /// `CodeHost::remote`.
@@ -240,14 +215,6 @@ pub enum CodeHostOp {
     Propose,
     /// `CodeHostWrites::tag`.
     Tag,
-    /// `CodeHostWrites::set_status`.
-    SetStatus,
-    /// `CodeHostWrites::new_release`.
-    NewRelease,
-    /// `CodeHostWrites::upload`.
-    Upload,
-    /// `CodeHostWrites::publish_release`.
-    PublishRelease,
 }
 
 /// A method of identity.
@@ -257,20 +224,10 @@ pub enum IdentityOp {
     Me,
     /// `Identity::standing`.
     Standing,
-    /// `Identity::account`.
-    Account,
     /// `Identity::account_by_login`.
     AccountByLogin,
-    /// `Identity::is_organisation`.
-    IsOrganisation,
     /// `Identity::assignable`.
     Assignable,
-    /// `Identity::token`.
-    Token,
-    /// `Identity::token_over`.
-    TokenOver,
-    /// `Identity::signed_in`.
-    SignedIn,
     /// `Identity::public`.
     Public,
 }
@@ -293,8 +250,10 @@ pub enum BoardOp {
 }
 
 /// Every method of every port that answers an outcome. A method that
-/// makes no request (`cite`, `link`, `attachments_in`, `take_reports`, `new_ticket_link`,
-/// `sign_in_link`) has no outcome to inject and no `Op`.
+/// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
+/// inject and no `Op`; `attachments_in` and `take_reports` answer results
+/// now, and their faults stand apart, on `on_attachments_in` and
+/// `on_take_reports`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Op {
     /// A method of the tickets port.
@@ -336,18 +295,15 @@ impl Op {
                     | T::Note
                     | T::File
                     | T::Edit
-                    | T::Reopen
                     | T::SetKind
-                    | T::SetPriority
                     | T::WaitOn
                     | T::StopWaiting
                     | T::Assign
                     | T::AddPart
-                    | T::RemovePart
                     | T::NewTarget
                     | T::EditTarget
                     | T::SetTarget,
-            ) | Op::Blueprints(B::Open | B::Edit | B::Comment | B::EditComment | B::Close)
+            ) | Op::Blueprints(B::Open | B::Edit | B::Comment | B::EditComment)
                 | Op::CodeHost(
                     C::OpenChange
                         | C::EditChange
@@ -357,11 +313,7 @@ impl Op {
                         | C::CloseChange
                         | C::Merge
                         | C::Propose
-                        | C::Tag
-                        | C::SetStatus
-                        | C::NewRelease
-                        | C::Upload
-                        | C::PublishRelease,
+                        | C::Tag,
                 )
         )
     }
@@ -428,6 +380,10 @@ pub enum Fault {
     Repeated,
     /// A history out of order.
     OutOfOrder,
+    /// The call waits at `gate` before the site is asked, until the test
+    /// opens it; then it answers as its site would. `Gate::arrived` tells
+    /// the test the call is there.
+    Held(Gate),
 }
 
 impl Fault {
@@ -465,7 +421,90 @@ impl Fault {
             }
             Fault::TooLarge => Outcome::Unread(Unread::TooLarge),
             Fault::Malformed => Outcome::Unread(Unread::Malformed),
+            Fault::Held(_) => unreachable!("a held call answers as its site does"),
         }
+    }
+}
+
+/// A hold on calls armed as `Fault::Held`: `arrived` waits until a held
+/// call is there, `open` lets it answer. Copied, it is the same gate. The
+/// waiting stands behind an id, in the one table every copy of the gate
+/// reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Gate(NonZeroU64);
+
+/// The waiting of one gate: whether a held call has come, and whether the
+/// test has let it go.
+#[derive(Debug)]
+struct GateState {
+    came: (Mutex<bool>, Condvar),
+    gone: (Mutex<bool>, Condvar),
+}
+
+impl GateState {
+    fn closed() -> Self {
+        Self {
+            came: (Mutex::new(false), Condvar::new()),
+            gone: (Mutex::new(false), Condvar::new()),
+        }
+    }
+}
+
+static GATES: Mutex<Vec<(NonZeroU64, Arc<GateState>)>> = Mutex::new(Vec::new());
+static NEXT_GATE: AtomicU64 = AtomicU64::new(1);
+
+impl Gate {
+    /// A closed gate: a call armed to it waits until `open`.
+    pub fn new() -> Self {
+        let id = NonZeroU64::new(NEXT_GATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            .expect("gates do not run out");
+        lock(&GATES).push((id, Arc::new(GateState::closed())));
+        Self(id)
+    }
+
+    /// Wait until a held call has arrived.
+    pub fn arrived(&self) {
+        let state = self.state();
+        let mut came = lock(&state.came.0);
+        while !*came {
+            came = state.came.1.wait(came).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    /// Let the held call answer.
+    pub fn open(&self) {
+        let state = self.state();
+        *lock(&state.gone.0) = true;
+        state.gone.1.notify_all();
+    }
+
+    /// The held call's side: tell the test it is there, then wait.
+    fn here(&self) {
+        let state = self.state();
+        *lock(&state.came.0) = true;
+        state.came.1.notify_all();
+        let mut gone = lock(&state.gone.0);
+        while !*gone {
+            gone = state.gone.1.wait(gone).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    /// The waiting behind the id. One read back from a record, or a copy
+    /// whose table entry is gone, stands for a fresh closed gate.
+    fn state(&self) -> Arc<GateState> {
+        let mut gates = lock(&GATES);
+        if let Some((_, s)) = gates.iter().find(|(id, _)| *id == self.0) {
+            return Arc::clone(s);
+        }
+        let s = Arc::new(GateState::closed());
+        gates.push((self.0, Arc::clone(&s)));
+        s
+    }
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -537,18 +576,100 @@ struct Rule {
     by: Option<Actor>,
     skip: u32,
     times: Option<u32>,
+    /// The rule answers calls about this item alone, if it names one.
+    item: Option<Item>,
+    /// The rule answers calls carrying this mark alone, if it names one.
+    mark: Option<Mark>,
 }
 
 /// The calls of one method, by every actor (`None`) or by one.
 type Calls = Vec<(Op, Option<Actor>, u32)>;
 
+/// A change of the world to run at the nth call of a method.
+type Hook = (Op, u32, Arc<dyn Fn(&World) + Send + Sync>);
+
+/// One call a `Faulty` was handed, kept in the order the calls came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// The method.
+    pub op: Op,
+    /// The item the call named, where it named one.
+    pub item: Option<Item>,
+    /// The actor its handle acts as.
+    pub by: Actor,
+    /// The caller its handle opened the port as.
+    pub caller: Caller,
+    /// Whether the call went out: the site answered it, or a fault
+    /// answered for it, as `Faulty::requests` counts.
+    pub sent: bool,
+    /// What the call would have written, for a write call.
+    pub write: Option<Write>,
+}
+
+/// What a call says about itself, for the log and for arming: the method
+/// wrapper fills what it knows, the rest answer with `About::none`.
+#[derive(Debug, Clone, Default)]
+struct About {
+    item: Option<Item>,
+    mark: Option<Mark>,
+    write: Option<Write>,
+}
+
+impl About {
+    fn none() -> Self {
+        Self::default()
+    }
+
+    /// A call about a ticket.
+    fn ticket(key: &TicketKey) -> Self {
+        Self {
+            item: Some(Item::Ticket(key.clone())),
+            ..Self::none()
+        }
+    }
+
+    /// A call about a change.
+    fn change(no: ChangeNo) -> Self {
+        Self {
+            item: Some(Item::Change(no)),
+            ..Self::none()
+        }
+    }
+
+    fn with_mark(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    fn with_write(mut self, write: Write) -> Self {
+        self.write = Some(write);
+        self
+    }
+}
+
 struct Shared {
     rules: Vec<Rule>,
     draws: Vec<(Op, Vec<Pool>)>,
+    whens: Vec<Hook>,
+    /// The fault every site reading answers: `read_names` and `read_page`
+    /// fail with it, all else passes to the site.
+    reads: Option<Fault>,
+    /// The fault every handle's `attachments_in` answers: the ask for an
+    /// issue's files reaches the site, so its own fault can be armed.
+    attachments_in: Option<Fault>,
+    /// The fault every handle's `take_reports` answers, the take of a call
+    /// the socket did not answer.
+    take_reports: Option<Fault>,
     /// Shared with the `until` views made of it.
     calls: Arc<Mutex<Calls>>,
     /// Shared with the `until` views made of it.
     requests: Arc<Mutex<Vec<(Actor, u32)>>>,
+    /// Each call a handle was handed, oldest first. Shared with the
+    /// `until` views made of it.
+    asked: Arc<Mutex<Vec<Call>>>,
+    /// The cap each fetch was asked with, in the order the fetches came:
+    /// what the caller handed `Blueprints::fetch` as its `most`.
+    caps: Arc<Mutex<Vec<u64>>>,
     watch: Option<Watch>,
 }
 
@@ -574,15 +695,22 @@ impl RequestLog for FakeSite {
 /// Wraps any site and answers chosen calls with a fault:
 /// `Faulty::new(site).on(Op::Board(BoardOp::OpenWork), Fault::Timeout).times(2)`.
 /// A rule answers every matching call, from the first, unless `after` or
-/// `times` narrow it; the first rule that matches a call wins. Calls of one
-/// method are counted across every handle the wrapper made. Given a
-/// `Watch`, it holds a spent pool's calls with no request, answers past the
+/// `times` narrow it; the first rule that matches a call wins. A rule
+/// narrowed with `only` or `mark` answers calls naming that item or
+/// carrying that mark alone and lets the rest through; `when` runs a
+/// change of the site's world at the nth call of a method, before that
+/// call is answered; `Fault::Held` holds a call at a gate until the test
+/// lets it go. Calls of one method are counted across every handle the
+/// wrapper made, and each call handed to a handle is kept in `asked`,
+/// once, in the order they came. Given a `Watch`, it holds a spent
+/// pool's calls with no request, answers past the
 /// deadline with no request, and gives every other answer to
 /// `health::next`, raising a notice only when its swap wins. An answer its
 /// site made with no request (`FakeSite`'s kept or given token, or a
 /// token refused before any mint) is not given to `health::next`: the
 /// site's `RequestLog` tells which. Over a site whose log names no world,
 /// every call it hands the site counts as a request.
+#[derive(Clone)]
 pub struct Faulty<S: Site> {
     site: S,
     shared: Arc<Shared>,
@@ -601,8 +729,14 @@ impl<S: Site> Faulty<S> {
             shared: Arc::new(Shared {
                 rules: Vec::new(),
                 draws: Vec::new(),
+                whens: Vec::new(),
+                reads: None,
+                attachments_in: None,
+                take_reports: None,
                 calls: Arc::new(Mutex::new(Vec::new())),
                 requests: Arc::new(Mutex::new(Vec::new())),
+                asked: Arc::new(Mutex::new(Vec::new())),
+                caps: Arc::new(Mutex::new(Vec::new())),
                 watch: None,
             }),
         }
@@ -616,8 +750,14 @@ impl<S: Site> Faulty<S> {
             let copy = Shared {
                 rules: s.rules.clone(),
                 draws: s.draws.clone(),
+                whens: s.whens.clone(),
+                reads: s.reads,
+                attachments_in: s.attachments_in,
+                take_reports: s.take_reports,
                 calls: Arc::new(Mutex::new(lock(&s.calls).clone())),
                 requests: Arc::new(Mutex::new(lock(&s.requests).clone())),
+                asked: Arc::new(Mutex::new(lock(&s.asked).clone())),
+                caps: Arc::new(Mutex::new(lock(&s.caps).clone())),
                 watch: s.watch.clone(),
             };
             self.shared = Arc::new(copy);
@@ -633,7 +773,30 @@ impl<S: Site> Faulty<S> {
             by: None,
             skip: 0,
             times: None,
+            item: None,
+            mark: None,
         });
+        self
+    }
+
+    /// Answer the site's own readings, `read_names` and `read_page`, with
+    /// `fault`. Everything else passes to the site.
+    pub fn on_reads(mut self, fault: Fault) -> Self {
+        self.shared().reads = Some(fault);
+        self
+    }
+
+    /// Answer every handle's `attachments_in` with `fault`, the ask for an
+    /// issue's files that the site never answered. All else passes.
+    pub fn on_attachments_in(mut self, fault: Fault) -> Self {
+        self.shared().attachments_in = Some(fault);
+        self
+    }
+
+    /// Answer every handle's `take_reports` with `fault`, the take of a
+    /// call the socket did not answer. All else passes.
+    pub fn on_take_reports(mut self, fault: Fault) -> Self {
+        self.shared().take_reports = Some(fault);
         self
     }
 
@@ -669,6 +832,32 @@ impl<S: Site> Faulty<S> {
         self
     }
 
+    /// The last rule answers calls about `item` alone: a call that names
+    /// no item, or another one, passes to the site.
+    pub fn only(mut self, item: Item) -> Self {
+        if let Some(r) = self.shared().rules.last_mut() {
+            r.item = Some(item);
+        }
+        self
+    }
+
+    /// The last rule answers calls carrying `mark` alone: a call that
+    /// carries another mark, or none, passes to the site.
+    pub fn mark(mut self, mark: Mark) -> Self {
+        if let Some(r) = self.shared().rules.last_mut() {
+            r.mark = Some(mark);
+        }
+        self
+    }
+
+    /// Run `change` on the site's world at the `n`th call of `op`, before
+    /// that call is answered. A site that names no world has none to
+    /// change, and the hook does nothing.
+    pub fn when(mut self, op: Op, n: u32, change: impl Fn(&World) + Send + Sync + 'static) -> Self {
+        self.shared().whens.push((op, n, Arc::new(change)));
+        self
+    }
+
     /// Report health through `watch`.
     pub fn watch(mut self, watch: Watch) -> Self {
         self.shared().watch = Some(watch);
@@ -699,12 +888,32 @@ impl<S: Site> Faulty<S> {
             .map_or(0, |(_, _, n)| *n)
     }
 
+    /// Each call its handles were handed, in the order they came: method,
+    /// item, actor, whether it went out, and what a write call would have
+    /// said. A call is held once, also across the handles and the `until`
+    /// views of one wrapper.
+    pub fn asked(&self) -> Vec<Call> {
+        lock(&self.shared.asked).clone()
+    }
+
+    /// The cap of every fetch its handles were handed, in the order the
+    /// fetches came: the `most` each caller gave `Blueprints::fetch`.
+    pub fn fetch_caps(&self) -> Vec<u64> {
+        lock(&self.shared.caps).clone()
+    }
+
     /// The site it wraps.
     pub fn inner(&self) -> &S {
         &self.site
     }
 
-    fn wrap<H: ?Sized>(&self, inner: Box<H>, by: &Actor, port: PortName) -> Wrap<H> {
+    fn wrap<H: ?Sized>(
+        &self,
+        inner: Box<H>,
+        by: &Actor,
+        caller: Caller,
+        port: PortName,
+    ) -> Wrap<H> {
         let holder = match &self.shared.watch {
             Some(w) => w.holder(by),
             None => Holder::Ours(HolderId::new("none")),
@@ -713,6 +922,7 @@ impl<S: Site> Faulty<S> {
             inner,
             shared: Arc::clone(&self.shared),
             actor: by.clone(),
+            caller,
             holder,
             port,
             reports: Vec::new(),
@@ -741,8 +951,14 @@ impl<S: Site> Site for Faulty<S> {
             shared: Arc::new(Shared {
                 rules: s.rules.clone(),
                 draws: s.draws.clone(),
+                whens: s.whens.clone(),
+                reads: s.reads,
+                attachments_in: s.attachments_in,
+                take_reports: s.take_reports,
                 calls: Arc::clone(&s.calls),
                 requests: Arc::clone(&s.requests),
+                asked: Arc::clone(&s.asked),
+                caps: Arc::clone(&s.caps),
                 watch,
             }),
             log: self.log.clone(),
@@ -757,46 +973,72 @@ impl<S: Site> Site for Faulty<S> {
         self.site.marker_text(marker)
     }
 
+    fn read_names(&self, text: &str) -> Got<Vec<crate::Named>> {
+        match &self.shared.reads {
+            Some(fault) => Err(fault.outcome()),
+            None => self.site.read_names(text),
+        }
+    }
+
+    fn project_of(&self, remote: &crate::GitRemote) -> Option<crate::ProjectName> {
+        self.site.project_of(remote)
+    }
+
+    fn read_page(&self, page: &crate::SitePage) -> Got<Option<crate::WebLink>> {
+        match &self.shared.reads {
+            Some(fault) => Err(fault.outcome()),
+            None => self.site.read_page(page),
+        }
+    }
+
+    fn holds_marker(&self, text: &str) -> bool {
+        self.site.holds_marker(text)
+    }
+
+    fn commit_email(&self, who: &crate::Account) -> Option<String> {
+        self.site.commit_email(who)
+    }
+
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
         let h = self.site.tickets(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Tickets)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Tickets)))
     }
 
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
         let h = self.site.ticket_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Tickets)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Tickets)))
     }
 
     fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
         let h = self.site.blueprints(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Blueprints)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Blueprints)))
     }
 
     fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
         let h = self.site.blueprint_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Blueprints)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Blueprints)))
     }
 
     fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
         let h = self.site.code_host(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::CodeHost)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::CodeHost)))
     }
 
     fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
         let h = self.site.code_host_writes(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::CodeHost)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::CodeHost)))
     }
 
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
         let h = self.site.identity(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Identity)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Identity)))
     }
 
     /// The site's own board, wrapped: faults on `Op::Board` apply to it,
     /// not those on the ports it joins.
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         let h = self.site.board(by, caller)?;
-        Ok(Box::new(self.wrap(h, by, PortName::Board)))
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Board)))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
@@ -887,6 +1129,7 @@ struct Wrap<H: ?Sized> {
     inner: Box<H>,
     shared: Arc<Shared>,
     actor: Actor,
+    caller: Caller,
     holder: Holder,
     port: PortName,
     reports: Vec<Report>,
@@ -902,16 +1145,36 @@ impl<H: ?Sized> Wrap<H> {
         fail: impl FnOnce(Outcome) -> R,
         f: impl FnOnce(&mut H) -> R,
     ) -> R {
+        self.call_about(op, About::none(), fail, f)
+    }
+
+    /// As `call`, for a method that names an item, carries a mark, or
+    /// would have written: the call is kept in the log as it arrives,
+    /// marked sent only where it goes out.
+    fn call_about<R: Answer>(
+        &mut self,
+        op: Op,
+        about: About,
+        fail: impl FnOnce(Outcome) -> R,
+        f: impl FnOnce(&mut H) -> R,
+    ) -> R {
+        let entry = self.record(op, &about);
         let pools = self.pools(op);
         if let Some(o) = self.made_without_request(&pools) {
             self.report(&o);
             return fail(o);
         }
-        let fault = self.fault(op);
+        let (all, mine) = self.count(op);
+        self.change_world(op, all);
+        let fault = self.fault(op, &about, all, mine);
         let before = self.sent();
         let answer = match fault {
             None => f(&mut self.inner),
-            Some(fault) => {
+            Some(Fault::Held(ref gate)) => {
+                gate.here();
+                f(&mut self.inner)
+            }
+            Some(ref fault) => {
                 if matches!(
                     fault,
                     Fault::TimeoutMaybe { applied: true } | Fault::Server { applied: true }
@@ -923,8 +1186,11 @@ impl<H: ?Sized> Wrap<H> {
         };
         let seen = answer.seen();
         // A fault stands for an answer of the site; an answer the site made
-        // with no request is neither counted nor seen.
-        if fault.is_some() || before.is_none() || self.sent() != before {
+        // with no request is neither counted nor seen. A held call waits
+        // before the site is asked and then counts as its site's answer.
+        let faulted = fault.is_some() && !matches!(fault, Some(Fault::Held(_)));
+        if faulted || before.is_none() || self.sent() != before {
+            self.mark_sent(entry);
             self.count_request();
             self.observe(&pools, &seen);
         }
@@ -932,6 +1198,57 @@ impl<H: ?Sized> Wrap<H> {
             self.report(&o);
         }
         answer
+    }
+
+    /// Keep the call in the log, not yet sent, and say where it sits.
+    fn record(&self, op: Op, about: &About) -> usize {
+        let mut asked = lock(&self.shared.asked);
+        asked.push(Call {
+            op,
+            item: about.item.clone(),
+            by: self.actor.clone(),
+            caller: self.caller,
+            sent: false,
+            write: about.write.clone(),
+        });
+        asked.len() - 1
+    }
+
+    fn mark_sent(&self, at: usize) {
+        if let Some(c) = lock(&self.shared.asked).get_mut(at) {
+            c.sent = true;
+        }
+    }
+
+    /// Bump the count of this call of `op`: all actors' and this actor's.
+    fn count(&self, op: Op) -> (u32, u32) {
+        let mut calls = lock(&self.shared.calls);
+        let mut bump = |by: Option<Actor>| -> u32 {
+            match calls.iter_mut().find(|(o, a, _)| *o == op && *a == by) {
+                Some((_, _, n)) => {
+                    *n += 1;
+                    *n
+                }
+                None => {
+                    calls.push((op, by, 1));
+                    1
+                }
+            }
+        };
+        (bump(None), bump(Some(self.actor.clone())))
+    }
+
+    /// Run the hooks armed for the nth call of `op`, before the site
+    /// answers it.
+    fn change_world(&self, op: Op, n: u32) {
+        let Some(world) = &self.log else {
+            return;
+        };
+        for (o, at, change) in &self.shared.whens {
+            if *o == op && *at == n {
+                change(world);
+            }
+        }
     }
 
     /// How many requests the site's world has logged, if it names one.
@@ -980,23 +1297,9 @@ impl<H: ?Sized> Wrap<H> {
     }
 
     /// The fault for this call: the first rule of `op` whose count of
-    /// calls (all actors', or its own actor's) it is within.
-    fn fault(&self, op: Op) -> Option<Fault> {
-        let mut calls = lock(&self.shared.calls);
-        let mut bump = |by: Option<Actor>| -> u32 {
-            match calls.iter_mut().find(|(o, a, _)| *o == op && *a == by) {
-                Some((_, _, n)) => {
-                    *n += 1;
-                    *n
-                }
-                None => {
-                    calls.push((op, by, 1));
-                    1
-                }
-            }
-        };
-        let all = bump(None);
-        let mine = bump(Some(self.actor.clone()));
+    /// calls (all actors', or its own actor's) it is within, and whose
+    /// item and mark, where it names any, this call names too.
+    fn fault(&self, op: Op, about: &About, all: u32, mine: u32) -> Option<Fault> {
         self.shared
             .rules
             .iter()
@@ -1006,7 +1309,15 @@ impl<H: ?Sized> Wrap<H> {
                     Some(a) if *a == self.actor => mine,
                     Some(_) => return false,
                 };
-                r.op == op && n > r.skip && r.times.is_none_or(|t| n <= r.skip + t)
+                r.op == op
+                    && n > r.skip
+                    && r.times.is_none_or(|t| n <= r.skip + t)
+                    && r.item
+                        .as_ref()
+                        .is_none_or(|i| about.item.as_ref() == Some(i))
+                    && r.mark
+                        .as_ref()
+                        .is_none_or(|m| about.mark.as_ref() == Some(m))
             })
             .map(|r| r.fault)
     }
@@ -1048,9 +1359,14 @@ impl<H: Reports + ?Sized> Reports for Wrap<H> {
     /// Each outcome this handle met, once with its count: a call the site
     /// answered is counted here too, so the site handle's own reports are
     /// taken and dropped.
-    fn take_reports(&mut self) -> Vec<Report> {
-        let _counted = self.inner.take_reports();
-        std::mem::take(&mut self.reports)
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        if let Some(f) = self.shared.take_reports {
+            // A take the socket did not answer: no rows are invented, the
+            // failure is what the take says.
+            return Err(f.outcome());
+        }
+        let _counted = self.inner.take_reports()?;
+        Ok(std::mem::take(&mut self.reports))
     }
 }
 
@@ -1069,7 +1385,7 @@ use TicketsOp as T;
 
 impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
-        self.call(Op::Tickets(T::Ticket), Err, |h| {
+        self.call_about(Op::Tickets(T::Ticket), About::ticket(key), Err, |h| {
             h.ticket(key, depth, history)
         })
     }
@@ -1085,11 +1401,6 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     }
     fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.call(Op::Tickets(T::Recent), Err, |h| h.recent(filter, first))
-    }
-    fn recently_closed(&mut self, first: NonZeroU32) -> Got<Took<ClosedTicket>> {
-        self.call(Op::Tickets(T::RecentlyClosed), Err, |h| {
-            h.recently_closed(first)
-        })
     }
     fn count(&mut self, filter: &Filter) -> Got<u64> {
         self.call(Op::Tickets(T::Count), Err, |h| h.count(filter))
@@ -1110,21 +1421,27 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
         window: Window,
         only: Option<&[HappenedKind]>,
     ) -> Got<Took<TicketEvent>> {
-        self.call(Op::Tickets(T::History), Err, |h| {
+        self.call_about(Op::Tickets(T::History), About::ticket(key), Err, |h| {
             h.history(key, window, only)
         })
     }
     fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
-        self.call(Op::Tickets(T::Notes), Err, |h| h.notes(key, window))
+        self.call_about(Op::Tickets(T::Notes), About::ticket(key), Err, |h| {
+            h.notes(key, window)
+        })
     }
     fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
         self.call(Op::Tickets(T::NoteEdits), Err, |h| h.note_edits(id, bound))
     }
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
-        self.call(Op::Tickets(T::Blockers), Err, |h| h.blockers(key))
+        self.call_about(Op::Tickets(T::Blockers), About::ticket(key), Err, |h| {
+            h.blockers(key)
+        })
     }
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
-        self.call(Op::Tickets(T::Parts), Err, |h| h.parts(key))
+        self.call_about(Op::Tickets(T::Parts), About::ticket(key), Err, |h| {
+            h.parts(key)
+        })
     }
     fn closed_since(
         &mut self,
@@ -1159,9 +1476,12 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
         key: &MarkerKey,
         open: Option<bool>,
     ) -> Got<Whole<TicketKey>> {
-        self.call(Op::Tickets(T::FindMarked), Err, |h| {
-            h.find_marked(mark, kind, key, open)
-        })
+        self.call_about(
+            Op::Tickets(T::FindMarked),
+            About::none().with_mark(mark.clone()),
+            Err,
+            |h| h.find_marked(mark, kind, key, open),
+        )
     }
     fn kinds(&mut self) -> Got<Whole<Kind>> {
         self.call(Op::Tickets(T::Kinds), Err, |h| h.kinds())
@@ -1171,12 +1491,6 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     }
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.call(Op::Tickets(T::Targets), Err, |h| h.targets(bound))
-    }
-    fn members(&mut self, target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>> {
-        self.call(Op::Tickets(T::Members), Err, |h| h.members(target, bound))
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::Tickets(T::Changed), Err, |h| h.changed(since))
     }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
         self.call(Op::Tickets(T::Delta), Err, |h| h.delta(from, bound))
@@ -1211,34 +1525,75 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
                 None,
             )
         };
-        self.call(Op::Tickets(T::Apply), fail, |h| h.apply(key, step))
+        self.call_about(Op::Tickets(T::Apply), About::ticket(key), fail, |h| {
+            h.apply(key, step)
+        })
     }
     fn prepare(&mut self) -> Result<(), Unprepared> {
         self.call(Op::Tickets(T::Prepare), |o| Err(o.into()), |h| h.prepare())
     }
     fn prepare_one(&mut self, mark: &Mark) -> Did {
-        self.call(Op::Tickets(T::PrepareOne), Err, |h| h.prepare_one(mark))
+        self.call_about(
+            Op::Tickets(T::PrepareOne),
+            About::none().with_mark(mark.clone()),
+            Err,
+            |h| h.prepare_one(mark),
+        )
     }
     fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
         self.call(Op::Tickets(T::EnsureMark), Err, |h| h.ensure_mark(spec))
     }
     fn mark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        self.call(Op::Tickets(T::Mark), Err, |h| h.mark(key, mark))
+        let about = About::ticket(key)
+            .with_mark(mark.clone())
+            .with_write(Write::Mark {
+                ticket: key.clone(),
+                mark: mark.clone(),
+            });
+        self.call_about(Op::Tickets(T::Mark), about, Err, |h| h.mark(key, mark))
     }
     fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
-        self.call(Op::Tickets(T::Unmark), Err, |h| h.unmark(key, mark))
+        let about = About::ticket(key)
+            .with_mark(mark.clone())
+            .with_write(Write::Unmark {
+                ticket: key.clone(),
+                mark: mark.clone(),
+            });
+        self.call_about(Op::Tickets(T::Unmark), about, Err, |h| h.unmark(key, mark))
     }
     fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
-        self.call(Op::Tickets(T::Close), Err, |h| h.close(key, reason))
+        let about = About::ticket(key).with_write(Write::Close {
+            ticket: key.clone(),
+            reason: reason.clone(),
+        });
+        self.call_about(Op::Tickets(T::Close), about, Err, |h| h.close(key, reason))
     }
     fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
-        self.call(Op::Tickets(T::Close), Err, |h| h.close_at(key, reason))
+        let about = About::ticket(key).with_write(Write::Close {
+            ticket: key.clone(),
+            reason: reason.clone(),
+        });
+        self.call_about(Op::Tickets(T::Close), about, Err, |h| {
+            h.close_at(key, reason)
+        })
     }
     fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
-        self.call(Op::Tickets(T::Note), Err, |h| h.note(key, body, markers))
+        let about = About::ticket(key).with_write(Write::TicketNote {
+            ticket: key.clone(),
+            body: Body::Text(body.to_string()),
+            markers: markers.to_vec(),
+        });
+        self.call_about(Op::Tickets(T::Note), about, Err, |h| {
+            h.note(key, body, markers)
+        })
     }
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
-        self.call(Op::Tickets(T::File), Err, |h| h.file(new))
+        self.call_about(
+            Op::Tickets(T::File),
+            About::none().with_write(Write::FileTicket(new.clone())),
+            Err,
+            |h| h.file(new),
+        )
     }
     fn edit(
         &mut self,
@@ -1248,46 +1603,82 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
-        self.call(Op::Tickets(T::Edit), Err, |h| {
+        let about = About::ticket(key).with_write(Write::EditTicket {
+            ticket: key.clone(),
+            title: title.map(str::to_string),
+            text: text.map(|t| Body::Text(t.to_string())),
+            markers: markers.clone(),
+            since: since.clone(),
+        });
+        self.call_about(Op::Tickets(T::Edit), about, Err, |h| {
             h.edit(key, title, text, markers, since)
         })
     }
-    fn reopen(&mut self, key: &TicketKey) -> Did {
-        self.call(Op::Tickets(T::Reopen), Err, |h| h.reopen(key))
-    }
     fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
-        self.call(Op::Tickets(T::SetKind), Err, |h| h.set_kind(key, kind))
-    }
-    fn set_priority(&mut self, key: &TicketKey, p: Priority) -> Did {
-        self.call(Op::Tickets(T::SetPriority), Err, |h| h.set_priority(key, p))
+        let about = About::ticket(key).with_write(Write::SetKind {
+            ticket: key.clone(),
+            kind: kind.cloned(),
+        });
+        self.call_about(Op::Tickets(T::SetKind), about, Err, |h| {
+            h.set_kind(key, kind)
+        })
     }
     fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
-        self.call(Op::Tickets(T::WaitOn), Err, |h| h.wait_on(key, on))
+        let about = About::ticket(key).with_write(Write::WaitOn {
+            ticket: key.clone(),
+            on: on.clone(),
+        });
+        self.call_about(Op::Tickets(T::WaitOn), about, Err, |h| h.wait_on(key, on))
     }
     fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
-        self.call(Op::Tickets(T::StopWaiting), Err, |h| {
+        let about = About::ticket(key).with_write(Write::StopWaiting {
+            ticket: key.clone(),
+            on: on.clone(),
+        });
+        self.call_about(Op::Tickets(T::StopWaiting), about, Err, |h| {
             h.stop_waiting(key, on)
         })
     }
     fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did {
-        self.call(Op::Tickets(T::Assign), Err, |h| h.assign(key, who))
+        let about = About::ticket(key).with_write(Write::Assign {
+            ticket: key.clone(),
+            who: who.clone(),
+        });
+        self.call_about(Op::Tickets(T::Assign), about, Err, |h| h.assign(key, who))
     }
     fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.call(Op::Tickets(T::AddPart), Err, |h| h.add_part(parent, child))
-    }
-    fn remove_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
-        self.call(Op::Tickets(T::RemovePart), Err, |h| {
-            h.remove_part(parent, child)
+        let about = About::ticket(parent).with_write(Write::AddPart {
+            parent: parent.clone(),
+            child: child.clone(),
+        });
+        self.call_about(Op::Tickets(T::AddPart), about, Err, |h| {
+            h.add_part(parent, child)
         })
     }
     fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
-        self.call(Op::Tickets(T::NewTarget), Err, |h| h.new_target(title, due))
+        let about = About::none().with_write(Write::NewTarget {
+            title: title.to_string(),
+            due,
+        });
+        self.call_about(Op::Tickets(T::NewTarget), about, Err, |h| {
+            h.new_target(title, due)
+        })
     }
     fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
-        self.call(Op::Tickets(T::EditTarget), Err, |h| h.edit_target(id, edit))
+        let about = About::none().with_write(Write::EditTarget {
+            id: id.clone(),
+            edit: edit.clone(),
+        });
+        self.call_about(Op::Tickets(T::EditTarget), about, Err, |h| {
+            h.edit_target(id, edit)
+        })
     }
     fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
-        self.call(Op::Tickets(T::SetTarget), Err, |h| {
+        let about = About::ticket(key).with_write(Write::SetTarget {
+            ticket: key.clone(),
+            target: target.cloned(),
+        });
+        self.call_about(Op::Tickets(T::SetTarget), about, Err, |h| {
             h.set_target(key, target)
         })
     }
@@ -1317,11 +1708,6 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
             h.body_edits(no, bound)
         })
     }
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
-        self.call(Op::Blueprints(B::CommentEdits), Err, |h| {
-            h.comment_edits(id, bound)
-        })
-    }
     /// The whole call goes to the inner handle, so an adapter's batch is
     /// kept; a fault fails each item.
     fn body_edits_of(
@@ -1344,16 +1730,6 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
             h.body_edits_together(nos, bound)
         })
     }
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        let fail = |o: Outcome| ids.iter().map(|i| (i.clone(), Err(o.clone()))).collect();
-        self.call(Op::Blueprints(B::CommentEditsOf), fail, |h| {
-            h.comment_edits_of(ids, bound)
-        })
-    }
     fn search(
         &mut self,
         words: &str,
@@ -1368,14 +1744,17 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
     fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>> {
         self.call(Op::Blueprints(B::Attachments), Err, |h| h.attachments(no))
     }
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
+        if let Some(f) = self.shared.attachments_in {
+            return Err(f.outcome());
+        }
         self.inner.attachments_in(text)
     }
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        // Keep the cap the caller asked this fetch with, so a law can read
+        // the ladder back without the fetch having gone over a stub curl.
+        lock(&self.shared.caps).push(limit);
         self.call(Op::Blueprints(B::Fetch), Err, |h| h.fetch(a, limit, into))
-    }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::Blueprints(B::Changed), Err, |h| h.changed(since))
     }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta> {
         self.call(Op::Blueprints(B::Delta), Err, |h| h.delta(from, bound))
@@ -1384,7 +1763,12 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
 
 impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
-        self.call(Op::Blueprints(B::Open), Err, |h| h.open(new))
+        self.call_about(
+            Op::Blueprints(B::Open),
+            About::none().with_write(Write::OpenBlueprint(new.clone())),
+            Err,
+            |h| h.open(new),
+        )
     }
     fn edit(
         &mut self,
@@ -1394,7 +1778,14 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
-        self.call(Op::Blueprints(B::Edit), Err, |h| {
+        let about = About::none().with_write(Write::EditBlueprint {
+            no,
+            title: title.map(str::to_string),
+            body: body.map(|b| Body::Text(b.to_string())),
+            markers: markers.clone(),
+            since: since.clone(),
+        });
+        self.call_about(Op::Blueprints(B::Edit), about, Err, |h| {
             h.edit(no, title, body, markers, since)
         })
     }
@@ -1404,7 +1795,12 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
         body: &str,
         markers: &[Marker],
     ) -> Got<Posted<CommentId>> {
-        self.call(Op::Blueprints(B::Comment), Err, |h| {
+        let about = About::none().with_write(Write::Comment {
+            on: no,
+            body: Body::Text(body.to_string()),
+            markers: markers.to_vec(),
+        });
+        self.call_about(Op::Blueprints(B::Comment), about, Err, |h| {
             h.comment(no, body, markers)
         })
     }
@@ -1415,12 +1811,15 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink> {
-        self.call(Op::Blueprints(B::EditComment), Err, |h| {
+        let about = About::none().with_write(Write::EditComment {
+            id: id.clone(),
+            body: Body::Text(body.to_string()),
+            markers: markers.clone(),
+            since: since.clone(),
+        });
+        self.call_about(Op::Blueprints(B::EditComment), about, Err, |h| {
             h.edit_comment(id, body, markers, since)
         })
-    }
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did {
-        self.call(Op::Blueprints(B::Close), Err, |h| h.close(no, done))
     }
 }
 
@@ -1431,9 +1830,6 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
     fn branch(&mut self, name: &Branch) -> Got<Option<CommitId>> {
         self.call(Op::CodeHost(C::Branch), Err, |h| h.branch(name))
     }
-    fn compare(&mut self, base: &CommitId, head: &CommitId) -> Got<Compared> {
-        self.call(Op::CodeHost(C::Compare), Err, |h| h.compare(base, head))
-    }
     fn file(&mut self, path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>> {
         self.call(Op::CodeHost(C::File), Err, |h| h.file(path, at, limit))
     }
@@ -1441,26 +1837,35 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
         self.call(Op::CodeHost(C::Changes), Err, |h| h.changes(filter, bound))
     }
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
-        self.call(Op::CodeHost(C::Change), Err, |h| h.change(no, bound))
+        self.call_about(Op::CodeHost(C::Change), About::change(no), Err, |h| {
+            h.change(no, bound)
+        })
     }
     fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
-        self.call(Op::CodeHost(C::ChangedFiles), Err, |h| {
+        self.call_about(Op::CodeHost(C::ChangedFiles), About::change(no), Err, |h| {
             h.changed_files(no, bound)
         })
     }
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
-        self.call(Op::CodeHost(C::Activity), Err, |h| h.activity(no, window))
-    }
-    fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
-        self.call(Op::CodeHost(C::Reviews), Err, |h| h.reviews(no, bound))
-    }
-    fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
-        self.call(Op::CodeHost(C::ReviewComments), Err, |h| {
-            h.review_comments(no, bound)
+        self.call_about(Op::CodeHost(C::Activity), About::change(no), Err, |h| {
+            h.activity(no, window)
         })
     }
+    fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
+        self.call_about(Op::CodeHost(C::Reviews), About::change(no), Err, |h| {
+            h.reviews(no, bound)
+        })
+    }
+    fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
+        self.call_about(
+            Op::CodeHost(C::ReviewComments),
+            About::change(no),
+            Err,
+            |h| h.review_comments(no, bound),
+        )
+    }
     fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
-        self.call(Op::CodeHost(C::Conversation), Err, |h| {
+        self.call_about(Op::CodeHost(C::Conversation), About::change(no), Err, |h| {
             h.conversation(no, bound)
         })
     }
@@ -1509,9 +1914,6 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
             h.archive(at, limit, into)
         })
     }
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        self.call(Op::CodeHost(C::Changed), Err, |h| h.changed(since))
-    }
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
         self.call(Op::CodeHost(C::Delta), Err, |h| h.delta(from, bound))
     }
@@ -1522,7 +1924,12 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
 
 impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
     fn open_change(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
-        self.call(Op::CodeHost(C::OpenChange), Err, |h| h.open_change(new))
+        self.call_about(
+            Op::CodeHost(C::OpenChange),
+            About::none().with_write(Write::OpenChange(new.clone())),
+            Err,
+            |h| h.open_change(new),
+        )
     }
     fn edit_change(
         &mut self,
@@ -1531,17 +1938,35 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         body: Option<&str>,
         markers: &MarkerEdit,
     ) -> Got<WebLink> {
-        self.call(Op::CodeHost(C::EditChange), Err, |h| {
+        let about = About::change(no).with_write(Write::EditChange {
+            no,
+            title: title.map(str::to_string),
+            body: body.map(|b| Body::Text(b.to_string())),
+            markers: markers.clone(),
+        });
+        self.call_about(Op::CodeHost(C::EditChange), about, Err, |h| {
             h.edit_change(no, title, body, markers)
         })
     }
     fn mark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
-        self.call(Op::CodeHost(C::MarkChange), Err, |h| {
+        let about = About::change(no)
+            .with_mark(mark.clone())
+            .with_write(Write::MarkChange {
+                no,
+                mark: mark.clone(),
+            });
+        self.call_about(Op::CodeHost(C::MarkChange), about, Err, |h| {
             h.mark_change(no, mark)
         })
     }
     fn unmark_change(&mut self, no: ChangeNo, mark: &Mark) -> Did {
-        self.call(Op::CodeHost(C::UnmarkChange), Err, |h| {
+        let about = About::change(no)
+            .with_mark(mark.clone())
+            .with_write(Write::UnmarkChange {
+                no,
+                mark: mark.clone(),
+            });
+        self.call_about(Op::CodeHost(C::UnmarkChange), about, Err, |h| {
             h.unmark_change(no, mark)
         })
     }
@@ -1551,15 +1976,30 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         body: &str,
         markers: &[Marker],
     ) -> Got<Posted<CommentId>> {
-        self.call(Op::CodeHost(C::CommentChange), Err, |h| {
+        let about = About::change(no).with_write(Write::CommentChange {
+            no,
+            body: Body::Text(body.to_string()),
+            markers: markers.to_vec(),
+        });
+        self.call_about(Op::CodeHost(C::CommentChange), about, Err, |h| {
             h.comment_change(no, body, markers)
         })
     }
     fn close_change(&mut self, no: ChangeNo) -> Did {
-        self.call(Op::CodeHost(C::CloseChange), Err, |h| h.close_change(no))
+        let about = About::change(no).with_write(Write::CloseChange { no });
+        self.call_about(Op::CodeHost(C::CloseChange), about, Err, |h| {
+            h.close_change(no)
+        })
     }
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
-        self.call(Op::CodeHost(C::Merge), Err, |h| h.merge(no, head, how))
+        let about = About::change(no).with_write(Write::Merge {
+            no,
+            head: head.clone(),
+            how,
+        });
+        self.call_about(Op::CodeHost(C::Merge), about, Err, |h| {
+            h.merge(no, head, how)
+        })
     }
     /// A fault stops the proposal before its branch.
     fn propose(
@@ -1573,34 +2013,19 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
                 stopped: Some((ProposalPart::Branch, o)),
             })
         };
-        self.call(Op::CodeHost(C::Propose), fail, |h| h.propose(p, files))
+        self.call_about(
+            Op::CodeHost(C::Propose),
+            About::none().with_write(Write::Propose(p.clone())),
+            fail,
+            |h| h.propose(p, files),
+        )
     }
     fn tag(&mut self, name: &TagName, at: &CommitId) -> Did {
-        self.call(Op::CodeHost(C::Tag), Err, |h| h.tag(name, at))
-    }
-    fn set_status(&mut self, at: &CommitId, status: &Status) -> Did {
-        self.call(Op::CodeHost(C::SetStatus), Err, |h| {
-            h.set_status(at, status)
-        })
-    }
-    fn new_release(&mut self, new: &NewRelease) -> Got<Posted<ReleaseId>> {
-        self.call(Op::CodeHost(C::NewRelease), Err, |h| h.new_release(new))
-    }
-    fn upload(
-        &mut self,
-        release: &ReleaseId,
-        name: &FileName,
-        file: &Sum,
-        files: &dyn Blobs,
-    ) -> Did {
-        self.call(Op::CodeHost(C::Upload), Err, |h| {
-            h.upload(release, name, file, files)
-        })
-    }
-    fn publish_release(&mut self, release: &ReleaseId) -> Did {
-        self.call(Op::CodeHost(C::PublishRelease), Err, |h| {
-            h.publish_release(release)
-        })
+        let about = About::none().with_write(Write::Tag {
+            name: name.clone(),
+            at: at.clone(),
+        });
+        self.call_about(Op::CodeHost(C::Tag), about, Err, |h| h.tag(name, at))
     }
 }
 
@@ -1611,38 +2036,14 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     fn standing(&mut self, who: &AccountId) -> Got<Standing> {
         self.call(Op::Identity(IdentityOp::Standing), Err, |h| h.standing(who))
     }
-    fn account(&mut self, who: &AccountId) -> Got<crate::Account> {
-        self.call(Op::Identity(IdentityOp::Account), Err, |h| h.account(who))
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<crate::Account> {
         self.call(Op::Identity(IdentityOp::AccountByLogin), Err, |h| {
             h.account_by_login(login)
         })
     }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.call(Op::Identity(IdentityOp::IsOrganisation), Err, |h| {
-            h.is_organisation(name)
-        })
-    }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.call(Op::Identity(IdentityOp::Assignable), Err, |h| {
             h.assignable(who)
-        })
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::Token), Err, |h| h.token(scope))
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.call(Op::Identity(IdentityOp::TokenOver), Err, |h| {
-            h.token_over(scope, projects)
-        })
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.inner.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(crate::Account, Secret)> {
-        self.call(Op::Identity(IdentityOp::SignedIn), Err, |h| {
-            h.signed_in(code)
         })
     }
     fn public(&mut self) -> Got<bool> {
@@ -1657,7 +2058,9 @@ impl<H: Board + ?Sized> Board for Wrap<H> {
         })
     }
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
-        self.call(Op::Board(BoardOp::WorkItem), Err, |h| h.work_item(key, ask))
+        self.call_about(Op::Board(BoardOp::WorkItem), About::ticket(key), Err, |h| {
+            h.work_item(key, ask)
+        })
     }
     fn closed_work(
         &mut self,

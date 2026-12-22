@@ -30,8 +30,8 @@
 //! annex this industry does not serve, one off or removed when the
 //! workshop started, a copy of a release the clone's pin moved away from,
 //! a clone that cannot be read, a path that is not plain, a path not in the index, a digest that does not match, a
-//! link, a type not listed: 404, with the one body every other unknown
-//! path has.
+//! link, a type not listed, a file larger than [`LARGEST`]: 404, with the
+//! one body every other unknown path has.
 //!
 //! Each file is served at `/plugin/<name>/<path>` and under its version,
 //! `/_v/<version>/plugin/<name>/<path>` (#2582), the scheme the factory's
@@ -55,6 +55,7 @@
 //! (tehas-app/tehas-factory#4618).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -113,6 +114,12 @@ const KEPT: &str = "public, max-age=31536000, immutable";
 
 /// A page, a plain path and a redirect: never kept (#2582).
 const NOT_KEPT: &str = "no-store";
+
+/// The most bytes the site reads of one file of a copy, its set or an
+/// index (#2557). Every serve reads and hashes the file it answers with,
+/// so this bounds the cost of one; a larger file is refused, with its
+/// reason in the workshop's log, and never read whole.
+const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// The annexes whose view files this workshop serves: those of the
 /// registry the settings register with a release and turn on for at least
@@ -259,12 +266,28 @@ pub(crate) fn scope(origin: &str, version: &str, plugin: &str) -> String {
 /// or the plugin, or the digest is not one.
 pub(crate) fn version(views: &Path, pinned: &str, annex: &str, plugin: &str) -> Option<String> {
     let set = set_of(views, annex, pinned)?;
-    let digest = set.digest(plugin)?;
+    versioned(set.digest(plugin)?).map(str::to_owned)
+}
+
+/// Whether some plugin of `annex`'s copy in `views` is served under
+/// `version` while the set beside it names `pinned`: what a page framed
+/// from that version may still call (#2586).
+pub(crate) fn serves_version(views: &Path, pinned: &str, annex: &str, version: &str) -> bool {
+    set_of(views, annex, pinned).is_some_and(|set| {
+        set.plugins
+            .iter()
+            .any(|p| versioned(&p.package_sha256) == Some(version))
+    })
+}
+
+/// The version a plugin whose package digest is `digest` is served
+/// under: its first 16 hex digits, or None when the digest is not one.
+fn versioned(digest: &str) -> Option<&str> {
     let hex = digest.len() == 64
         && digest
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    hex.then(|| digest[..16].to_owned())
+    hex.then(|| &digest[..16])
 }
 
 /// What the site is asked: the method, the raw path and query as they
@@ -514,7 +537,7 @@ fn kind_of(name: &str) -> Option<&'static str> {
 /// The bytes of the regular file `parts` names under `copy`, when no part
 /// of the way, `copy` itself included, is a link: each is looked at
 /// without following it, a folder must be a folder and the file a
-/// regular file.
+/// regular file of at most [`LARGEST`] bytes.
 fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
     let (last, folders) = parts.split_last()?;
     let mut at = copy.to_path_buf();
@@ -528,20 +551,39 @@ fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
         }
     }
     at.push(last);
-    if !std::fs::symlink_metadata(&at).ok()?.is_file() {
+    let meta = std::fs::symlink_metadata(&at).ok()?;
+    if !meta.is_file() {
         return None;
     }
-    std::fs::read(&at).ok()
+    if meta.len() > LARGEST {
+        too_large(&at);
+        return None;
+    }
+    // Read at most one byte past the limit, so a file that grew after the
+    // look above is still never read whole.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&at)
+        .ok()?
+        .take(LARGEST + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LARGEST {
+        too_large(&at);
+        return None;
+    }
+    Some(bytes)
 }
 
-/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
-fn hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+/// Says in the workshop's log that the file at `at` is not served for
+/// its size.
+fn too_large(at: &Path) {
+    eprintln!(
+        "industry-workshop: annex view: {} is larger than {LARGEST} bytes, the most the view site reads; not served",
+        at.display()
+    );
 }
+
+use settings::view::annex::sha256sum_of as hex;
 
 #[cfg(test)]
 mod tests {
@@ -730,6 +772,47 @@ mod tests {
             "tampered file",
         )
         .await;
+    }
+
+    /// A file the index names with its digest is served up to
+    /// [`LARGEST`] bytes and refused one byte past it, as the index and
+    /// the set vouch for it all the same (#2557).
+    #[tokio::test]
+    async fn a_file_larger_than_the_limit_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-large");
+        let copy = copy_in(d.path());
+        let at = copy.join("plugin/room/dist/main.js");
+        let mut bytes = vec![b' '; LARGEST as usize];
+        std::fs::write(&at, &bytes).unwrap();
+        vouch(&copy);
+        let r = get(Some(&copy), "/plugin/room/dist/main.js");
+        assert_eq!(r.status(), StatusCode::OK, "a file at the limit");
+        assert_eq!(body(r).await.len(), bytes.len());
+        bytes.push(b' ');
+        std::fs::write(&at, &bytes).unwrap();
+        vouch(&copy);
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "a file one byte over the limit",
+        )
+        .await;
+    }
+
+    /// A file far over the limit is refused by its size before a byte
+    /// of it is read, so a huge one costs no more than a small one: this
+    /// one is sparse and would take a long while to read whole (#2557).
+    #[test]
+    fn a_file_far_over_the_limit_is_never_read() {
+        let d = testing::TestDir::new("workshop-annex-view-huge");
+        let copy = copy_in(d.path());
+        let at = copy.join("plugin/room/dist/main.js");
+        std::fs::File::create(&at)
+            .unwrap()
+            .set_len(LARGEST * 1024)
+            .unwrap();
+        assert!(read_plain(&copy, &["plugin", "room", "dist", "main.js"]).is_none());
+        // The index beside it, well under the limit, still reads.
+        assert!(read_plain(&copy, &["plugin", "room", INDEX]).is_some());
     }
 
     /// A whole copy as the workshop's user could build it, its own set,

@@ -3,7 +3,7 @@
 // 10.2). Written by `cargo xtask adapter-wit --root .` from console/ports.
 // Do not edit: change the ports and run it again.
 
-package tehas:adapter@2.0.0;
+package tehas:adapter@3.0.0;
 
 /// The ports' types, each written once, for both ways across. The
 /// world's one type owner: it holds no function.
@@ -493,7 +493,9 @@ interface outcome {
     files: option<whole-changed-file>,
     /// The blueprints of this project it closes, each with its linked
     /// ticket, if asked. A blueprint of another project, or one not found,
-    /// is not listed.
+    /// is not listed. The last edit of these blueprints is not told, so
+    /// `editor` and `edited` are empty whether or not the body was
+    /// edited, and a caller who needs it reads the blueprint itself.
     closing: list<tuple<blueprint, option<ticket-digest>>>,
     /// The other open changes that close the same blueprints, if asked.
     siblings: list<change-digest>,
@@ -560,9 +562,6 @@ interface outcome {
     /// Every change.
     all,
   }
-
-  /// Equal tokens mean nothing changed.
-  type change-token = string;
 
   /// One file a change changes.
   record changed-file {
@@ -759,18 +758,6 @@ interface outcome {
 
   /// A commit. Checked when made: hex, 7 to 64 characters.
   type commit-id = string;
-
-  /// How one commit stands to another.
-  variant compared {
-    /// The same commit.
-    identical,
-    /// The head is this many commits behind the base.
-    behind(u32),
-    /// The head is this many commits ahead of the base.
-    ahead(u32),
-    /// Each has commits the other has not.
-    diverged,
-  }
 
   /// The words both code hosts have. The adapter folds its site's into
   /// these: a success or a neutral end is `passed`; a skip is `skipped`; a
@@ -1111,6 +1098,8 @@ interface outcome {
     mark: mark,
     /// The site's id of it, which a rename keeps.
     id: mark-id,
+    /// When the mark was made, if the site says. A rename keeps it.
+    created: option<at>,
   }
 
   /// A mark's own id on the site, made by the adapter: it stays when the
@@ -1440,6 +1429,25 @@ interface outcome {
     action: millwright-action,
   }
 
+  /// An item a text names, and where in the text it stands. Text alone:
+  /// what a text names may name nothing; no answer here proves it stands.
+  record named {
+    /// The project, as its site names it.
+    project: project-name,
+    /// It is the asking site's own project.
+    here: bool,
+    /// The item there. A short form that could be a ticket or a change
+    /// is read as a ticket: a caller that must tell the two apart asks
+    /// `what_are`.
+    item: item,
+    /// Where a person opens it.
+    link: web-link,
+    /// Where in the text it stands, in bytes from its start.
+    at: u32,
+    /// How long the name is, in bytes.
+    len: u32,
+  }
+
   /// A blueprint to open.
   record new-blueprint {
     /// Its title.
@@ -1466,20 +1474,6 @@ interface outcome {
     /// them in its site's syntax, apart from `body`, and keeps them when an
     /// `edit-change` replaces the body.
     closes: list<blueprint-no>,
-  }
-
-  /// A release to make.
-  record new-release {
-    /// The tag it is of.
-    tag: tag-name,
-    /// Its title.
-    title: string,
-    /// Its notes.
-    notes: body,
-    /// Make it as a draft.
-    draft: bool,
-    /// Mark it as a prerelease.
-    prerelease: bool,
   }
 
   /// A ticket to file.
@@ -1612,6 +1606,12 @@ interface outcome {
     key: ref-ticket-key,
     /// It is open.
     open: bool,
+    /// Its title; None for a part the reader may not see, as of a
+    /// project outside this one.
+    title: option<string>,
+    /// Where a person opens it; None where the reader may not see the
+    /// part, as for its `title`.
+    link: option<web-link>,
   }
 
   /// A failure that passes.
@@ -1684,14 +1684,6 @@ interface outcome {
   record posted-comment-id {
     /// What it made.
     id: comment-id,
-    /// Where a person opens it.
-    link: web-link,
-  }
-
-  /// A write's answer: what it made, and where a person opens it.
-  record posted-release-id {
-    /// What it made.
-    id: release-id,
     /// Where a person opens it.
     link: web-link,
   }
@@ -2032,9 +2024,15 @@ interface outcome {
   /// A sha-256 as 64 lower-case hex digits, checked when made.
   type sha256 = string;
 
-  /// What a sign-in link carries, for the caller to match when the person
-  /// comes back.
-  type sign-in-state = string;
+  /// A page of the project that belongs to no item.
+  variant site-page {
+    /// The project's own page.
+    project,
+    /// Its tickets, narrowed as the filter says.
+    tickets(filter),
+    /// A page this copy does not know.
+    unknown,
+  }
 
   /// The size of a change.
   record size {
@@ -2101,31 +2099,6 @@ interface outcome {
     proposal,
     /// A state this copy does not know. It holds the ticket.
     unknown,
-  }
-
-  /// A status tehas posts on a commit, as a plugin's hook does. `link` is
-  /// the one `web-link` a port takes: shown beside the status, never called.
-  record status {
-    /// Its name. The newest status of a name on a commit wins.
-    name: string,
-    /// Its state.
-    state: status-state,
-    /// One line about it.
-    about: string,
-    /// A link shown beside it, never called.
-    link: option<web-link>,
-  }
-
-  /// The state of a status.
-  enum status-state {
-    /// Not finished.
-    pending,
-    /// Passed.
-    passed,
-    /// Failed.
-    failed,
-    /// Ended in error.
-    errored,
   }
 
   /// The parts of one press or one decision, applied in this order. The one
@@ -2318,6 +2291,9 @@ interface outcome {
     text: string,
     /// When it closed, if it is closed.
     closed: option<at>,
+    /// Its parts, whole, as `parts` answers them. Past the read's bound
+    /// the whole delta is `Unread(TooLarge)`.
+    parts: list<part>,
   }
 
   /// Tickets and notes changed since a cursor, and where to read on from.
@@ -2468,17 +2444,6 @@ interface outcome {
   record took-change-event {
     /// The items taken.
     items: list<change-event>,
-    /// The site holds more than were taken.
-    more: bool,
-  }
-
-  /// The first n of a list in the site's order, or the newest n, each item
-  /// whole. `more` is true exactly when the site holds more than n; a site
-  /// that cannot tell answers `unread` of `inconsistent`, never a guess. Read
-  /// with the whole window or depth all, `more` is false.
-  record took-closed-ticket {
-    /// The items taken.
-    items: list<closed-ticket>,
     /// The site holds more than were taken.
     more: bool,
   }
@@ -2696,7 +2661,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, change-token, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, compared, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, new-blueprint, new-change, new-release, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-release-id, posted-ticket-key, priority, proposal, proposal-part, proposed, realm, release, release-id, repo-path, report, rev, review-comment, revision, sign-in-state, standing, status, step, step-part, sum, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-closed-ticket, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
 
   /// The words of the one project this copy serves, named by the host
@@ -2741,6 +2706,28 @@ interface site {
   /// answers an empty text for each.
   marker-text: func(marker: marker) -> string;
 
+  /// The items `text` names, in the order they stand: by whole address,
+  /// or in this site's own short form. The text is read whole or not at
+  /// all, and nothing of a named item is asked of the supplier: a name
+  /// may name nothing. A text inside code names nothing.
+  names-in: func(text: string) -> list<named>;
+
+  /// The project a git remote names on this site's host; None for a
+  /// remote of any other host.
+  project-of: func(remote: git-remote) -> option<project-name>;
+
+  /// The address of a page; None for a page the site has not, or a
+  /// filter its page cannot say.
+  page: func(page: site-page) -> option<web-link>;
+
+  /// Whether `text` holds a marker of ours in any form, so it may not
+  /// be written out as it stands. True where the site cannot tell.
+  holds-marker: func(text: string) -> bool;
+
+  /// The address git records for this account's commits; None where the
+  /// site has no rule for one.
+  commit-email: func(who: account) -> option<string>;
+
   /// Identity, for the realm of the site that made the handle.
   resource identity {
     /// The identity of this site's realm.
@@ -2752,21 +2739,12 @@ interface site {
     /// What an account of this realm may do on this project. The rule that
     /// reads it is the caller's; the port never says whether an act counts.
     standing: func(who: account-id) -> result<standing, outcome>;
-    /// The account behind an id, as the site names it now.
-    account: func(who: account-id) -> result<account, outcome>;
     /// The account a login names now, with its stable id: how a setting
     /// that gives logins becomes the ids authorisation reads. `not-found`
     /// when no account has that login.
     account-by-login: func(login: login) -> result<account, outcome>;
-    /// Whether a name is an organisation (a group, on another site), not a
-    /// person: setup and an anonymous gate ask it.
-    is-organisation: func(name: login) -> result<bool, outcome>;
     /// Whether an account can be assigned tickets on this project.
     assignable: func(who: account-id) -> result<bool, outcome>;
-    /// The link a person opens to sign in, carrying `state`. No request.
-    /// `refused` of `unsupported` from a site set up with no way for a person
-    /// to sign in, such as an adapter without its client for people.
-    sign-in-link: func(state: sign-in-state) -> result<web-link, outcome>;
   }
 
   /// The tickets port's reads. A handle is bound to one project, one actor
@@ -2800,10 +2778,6 @@ interface site {
     /// `list`'s: a snapshot reads the tickets that moved last without
     /// listing every one, so it never ends `unread` of `cut` on a big project.
     recent: func(filter: filter, first: u32) -> result<took-ticket-digest, outcome>;
-    /// The newest `first` closed tickets, with `more`, newest `updated`
-    /// first as in `recent`: a page now, the rest later, never
-    /// `unread` of `cut`.
-    recently-closed: func(first: u32) -> result<took-closed-ticket, outcome>;
     /// How many tickets the filter takes, as the site counts them: the
     /// figure keeps rising past any list's bound. `refused` of `unsupported`
     /// for a filter the site's count cannot express; `unread` of `inconsistent`
@@ -2873,11 +2847,6 @@ interface site {
     marks: func(bound: bound) -> result<whole-mark-held, outcome>;
     /// The project's targets, open and closed, whole.
     targets: func(bound: bound) -> result<whole-target, outcome>;
-    /// The tickets of a target, in list order.
-    members: func(target: target-id, bound: bound) -> result<whole-ticket-digest, outcome>;
-    /// Has anything changed since this token. Free on a site that answers
-    /// conditional requests or pushes events.
-    changed: func(since: option<change-token>) -> result<tuple<bool, change-token>, outcome>;
     /// Tickets and notes changed since the cursor, with their text and
     /// close, each list oldest first. `bound` counts both lists together.
     /// Past it, a page of the first changes with `more`, and a `next` that
@@ -2940,12 +2909,8 @@ interface site {
     /// still at this revision, else `conflict` of `changed`. Markers not named
     /// in `markers` are kept.
     edit: func(key: ticket-key, title: option<string>, text: option<string>, markers: marker-edit, since: revision) -> result<web-link, outcome>;
-    /// Open a closed ticket again.
-    reopen: func(key: ticket-key) -> result<_, outcome>;
     /// Set the ticket's type, or take it off.
     set-kind: func(key: ticket-key, kind: option<kind>) -> result<_, outcome>;
-    /// Set the ticket's priority.
-    set-priority: func(key: ticket-key, p: priority) -> result<_, outcome>;
     /// `key` waits on `on`, a ticket or, where the site lets a ticket wait on
     /// one, a change. `refused` of `cycle` when the site sees a loop; `refused`
     /// of `unsupported` for a change on a site that cannot hold it.
@@ -2958,8 +2923,6 @@ interface site {
     assign: func(key: ticket-key, who: account-id) -> result<_, outcome>;
     /// Make `child` a part of `parent`.
     add-part: func(parent: ticket-key, child: ticket-key) -> result<_, outcome>;
-    /// Take `child` out of `parent`'s parts.
-    remove-part: func(parent: ticket-key, child: ticket-key) -> result<_, outcome>;
     /// Make a target. As with `file`, a target that was made is a success,
     /// whatever the site dropped from it.
     new-target: func(title: string, due: option<at>) -> result<target-id, outcome>;
@@ -2997,8 +2960,6 @@ interface site {
     comments-by-id: func(ids: list<comment-id>) -> list<tuple<comment-id, result<comment, outcome>>>;
     /// The edits of a body, oldest first: the approval of a changed text.
     body-edits: func(no: blueprint-no, bound: bound) -> result<whole-edit, outcome>;
-    /// The edits of a comment, oldest first.
-    comment-edits: func(id: comment-id, bound: bound) -> result<whole-edit, outcome>;
     /// The edits of several bodies, one answer for each number in the
     /// order asked, each what `body-edits` gives for it: one that fails
     /// fails alone. An adapter that can ask for several in one request
@@ -3011,8 +2972,6 @@ interface site {
     /// item's failure tells the two apart by this. One that reads each
     /// number on its own has no failure of the read here (Decided 131).
     body-edits-together: func(nos: list<blueprint-no>, bound: bound) -> result<list<tuple<blueprint-no, result<whole-edit, outcome>>>, outcome>;
-    /// The edits of several comments, as `body-edits-of` for bodies.
-    comment-edits-of: func(ids: list<comment-id>, bound: bound) -> list<tuple<comment-id, result<whole-edit, outcome>>>;
     /// The first `first` hits by relevance, with `more`, words only,
     /// escaped by the adapter, as the tickets' `search` read.
     search: func(words: string, within: within, open: option<bool>, first: u32) -> result<took-blueprint-hit, outcome>;
@@ -3021,9 +2980,10 @@ interface site {
     attachments: func(no: blueprint-no) -> result<whole-attachment, outcome>;
     /// The files a text links to on the site's own store, by the same
     /// rule, in the order the text links them, each once: the text of an
-    /// approval record or an accepted reply, not the current body. Pure,
-    /// no request: the ids are those `attachments` gives for a blueprint
-    /// of this text, and a name or size the text does not hold is None.
+    /// approval record or an accepted reply, not the current body. The
+    /// ids are those `attachments` gives for a blueprint of this text:
+    /// the site is asked for their files, as for a blueprint, and a name
+    /// or size the text does not hold is None.
     attachments-in: func(text: string) -> list<attachment>;
     /// One attachment into `into`, at most `limit` bytes.
     ///
@@ -3031,8 +2991,6 @@ interface site {
     /// host sends it through the gate on the call's route and streams the
     /// answer to the caller (10.2). The component never holds the bytes.
     fetch: func(a: attachment-id, limit: string) -> result<outbound, outcome>;
-    /// Has anything changed since this token.
-    changed: func(since: option<change-token>) -> result<tuple<bool, change-token>, outcome>;
     /// Blueprints and comments changed since the cursor, each list oldest
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
@@ -3071,8 +3029,6 @@ interface site {
     /// factory's login under another id is another account. A handle that
     /// cannot tell the factory's account id edits no comment.
     edit-comment: func(id: comment-id, body: string, markers: marker-edit, since: revision) -> result<web-link, outcome>;
-    /// Close the blueprint, done or not.
-    close: func(no: blueprint-no, done: bool) -> result<_, outcome>;
   }
 
   /// The code host port's reads. A handle is bound to one project, one actor
@@ -3093,8 +3049,6 @@ interface site {
     facts: func() -> result<facts, outcome>;
     /// The commit a branch points at; None when there is no such branch.
     branch: func(name: branch) -> result<option<commit-id>, outcome>;
-    /// How `head` stands to `base`.
-    compare: func(base: commit-id, head: commit-id) -> result<compared, outcome>;
     /// A file's bytes at a revision, at most `limit`.
     file: func(path: repo-path, at: rev, limit: string) -> result<list<u8>, outcome>;
     /// The changes the filter takes, whole.
@@ -3103,11 +3057,13 @@ interface site {
     change: func(no: change-no, bound: bound) -> result<change, outcome>;
     /// The files a change changes, whole.
     changed-files: func(no: change-no, bound: bound) -> result<whole-changed-file, outcome>;
-    /// A change's events, oldest first in the site's order: every kind the
-    /// site records. An adapter that cannot give a kind refuses the read
-    /// `refused` of `unsupported`; it never leaves one out (Decided 124). `at`
-    /// does not order them; `more` may be true where only items the adapter
-    /// leaves out remain (Decided 126).
+    /// A change's events, oldest first in the site's order: every kind
+    /// `ChangeHappened` names. An adapter that cannot give one of them refuses
+    /// the read `refused` of `unsupported`; it never leaves one out (Decided
+    /// 124). An event of any other kind may be left out, and so are a review
+    /// not yet submitted and a label no mark can have. `at` does not order
+    /// them; `more` may be true where only items the adapter leaves out remain
+    /// (Decided 126).
     activity: func(no: change-no, window: window) -> result<took-change-event, outcome>;
     /// The reviews of a change, whole, oldest first: what each reviewer
     /// said, never the notes they left on files, which are
@@ -3190,8 +3146,6 @@ interface site {
     /// host sends it through the gate on the call's route and streams the
     /// answer to the caller (10.2). The component never holds the bytes.
     archive: func(at: commit-id, limit: string) -> result<outbound, outcome>;
-    /// Has anything changed since this token.
-    changed: func(since: option<change-token>) -> result<tuple<bool, change-token>, outcome>;
     /// Changes and their comments changed since the cursor, with bodies,
     /// each list oldest first. `bound` counts both lists together. Past
     /// it, a page of the first changes with `more`, and a `next` that
@@ -3235,19 +3189,6 @@ interface site {
     /// Same tag on the same commit is done; elsewhere `conflict` of
     /// `elsewhere`.
     tag: func(name: tag-name, at: commit-id) -> result<_, outcome>;
-    /// The newest status of this name on a commit wins.
-    set-status: func(at: commit-id, status: status) -> result<_, outcome>;
-    /// A release of a tag, as a draft or published. The same tag twice is
-    /// the same release.
-    new-release: func(new: new-release) -> result<posted-release-id, outcome>;
-    /// One file of a release, its bytes from `files` by its sum. The same
-    /// name with the same length is done; with another, `refused` of `exists`.
-    ///
-    /// Its files are not arguments: the adapter reads them through `blobs`, by
-    /// the sums the call names, while the call is in flight (10.2).
-    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;
-    /// A draft made public. Already published is done.
-    publish-release: func(release: release-id) -> result<_, outcome>;
   }
 
   /// The joined reads. A site that serves all three ports answers them with
@@ -3301,11 +3242,15 @@ interface site {
 }
 
 /// An adapter plugin's world: it exports the site and imports only
-/// what the host gives it.
+/// what the host gives it. The credential interface is the factory's
+/// copy beside this file; the plugin exports it from the first build
+/// and refuses every call of it, never answering a credential call
+/// itself (tehas-factory#3325 fills what it will serve).
 world adapter {
   import outcome;
   import http;
   import log;
   import blobs;
   export site;
+  export credential;
 }

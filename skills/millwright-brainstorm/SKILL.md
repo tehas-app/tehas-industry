@@ -49,9 +49,12 @@ person. `mw-mem` stays the millwright's record of cases and outcomes;
 
 ## Verify
 
-Read the issue (`gh issue view <n> -R "$MW_REPO"`) and check it against each
-rule below, on the default branch, not a local checkout. Write the report for
-yourself, blocking items first:
+Read the issue's body (`industry-millwright issue <n> --body`) and check it
+against each rule below, on the default branch, not a local checkout. The chat
+has no login that reads files: a public repository is cloned without one, and
+of a private one no verb gives a file. There, a claim that only the code
+settles is never `OK`: name it as not checked, and ask a person to check it.
+Write the report for yourself, blocking items first:
 
 ```
 FIX  Acceptance criteria: the list sits under subheadings, so it is not read.
@@ -127,8 +130,7 @@ section the owner can read and overrule at once:
 Then the factory's route for a changed issue (`millwright-shape`, the
 adapter's README). A body change ends the person's approval: make the
 change, then hand the issue to the owner in the chat with its link, one line
-for each decision. In a session whose `gh` is an allowed labeller's, the
-body, then the requeue.
+for each decision.
 
 Each decision also gets a line in the next hourly report, `mw-mem act <issue>
 decide "<the decision>"`, and a `vipune add`.
@@ -143,7 +145,7 @@ acted on stays stale until someone else moves it. `mw=<ISO>` on a line says
 you acted since anyone else touched it: do nothing more to it, no second
 comment, hand-over or takeover. List it in the report with what it waits on.
 Act again only when `mw=-`: someone touched it since, so read what they did
-first.
+first: the paragraph under the table says with what.
 
 | Line | What to do |
 | --- | --- |
@@ -153,10 +155,13 @@ first.
 | `stale pull #n ... closed=yes` | Its issue is closed: the work landed another way, or is not wanted. Nothing to take over. Ask a person to close the pull request, naming the issue and what closed it. |
 | `stale pull #n ... takeover=no` | Find why it does not move: failing checks the fixer does not take, review findings nobody answered, a draft whose review did not finish (the pass's "Stuck pull requests"). Leave one comment on it naming the cause and the smallest fix, or a follow-up issue for the work left over through the planner. A change you may not make is an ask. |
 | `mw-mem ask stale` | An ask nobody answered for the hours. On your side of the line: take your own suggested answer, `mw-mem ask answer <id> "<answer> (millwright, unanswered for <hours>h)"`, write it as a decision, and act. On the owner's side: keep it, and list it as overdue in every hourly report. |
-| `mw-mem ask stale`, a line in brackets | An issue whose last ask is settled but which still waits: it carries `needs-human-attention` or `tehas:question`, or nothing changed on it since the answer. Read its comments. Where a person's decision is still owed, ask again (`mw-mem ask add`); where the answer was to leave it, say in the report that a standing owner decision holds it, with the ask's id. Never report it as handled. |
+| `mw-mem ask stale`, a line in brackets | An issue whose last ask is settled but which still waits: it carries `needs-human-attention` or `tehas:question`, or nothing changed on it since the answer. Read its comments (`industry-millwright issue <n> --comments`). Where a person's decision is still owed, ask again (`mw-mem ask add`); where the answer was to leave it, say in the report that a standing owner decision holds it, with the ask's id. Never report it as handled. |
 
 `by=` says who touched it last. When it is the factory's bot, the run left it
-there; when it is a person, read what they said first.
+there; when it is a person, read what they said first. On an issue, use
+`industry-millwright issue <n> --comments`. No verb gives the comments of a
+pull request or the text of its reviews, only their verdict (`industry-millwright
+change <n>`): name the person and the link, and ask what was said.
 
 ## Conflict takeover
 

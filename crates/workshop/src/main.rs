@@ -18,6 +18,8 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use nix::sys::prctl;
+use nix::unistd::{ROOT, User, getuid, setgid, setgroups, setuid};
 use tokio::sync::{broadcast, mpsc};
 use workshop::FactoryConfig;
 use workshop::record;
@@ -31,35 +33,57 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::{Gate, Watched};
 
+mod agent;
+
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
+                              [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
+       industry-workshop agent --pi PROGRAM --home DIR --scratch DIR --keys DIR --shared DIR
+                               --memory FILE
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
   serve   run a millwright per factory of [workshop], and the web server
           of the chat and the landing page
           --repo     the settings repository
-          --state    where the workshop keeps the chat's lines, transcripts and gh's token
+          --state    where the workshop keeps the chat's lines and transcripts
           --secrets  the secrets as files of mode 600, each named by its
                      variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
-                     each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
-                     INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
-                     for the GitHub sign-in, each sender's
+                     each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
+          --keys     the sign-in as root's files of mode 600, in a folder of
+                     mode 700: with it serve must start as root, reads the
+                     adapter's app's key there, and becomes --user before
+                     anything else runs; any of the three still in --secrets
+                     stops the start, as does a start that is not root
+          --user     the user to become; belongs with --keys, and one without
+                     the other stops the start
           --pi       pi's program (pi)
+          --agent    the agent's socket: each pi is started there, as the
+                     agent's own user, and never by serve itself
+          --memory   the millwright's memory the landing page's activity is
+                     read from ($HOME/.local/share/millwright/memory.db);
+                     a link in its place is not followed
           --gate     the SSH host of industry's gate (gate)
           --relay    the relay's URL on this machine, for the assistant in
                      the ticket chats; without it the chats answer nothing
-          --github-api  GitHub's API root (https://api.github.com), for a
-                     stand-in in tests
-          --github-web  GitHub's sign-in root (https://github.com), for a
-                     stand-in in tests
+          --github-api  the code host's API root, for a
+                     stand-in in tests; the adapter's app's reads are not
+                     made yet (I-P26a), so it stands in for nothing until
+                     they are
+          --github-web  github.com's own sign-in root (https://github.com); the
+                     sign-in's link is the vetted entry's, so it stands
+                     in for nothing (I-P15b)
+  agent   one agent session, as the agent's unit starts it on the agent's
+          socket: reads one line, then runs pi on the same stream with its
+          home, scratch and key in these folders, the skills and extensions
+          of --shared linked in, and MW_MEMORY the --memory file
   queue   with no move, read the factory's queue: one line of JSON with
-          order, view, next and paused, generatedAt, when GitHub was last
-          read for it, and age, its seconds now (both null before the first
+          order, view, next and paused, generatedAt, when the adapter was
+          last read for it, and age, its seconds now (both null before the first
           read). With a move, make it, then print the same. The server is at
           INDUSTRY_WORKSHOP_LISTEN, which serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
@@ -89,18 +113,29 @@ const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
 const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 4 << 20;
-/// The user agent the ticket pages' site sends.
-const TICKETS_AGENT: &str = "tehas-industry-workshop";
-
 struct Serve {
     repo: PathBuf,
     state: PathBuf,
     secrets: PathBuf,
+    /// The root's folder of the sign-in files, for the root start of
+    /// [`start_as_root`]; with it the process reads the App's key from
+    /// there as root, becomes `user`, and runs everything else as that
+    /// user. Without it serve reads the App's key from `secrets` itself,
+    /// as the user it was started as.
+    keys: Option<PathBuf>,
+    user: Option<String>,
     pi: PathBuf,
+    /// The agent's socket: pi is started there, as the agent's own user.
+    agent: Option<PathBuf>,
+    /// The millwright's memory, where pi's verbs log their actions. Unset,
+    /// the default under the workshop's own home.
+    memory: Option<PathBuf>,
     gate: String,
     relay: Option<String>,
-    github_api: Option<String>,
-    github_web: Option<String>,
+    /// The rows file the hidden `--adapter-rows` gave, when a test's host
+    /// named one: the sites then open over that file and its folder. It is
+    /// cut in `main` before the verb parses, and stands in no help.
+    rows: Option<PathBuf>,
 }
 
 struct RelayArgs {
@@ -111,6 +146,7 @@ struct RelayArgs {
 
 enum Command {
     Serve(Serve),
+    Agent(agent::Args),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -119,7 +155,7 @@ enum Command {
     Shell(String),
 }
 
-fn parse(args: &[String]) -> Result<Command, String> {
+fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
     match args {
         // As pi calls its shell: `-c` and the command, one argument.
         [flag, command] if flag == "-c" => Ok(Command::Shell(command.clone())),
@@ -128,8 +164,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--pi" | "--gate" | "--relay"
-                    | "--github-api" | "--github-web") => f,
+                    f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
+                    | "--agent" | "--memory" | "--gate" | "--relay" | "--github-api"
+                    | "--github-web") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -146,10 +183,20 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     .map(PathBuf::from)
                     .ok_or_else(|| format!("serve needs {n}"))
             };
+            // The App's reads are cut (I-P26a): the flag stays so a start
+            // that names its stand-in still starts.
             if let Some(api) = flags.get("--github-api")
                 && !(api.starts_with("https://") || api.starts_with("http://"))
             {
                 return Err(format!("--github-api {api:?} is not an http or https URL"));
+            }
+            // The sign-in is cut (I-P15a): the flag stays so a start that
+            // names its stand-in still starts, and the URL is read for its
+            // shape alone until the sign-in comes back (I-P15b).
+            if let Some(web) = flags.get("--github-web")
+                && !(web.starts_with("https://") || web.starts_with("http://"))
+            {
+                return Err(format!("--github-web {web:?} is not an http or https URL"));
             }
             if let Some(relay) = flags.get("--relay")
                 && !relay_url(relay)
@@ -158,17 +205,24 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     "--relay {relay:?} is not an http URL of a loopback address and port"
                 ));
             }
+            for line in gone_flag_notices(&flags) {
+                eprintln!("industry-workshop: {line}");
+            }
             Ok(Command::Serve(Serve {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
+                keys: flags.get("--keys").map(|k| PathBuf::from(*k)),
+                user: flags.get("--user").map(|u| (*u).to_owned()),
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
+                agent: flags.get("--agent").map(PathBuf::from),
+                memory: flags.get("--memory").map(PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
                 relay: flags.get("--relay").map(|r| (*r).to_owned()),
-                github_api: flags.get("--github-api").map(|a| (*a).to_owned()),
-                github_web: flags.get("--github-web").map(|a| (*a).to_owned()),
+                rows,
             }))
         }
+        [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -222,10 +276,18 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+fn main() -> ExitCode {
+    // The test host names the rows file with the hidden argument; the seam's
+    // cutter takes it out before any verb parses its arguments, and twice
+    // or without a value stops the start here, before anything opens.
+    let (args, rows) = match port_site::sites::adapter_rows(std::env::args().skip(1)) {
+        Ok(got) => got,
+        Err(why) => {
+            eprintln!("industry-workshop: {why}");
+            return ExitCode::from(64);
+        }
+    };
+    let command = match parse(&args, rows) {
         Ok(c) => c,
         Err(why) => {
             eprintln!("industry-workshop: {why}");
@@ -233,10 +295,31 @@ async fn main() -> ExitCode {
         }
     };
     match command {
-        Command::Queue { factory, m } => queue_command(&factory, m).await,
-        Command::Serve(s) => serve(s).await,
-        Command::Relay(r) => relay_command(r).await,
+        Command::Queue { factory, m } => run(|| queue_command(&factory, m)),
+        Command::Serve(s) => {
+            // The drop happens here, before the runtime and every thread of
+            // it exist: the sign-in is read as root before it, and nothing
+            // that runs after it runs as root.
+            let handed = match start_as_root(&s) {
+                Ok(h) => h,
+                Err(code) => return code,
+            };
+            run(|| serve(s, handed))
+        }
+        Command::Agent(a) => ExitCode::from(agent::command(a)),
+        Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
+    }
+}
+
+/// `f` on a tokio runtime of its own; the main of each waiting command.
+fn run<F: std::future::Future<Output = ExitCode>>(f: impl FnOnce() -> F) -> ExitCode {
+    match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt.block_on(f()),
+        Err(e) => {
+            eprintln!("industry-workshop: the runtime: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -369,56 +452,20 @@ struct ReadyFactory {
     own_login: Option<String>,
 }
 
-/// GitHub's web flow as the settings and the secrets give it.
-struct WebFlow {
-    web: String,
-    client_id: String,
-    client_secret: redact::Secret,
-}
-
-/// The sites the workshop's own tokens are minted through, one per
-/// repository, each the App's site on the workshop's `program`, built once
-/// and kept.
-fn token_sites(
-    program: &Arc<github_client::ports::Program>,
-    app: &github_client::app::App,
-    api: Option<String>,
-) -> workshop_sync::SiteOf {
-    let (program, app) = (Arc::clone(program), app.clone());
-    let kept: std::sync::Mutex<BTreeMap<String, Arc<dyn tehas_ports::Site>>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    Arc::new(move |repo: &str| {
-        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = kept.get(repo) {
-            return Ok(Arc::clone(site));
-        }
-        let (site, _) = program.app_site(TICKETS_AGENT, repo, app.clone(), api.as_deref(), None)?;
-        kept.insert(repo.to_owned(), Arc::clone(&site));
-        Ok(site)
-    })
-}
-
-/// The App's login, `<slug>[bot]`, as github-client's App setup reads it
-/// (`GET /app` as the App), off the runtime. Which account is the factory's
-/// own is decided by its numeric id and type in the ports, never by this.
-async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result<String, String> {
-    let app = app.clone();
-    let api = api.unwrap_or_else(|| github_client::API.to_owned());
-    tokio::task::spawn_blocking(move || github_client::app::login(&api, TICKETS_AGENT, &app))
-        .await
-        .map_err(|e| format!("who the App is: {e}"))?
-}
-
-/// The numeric id of the App's bot account, read with `Identity::me` on
-/// `home`'s site (`ports::bot_id`): what the workshop gives every site of
-/// its program, so the factory's own account is told by GitHub's type and
-/// that id, never by a login.
-async fn bot_id(sites: &workshop_sync::SiteOf, home: Option<&str>) -> Result<u64, String> {
+/// The numeric id of the App's bot account and its login, read with
+/// `Identity::me` on `home`'s site (`port_site::pass::bot_id`): the id is
+/// what the workshop gives every row's host, so the factory's own account
+/// is told by GitHub's type and that id, never by a login; the login is
+/// what pi is told as the App's own word.
+async fn bot_id(
+    sites: &workshop_sync::SiteOf,
+    home: Option<&str>,
+) -> Result<(u64, String), String> {
     let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
     let site = sites(home)?;
-    github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
+    port_site::pass::bot_id(&site, port_site::callers::WORKSHOP_TOKENS)
         .await
-        .map_err(|o| workshop_sync::github::outcome_says("its read", &o))
+        .map_err(|o| workshop_sync::open_work::outcome_says("its read", &o))
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -427,10 +474,6 @@ struct Ready {
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
-    /// The App, for the ticket pages' sites (tehas's ports), and the API
-    /// root they reach when the command line names one.
-    app: github_client::app::App,
-    github_api: Option<String>,
     gate: Gate,
     /// Whether industry.toml has `[archive]`: the gate's `factory history
     /// <p>` refuses without one, so the achievements history is read only
@@ -438,10 +481,14 @@ struct Ready {
     archive: bool,
     scrub: redact::Known,
     sites: auth::Sites,
-    /// The App's side of GitHub's web flow: where people sign in, and its
-    /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
-    web_flow: WebFlow,
+    /// The client id the sign-in's authorize link names. Not a secret;
+    /// the secret of the pair is the gateway's to hold.
+    client_id: String,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
+    /// Whether the settings register the Obeya annex: only then do they
+    /// give the workshop a row for `workshop::report::REPO`
+    /// (`settings::view::reach`), where debug reports are filed.
+    obeya_annex: bool,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
     /// The annexes the view-list poll asks, from the registry (#2262).
@@ -456,15 +503,17 @@ struct Ready {
     passed: mpsc::UnboundedReceiver<Passed>,
 }
 
-/// The settings pull's gh directory under the state, as
+/// The settings pull's folder under the state, as
 /// `industry-workshop-pull.service` names it.
-const PULL_GH: &str = "pull-gh";
+const PULL_ADAPTER: &str = "pull-adapter";
 
-/// The `owner/name` the settings clone at `repo` was cloned from.
-fn settings_repo(repo: &Path) -> Result<String, String> {
+/// The remote the settings clone at `repo` was cloned from, as `git remote
+/// get-url origin` prints it. The project it names is the sites' to read
+/// (`workshop_sync::open_work::project_of_origin_kept`).
+fn settings_origin(repo: &Path) -> Result<String, String> {
     let dir = repo.to_string_lossy();
     let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
-    let out = std::process::Command::new(words[0])
+    let out = bounded::program(words[0])
         .args(&words[1..])
         .stdin(std::process::Stdio::null())
         .output()
@@ -472,12 +521,10 @@ fn settings_repo(repo: &Path) -> Result<String, String> {
     if !out.status.success() {
         return Err(format!("{}: no origin", repo.display()));
     }
-    let url = String::from_utf8_lossy(&out.stdout);
-    workshop_sync::github::repo_of_remote(&url)
-        .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
+fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     let settings = settings::load(&s.repo).map_err(|p| p.0)?;
     for note in &settings.notes {
         eprintln!("industry-workshop: {note}");
@@ -485,41 +532,31 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let Some(workshop) = settings.workshop.clone() else {
         return Err(vec!["industry.toml: no [workshop]".to_owned()]);
     };
-    if settings.gateway.is_none() {
-        return Err(vec![
-            "industry.toml: [workshop] needs a [gateway]".to_owned(),
-        ]);
-    }
     let mut problems = Vec::new();
-    let app_id = settings::app_id(&settings).unwrap_or_else(|e| {
+    // The App's reads are cut, so nothing mints with the ID; the setting
+    // is still read, and a start that lost it stops here as it did.
+    let _app_id = settings::app_id(&settings).unwrap_or_else(|e| {
         problems.push(e);
         0
     });
     let scrub = redact::Known::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
-        let value = workshop::secret(&s.secrets.join(name))
-            .map_err(|e| problems.push(e))
-            .ok();
-        if let Some(v) = &value {
-            scrub.add(v);
-        }
-        value
+        kept(&scrub, workshop::secret(&s.secrets.join(name)), problems)
     };
-    let pem = secret(settings::GITHUB_APP_KEY, &mut problems);
-    // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
-    // so the workshop does not start without one.
-    let client_id = secret(settings::GITHUB_CLIENT_ID, &mut problems);
-    let client_secret = secret(settings::GITHUB_CLIENT_SECRET, &mut problems);
+    // The App's key is handed, not read here: as root from the keys
+    // folder before the drop, or as the user from the secrets folder.
+    // It is read for the redaction and the start's own check; nothing
+    // mints with it until the credential port returns it (I-P15b,
+    // I-P17b, I-P18b).
+    let _ = kept(&scrub, sign_in.app_key, &mut problems);
+    // The client id the sign-in's link names: no secret, but a start
+    // that lost it can send no one to GitHub, so it stops here too.
+    let client_id = kept(&scrub, sign_in.client_id, &mut problems);
     if workshop.url.is_none() {
         problems.push(
-            "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
+            "industry.toml: [workshop] url is needed: the landing page and the chats answer under it"
                 .to_owned(),
         );
-    }
-    if let Some(pem) = &pem
-        && let Err(e) = github_client::app::jwt(app_id, pem, u64::try_from(net::now()).unwrap_or(0))
-    {
-        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -655,7 +692,9 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
-            gh_config_dir: s.state.join("gh"),
+            repo: c.repo.clone(),
+            backlog: c.backlog.clone(),
+            components: c.components.clone(),
         };
         lines.insert(
             name.clone(),
@@ -683,8 +722,17 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             skills: workshop_sessions::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
-            shell: shell.clone(),
+            // pi's own unit names its shell in its own settings.
+            shell: shell.clone().filter(|_| s.agent.is_none()),
             pass_max_age: Some(fresh_for),
+            agent: s
+                .agent
+                .as_ref()
+                .map(|socket| workshop_sessions::AgentLaunch {
+                    socket: socket.clone(),
+                    model: workshop.model.clone(),
+                }),
+            logins: Default::default(),
         };
         factories.push(ReadyFactory {
             c,
@@ -694,26 +742,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             project,
             tickets: settings.tickets(name),
             milestones: settings.milestones(name),
-            own_login: f.app.as_ref().map(settings::FactoryGithub::login),
+            own_login: f.app.as_ref().map(settings::FactoryAdapter::login),
         });
     }
     if !problems.is_empty() {
         return Err(problems);
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
-    let app = github_client::app::App {
-        id: app_id,
-        pem: pem.unwrap_or_default(),
-    };
     let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
-    let web_flow = WebFlow {
-        client_id: client_id.unwrap_or_default(),
-        client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
-        web: s
-            .github_web
-            .clone()
-            .unwrap_or_else(|| "https://github.com".to_owned()),
-    };
     let sites = auth::Sites {
         origin: workshop.url.clone().unwrap_or_default(),
     };
@@ -721,12 +757,12 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         sites,
-        web_flow,
+        client_id: client_id.unwrap_or_default(),
         obeya,
+        obeya_annex: settings::view::annex::registered(&settings, settings::view::annex::NAME)
+            .is_some(),
         annex_keys,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
-        app,
-        github_api: s.github_api.clone(),
         shift,
         workshop,
         known,
@@ -739,8 +775,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     })
 }
 
-async fn serve(s: Serve) -> ExitCode {
-    let r = match ready(&s) {
+async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
+    // The root start read the three as root before the drop; the plain
+    // start reads them here, as the user it was started as.
+    let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
+    let r = match ready(&s, sign_in) {
         Ok(r) => r,
         Err(problems) => {
             for p in problems {
@@ -777,50 +816,65 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // Every GitHub site of the workshop is on its one program: the ledger
-    // under its state, its notices, the factory's tokens and the board's
-    // cache, so one outage or spent pool holds them all and is said once
-    // (I4 slices 18 and 20a).
-    let program = Arc::new(github_client::ports::Program::new(&s.state));
-    let sites_of = token_sites(&program, &r.app, r.github_api.clone());
+    // Every site of the workshop comes from the seam: the rows file names
+    // the repositories a host stands for, and each site's passes go on that
+    // host's sockets (DS2). The rows not reading stops the start before
+    // anything runs, as any missing setting does (fail closed).
+    let opened = match &s.rows {
+        Some(rows) => port_site::sites::Sites::at(rows, rows.parent().unwrap_or(Path::new("."))),
+        None => port_site::sites::Sites::open(),
+    };
+    let sites = match opened {
+        Ok(sites) => sites,
+        Err(why) => {
+            eprintln!("industry-workshop: {why}");
+            return ExitCode::from(78);
+        }
+    };
+    let sites_of: workshop_sync::SiteOf = {
+        let sites = sites.clone();
+        Arc::new(move |repo: &str| sites.site(repo))
+    };
     // The App's bot account by its numeric id, read once and given to
     // every site, so the factory's own account is told by GitHub's type
-    // and that id, never by a login. Every site of the program holds it in
-    // one cell of the App's (I4 slice 19). Not read, no account is ours
+    // and that id, never by a login. Not read, no account is ours
     // (fail closed): the queues' sites ask again at the start of each sync
-    // until one reads it (`github::ask_me`), and every site of the
-    // workshop takes it from that read, the ticket pages' among them.
-    let bot = match bot_id(&sites_of, r.factories.first().map(|f| f.c.repo.as_str())).await {
-        Ok(id) => Some(id),
-        Err(e) => {
-            eprintln!(
-                "industry-workshop: the App's bot account could not be read, so no account counts as the App's until a sync reads it: {e}"
-            );
-            None
+    // until one reads it and gives it to every site (`open_work::ask_me`).
+    // Its login goes with it, to each place that holds `login`.
+    let login = workshop_sessions::AppLogin::default();
+    let hand = {
+        let (sites, login) = (sites.clone(), login.clone());
+        move |id: u64, read: &str| {
+            sites.bot(id);
+            login.learn(read);
         }
     };
     // One flag for every queue: once one sync reads the App's account, no
-    // other queue asks again, since the program's sites share its id.
-    let me = if bot.is_some() {
-        workshop_sync::github::Me::known()
-    } else {
-        workshop_sync::github::Me::unread()
+    // other queue asks again, since every site of a row answers from the
+    // same host.
+    let home = r.factories.first().map(|f| f.c.repo.as_str());
+    let me = match bot_id(&sites_of, home).await {
+        Ok((id, read)) => {
+            hand(id, &read);
+            workshop_sync::open_work::Me::known()
+        }
+        Err(e) => {
+            eprintln!(
+                "industry-workshop: the adapter's app's bot account could not be read, so no account counts as the adapter's app's until a sync reads it: {e}"
+            );
+            workshop_sync::open_work::Me::unread(hand)
+        }
     };
+    // Each queue reads and writes through the seam's site of its
+    // repository. The seam keeps no reads, so a sync asks its own.
     let mut queues = BTreeMap::new();
     for f in &r.factories {
-        match program.queue_site(
-            TICKETS_AGENT,
-            &f.c.repo,
-            r.app.clone(),
-            r.github_api.as_deref(),
-            bot,
-        ) {
-            Ok((site, kept)) => {
+        match sites_of(&f.c.repo) {
+            Ok(site) => {
                 queues.insert(
                     f.c.repo.clone(),
-                    workshop_sync::github::QueueSite {
+                    workshop_sync::open_work::QueueSite {
                         site,
-                        kept: Some(kept),
                         // Not read at the start: each sync asks again
                         // until one reads it, quietly, and says it once read.
                         me: me.clone(),
@@ -833,32 +887,40 @@ async fn serve(s: Serve) -> ExitCode {
             }
         }
     }
-    // The workshop acts as the App, whose login is what GitHub says it is.
-    let login = match app_login(&r.app, r.github_api.clone()).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("industry-workshop: who the App is: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    tokio::spawn(workshop_sync::keep_token(
-        Arc::clone(&sites_of),
-        s.state.join("gh"),
-        r.scrub.clone(),
-        r.factories.iter().map(|f| f.c.repo.clone()).collect(),
-        workshop_sync::TOKEN_EVERY,
-    ));
-    // The settings pull has a gh directory and a token of its own, which only
-    // reads the settings repository: pi's token covers the factories alone.
-    match settings_repo(&s.repo) {
-        Ok(repo) => {
-            tokio::spawn(workshop_sync::keep_pull_token(
-                Arc::clone(&sites_of),
-                s.state.join(PULL_GH),
-                r.scrub.clone(),
-                repo,
-                workshop_sync::TOKEN_EVERY,
-            ));
+    // The settings pull has a folder and a token of its own, which only
+    // reads the settings repository. No other token is written to a file, and
+    // pi is given none.
+    // The project the settings clone's origin names is read by the rows'
+    // sites, which name nothing while the adapter is not up yet, as on a
+    // host's start: it is asked again apart from the start until one names
+    // it, and the keeper starts then.
+    match settings_origin(&s.repo) {
+        Ok(origin) => {
+            let rows = sites.repositories();
+            let rows = rows.iter().filter_map(|row| sites.site(row).ok()).collect();
+            let (clone, sites_of) = (s.repo.clone(), Arc::clone(&sites_of));
+            let (held, dir, scrub) = (s.rows.clone(), s.state.join(PULL_ADAPTER), r.scrub.clone());
+            tokio::spawn(async move {
+                let waits = |why: &str| {
+                    eprintln!(
+                        "industry-workshop: the settings pull has no token until the adapter names the project: {}: {why}",
+                        clone.display()
+                    );
+                };
+                let every = workshop_sync::TOKEN_EVERY;
+                match workshop_sync::open_work::project_of_origin_kept(rows, &origin, every, waits)
+                    .await
+                {
+                    Ok(repo) => {
+                        workshop_sync::keep_pull_token(sites_of, held, dir, scrub, repo, every)
+                            .await;
+                    }
+                    Err(why) => eprintln!(
+                        "industry-workshop: the settings pull gets no token: {}: {why}",
+                        clone.display()
+                    ),
+                }
+            });
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
     }
@@ -879,10 +941,13 @@ async fn serve(s: Serve) -> ExitCode {
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
     let kept_env = workshop_sessions::KeptEnv::read(|k| std::env::var(k).ok());
+    // The row the sign-in's code is traded on: the first factory's
+    // repository, the same row the App's bot id was read from.
+    let home = r.factories.first().map(|f| f.c.repo.clone());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
-            mut c,
+            c,
             mut spec,
             schedule,
             mcp_key,
@@ -894,15 +959,15 @@ async fn serve(s: Serve) -> ExitCode {
         // The App's own touches do not keep a ticket from going stale, and
         // the factory's bot is the same app unless it has one of its own,
         // whose touches do not either.
-        spec.env.extend(workshop_sessions::app_logins(
-            &login,
-            own_login.as_deref().unwrap_or(&login),
-        ));
+        let factory = own_login
+            .as_deref()
+            .map_or_else(|| login.clone(), Into::into);
+        spec.logins = [login.clone(), factory.clone()];
         machines.insert(
             c.name.clone(),
             workshop_sync::obeya::Machine {
                 millwright: login.clone(),
-                factory: own_login.clone().unwrap_or_else(|| login.clone()),
+                factory,
             },
         );
         // tehas counts a blocked marker from its allowed labellers and from
@@ -911,7 +976,6 @@ async fn serve(s: Serve) -> ExitCode {
         // given it as TEHAS_MILLWRIGHT_APP, which takes the place of the
         // factory's own login. So a marker the factory's own app wrote holds
         // nothing in tehas, and the queue does not count it either (#1195).
-        c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
             kept_env.clone(),
@@ -958,59 +1022,32 @@ async fn serve(s: Serve) -> ExitCode {
         ));
     }
     // Each factory of [workshop] has a site of its own for its ticket pages.
-    let sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
+    let page_sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
     if history.is_none() {
         app.history_off();
     }
-    // The landing site and the chat's each start a GitHub sign-in, so each
-    // has a site of its own with its own callback; the people signed in
-    // are held once for those and the ticket pages' sites.
-    let people = github_client::ports::People::new();
-    let sign_in_origins = [r.sites.site(false), r.sites.site(true)];
-    let mut sign_in_sites = BTreeMap::new();
-    if let Some(home) = watched.first().map(|(w, _)| w.repo.clone()) {
-        for origin in sign_in_origins.into_iter().filter(|o| !o.is_empty()) {
-            // The link a browser is sent to is `https`, as the port's links
-            // are: a stand-in on plain http (a test's) trades the code, and
-            // the link names GitHub's own root.
-            let link_root = if r.web_flow.web.starts_with("https://") {
-                r.web_flow.web.clone()
-            } else {
-                "https://github.com".to_owned()
-            };
-            let client = github_client::ports::SignInClient {
-                web: link_root,
-                exchange: r.web_flow.web.clone(),
-                id: r.web_flow.client_id.clone(),
-                secret: tehas_ports::Secret::new(r.web_flow.client_secret.expose()),
-                callback: auth::callback(&origin),
-            };
-            match program.person_site(
-                TICKETS_AGENT,
-                &home,
-                r.app.clone(),
-                r.github_api.as_deref(),
-                bot,
-                &people,
-                Some(client),
-            ) {
-                Ok(site) => {
-                    sign_in_sites.insert(origin, site);
-                }
-                Err(e) => {
-                    eprintln!("industry-workshop: the sign-in's site: {e}");
-                    return ExitCode::from(78);
-                }
-            }
-        }
-    }
-    app.sign_in_with(Arc::new(
+    // A person signs in, and the code the sign-in carries is traded on the
+    // credential host of the home row (I-P15b): the workshop asks no secret
+    // of the sign-in and holds none, and the token of a signed-in person
+    // lives in this process's memory alone.
+    // The seam's sites lend persons from these sessions: a press asks its
+    // host, the host asks the lender, and the lender answers with the
+    // session's own token, for that pass alone.
+    let auth = Arc::new(
         auth::Auth::new(r.sites)
-            .with_factories(sites)
+            .with_factories(page_sites)
             .with_host_sites(r.workshop.url.is_some()),
-    ));
-    app.sign_in_sites(sign_in_sites, people.clone());
+    );
+    sites.lend_people(web::people_lender(Arc::clone(&auth)));
+    app.sign_in_with(auth);
+    app.sign_in_via(r.client_id);
+    // Where industry has no row yet, the opener's refusal answers the one
+    // plain sentence and nobody signs in (fail closed).
+    app.credential_via(Arc::new(HomeCredentials {
+        sites: sites.clone(),
+        repo: home,
+    }));
     app.senders_with(r.senders);
     // The annexes the list poll asks, and those whose view site is
     // served, for every annex of the registry, not only Obeya's (#2528):
@@ -1023,19 +1060,12 @@ async fn serve(s: Serve) -> ExitCode {
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
-    // Each factory's ticket pages read and press through tehas's ports, on
-    // a site of its repository; the people signed in are held once for all.
+    // Each factory's ticket pages read through tehas's ports, on the seam's
+    // site of its repository. A person's press goes to that site as the
+    // person, its host lending nothing the workshop does not lend (I-P15b).
     let mut ticket_sites = BTreeMap::new();
     for (w, _) in &watched {
-        match program.person_site(
-            TICKETS_AGENT,
-            &w.repo,
-            r.app.clone(),
-            r.github_api.as_deref(),
-            bot,
-            &people,
-            None,
-        ) {
+        match sites_of(&w.repo) {
             Ok(site) => {
                 ticket_sites.insert(w.name.clone(), site);
             }
@@ -1059,21 +1089,20 @@ async fn serve(s: Serve) -> ExitCode {
             ))
         })
         .collect();
-    // Obeya's debug output is filed in its repository as the person, on a
-    // site of that repository with the same people (I4 slice 20b).
-    match program.person_site(
-        TICKETS_AGENT,
-        workshop::report::REPO,
-        r.app.clone(),
-        r.github_api.as_deref(),
-        bot,
-        &people,
-        None,
-    ) {
-        Ok(site) => app.keep_report_site(site),
-        Err(e) => {
-            eprintln!("industry-workshop: the debug report's site: {e}");
-            return ExitCode::from(78);
+    // Obeya's debug output is filed in its repository, on the seam's site
+    // of that repository, as the person who presses. The settings give the
+    // workshop a row for it only when they register the Obeya annex, which
+    // the guide makes optional. With the annex, that site missing is a fault
+    // of the settings and stops the start (78). Without it, the workshop
+    // keeps no report site and starts: a debug report pressed is refused
+    // with words that say no Obeya is set up here (fail closed).
+    if r.obeya_annex {
+        match sites_of(workshop::report::REPO) {
+            Ok(site) => app.keep_report_site(site),
+            Err(e) => {
+                eprintln!("industry-workshop: the debug report's site: {e}");
+                return ExitCode::from(78);
+            }
         }
     }
     app.keep_tickets(
@@ -1088,7 +1117,6 @@ async fn serve(s: Serve) -> ExitCode {
             })
             .collect(),
         ticket_sites,
-        Some(people),
     );
     app.keep_floor(Arc::new(workshop_sync::GateFloor {
         gate: gate.clone(),
@@ -1196,11 +1224,10 @@ async fn serve(s: Serve) -> ExitCode {
         gate,
         usage_factory,
     ));
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    tokio::spawn(workshop_sync::keep_activity(
-        Arc::clone(&app),
-        workshop_sync::memory_path(&home),
-    ));
+    let memory = s.memory.clone().unwrap_or_else(|| {
+        workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
+    });
+    tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}
@@ -1221,6 +1248,172 @@ async fn serve(s: Serve) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// What the workshop reads from the sign-in folder: the App's key, and
+/// the client id the sign-in's link names. The client secret served the
+/// gateway's exchange, a road that is gone; the sign-in's code is traded
+/// on a credential host and needs no secret here (I-P15b, #2926).
+/// `ready` takes this handed: read as root from the keys folder before
+/// the drop, or from the secrets folder as the user.
+struct SignIn {
+    app_key: Result<String, String>,
+    client_id: Result<String, String>,
+}
+
+/// Opens the credential port of the row industry calls home: the first
+/// factory's repository. Each open is one connection to that row's
+/// console socket, under the vetted entry; the workshop keeps nothing
+/// between two. A row that never stood is refused in plain words, and
+/// the sign-in answers its one plain sentence (fail closed).
+struct HomeCredentials {
+    sites: port_site::sites::Sites,
+    repo: Option<String>,
+}
+
+impl web::CredentialOpener for HomeCredentials {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        let Some(repo) = &self.repo else {
+            return Err("no factory: the workshop has no home row to trade a code".to_owned());
+        };
+        let adapter = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
+        )?;
+        self.sites.credentials(repo, &adapter)
+    }
+}
+
+/// The reads, from `dir` as the settings' writes name them.
+fn read_sign_in(dir: &Path) -> SignIn {
+    SignIn {
+        // Both spellings of the key file, the new one first: the owner's
+        // hand renames these, and the read works either way until 2.3.
+        app_key: settings::app_secret_file(dir, settings::AppSecret::Key),
+        client_id: settings::app_secret_file(dir, settings::AppSecret::ClientId),
+    }
+}
+
+/// A secret's value kept for the redaction guard, its read error said as a
+/// problem instead.
+fn kept(
+    scrub: &redact::Known,
+    value: Result<String, String>,
+    problems: &mut Vec<String>,
+) -> Option<String> {
+    match value {
+        Ok(v) => {
+            scrub.add(&v);
+            Some(v)
+        }
+        Err(e) => {
+            problems.push(e);
+            None
+        }
+    }
+}
+
+/// The root start of `serve --keys`: refuse what cannot drop, read the
+/// sign-in as root, then become the named user before anything else runs.
+/// `None` when no root start was asked for: the plain start, where serve
+/// reads every secret as the user it was started as. Fails closed: nothing
+/// of the runtime exists while these lines run, and a drop that cannot be
+/// proved stops the start.
+fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
+    let (keys, name) = match (&s.keys, &s.user) {
+        (Some(keys), Some(name)) => (keys, name),
+        (None, None) => return Ok(None),
+        // One without the other is no start anyone meant.
+        _ => {
+            eprintln!("industry-workshop: serve: --keys and --user belong together");
+            return Err(ExitCode::from(78));
+        }
+    };
+    // The sign-in secrets under either spelling of their owner-held pairs:
+    // the owner's hand renames them, and no file of either spelling belongs
+    // beside the user until 2.3. The secret of the pair is not among them:
+    // the workshop asks none and holds none (I-P15b).
+    let mut names: Vec<&'static str> = Vec::new();
+    for secret in [settings::AppSecret::Key, settings::AppSecret::ClientId] {
+        names.extend(secret.names());
+    }
+    let left: Vec<&'static str> = names
+        .into_iter()
+        .filter(|n| std::fs::symlink_metadata(s.secrets.join(n)).is_ok())
+        .collect();
+    let problems = serve_refusal(getuid().as_raw(), &left);
+    if !problems.is_empty() {
+        for p in problems {
+            eprintln!("industry-workshop: {p}");
+        }
+        return Err(ExitCode::from(78));
+    }
+    // Read as root, before the drop: after it these files are not this
+    // process's to read.
+    let sign_in = read_sign_in(keys);
+    let user = match User::from_name(name) {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            eprintln!("industry-workshop: serve: no user {name:?}");
+            return Err(ExitCode::from(78));
+        }
+        Err(e) => {
+            eprintln!("industry-workshop: serve: {name:?}: {e}");
+            return Err(ExitCode::from(78));
+        }
+    };
+    // The user's own groups and none else: the container's user is made by
+    // useradd with no extra group, so the cleared list is what initgroups
+    // would have set. Then the identity, then a core dump that could carry
+    // what was just read away.
+    let drop = setgroups(&[])
+        .and_then(|()| setgid(user.gid))
+        .and_then(|()| setuid(user.uid))
+        .and_then(|()| prctl::set_dumpable(false));
+    if let Err(e) = drop {
+        eprintln!("industry-workshop: serve: cannot become {name:?}: {e}");
+        return Err(ExitCode::from(1));
+    }
+    // Prove the drop: not root now, and no longer able to be.
+    if getuid() == ROOT || setuid(ROOT).is_ok() {
+        eprintln!("industry-workshop: serve: still able to be root, so nothing was dropped");
+        return Err(ExitCode::from(1));
+    }
+    Ok(Some(sign_in))
+}
+
+/// Why a `serve --keys` must not start, as sentences naming no value: the
+/// three sign-in secrets are read as root and the process becomes the named
+/// user before anything else runs, so a start that is not root cannot do
+/// that, and a sign-in file still lying in `--secrets` means the move is
+/// half-done.
+/// Pure: the uid it is handed stands for the process's own.
+/// The notices a start says for the flags that go without a new name: one
+/// line per flag the start named, the carry table's own words. The flags
+/// still act this release; the line says which release stops reading them.
+fn gone_flag_notices(flags: &BTreeMap<&str, &str>) -> Vec<String> {
+    settings::GONE
+        .iter()
+        .filter(|(kind, name)| *kind == "flag" && flags.contains_key(*name))
+        .filter_map(|(kind, name)| settings::gone_notice(kind, name))
+        .collect()
+}
+
+fn serve_refusal(uid: u32, still_in_secrets: &[&'static str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if uid != 0 {
+        problems.push(
+            "serve --keys must be started as root: it reads the sign-in folder, then becomes the user"
+                .to_owned(),
+        );
+    }
+    for name in still_in_secrets {
+        problems.push(format!(
+            "{name}: still in --secrets; industry workshop create moves it into --keys"
+        ));
+    }
+    problems
+}
+
 /// The first of SIGTERM and SIGINT, by name. A signal that cannot be
 /// watched never comes.
 async fn stop_signal() -> &'static str {
@@ -1239,5 +1432,73 @@ async fn stop_signal() -> &'static str {
     tokio::select! {
         () = wait(SignalKind::terminate()) => "SIGTERM",
         () = wait(SignalKind::interrupt()) => "SIGINT",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gone_flag_notices, serve_refusal};
+    use std::collections::BTreeMap;
+
+    /// A start that names a flag that goes says that flag with the carry
+    /// table's line: the flag, the release that reads it, the one that
+    /// stops, and that it goes without a new name. A start that names
+    /// neither says nothing, and a start that names both says two lines.
+    #[test]
+    fn a_start_that_names_the_gone_flags_says_each_once() {
+        let mut flags = BTreeMap::new();
+        assert!(gone_flag_notices(&flags).is_empty(), "no flag, no line");
+        flags.insert("--github-api", "https://api.github.com");
+        let lines = gone_flag_notices(&flags);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line.contains("--github-api"), "{line}");
+        assert!(line.contains(settings::carry::DEPRECATED_IN), "{line}");
+        assert!(line.contains(settings::carry::REMOVED_IN), "{line}");
+        assert!(
+            line.contains("without a new one"),
+            "{line}: the flag goes, it is not renamed"
+        );
+        flags.insert("--github-web", "https://github.com");
+        assert_eq!(gone_flag_notices(&flags).len(), 2, "one line per flag");
+    }
+
+    const THREE: [&str; 3] = [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ];
+
+    /// A root start whose --secrets holds none of the three reads the sign-in
+    /// folder and becomes the user: nothing refuses it.
+    #[test]
+    fn a_root_start_with_the_sign_in_moved_is_not_refused() {
+        assert!(serve_refusal(0, &[]).is_empty());
+    }
+
+    /// A start that is not root cannot read the root's folder and drop: it is
+    /// refused with its sentence, whatever the folder holds.
+    #[test]
+    fn a_start_that_is_not_root_is_refused() {
+        let why = serve_refusal(1000, &[]);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains("root"), "{why:?}");
+    }
+
+    /// A sign-in file still lying in the secrets stops the start; the
+    /// sentence names the variable, never a value.
+    #[test]
+    fn a_sign_in_still_lying_in_the_secrets_is_refused() {
+        let why = serve_refusal(0, &[THREE[1]]);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].contains(THREE[1]), "{why:?}");
+        assert!(!why[0].contains("client-secret"), "{why:?}");
+    }
+
+    /// Both at once say both.
+    #[test]
+    fn both_problems_are_said() {
+        let why = serve_refusal(1000, &THREE);
+        assert_eq!(why.len(), 1 + THREE.len(), "{why:?}");
     }
 }

@@ -20,8 +20,7 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use github_client::ports::mark_of;
-use queue::ticket::{self, Action, Hold, Said, Ticket};
+use queue::ticket::{self, Action, Hold, Said, Ticket, mark_of};
 use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
@@ -77,7 +76,8 @@ pub const REPLY_SAID: &str = "Your reply is sent to the planner. It reads it on 
 /// seconds.
 pub const PENDING_STALE: i64 = 30 * 60;
 /// What a press on a ticket of a factory kept by labels alone says.
-pub const LABELS_ONLY: &str = "This factory's tickets are kept on GitHub alone. Change it there.";
+pub const LABELS_ONLY: &str =
+    "This factory's tickets are not changed here. Change it on the issue's own page.";
 
 /// An issue number as a page names it: digits, no leading zero, from 1 to
 /// [`ISSUE_MAX`].
@@ -141,8 +141,8 @@ pub struct Setup {
     pub factory: String,
     pub repo: String,
     pub tickets: settings::Tickets,
-    /// The accounts tehas takes work from: its allowed labellers and the
-    /// chat's login.
+    /// The accounts tehas takes work from beside the App's: its allowed
+    /// labellers.
     pub markers: BTreeSet<String>,
     /// The millwright's login and the factory's, whose marked comments are
     /// the machine's: whose ask is open, and whose park ends it.
@@ -154,12 +154,14 @@ impl Setup {
         self.tickets == settings::Tickets::Managed
     }
 
-    /// Whether tehas takes work from `login`: one of `markers`, in any
-    /// case. A person's login is the identity port's, folded to lower
+    /// Whether tehas takes work from `login`: one of `markers` or the App's
+    /// own, in any case. A person's login is the identity port's, folded to lower
     /// case, while `TEHAS_ALLOWED_LABELERS` keeps the spelling it was
     /// written in, as GitHub's own labels are matched to it.
     pub fn takes_from(&self, login: &str) -> bool {
-        self.markers.iter().any(|m| m.eq_ignore_ascii_case(login))
+        let app = &*self.machine.millwright;
+        let mut takes = self.markers.iter().map(String::as_str).chain([app]);
+        !login.is_empty() && takes.any(|m| m.eq_ignore_ascii_case(login))
     }
 }
 
@@ -309,10 +311,10 @@ fn login(a: Option<&Account>) -> Option<&str> {
     a.map(|a| a.login.as_str())
 }
 
-/// The ticket's live hold, as the queue reads it (`github::hold_of`): its
+/// The ticket's live hold, as the queue reads it (`open_work::hold_of`): its
 /// hold comments against the newest approval mark put on in its history.
 pub fn hold_of(item: &WorkItem) -> Option<Hold> {
-    crate::github::hold_of(item).map(|(h, _)| h)
+    crate::open_work::hold_of(item).map(|(h, _)| h)
 }
 
 /// Whether an action needs an account the factory takes work from: each
@@ -1154,19 +1156,19 @@ pub fn milestone(item: &WorkItem) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-fn carries(item: &WorkItem, label: &str) -> bool {
-    let mark = mark_of(label);
-    item.ticket.digest.marks.contains(&mark)
-}
-
 /// Whether a done ticket shipped: the factory said so with its shipped
-/// label, or a merged pull request closed it.
+/// mark, or a merged pull request closed it.
 pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
-    carries(item, ticket::SHIPPED)
+    item.ticket
+        .digest
+        .marks
+        .contains(&Mark::State(tehas_ports::State::Shipped))
         || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
-/// Whether a planning flow's label is on the ticket.
+/// Whether a planning flow's mark is on the ticket.
 pub fn planning_labels(item: &WorkItem) -> bool {
-    carries(item, ticket::PLAN) || carries(item, ticket::REFINE)
+    let marks = &item.ticket.digest.marks;
+    marks.contains(&Mark::Act(tehas_ports::Act::Plan))
+        || marks.contains(&Mark::Act(tehas_ports::Act::Refine))
 }

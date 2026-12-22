@@ -8,7 +8,6 @@
 
 use std::collections::BTreeSet;
 
-use queue::ticket::NEEDS_PERSON;
 use serde_json::{Value, json};
 use tehas_ports::{
     BlueprintNo, ChangeState, Comment, Marker, MarkerKind, MillwrightAction, WorkItem,
@@ -82,13 +81,11 @@ fn parks(c: &Comment, n: u64) -> bool {
 /// parent's `reads_answers` rules: an open ticket that waits for a person,
 /// with no cycle, planning session or start on it.
 fn reads_answers(item: &WorkItem) -> bool {
-    let carries = |label: &str| {
-        item.ticket
-            .digest
-            .marks
-            .contains(&github_client::ports::mark_of(label))
-    };
-    ticket_chat::is_open(item) && carries(NEEDS_PERSON) && !BUSY.iter().any(|l| carries(l))
+    let marks = &item.ticket.digest.marks;
+    let carries = |m: &tehas_ports::Mark| marks.contains(m);
+    ticket_chat::is_open(item)
+        && carries(&tehas_ports::Mark::State(tehas_ports::State::NeedsPerson))
+        && !BUSY.iter().any(carries)
 }
 
 /// Where the millwright's ask on ticket `n` that it still waits on is among

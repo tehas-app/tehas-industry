@@ -23,15 +23,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use github_client::ports::{self, Program};
+use port_site::pass::{Marked, marked};
+use port_site::{callers, pass, sites::Sites};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tehas_ports::{
-    AccountKind, Actor, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark, MarkName,
-    MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, Standing, TicketKey,
-    Unread, Within,
+    AccountKind, Actor, At, Blueprint, BlueprintNo, Body, Depth, Filter, Got, Identity, Mark,
+    MarkName, MarkSpec, Marker, MarkerKey, NewTicket, Outcome, Priority, Scope, Site, SitePage,
+    Standing, TicketKey, Unread, WebLink, Within,
 };
+use ticket_text::Home;
 
 /// The labels a field report carries, besides its priority's.
 pub use queue::ticket::INDUSTRY_OM as LABEL;
@@ -109,11 +111,28 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
     })
 }
 
-/// The title and body as filed on `repo`: through the neutral pass, the
+/// Where `repo`'s texts are filed, from the address of its page. Err: the
+/// address names no host or no path, so no link could be told from a foreign
+/// one.
+pub fn home<'a>(repo: &'a str, page: &'a WebLink) -> Result<Home<'a>, String> {
+    let whole = page.as_str();
+    let address = whole.split(['?', '#']).next().unwrap_or_default();
+    address
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(host, path)| (host, path.trim_matches('/')))
+        .filter(|(host, path)| !host.is_empty() && !path.is_empty())
+        .map(|(host, path)| Home { repo, host, path })
+        .ok_or_else(|| format!("{whole:?} is no page of a project"))
+}
+
+/// The title and body as filed at `home`: through the neutral pass, the
 /// title cut to [`ticket_text::TITLE_CHARS`], the head line first. The
-/// marker is not in it: it goes beside the text ([`marker`]). A body over
-/// [`BODY_CHARS`] after the pass is refused, and so is a text that still
-/// holds a marker of tehas's or industry's, which the adapter writes alone.
+/// marker is not in it: it goes beside the text ([`marker`]), so the body
+/// ends in no white space and starts with no blank line: the adapter
+/// refuses a text beside a marker that its reader would trim. A body over
+/// [`BODY_CHARS`] after the pass is refused. Whether a marker still stands
+/// in what this gives, the site says ([`Tracker::marked`]).
 /// A title or body that holds what looks like a secret is refused too,
 /// naming its shape and never its value: a draft quotes the live product's
 /// logs, and a masked one would file a report with a hole in it, so the
@@ -121,9 +140,9 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// again after the pass: the pass drops hidden characters, which can join
 /// a value split in two, and its quoting of a mention can cut an address
 /// that holds a password.
-pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
-    let title = ticket_text::neutral(&d.title, repo);
-    let body = ticket_text::neutral(&d.body, repo);
+pub fn text(d: &Draft, home: &Home) -> Result<(String, String), String> {
+    let title = ticket_text::neutral(&d.title, home);
+    let body = ticket_text::neutral(&d.body, home);
     for (part, raw, passed) in [("title", &d.title, &title), ("body", &d.body, &body)] {
         if let Some(shape) = redact::holds_secret(raw).or_else(|| redact::holds_secret(passed)) {
             return Err(format!(
@@ -135,10 +154,10 @@ pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
     if body.chars().count() > BODY_CHARS {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }
-    let body = format!("{HEAD}\n\n{}\n", body.trim_end());
-    if ports::holds_marker(&body) || ports::holds_marker(&title) {
-        return Err("the text holds a marker of tehas's or industry's".to_owned());
-    }
+    let body = match body.trim_end() {
+        "" => HEAD.to_owned(),
+        body => format!("{HEAD}\n\n{body}"),
+    };
     Ok((title.trim().to_owned(), body))
 }
 
@@ -245,6 +264,12 @@ pub fn step(entry_digest: &str, entry_name: &str, d: &Draft, s: &State) -> Step 
 /// ([`OnPorts`]), a record in tests.
 #[allow(async_fn_in_trait)]
 pub trait Tracker {
+    /// The address of the project's page. Err: it could not be read, or the
+    /// site gives none. Nothing is asked of GitHub for it.
+    async fn project_page(&self) -> Result<WebLink, String>;
+    /// Whether `text`, as it would be filed, holds a marker. Nothing is
+    /// asked of GitHub for it.
+    async fn marked(&self, text: &str) -> Marked;
     /// The issue labelled [`LABEL`] that holds `fingerprint`'s marker, if
     /// any, open or closed. `since` is when the write it settles began, in
     /// seconds, when the state says.
@@ -277,8 +302,34 @@ pub struct Report {
     pub problems: Vec<String>,
 }
 
+/// Which part of a draft as filed still holds a marker, if one does. Err:
+/// `tracker` cannot tell.
+async fn holds<T: Tracker>(
+    tracker: &T,
+    title: &str,
+    body: &str,
+) -> Result<Option<&'static str>, String> {
+    for (part, text) in [("title", title), ("body", body)] {
+        match tracker.marked(text).await {
+            Marked::No => {}
+            Marked::Yes => return Ok(Some(part)),
+            Marked::Untold => {
+                return Err(format!(
+                    "the site could not be asked whether the {part} holds a marker; not filed"
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// One pass: every new draft in `entries` to `tracker`, `state` updated as
-/// each write ends. `now` stamps a pending write.
+/// each write ends. `now` stamps a pending write. A draft is asked about
+/// before anything of it is looked for or written, so one that is skipped
+/// for good costs GitHub nothing, on this pass or a later one. The project's
+/// page is asked for once, before the first draft's text is made. While it
+/// does not read the pass ends with nothing filed and nothing recorded: what
+/// `text` refuses is never read again, and these drafts are not at fault.
 pub async fn intake<T: Tracker>(
     entries: &[Entry],
     repo: &str,
@@ -288,11 +339,77 @@ pub async fn intake<T: Tracker>(
     save_state: &mut dyn FnMut(&State) -> Result<(), String>,
 ) -> Report {
     let mut r = Report::default();
+    let mut page: Option<WebLink> = None;
     for e in entries {
         let d = match parse(&e.text) {
             Ok(d) => d,
             Err(why) => {
                 r.problems.push(format!("{}: skipped: {why}", e.name));
+                continue;
+            }
+        };
+        if step(&e.digest, &e.name, &d, state) == Step::Done {
+            if !state.files.contains_key(&e.name) {
+                // The record of the done file is written into the state
+                // before the save that must carry it: a save that fails
+                // here loses the record and the next pass redoes the
+                // write believing none was kept, so the failure is said
+                // and the pass stops, as at every other save site.
+                state.files.insert(e.name.clone(), e.digest.clone());
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
+            }
+            continue;
+        }
+        if page.is_none() {
+            page = match tracker.project_page().await {
+                Ok(read) => Some(read),
+                Err(why) => {
+                    r.problems.push(format!("{why}; nothing filed"));
+                    return r;
+                }
+            };
+        }
+        let home = match page.as_ref().map(|page| home(repo, page)) {
+            Some(Ok(home)) => home,
+            Some(Err(why)) => {
+                r.problems.push(format!("{why}; nothing filed"));
+                return r;
+            }
+            None => return r,
+        };
+        let checked = match text(&d, &home) {
+            Ok((title, body)) => match holds(tracker, &title, &body).await {
+                Ok(None) => Ok((title, body)),
+                Ok(Some(part)) => Err(format!(
+                    "the {part} still holds a marker: the adapter writes markers alone"
+                )),
+                // Not recorded: the draft may be a plain one, so the next
+                // pass asks again.
+                Err(why) => {
+                    r.problems.push(format!("{}: {why}", e.name));
+                    continue;
+                }
+            },
+            Err(why) => Err(why),
+        };
+        let (title, body) = match checked {
+            Ok(t) => t,
+            Err(why) => {
+                // Said once: this version of the file is never filed and
+                // nothing of it is re-written; the digest is recorded so no
+                // later pass says it again. Dropping a failed save here
+                // would cost a lost record and a pass reporting itself
+                // clean while the next pass says it again. So the save
+                // below speaks its failure and the pass stops.
+                r.problems.push(format!("{}: skipped: {why}", e.name));
+                state.files.insert(e.name.clone(), e.digest.clone());
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
                 continue;
             }
         };
@@ -325,38 +442,8 @@ pub async fn intake<T: Tracker>(
         }
         let s = step(&e.digest, &e.name, &d, state);
         if s == Step::Done {
-            if !state.files.contains_key(&e.name) {
-                // The record of the done file is written into the state
-                // before the save that must carry it: a save that fails
-                // here loses the record and the next pass redoes the
-                // write believing none was kept, so the failure is said
-                // and the pass stops, as at every other save site.
-                state.files.insert(e.name.clone(), e.digest.clone());
-                if let Err(why) = save_state(state) {
-                    r.problems.push(why);
-                    return r;
-                }
-            }
             continue;
         }
-        let (title, body) = match text(&d, repo) {
-            Ok(t) => t,
-            Err(why) => {
-                // Said once: this version of the file is never filed and
-                // nothing of it is re-written; the digest is recorded so no
-                // later pass says it again. Dropping a failed save here
-                // would cost a lost record and a pass reporting itself
-                // clean while the next pass says it again. So the save
-                // below speaks its failure and the pass stops.
-                r.problems.push(format!("{}: skipped: {why}", e.name));
-                state.files.insert(e.name.clone(), e.digest.clone());
-                if let Err(why) = save_state(state) {
-                    r.problems.push(why);
-                    return r;
-                }
-                continue;
-            }
-        };
         let labels = vec![LABEL.to_owned(), queue::ticket::om(&d.priority)];
         state.pending.insert(d.fingerprint.clone(), now.to_owned());
         if let Err(why) = save_state(state) {
@@ -394,6 +481,9 @@ pub async fn intake<T: Tracker>(
     }
     r
 }
+
+/// How long one question of a text's markers may take, in seconds.
+const ASK: i64 = 60;
 
 /// How many hits of the fingerprint's text a search looks at: one issue
 /// is filed for a fingerprint, so a few are plenty.
@@ -512,30 +602,55 @@ fn number_of(key: &TicketKey) -> Option<u64> {
 /// GitHub as the industry's App, on one repository: the adapter's site of
 /// it, the App's agent acting (I4 slice 21).
 pub struct OnPorts {
+    /// Given the App's account id before a look for what om filed.
+    sites: Sites,
     site: Arc<dyn Site>,
 }
 
 impl OnPorts {
-    pub fn new(site: Arc<dyn Site>) -> OnPorts {
-        OnPorts { site }
+    /// The tracker of `repo`. Err, in plain words: no row names it.
+    pub fn new(sites: &Sites, repo: &str) -> Result<OnPorts, String> {
+        Ok(OnPorts {
+            site: sites.site(repo)?,
+            sites: sites.clone(),
+        })
     }
 
     /// One pass of the site as om, its outcome in om's words after `what`.
     async fn pass<T: Send + 'static>(
         &self,
         what: &'static str,
-        run: impl FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+        run: impl FnOnce(&pass::Handles) -> Got<T> + Send + 'static,
     ) -> Result<T, String> {
-        ports::blocking(&self.site, ports::OM, run)
+        pass::blocking(&self.site, callers::OM, run)
             .await
             .map_err(|o| format!("{what}: {}", o.line()))
     }
 }
 
 impl Tracker for OnPorts {
+    async fn project_page(&self) -> Result<WebLink, String> {
+        self.pass("the address of the project's page", |h| {
+            h.read_page(&SitePage::Project)
+        })
+        .await?
+        .ok_or_else(|| "the site gives no address of the project's page".to_owned())
+    }
+
+    /// Asked in a view of its own, whose [`ASK`] bounds the question and
+    /// its repeats together.
+    async fn marked(&self, text: &str) -> Marked {
+        let site = Arc::clone(&self.site);
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || marked(&site.until(At::new(net::now() + ASK)), &text))
+            .await
+            .unwrap_or(Marked::Untold)
+    }
+
     /// The issue om filed for the fingerprint, open or closed. The App's
-    /// bot account is read first (`Identity::me`), since only what it wrote
-    /// is ours. Then the issues carrying [`LABEL`] whose text or a comment
+    /// bot account is read first (`Identity::me`) and its id given to the
+    /// sites, since only what it wrote is ours and the site tells it by
+    /// that id. Then the issues carrying [`LABEL`] whose text or a comment
     /// of ours holds the fingerprint's marker (`find_marked`): written by
     /// the bot and unedited, or last edited by it or by an account of
     /// Triage standing or higher ([`vouched`] here). If that read
@@ -560,9 +675,13 @@ impl Tracker for OnPorts {
             "tehas-om",
             queue::ticket::OM_FINGERPRINT
         );
-        self.pass("the search for its marker", move |h| {
+        let what = "the search for its marker";
+        let (id, _) = pass::bot_id_as(&self.site, callers::OM, by())
+            .await
+            .map_err(|o| format!("{what}: {}", o.line()))?;
+        self.sites.bot(id);
+        self.pass(what, move |h| {
             let mut who = h.identity(&by())?;
-            who.me()?;
             let mut t = h.tickets(&by())?;
             let mut b = h.blueprints(&by())?;
             let mut found = match t.find_marked(&om, &kind, &key, None) {
@@ -625,7 +744,7 @@ impl Tracker for OnPorts {
                 w.file(&new)
             })
             .await?;
-        number_of(&posted.id).ok_or_else(|| "GitHub's answer has no issue number".to_owned())
+        number_of(&posted.id).ok_or_else(|| "the adapter's answer has no issue number".to_owned())
     }
 
     /// Makes each label exist, puts the labels on, then comments on the
@@ -673,14 +792,17 @@ pub enum Stop {
 /// `industry om intake`: one pass over every factory with `[om]`. True when
 /// every draft read was filed or already filed.
 ///
-/// Each factory's repository is reached through the adapter's site of it,
-/// built on `program`: the host programs' ledger, notices and tokens.
+/// Each factory's repository is reached through the seam's site of its
+/// row: the rows file names the repository, the row's sockets reach the
+/// host, and the host holds the tokens. The `repo` and `secrets` the
+/// command is passed stood for the App's own minting; the wiring that
+/// hands them in goes with its own change (I5), so they stand unused
+/// here.
 pub async fn once(
     s: &settings::Settings,
-    repo: &Path,
+    _repo: &Path,
     state: &Path,
-    secrets: &Path,
-    program: &Program,
+    _secrets: &Path,
     say: &mut dyn FnMut(&str),
 ) -> Result<bool, Stop> {
     let factories: Vec<_> = s
@@ -692,16 +814,13 @@ pub async fn once(
         say("no factory has [om]; nothing to read");
         return Ok(true);
     }
-    let shared = provision::create::shared_tokens(secrets, repo).map_err(Stop::Settings)?;
-    let id = settings::app_id(s).map_err(Stop::Settings)?;
-    let app = github_client::App::from(id, &settings::app_key(&shared).map_err(Stop::Settings)?)
-        .map_err(Stop::Settings)?;
+    let sites = Sites::open().map_err(Stop::Settings)?;
     let mut clean = true;
     for (f, outbox) in factories {
         if f.app.is_some() {
             // Its own App's key is in its own layer; v1 files as industry's only.
             say(&format!(
-                "{}: has its own [github] app; field reports are filed as industry's App only, skipped",
+                "{}: has its own [adapter] app; field reports are filed as the adapter's app of industry only, skipped",
                 f.name
             ));
             clean = false;
@@ -728,9 +847,8 @@ pub async fn once(
                 continue;
             }
         };
-        let gh = match program.app_site(provision::github::AGENT, &f.repo, app.clone(), None, None)
-        {
-            Ok((site, _)) => OnPorts::new(site),
+        let gh = match OnPorts::new(&sites, &f.repo) {
+            Ok(gh) => gh,
             Err(why) => {
                 say(&format!("{}: {why}", f.name));
                 clean = false;
@@ -787,6 +905,12 @@ mod tests {
     }
 
     impl Tracker for Record {
+        async fn project_page(&self) -> Result<WebLink, String> {
+            WebLink::new("https://code.test/o/shop").map_err(|_| "no link".to_owned())
+        }
+        async fn marked(&self, _text: &str) -> Marked {
+            Marked::No
+        }
         async fn find(
             &self,
             _fingerprint: &str,
@@ -840,6 +964,29 @@ mod tests {
         assert!(matches!(&m, Marker::Project { name, .. } if name.as_str() == "industry:om"));
     }
 
+    /// The adapter refuses a text beside a marker that its reader would
+    /// trim, so the body filed and noted beside om's marker neither ends
+    /// in white space nor starts with a blank line, whatever the draft's
+    /// body ends or starts with.
+    #[test]
+    fn the_composed_body_reads_back_as_sent() {
+        let page = WebLink::new("https://code.test/o/shop").unwrap();
+        let home = home("o/shop", &page).unwrap();
+        for body in [
+            "## Seen\n\n- a line\n",
+            "a line  \n\n \n",
+            "\n\nlate start\n",
+            "",
+            " \n",
+        ] {
+            let mut d = parse(&draft("file", FP, "p3")).unwrap();
+            d.body = body.into();
+            let (_, text) = text(&d, &home).unwrap();
+            assert_eq!(text.trim_end(), text, "{body:?}");
+            assert!(text.starts_with(HEAD), "{body:?}: {text:?}");
+        }
+    }
+
     #[test]
     fn parse_refuses_what_is_not_a_draft() {
         assert!(parse(&draft("file", FP, "p3")).is_ok());
@@ -862,7 +1009,6 @@ mod tests {
         let (title, body, labels) = t.opened.borrow()[0].clone();
         assert_eq!(title, "shop: TimeoutError in charge");
         assert!(body.starts_with("Filed by tehas-om"));
-        assert!(!github_client::ports::holds_marker(&body), "{body}");
         assert_eq!(labels, vec!["om".to_string(), "om:p1".to_string()]);
         assert!(labels.iter().all(|l| !l.starts_with("tehas:")));
     }

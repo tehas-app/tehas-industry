@@ -1,16 +1,33 @@
 //! `industry om intake` through the adapter's ports (I4 slice 21): each
-//! pass runs on tehas's fake site, one `World` per repository, so what om
-//! reads and writes is the ports' own values.
+//! pass drives om over the test host's sockets, with tehas's fake site
+//! served behind them, one `World` per repository, so what om reads and
+//! writes is the ports' own values, reached as a host reaches them.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use industry::om::{self, Entry, OnPorts, Report, State};
+use port_site::testing::{ById, Hosts};
 use sha2::{Digest, Sha256};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote};
-use tehas_ports::{Body, Mark, MarkName, MarkSpec, NewTicket, Site, TicketKey, Write};
+use tehas_ports::fake::{
+    FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Op, TicketSpec, TicketsOp, World, Wrote,
+};
+use tehas_ports::{
+    AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, CodeHost,
+    CodeHostWrites, Got, Identity, Mark, MarkName, MarkSpec, MeterRow, Named, NewTicket, Realm,
+    Site, SitePage, Standing, TicketKey, TicketWrites, Tickets, WebLink, Write,
+};
+use ticket_text::Home;
 
 const FP: &str = "55e9e1dd33558317";
 const REPO: &str = "o/shop";
+/// Where the fake site says the project's page is.
+const HOME: Home = Home {
+    repo: REPO,
+    host: "fake.test",
+    path: REPO,
+};
 
 fn draft(action: &str, prio: &str) -> String {
     serde_json::json!({"om": 1, "draft": {
@@ -45,8 +62,15 @@ fn key(n: u64) -> TicketKey {
     TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
 }
 
+/// One intake pass: `site` served on the sockets of `REPO`'s row, and om
+/// reaching it as a host does, through the seam's site of the row.
 async fn pass(entries: &[Entry], state: &mut State, site: Arc<dyn Site>) -> Report {
-    let tracker = OnPorts::new(site);
+    pass_on(entries, state, &Hosts::of(&[(REPO, site)])).await
+}
+
+/// One intake pass over `hosts`.
+async fn pass_on(entries: &[Entry], state: &mut State, hosts: &Hosts) -> Report {
+    let tracker = OnPorts::new(&hosts.sites(), REPO).expect("the row is there");
     let mut save = |_: &State| Ok(());
     om::intake(entries, REPO, state, &tracker, "now", &mut save).await
 }
@@ -147,6 +171,35 @@ async fn the_fingerprints_text_finds_an_issue_whose_marker_does_not_read() {
     let r = pass(&[entry("a.json", draft("file", "p3"))], &mut st, site(&w)).await;
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(filed(&w).is_empty());
+    assert_eq!(st.issues.get(FP), Some(&9));
+}
+
+/// The same on a host that tells the App's own account by the id each call
+/// names, as a real one does: om reads its id and gives it to its sites, so
+/// what it filed is its own and is not filed twice
+/// (tehas-app/tehas-industry#3114).
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_tells_the_app_by_its_id_finds_oms_own_filing() {
+    let world = |kind| {
+        shop()
+            .with_account(FACTORY, kind, Standing::Write)
+            .ticket(9, |t| {
+                t.title("shop: TimeoutError")
+                    .text(&escaped())
+                    .mark(label("om"))
+            })
+    };
+    let (named, unnamed) = (world(AccountKind::Ours), world(AccountKind::Bot));
+    let row = ById {
+        id: FACTORY_ID,
+        named: site(&named),
+        unnamed: site(&unnamed),
+    };
+    let hosts = Hosts::by_id(&[(REPO, row)], None);
+    let mut st = pending();
+    let r = pass_on(&[entry("a.json", draft("file", "p3"))], &mut st, &hosts).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(filed(&named).is_empty() && filed(&unnamed).is_empty());
     assert_eq!(st.issues.get(FP), Some(&9));
 }
 
@@ -275,7 +328,7 @@ fn a_tehas_om_body_keeps_its_fence_and_loses_its_own_mentions() {
         title: "shop: TimeoutError in charge".into(),
         body: body.into(),
     };
-    let (_, out) = om::text(&d, REPO).unwrap();
+    let (_, out) = om::text(&d, &HOME).unwrap();
     // The fence is code: kept as written.
     assert!(
         out.contains("```\n>17 | raise TimeoutError(@someone)\n```"),
@@ -286,21 +339,302 @@ fn a_tehas_om_body_keeps_its_fence_and_loses_its_own_mentions() {
     // The draft's own marker is escaped by the pass, as 1.0 filed it, so it
     // is text: the adapter writes industry's marker beside the text.
     assert!(!out.contains("<!--"), "{out}");
-    assert!(!github_client::ports::holds_marker(&out), "{out}");
+}
+
+/// A site that knows the texts `known` takes as holding a marker, and is
+/// the inner site for all else. Which words make a marker is the adapter's
+/// to know: what stands here is that om asks, with the text as it would be
+/// filed, and does as it is told.
+struct Knows<F>(Arc<dyn Site>, F);
+
+impl<F: Fn(&str) -> bool + Send + Sync> Site for Knows<F> {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.0.tickets(by, caller)
+    }
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.0.ticket_writes(by, caller)
+    }
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.0.blueprints(by, caller)
+    }
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.0.blueprint_writes(by, caller)
+    }
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.0.code_host(by, caller)
+    }
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.0.code_host_writes(by, caller)
+    }
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(by, caller)
+    }
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.0.board(by, caller)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn holds_marker(&self, text: &str) -> bool {
+        (self.1)(text)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        self.0.until(until)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+}
+
+/// A draft file of `title` and `body`.
+fn entry_with(title: &str, body: &str) -> Entry {
+    let text = serde_json::json!({"om": 1, "draft": {
+        "action": "file", "fingerprint": FP, "priority": "p3",
+        "title": title, "body": body,
+    }})
+    .to_string();
+    entry("a.json", text)
+}
+
+/// A draft whose `part` holds `marker` is skipped and said once, on a first
+/// pass and on one after a write that was begun and never seen to end; and
+/// nothing at all is asked of GitHub, on that pass or the next.
+async fn skipped_and_said_once(part: &str, marker: &'static str, e: Entry) {
+    for mut st in [State::default(), pending()] {
+        let w = shop();
+        let github = Arc::new(Faulty::new(FakeSite::new(&w)));
+        let knows = || -> Arc<dyn Site> {
+            Arc::new(Knows(github.clone(), move |t: &str| t.contains(marker)))
+        };
+        let r = pass(std::slice::from_ref(&e), &mut st, knows()).await;
+        assert_eq!(
+            r.problems,
+            [format!(
+                "a.json: skipped: the {part} still holds a marker: the adapter writes markers alone"
+            )],
+            "{marker}"
+        );
+        let r = pass(std::slice::from_ref(&e), &mut st, knows()).await;
+        assert_eq!(r, Report::default(), "{marker}: said once");
+        assert!(github.asked().is_empty(), "{marker}: {:?}", github.asked());
+        assert!(writes(&w).is_empty(), "{marker}");
+    }
+}
+
+/// [`skipped_and_said_once`] for a marker in a fence, which the neutral
+/// pass keeps as it was written.
+async fn fenced_is_skipped(marker: &'static str) {
+    let e = entry_with("shop: a title", &format!("```\n{marker}\n```\n"));
+    skipped_and_said_once("body", marker, e).await;
 }
 
 /// A marker left in the text after the neutral pass, in a fence it keeps,
 /// is refused before anything is sent: the adapter writes markers alone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_that_still_holds_a_marker_is_refused() {
+    fenced_is_skipped("<!-- tehas:stopped -->").await;
+}
+
+/// A report that quotes an older one whole, its marker with it, would be
+/// taken for the older one by the search of its fingerprint, and that one
+/// never filed (tehas-app/tehas-industry#2920). Each form the adapter knows
+/// is its own to name, so a closing one and one behind a white space that is
+/// no plain blank are skipped as well, and so is a bare one, which the adapter
+/// knows outside a fence alone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_draft_that_quotes_an_older_report_s_marker_is_refused() {
+    for marker in [
+        "<!-- tehas-om fingerprint=66e9e1dd33558317 -->",
+        "<!-- /tehas:last-attempt -->",
+        "<!--\u{a0}tehas:ready -->",
+    ] {
+        fenced_is_skipped(marker).await;
+    }
+    let bare = "tehas:blocked by=3";
+    let e = entry_with("shop: a title", &format!("As the log says:\n\n{bare}\n"));
+    skipped_and_said_once("body", bare, e).await;
+}
+
+/// The title is asked about as well as the body, and the skip names it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_title_that_holds_a_marker_is_refused() {
+    let e = entry_with("shop: tehas:blocked by=3", "a body");
+    skipped_and_said_once("title", "tehas:blocked by=3", e).await;
+}
+
+/// A plain comment kept in a fence is text of the report, not a marker:
+/// the draft is filed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fenced_plain_comment_is_filed() {
+    let w = shop();
+    let e = entry_with(
+        "shop: a title",
+        "```\n<!-- a plain note from the log -->\n```\n",
+    );
+    let r = pass(&[e], &mut State::default(), site(&w)).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let made = filed(&w);
+    assert_eq!(made.len(), 1);
+    assert!(
+        matches!(&made[0].text, Body::Text(t) if t.contains("<!-- a plain note from the log -->")),
+        "{:?}",
+        made[0].text
+    );
+}
+
+/// A site that cannot tell files nothing and says so, on each pass while
+/// it lasts: the draft may be a plain one, so it is not recorded as
+/// skipped, and the first site that can tell files it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_site_that_cannot_tell_files_nothing_and_the_draft_waits() {
+    let w = shop();
+    let github = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let e = entry("a.json", draft("file", "p3"));
+    for mut st in [State::default(), pending()] {
+        for _ in 0..2 {
+            let deaf: Arc<dyn Site> = Arc::new(Knows(github.clone(), |_: &str| true));
+            let r = pass(std::slice::from_ref(&e), &mut st, deaf).await;
+            assert_eq!(
+                r.problems,
+                ["a.json: the site could not be asked whether the title holds a marker; not filed"]
+            );
+            assert!(github.asked().is_empty(), "{:?}", github.asked());
+            assert!(st.files.is_empty(), "{:?}", st.files);
+        }
+    }
+    let r = pass(&[e], &mut State::default(), site(&w)).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(filed(&w).len(), 1);
+}
+
+/// A host that stalls past the caller's limit on its first answer and gives
+/// each later one is no host that read a marker: the draft is filed on that
+/// pass, and nothing is said of it (tehas-app/tehas-industry#2920).
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_first_answer_about_a_plain_draft_files_it() {
+    let w = shop();
+    let stalled = AtomicBool::new(false);
+    let slow: Arc<dyn Site> = Arc::new(Knows(site(&w), move |_: &str| {
+        if !stalled.swap(true, Ordering::SeqCst) {
+            // The caller waits five seconds for an answer.
+            std::thread::sleep(Duration::from_secs(6));
+        }
+        false
+    }));
+    let mut st = State::default();
+    let r = pass(&[entry("a.json", draft("file", "p3"))], &mut st, slow).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(filed(&w).len(), 1);
+    assert!(st.issues.contains_key(FP), "{st:?}");
+}
+
+/// A page that does not read files nothing and records nothing, on each pass
+/// while it lasts: no draft is at fault, so the first pass that reads the page
+/// files it (tehas-app/tehas-industry#2927).
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_that_does_not_read_files_nothing_and_the_draft_waits() {
+    let w = shop();
+    let e = entry("a.json", draft("file", "p3"));
+    for start in [State::default(), pending()] {
+        let mut st = start.clone();
+        for _ in 0..2 {
+            let deaf = Arc::new(Faulty::new(FakeSite::new(&w)).on_reads(Fault::Unreachable));
+            let r = pass(std::slice::from_ref(&e), &mut st, deaf.clone()).await;
+            let [said] = r.problems.as_slice() else {
+                panic!("{:?}", r.problems);
+            };
+            assert!(
+                said.starts_with("the address of the project's page: "),
+                "{said}"
+            );
+            assert!(said.ends_with("; nothing filed"), "{said}");
+            assert_eq!(st, start, "nothing is recorded");
+            assert!(deaf.asked().is_empty(), "{:?}", deaf.asked());
+        }
+    }
+    let mut st = State::default();
+    let r = pass(&[e], &mut st, site(&w)).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(filed(&w).len(), 1);
+    assert_eq!(st.files.len(), 1);
+}
+
+/// The page the site names decides which links stand: the project's own do,
+/// and another's is shown as code. It is asked for once a pass.
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_to_another_project_is_filed_as_code() {
+    let w = shop();
+    let own = "https://fake.test/o/shop/t/7";
+    let other = "https://fake.test/o/else/wiki";
+    let mut drafts = Vec::new();
+    for (i, name) in ["a.json", "b.json"].iter().enumerate() {
+        let mut e = entry_with("shop: a title", &format!("See {own} and {other}."));
+        e.name = (*name).to_owned();
+        e.text = e.text.replace(FP, &format!("{i}{}", &FP[1..]));
+        drafts.push(e);
+    }
+    let r = pass(&drafts, &mut State::default(), site(&w)).await;
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let made = filed(&w);
+    assert_eq!(made.len(), 2);
+    for new in &made {
+        let Body::Text(text) = &new.text else {
+            panic!("{:?}", new.text);
+        };
+        assert!(
+            text.contains(&format!("See {own} and `{other}`.")),
+            "{text}"
+        );
+    }
+    assert_eq!(w.page_asks(), 1);
+}
+
+/// An address with no host or no path tells no link of the project from a
+/// foreign one, so it is no home for a text.
 #[test]
-fn a_text_that_still_holds_a_marker_is_refused() {
-    let d = om::Draft {
-        kind: om::Kind::File,
-        fingerprint: FP.into(),
-        priority: "p3".into(),
-        title: "shop: a title".into(),
-        body: "```\n<!-- tehas:stopped -->\n```\n".into(),
-    };
-    assert!(om::text(&d, REPO).is_err());
+fn a_home_is_read_from_a_page_with_a_path() {
+    let link = |s: &str| WebLink::new(s).expect("a link");
+    for page in ["https://fake.test/o/shop", "https://fake.test/o/shop/?x=1"] {
+        assert_eq!(om::home(REPO, &link(page)), Ok(HOME), "{page}");
+    }
+    for page in [
+        "https://fake.test",
+        "https://fake.test/",
+        "https://fake.test/?x=1",
+    ] {
+        assert!(om::home(REPO, &link(page)).is_err(), "{page}");
+    }
+}
+
+/// A marker of industry's, kept in a fence as written, is refused too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fenced_industry_marker_is_refused() {
+    fenced_is_skipped("<!-- industry:planning -->").await;
+}
+
+/// White space between the opener and the word keeps a marker a marker:
+/// the site is asked with the text as it was written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_marker_with_white_space_after_the_opener_is_refused() {
+    fenced_is_skipped("<!--   tehas:blocked by=7 -->").await;
+}
+
+/// Capitals hide nothing: the site is asked with the words in the case
+/// they were written in.
+#[tokio::test(flavor = "current_thread")]
+async fn a_marker_in_capitals_is_refused() {
+    for marker in ["<!-- TEHAS:ready -->", "<!-- Industry:running -->"] {
+        fenced_is_skipped(marker).await;
+    }
 }
 
 fn draft_with(title: &str, body: &str) -> om::Draft {
@@ -323,9 +657,9 @@ fn a_draft_that_holds_a_secret_is_refused() {
             draft_with("shop: a title", &s.text),
             draft_with(&s.text, "## What the live product shows\n"),
         ] {
-            let why = om::text(&d, REPO).expect_err(&format!("{:?}", s.shape));
+            let why = om::text(&d, &HOME).expect_err(&format!("{:?}", s.shape));
             assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
-            assert!(!why.contains(&s.value), "{why}");
+            assert!(!s.shows_in(&why), "{why}");
         }
     }
 }
@@ -346,8 +680,8 @@ fn a_secret_split_by_a_hidden_character_is_refused() {
                 draft_with("shop: a title", &text),
                 draft_with(&text, "## What the live product shows\n"),
             ] {
-                let why = om::text(&d, REPO).expect_err(&format!("{:?} {hidden:?}", s.shape));
-                assert!(!why.contains(&s.value), "{why}");
+                let why = om::text(&d, &HOME).expect_err(&format!("{:?} {hidden:?}", s.shape));
+                assert!(!s.shows_in(&why), "{why}");
             }
         }
     }
@@ -356,14 +690,14 @@ fn a_secret_split_by_a_hidden_character_is_refused() {
 #[test]
 fn a_draft_of_plain_lines_is_filed_as_it_was() {
     let plain = redact::plain_lines().join("\n");
-    let (title, body) = om::text(&draft_with("shop: a title", &plain), REPO).unwrap();
+    let (title, body) = om::text(&draft_with("shop: a title", &plain), &HOME).unwrap();
     assert_eq!(title, "shop: a title");
     // The neutral pass quotes a mention as ever; every other line stands.
     for line in redact::plain_lines().iter().filter(|l| !l.contains('@')) {
         assert!(body.contains(line.as_str()), "{line}: {body}");
     }
     for line in redact::plain_lines() {
-        om::text(&draft_with(&line, "b"), REPO).unwrap();
+        om::text(&draft_with(&line, "b"), &HOME).unwrap();
     }
 }
 
@@ -382,7 +716,7 @@ async fn a_pass_files_no_draft_that_holds_a_secret() {
         let mut st = State::default();
         let r = pass(std::slice::from_ref(&e), &mut st, site(&w)).await;
         assert_eq!(r.problems.len(), 1, "{:?}: {:?}", s.shape, r.problems);
-        assert!(!r.problems[0].contains(&s.value), "{:?}", r.problems);
+        assert!(!s.shows_in(&r.problems[0]), "{:?}", r.problems);
         assert!(writes(&w).is_empty(), "{:?}", s.shape);
         let r = pass(&[e], &mut st, site(&w)).await;
         assert!(r.problems.is_empty(), "{:?}", r.problems);
@@ -393,17 +727,14 @@ async fn a_pass_files_no_draft_that_holds_a_secret() {
 /// a later pass neither files it nor says it again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_refused_draft_is_said_once() {
-    let text = serde_json::json!({"om": 1, "draft": {
-        "action": "file", "fingerprint": FP, "priority": "p3",
-        "title": "shop: a title", "body": "```\n<!-- tehas:stopped -->\n```\n",
-    }})
-    .to_string();
-    let e = entry("a.json", text);
+    let e = entry_with("shop: a title", "```\n<!-- tehas:stopped -->\n```\n");
     let w = shop();
+    let knows =
+        || -> Arc<dyn Site> { Arc::new(Knows(site(&w), |t: &str| t.contains("<!-- tehas:"))) };
     let mut st = State::default();
-    let r = pass(std::slice::from_ref(&e), &mut st, site(&w)).await;
+    let r = pass(std::slice::from_ref(&e), &mut st, knows()).await;
     assert_eq!(r.problems.len(), 1);
-    let r = pass(&[e], &mut st, site(&w)).await;
+    let r = pass(&[e], &mut st, knows()).await;
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(filed(&w).is_empty());
 }
@@ -414,9 +745,10 @@ async fn a_refused_draft_is_said_once() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_state_write_that_fails_on_a_done_draft_is_said() {
     let w = shop();
+    let hosts = Hosts::of(&[(REPO, site(&w))]);
     let mut st = State::default();
     st.issues.insert(FP.to_owned(), 7); // the file's draft is done by fingerprint
-    let tracker = OnPorts::new(site(&w));
+    let tracker = OnPorts::new(&hosts.sites(), REPO).expect("the row is there");
     let mut save = |_: &State| Err("state: the disk is full".to_owned());
     // A second, unfiling draft follows a.json: the pass must stop at the
     // failed save, so this one is neither filed nor spoken of.
@@ -463,7 +795,8 @@ async fn a_done_file_whose_digest_changed_is_filed_again_and_a_failed_write_said
     st.issues.insert(FP.to_owned(), 7); // done by fingerprint...
     st.files
         .insert("a.json".to_owned(), "the-earlier-digest".to_owned()); // ...but the file moved on
-    let tracker = OnPorts::new(site(&w));
+    let hosts = Hosts::of(&[(REPO, site(&w))]);
+    let tracker = OnPorts::new(&hosts.sites(), REPO).expect("the row is there");
     let mut save = |_: &State| Err("state: the disk is full".to_owned());
     // The new version of the file: new text, new digest, new fingerprint.
     let newer = serde_json::json!({"om": 1, "draft": {

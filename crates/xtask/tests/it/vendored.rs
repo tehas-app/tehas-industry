@@ -1,18 +1,22 @@
 //! The vendored folder is exactly what `cargo xtask tehas pull` wrote: the
 //! gate fails when a file in it differs from the tag its manifest names, or
 //! one was added or removed by hand. `cargo xtask tehas check` pulls the tag
-//! again to show the manifest itself is the release's.
+//! again to show the manifest itself is the release's. The adapter pin beside
+//! the folder holds the released program to the world the folder speaks: the
+//! gate fails when its shapes line is the hash of any other bytes.
 
 use std::collections::BTreeMap;
 
 use queue::milestone::release_tag;
 use testing::TestDir;
 use xtask::{
-    Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin,
-    RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_pin, kit_pin_refused, on_branch, pin_refused, pull_kit,
-    read_folder, root, sha256_hex, tag_commit, take_commit, untar, verify_front, verify_release,
-    with_kit, without_kit,
+    ADAPTER_BUILD_OUTPUTS, ADAPTER_MEMBERS, ADAPTER_PIN, AdapterPin, Commit, FRONT_PIN,
+    INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin, REDACT_SHAPES,
+    RELEASE_FILES, TEHAS_BRANCH, VENDOR, adapter_pin_refused, check_folder, check_kit, check_mode,
+    differences, from_release, from_source, front_pin, front_pin_from, is_world_file,
+    kit_pin_refused, on_branch, pin_refused, pull_kit, read_folder, redact_shapes,
+    redact_shapes_refused, root, sha256_hex, shapes_hash, tag_commit, take_commit, untar,
+    verify_release, with_kit, without_kit, write_pull,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -32,9 +36,45 @@ fn the_vendored_folder_matches_its_manifest() {
     }
     let pin = std::fs::read_to_string(root().join(VENDOR).join(PIN)).unwrap();
     assert_eq!(pin, manifest.name());
-    for want in ["api/status.busy.json", "api/host-bridge.full.json", KEY] {
+    for want in [
+        "api/status.busy.json",
+        "api/host-bridge.full.json",
+        KEY,
+        "console/adapter-api/Cargo.toml",
+        "console/adapter-api/src/lib.rs",
+        "console/adapter-api/src/caller.rs",
+        "console/adapter-api/src/words.rs",
+    ] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
+}
+
+/// The vendored adapter's recipe copies the world to `host-wit/` beside it
+/// every time the crate builds. The manifest names none of those bytes,
+/// yet they are the release's own, not a hand edit: the check passes with
+/// the four build outputs standing there, keeps them in the folder it
+/// reads (the check skips the names, not the folder), and fails any other
+/// file under it.
+#[test]
+fn the_check_skips_the_build_output_of_the_adapter_recipe() {
+    let dir = TestDir::new("xtask-vendored-build-output");
+    let (m, files) = sample();
+    xtask::write(&dir, &m, &files).unwrap();
+    std::fs::create_dir_all(dir.join("console/adapter-api/host-wit")).unwrap();
+    for name in ADAPTER_BUILD_OUTPUTS {
+        std::fs::write(dir.join(name), b"the world as the recipe copies it").unwrap();
+    }
+    assert_eq!(check_folder(&dir).unwrap(), m);
+    let have = read_folder(&dir).unwrap();
+    for name in ADAPTER_BUILD_OUTPUTS {
+        assert!(have.contains_key(name), "{name}");
+    }
+    std::fs::write(dir.join("console/adapter-api/host-wit/extra.wit"), "added").unwrap();
+    let err = check_folder(&dir).unwrap_err();
+    assert_eq!(
+        err,
+        "console/adapter-api/host-wit/extra.wit: not from v0.25.6"
+    );
 }
 
 #[test]
@@ -149,6 +189,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/kit/MANIFEST",
         "host/fun/kit/vendor/solid.js",
         "host/release/install",
+        "host/sandbox/tehas-git-credential",
         "bootstrap.sh",
     ] {
         assert!(from_release(take), "{take}");
@@ -158,6 +199,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/panels.js",
         "host/fun/IBMPlex/x.woff2",
         "host/env.sh",
+        "host/sandbox/run.sh",
         "bin/tehas",
         "host/fun/kit/",
         "host/fun/kitchen.js",
@@ -172,6 +214,13 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(from_source("console/ports/Cargo.toml"));
     assert!(from_source("console/ports/src/fake/world.rs"));
     assert!(!from_source("console/ports/"));
+    assert!(from_source("console/adapter-api/Cargo.toml"));
+    assert!(from_source("console/adapter-api/build.rs"));
+    assert!(from_source("console/adapter-api/src/words.rs"));
+    assert!(from_source("console/adapter-api/tests/caller_laws.rs"));
+    assert!(!from_source("console/adapter-api/"));
+    assert!(!from_source("console/adapter-api-x/src/lib.rs"));
+    assert!(!from_source("console/adapter/src/host.rs"));
     assert!(!from_source("console/core/src/lib.rs"));
     assert!(from_source("console/ops/src/update/release.rs"));
     assert!(from_source("console/ops/src/update/mod.rs"));
@@ -591,9 +640,12 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
 
 #[test]
 fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
+    // The front is no asset of its own: the signed release tarball carries
+    // it as a member, and the pin names that member, which is what the
+    // host looks for when it reads the front out of the package.
     assert_eq!(
-        provision::layout::tehas_front("v1.2.0"),
-        "tehas-front-v1.2.0-linux-x86_64"
+        provision::layout::TEHAS_FRONT_MEMBER,
+        "libexec/front/tehas-front"
     );
     let pin = front_pin("v1.2.0", b"front");
     let lines: Vec<&str> = pin.lines().filter(|l| !l.starts_with('#')).collect();
@@ -601,24 +653,53 @@ fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
         lines,
         [
             "tag v1.2.0".to_owned(),
-            format!(
-                "file {} tehas-front-v1.2.0-linux-x86_64",
-                sha256_hex(b"front")
-            ),
+            format!("file {} libexec/front/tehas-front", sha256_hex(b"front")),
         ]
     );
     let committed = std::fs::read_to_string(root().join(FRONT_PIN)).unwrap();
     assert!(committed.starts_with("# The tehas front"), "{committed}");
+    assert!(
+        committed.contains("file ") && committed.contains("libexec/front/tehas-front"),
+        "{committed}"
+    );
 }
 
 #[test]
 fn a_front_with_no_good_signature_is_refused() {
     let key = std::fs::read_to_string(root().join(VENDOR).join(KEY)).unwrap();
-    let err = verify_front(&key, b"front", "not a signature", "v1.2.0").unwrap_err();
-    assert!(
-        err.contains("tehas-front-v1.2.0-linux-x86_64's signature"),
-        "{err}"
+    let file = provision::layout::tehas_tarball("v1.2.0");
+    // Bytes that are no tarball at all: a tar read would have said
+    // something else, so the signature is what stopped this.
+    let err = front_pin_from(
+        &key,
+        b"front",
+        "not a signature",
+        &format!("{}  x", sha256_hex(b"front")),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
+    // A real tar holding the front both under the asset name and under
+    // the member name the pin step reads it by, with its own correct hash
+    // line: the same refusal stops it, and no pin comes back. The member
+    // stands there under the name of its own, so this refusal can only
+    // come from the signature, not from a front the tar does not carry.
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert(provision::layout::tehas_front("v1.2.0"), b"front".to_vec());
+    files.insert(
+        provision::layout::TEHAS_FRONT_MEMBER.to_owned(),
+        b"front".to_vec(),
     );
+    let tar = source_of("tehas-v1.2.0", &files);
+    let err = front_pin_from(
+        &key,
+        &tar,
+        "not a signature",
+        &format!("{}  x", sha256_hex(&tar)),
+        "v1.2.0",
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("{file}'s signature")), "{err}");
 }
 
 #[test]
@@ -695,6 +776,18 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     source.insert("console/ports/Cargo.toml".into(), b"[package]".to_vec());
     source.insert("console/ports/src/lib.rs".into(), b"//! ports".to_vec());
     source.insert(
+        "console/adapter-api/Cargo.toml".into(),
+        b"[package]".to_vec(),
+    );
+    source.insert(
+        "console/adapter-api/src/lib.rs".into(),
+        b"//! the adapter's world".to_vec(),
+    );
+    source.insert(
+        "console/adapter-api/src/caller.rs".into(),
+        b"// caller".to_vec(),
+    );
+    source.insert(
         "console/ops/src/update/release.rs".into(),
         b"//! release".to_vec(),
     );
@@ -715,6 +808,7 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     assert!(!files.contains_key("LICENSE.md"));
     assert_eq!(files["LICENSE"], b"Apache License");
     assert_eq!(files["NOTICE"], b"tehas");
+    assert_eq!(files["console/adapter-api/src/caller.rs"], b"// caller");
     assert_eq!(files.len(), source.len() - 2);
     assert!(differences(&m, &files).is_empty());
 
@@ -740,6 +834,17 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
     no_ports.remove("console/ports/src/lib.rs");
     let err = take_commit(&at, &source_of(&top, &no_ports), &key).unwrap_err();
     assert!(err.ends_with("has no console/ports/src/lib.rs"), "{err}");
+    // The caller's half is what industry links: a source whose adapter's
+    // api crate has no manifest or lib is refused by those names.
+    for want in [
+        "console/adapter-api/Cargo.toml",
+        "console/adapter-api/src/lib.rs",
+    ] {
+        let mut no_adapter = source.clone();
+        no_adapter.remove(want);
+        let err = take_commit(&at, &source_of(&top, &no_adapter), &key).unwrap_err();
+        assert!(err.ends_with(&format!("has no {want}")), "{err}");
+    }
     // The update module's release.rs is what the same-tag law reads: a
     // source without it is refused by that name.
     let mut no_update = source.clone();
@@ -805,4 +910,402 @@ fn no_theme_token_or_font_file_is_a_copy() {
             assert!(own.is_empty(), "crates/{path} sets the theme's {own:?}");
         }
     }
+}
+
+/// The four members of a release's adapter package, as bytes named by path.
+fn members() -> BTreeMap<String, Vec<u8>> {
+    ADAPTER_MEMBERS
+        .iter()
+        .map(|p| ((*p).to_owned(), p.as_bytes().to_vec()))
+        .collect()
+}
+
+/// A vendored folder with a world: the four WIT files and the shape record,
+/// and three files that are not the world: one beside it, one deeper, and
+/// one that reads like the shapes but is not.
+fn world() -> BTreeMap<String, Vec<u8>> {
+    [
+        ("api/adapter/adapter.wit".to_owned(), b"wit a".to_vec()),
+        ("api/adapter/blobs.wit".to_owned(), b"wit b".to_vec()),
+        ("api/adapter/http.wit".to_owned(), b"wit h".to_vec()),
+        ("api/adapter/log.wit".to_owned(), b"wit l".to_vec()),
+        (
+            "api/adapter/shapes-2.0.0.txt".to_owned(),
+            b"shapes".to_vec(),
+        ),
+        (
+            "api/adapter/component.pin".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        (
+            "api/adapter/deep/other.wit".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        (
+            "api/adapter/shapes.json".to_owned(),
+            b"not the world".to_vec(),
+        ),
+        ("api/adapter-routes.sample.json".to_owned(), b"{}".to_vec()),
+    ]
+    .into()
+}
+
+#[test]
+fn the_world_is_the_wit_and_the_shapes_directly_below_it() {
+    for take in [
+        "api/adapter/adapter.wit",
+        "api/adapter/blobs.wit",
+        "api/adapter/http.wit",
+        "api/adapter/log.wit",
+        "api/adapter/shapes-2.0.0.txt",
+        "api/adapter/shapes-2.1.0-beta.3.txt",
+    ] {
+        assert!(is_world_file(take), "{take}");
+    }
+    for leave in [
+        "api/adapter/component.pin",
+        "api/adapter/shapes.json",
+        "api/adapter/deep/adapter.wit",
+        "api/adapter/",
+        "api/adapter-routes.sample.json",
+        "api/adapterx/adapter.wit",
+        "console/adapter-api/src/words.rs",
+        "host/labels.tsv",
+    ] {
+        assert!(!is_world_file(leave), "{leave}");
+    }
+}
+
+#[test]
+fn the_adapter_pin_names_the_release_its_members_and_the_shapes() {
+    assert_eq!(
+        provision::layout::tehas_tarball("v1.2.0"),
+        "tehas-v1.2.0-linux-x86_64.tar.gz"
+    );
+    let pin = AdapterPin::of("v1.2.0", b"tarball", &members(), &world()).unwrap();
+    let mut want = vec![
+        "tag v1.2.0".to_owned(),
+        format!(
+            "release {} tehas-v1.2.0-linux-x86_64.tar.gz",
+            sha256_hex(b"tarball")
+        ),
+    ];
+    for path in ADAPTER_MEMBERS {
+        want.push(format!("file {} {path}", sha256_hex(path.as_bytes())));
+    }
+    want.push(format!("shapes {}", shapes_hash(&world())));
+    let lines: Vec<String> = pin
+        .render()
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    assert_eq!(lines, want);
+    assert_eq!(AdapterPin::parse(&pin.render()).unwrap(), pin);
+    // The shapes hold the world alone: the pin ignores every file that is
+    // not the world, however it changes.
+    let mut other = world();
+    other.insert(
+        "api/adapter/component.pin".to_owned(),
+        b"a new sum".to_vec(),
+    );
+    other.insert("host/labels.tsv".to_owned(), b"tehas:ready\n".to_vec());
+    assert_eq!(
+        shapes_hash(&other),
+        pin.shapes,
+        "a file that is not the world"
+    );
+    let mut moved = world();
+    moved.insert(
+        "api/adapter/adapter.wit".to_owned(),
+        b"an edited world".to_vec(),
+    );
+    assert_ne!(
+        shapes_hash(&moved),
+        pin.shapes,
+        "an edited world is the same hash"
+    );
+}
+
+#[test]
+fn an_adapter_pin_that_does_not_read_is_refused() {
+    let pin = AdapterPin::of("v1.2.0", b"tarball", &members(), &world()).unwrap();
+    let good = pin.render();
+    let release_line = format!("release {} tehas-v1.2.0-linux-x86_64.tar.gz", pin.release);
+    let member_line = format!(
+        "file {} libexec/tehas-adapter",
+        pin.files["libexec/tehas-adapter"]
+    );
+    let cases: Vec<(String, &str)> = vec![
+        (good.replace("tag v1.2.0\n", ""), "names no tag"),
+        (good.replace("tag v1.2.0", "tag main"), "not a release tag"),
+        (
+            good.replace(&format!("{release_line}\n"), ""),
+            "names no release",
+        ),
+        (
+            good.replace(
+                "tehas-v1.2.0-linux-x86_64.tar.gz",
+                "tehas-factory-v1.2.0.tar.gz",
+            ),
+            "the release is",
+        ),
+        (
+            good.replace(&format!("{member_line}\n"), ""),
+            "has no file line for libexec/tehas-adapter",
+        ),
+        (
+            format!(
+                "{good}file {} libexec/extra\n",
+                pin.files["libexec/tehas-adapter"]
+            ),
+            "a file it should not name: libexec/extra",
+        ),
+        (
+            good.replace(&pin.shapes, &pin.shapes[..63]),
+            "64 lower-case hex",
+        ),
+        (
+            good.replace(&format!("shapes {}", pin.shapes), "shapes"),
+            "a line it cannot read",
+        ),
+        (
+            good.replace(&format!("shapes {}\n", pin.shapes), ""),
+            "names no shapes",
+        ),
+        (format!("{good}extra words here\n"), "a line it cannot read"),
+    ];
+    for (bad, why) in cases {
+        let err = AdapterPin::parse(&bad).unwrap_err();
+        assert!(err.contains(why), "{why}: {err}");
+    }
+    assert!(AdapterPin::parse(&good).is_ok());
+}
+
+#[test]
+fn the_check_refuses_a_pin_that_is_not_the_vendored_world() {
+    let dir = TestDir::new("xtask-adapter-pin");
+    let (m, files) = sample();
+    xtask::write(&dir, &m, &files).unwrap();
+    let to = dir.join("tehas-adapter.pin");
+    let write_world = |dir: &std::path::Path, wit: &str| {
+        for (name, bytes) in [
+            ("adapter.wit", wit),
+            ("blobs.wit", "wit b"),
+            ("http.wit", "wit h"),
+            ("log.wit", "wit l"),
+            ("shapes-2.0.0.txt", "shapes"),
+            ("component.pin", "not the world"),
+        ] {
+            std::fs::write(dir.join("api/adapter").join(name), bytes).unwrap();
+        }
+    };
+    std::fs::create_dir_all(dir.join("api/adapter")).unwrap();
+    write_world(&dir, "wit a");
+    let pin = AdapterPin::of(
+        "v1.2.0",
+        b"tarball",
+        &members(),
+        &read_folder(&dir).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&to, pin.render()).unwrap();
+    assert_eq!(adapter_pin_refused(&to, &dir), None);
+    // The world moves under the pin: the check says so by that name.
+    std::fs::write(dir.join("api/adapter/adapter.wit"), "an edited world").unwrap();
+    let why = adapter_pin_refused(&to, &dir).expect("an edited world is refused");
+    assert!(why.contains("shapes"), "{why}");
+    write_world(&dir, "wit a");
+    assert_eq!(adapter_pin_refused(&to, &dir), None);
+    // A pin that is gone is refused too: a folder alone claims nothing.
+    std::fs::remove_file(&to).unwrap();
+    let why = adapter_pin_refused(&to, &dir).expect("a missing pin is refused");
+    assert!(why.contains(ADAPTER_PIN), "{why}");
+}
+
+#[test]
+fn the_adapter_pin_and_the_vendored_folder_name_one_world() {
+    let text = std::fs::read_to_string(root().join(ADAPTER_PIN)).unwrap();
+    assert!(
+        text.starts_with("# The adapter host industry runs"),
+        "{text}"
+    );
+    let pin = AdapterPin::parse(&text).unwrap();
+    assert_eq!(pin.render(), text, "the pin is as the step writes it");
+    assert!(release_tag(&pin.tag).is_some(), "{}", pin.tag);
+    assert_eq!(
+        pin.shapes,
+        shapes_hash(&read_folder(&root().join(VENDOR)).unwrap()),
+        "the pin and the folder name one world"
+    );
+    let mut members = ADAPTER_MEMBERS.to_vec();
+    members.sort_unstable();
+    assert_eq!(pin.files.keys().collect::<Vec<_>>(), members);
+}
+
+/// The vetted list, from the repository's root.
+const LIST: &str = "vendor/tehas/api/plugins-default";
+
+#[test]
+fn the_redact_table_is_the_vendored_entrys() {
+    assert_eq!(redact_shapes_refused(&root()), None);
+    let dir = TestDir::new("xtask-redact-shapes");
+    for path in [LIST, REDACT_SHAPES] {
+        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(root().join(path), dir.join(path)).unwrap();
+    }
+    assert_eq!(redact_shapes_refused(&dir), None);
+    // A table edited by hand is refused, and so is one that is gone.
+    let table = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    let edited = table.replacen(", 16)", ", 17)", 1);
+    assert_ne!(edited, table);
+    std::fs::write(dir.join(REDACT_SHAPES), edited).unwrap();
+    let why = redact_shapes_refused(&dir).expect("an edited table is refused");
+    assert!(why.contains(REDACT_SHAPES), "{why}");
+    std::fs::remove_file(dir.join(REDACT_SHAPES)).unwrap();
+    let why = redact_shapes_refused(&dir).expect("a missing table is refused");
+    assert!(why.contains(REDACT_SHAPES), "{why}");
+    // A list that moves under the table is refused as well.
+    std::fs::write(dir.join(REDACT_SHAPES), &table).unwrap();
+    let list = std::fs::read_to_string(dir.join(LIST)).unwrap();
+    let moved = list.replacen("\"least\": 16", "\"least\": 15", 1);
+    assert_ne!(moved, list);
+    std::fs::write(dir.join(LIST), moved).unwrap();
+    assert!(redact_shapes_refused(&dir).is_some());
+}
+
+/// The files of a pull whose vetted list has these entries: a plugin's name,
+/// its policy, and its `token_shapes` as JSON, or none for no such field.
+fn vetted(entries: &[(&str, &str, Option<&str>)]) -> BTreeMap<String, Vec<u8>> {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|(plugin, policy, shapes)| {
+            let shapes = shapes.map_or(String::new(), |s| format!(r#", "token_shapes": {s}"#));
+            format!(r#"{{"plugin": "{plugin}", "entry": {{"policy": "{policy}"{shapes}}}}}"#)
+        })
+        .collect();
+    let list = format!(r#"{{"api": 1, "entries": [{}]}}"#, entries.join(", "));
+    BTreeMap::from([("api/plugins-default".to_owned(), list.into_bytes())])
+}
+
+/// One row of `token_shapes`.
+fn row(prefix: &str, least: usize) -> String {
+    format!(r#"{{"prefix": "{prefix}", "rest": "alnum", "least": {least}}}"#)
+}
+
+const ADAPTER: &str = "tehas:adapter@3.0.0";
+const PLUGIN: &str = "tehas:plugin@3.0.0";
+
+#[test]
+fn the_shapes_of_every_entry_are_taken_in_the_lists_order() {
+    let sixteen: Vec<String> = (10..26).map(|i| row(&format!("b{i}_"), 10)).collect();
+    let text = redact_shapes(&vetted(&[
+        ("one", ADAPTER, Some(&format!("[{}]", row("a1_", 64)))),
+        ("none", PLUGIN, None),
+        ("null", PLUGIN, Some("null")),
+        ("two", PLUGIN, Some(&format!("[{}]", sixteen.join(", ")))),
+        (
+            "three",
+            ADAPTER,
+            Some(&format!("[{}]", row("Sixteen-Long_16_", 20))),
+        ),
+    ]))
+    .unwrap();
+    let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("    (")).collect();
+    assert_eq!(rows.len(), 18, "{text}");
+    assert_eq!(rows[0], r#"    ("a1_", 64),"#);
+    assert_eq!(rows[1], r#"    ("b10_", 10),"#);
+    assert_eq!(rows[17], r#"    ("Sixteen-Long_16_", 20),"#);
+    assert!(text.contains("HOST: [(&str, usize); 18]"), "{text}");
+}
+
+#[test]
+fn an_entry_whose_shapes_would_blind_the_mask_is_refused() {
+    let seventeen: Vec<String> = (10..27).map(|i| row(&format!("b{i}_"), 16)).collect();
+    let good = format!("[{}]", row("good_", 16));
+    for (what, policy, shapes) in [
+        ("no field", ADAPTER, None),
+        ("null", ADAPTER, Some("null".to_owned())),
+        ("an empty list", ADAPTER, Some("[]".to_owned())),
+        (
+            "17 rows",
+            PLUGIN,
+            Some(format!("[{}]", seventeen.join(", "))),
+        ),
+        (
+            "a prefix of 2",
+            PLUGIN,
+            Some(format!("[{}]", row("a_", 16))),
+        ),
+        (
+            "a prefix of 17",
+            PLUGIN,
+            Some(format!("[{}]", row("seventeen_long_17", 16))),
+        ),
+        (
+            "a prefix with a dot",
+            PLUGIN,
+            Some(format!("[{}]", row("ab.c", 16))),
+        ),
+        (
+            "a prefix of letters alone",
+            PLUGIN,
+            Some(format!("[{}]", row("token", 16))),
+        ),
+        ("a least of 9", PLUGIN, Some(format!("[{}]", row("ab_", 9)))),
+        (
+            "a least of 65",
+            PLUGIN,
+            Some(format!("[{}]", row("ab_", 65))),
+        ),
+        (
+            "one prefix twice in one entry",
+            PLUGIN,
+            Some(format!("[{}, {}]", row("ab_", 16), row("ab_", 20))),
+        ),
+        ("a prefix another entry has", PLUGIN, Some(good.clone())),
+    ] {
+        // The entry before it is good: its shapes do not excuse the bad one.
+        let files = vetted(&[
+            ("fine", ADAPTER, Some(&good)),
+            ("the-bad-one", policy, shapes.as_deref()),
+        ]);
+        let why = redact_shapes(&files).expect_err(what);
+        assert!(why.contains("the-bad-one"), "{what}: {why}");
+    }
+    // No entry with a shape, no list, and one that does not read.
+    assert!(redact_shapes(&vetted(&[("p", PLUGIN, None)])).is_err());
+    assert!(redact_shapes(&BTreeMap::new()).is_err());
+    let broken = BTreeMap::from([("api/plugins-default".to_owned(), b"{".to_vec())]);
+    assert!(redact_shapes(&broken).is_err());
+}
+
+#[test]
+fn a_pull_writes_the_table_beside_the_folder_and_a_refused_one_writes_nothing() {
+    let dir = TestDir::new("xtask-write-pull");
+    std::fs::create_dir_all(dir.join(REDACT_SHAPES).parent().unwrap()).unwrap();
+    let pulled = |shapes: Option<&str>| {
+        let files = vetted(&[("fine", ADAPTER, shapes)]);
+        let manifest = Manifest::of(
+            Pin::Commit {
+                branch: TEHAS_BRANCH.to_owned(),
+            },
+            &commit('c'),
+            &files,
+        );
+        (manifest, files)
+    };
+    let (manifest, files) = pulled(Some(&format!("[{}]", row("good_", 16))));
+    write_pull(&dir, &manifest, &files).unwrap();
+    assert_eq!(check_folder(&dir.join(VENDOR)).unwrap(), manifest);
+    assert_eq!(redact_shapes_refused(&dir), None);
+    let table = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    assert!(table.contains("good_"), "{table}");
+
+    let (refused, files) = pulled(None);
+    let why = write_pull(&dir, &refused, &files).expect_err("an adapter with no shapes");
+    assert!(why.contains("fine"), "{why}");
+    assert_eq!(check_folder(&dir.join(VENDOR)).unwrap(), manifest);
+    let after = std::fs::read_to_string(dir.join(REDACT_SHAPES)).unwrap();
+    assert_eq!(after, table);
 }

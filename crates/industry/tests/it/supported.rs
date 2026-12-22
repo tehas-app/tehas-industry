@@ -153,8 +153,8 @@ fn settings_check_lists_every_refused_secrets_line() {
     assert_eq!(code, Some(78), "{said}");
     for want in [
         "industry.env: line 2: ",
-        "industry.env: line 3: B: ",
-        "acme-web.env: line 1: C: ",
+        "industry.env: line 3: more after the value",
+        "acme-web.env: line 1: a \\, $ or backquote",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");
     }
@@ -173,7 +173,7 @@ fn settings_check_lists_every_refused_secrets_line() {
     let (code, said) = run();
     assert_eq!(code, Some(78), "{said}");
     for want in [
-        "millwright.env: line 1: D: ",
+        "millwright.env: line 1: more after the value",
         "acme-web.env: readable by others",
     ] {
         assert!(said.contains(want), "{want:?} in {said}");
@@ -187,6 +187,71 @@ fn settings_check_lists_every_refused_secrets_line() {
         Some(78),
         "a missing directory is not vouched for: {said}"
     );
+}
+
+/// A line that may be a value with no name is told by its number, in each
+/// layer, and the settings stay good: a file in use stops nothing (#3112).
+#[test]
+fn settings_check_says_a_secrets_line_that_may_have_no_name_and_passes() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-secrets-doubt");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let secrets = d.path().join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    for (file, text) in [
+        ("industry.env", "GH2=x\nc2VjcmV0XZhbHVl=\nGH_PAGER=\n"),
+        ("acme-web.env", "c2VjcmV0XZhbHVl==\n"),
+    ] {
+        let p = secrets.join(file);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(&repo)
+            .arg("--secrets")
+            .arg(&secrets)
+            .output()
+            .unwrap()
+    };
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    for (file, n, kept) in [
+        ("industry.env", 2, "in use and goes on to every factory."),
+        ("acme-web.env", 1, "in use."),
+    ] {
+        let at = secrets.join(file);
+        let want = format!(
+            "note: {}: line {n}: has nothing after its name's = but more = or what begins \
+             with = or #, and may be a value with no name. It stays {kept} Leave it if it is \
+             a name you set, whatever its value; if not, take the line out of the file\n",
+            at.display()
+        );
+        assert!(said.contains(&want), "{want:?} in {said}");
+    }
+    assert!(said.contains("the settings are good"), "{said}");
+    assert!(!said.contains("line 3"), "{said}");
+    assert!(
+        !said.contains("c2Vj"),
+        "no text of the line is said: {said}"
+    );
+
+    // Beside a refused line only the doubt has the mark: an upgrade prints
+    // both under its refusal.
+    std::fs::write(secrets.join("industry.env"), "c2VjcmV0XZhbHVl=\nA=b c\n").unwrap();
+    let out = check();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    let at = secrets.join("industry.env");
+    let told = |n| {
+        let at = format!("{}: line {n}: ", at.display());
+        said.lines().find(|l| l.contains(&at)).unwrap()
+    };
+    assert!(told(1).contains("note: "), "{said}");
+    assert!(!told(2).contains("note: "), "{said}");
 }
 
 /// A URL that would send a key over plain http off the network stops the
@@ -329,7 +394,8 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     assert!(
         said.contains(
             "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
-             a host on 2.0 takes Obeya out before the upgrade \
+             a host on 2.0 takes Obeya out before the upgrade, and where people use \
+             Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
              (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"

@@ -193,7 +193,7 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// never the live factory's `tehas api`: the vendored kit's do, at the
 /// tag its PIN names. The listener comes from the host's `[gateway]`, a factory
 /// names no upstream of its own, and the lines go only to a factory on
-/// a release at or past the kit's tag. It is
+/// a release that takes them, v2.1.0-beta.3 or later. It is
 /// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
 /// whose words lack it is managed on the App key path.
 pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
@@ -214,6 +214,38 @@ pub fn kit_words() -> Vec<&'static str> {
         .map(str::trim)
         .filter(|l| !l.starts_with('#') && !l.is_empty())
         .collect()
+}
+
+/// The vendored kit's `api/question.plan.json`: the question an issue waits
+/// on, with its three choices, as `tehas question --json` prints it.
+const QUESTION_PLAN: &str = include_str!("../../../vendor/tehas/api/question.plan.json");
+
+/// The vendored kit's `api/answer.option.json`: an answer of a chosen
+/// option, as `tehas answer --json` prints it.
+const ANSWER_OPTION: &str = include_str!("../../../vendor/tehas/api/answer.option.json");
+
+/// The vendored kit's `api/answer.sample.json`: a retry answer, as
+/// `tehas answer --json` prints it.
+const ANSWER_SAMPLE: &str = include_str!("../../../vendor/tehas/api/answer.sample.json");
+
+/// The text of the vendored kit's `api/question.plan.json`, byte for byte.
+/// The factory api contract lives in this crate, so a caller that speaks a
+/// factory's question reads the kit's own answer here rather than taking
+/// the vendored file into its own tests.
+pub fn question_plan() -> &'static str {
+    QUESTION_PLAN
+}
+
+/// The text of the vendored kit's `api/answer.option.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_option() -> &'static str {
+    ANSWER_OPTION
+}
+
+/// The text of the vendored kit's `api/answer.sample.json`, byte for byte,
+/// as [`question_plan`] does for its file.
+pub fn answer_sample() -> &'static str {
+    ANSWER_SAMPLE
 }
 
 #[derive(Debug)]
@@ -409,9 +441,10 @@ impl Status {
         self.paused.local
     }
 
-    /// When the newest running cycle started.
+    /// When the newest running cycle started. None when no running cycle
+    /// says when it started.
     pub fn last_start(&self) -> Option<DateTime<Utc>> {
-        self.running.iter().map(|r| r.since).max()
+        self.running.iter().filter_map(|r| r.since).max()
     }
 }
 
@@ -536,7 +569,12 @@ impl TryFrom<LimitState> for KnownLimitState {
 #[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Running {
     pub issue: u64,
-    pub since: DateTime<Utc>,
+    /// When the cycle started. The schema lets the factory print null for
+    /// a running cycle whose start it cannot read: that cycle is one
+    /// running with no age, not a status that does not read, and its age
+    /// shows as unknown (tehas-industry#2838).
+    #[serde(default, deserialize_with = "readable")]
+    pub since: Option<DateTime<Utc>>,
     #[serde(default)]
     pub step: Option<String>,
     /// The step the cycle is on, from 1.

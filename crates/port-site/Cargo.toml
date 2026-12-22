@@ -1,0 +1,27 @@
+[package]
+name = "port-site"
+version = "0.1.0"
+description = "The seam between industry's programs and tehas's ports: the blocking runner over any site, the pass's handles, the caller names the meter counts passes under, and the sites of one program over the adapter's sockets"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The test host: each site behind real sockets in a folder of its own,
+# with a rows file naming the repositories. Only dev-dependencies turn
+# it on; no program builds it.
+testing = ["dep:sha2"]
+
+[dependencies]
+net = { path = "../net" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+tehas-adapter-api.workspace = true
+tehas-ports.workspace = true
+tokio.workspace = true
+wire = { path = "../wire" }
+
+[lints]
+workspace = true

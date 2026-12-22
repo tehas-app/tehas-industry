@@ -3,6 +3,8 @@
 
 mod common;
 
+mod adapter;
+mod adapter_cert;
 mod adopt;
 mod archive;
 mod backend;
@@ -11,7 +13,6 @@ mod disk;
 mod downloads;
 mod factory_disk;
 mod fakes_guard;
-mod github;
 mod history;
 mod incus;
 mod journal;
@@ -20,6 +21,7 @@ mod machine_acts;
 mod machine_laws;
 mod plugin_push;
 mod release;
+mod releases;
 mod root_settings;
 mod supported_release;
 mod units;

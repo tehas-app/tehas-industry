@@ -12,6 +12,8 @@ publish.workspace = true
 argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
+# The reader of a clone's remote: the shipped host compiled in, no host asked.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 serde.workspace = true
 serde_json.workspace = true

@@ -69,7 +69,9 @@ impl Why {
     /// line does.
     pub fn told(self) -> &'static str {
         match self {
-            Why::Unread => "GitHub did not answer whether you may enter; try again in a minute",
+            Why::Unread => {
+                "the code host did not answer whether you may enter; try again in a minute"
+            }
             _ => {
                 "you may not enter this sandbox: it takes write permission on the factory's product repository"
             }
@@ -80,19 +82,19 @@ impl Why {
 impl fmt::Display for Why {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Why::NotALogin => f.write_str("the login given is not a GitHub login"),
+            Why::NotALogin => f.write_str("the login given is not a valid login"),
             Why::Closed => f.write_str(
                 "the factory has no sandbox: industry.toml has no [sandbox], no factory has that name, or its own [sandbox] enabled is false",
             ),
-            Why::NoAccount => f.write_str("GitHub has no account of that login"),
-            Why::Unread => f.write_str("GitHub's answer could not be read, so no one enters"),
+            Why::NoAccount => f.write_str("no account has that login"),
+            Why::Unread => f.write_str("the code host's answer could not be read, so no one enters"),
             Why::NotTheLogin => {
-                f.write_str("GitHub answered for another account than the login given")
+                f.write_str("the code host's answer was for another account than the login given")
             }
             Why::NotAPerson => f.write_str("the account is not a person's"),
             Why::Below(standing) => write!(
                 f,
-                "GitHub says the account may {} on the factory's product repository, and write is the least that enters",
+                "the code host says the account may {} on the factory's product repository, and write is the least that enters",
                 may(*standing)
             ),
         }

@@ -7,9 +7,23 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# tests/it runs again as one binary through its own entry below; autotests
+# stays off so only the named targets build. Four of its files stand out of
+# the module list in tests/it/main.rs, each named there with its laws:
+# serve, obeya_api and obeya_routes come with tehas-app/tehas-industry#2921,
+# ticket_page with tehas-app/tehas-industry#2934.
+autotests = false
 [[bin]]
 name = "industry-workshop"
 path = "src/main.rs"
+
+[[test]]
+name = "page_readers"
+path = "tests/page_readers.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [dependencies]
 # The settings clone's git words, from their owner (#1978).
@@ -18,17 +32,25 @@ argv-owners = { path = "../argv-owners" }
 # entry is the workspace's (#2091).
 axum.workspace = true
 base64.workspace = true
+# Every program is started by its `program`, without a group of ours, and
+# the agent's verb reads its own fence with its `missing_fence`.
+bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
+# The drop from root in main.rs: the user's identity, and the calls that
+# shed it. Only the features those live behind.
+nix.workspace = true
 net = { path = "../net" }
+# The seam: the pages' and presses' passes over tehas's ports, with no
+# adapter behind it.
+port-site = { path = "../port-site" }
 redact = { path = "../redact" }
 wire = { path = "../wire" }
 workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
 workshop-sync = { path = "../workshop-sync" }
-github-client = { path = "../github-client" }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -41,6 +63,8 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
+# The Lender the adapter hosts ask for a person's token (web/lender.rs).
+tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
 # The route table is called as a tower service (web.rs).
@@ -52,16 +76,20 @@ calamine.workspace = true
 pdf-extract.workspace = true
 
 [dev-dependencies]
-# The adapter's fake GitHub, for the tests that mint its tokens.
-github-client = { path = "../github-client", features = ["fake"] }
 # The tests read the clock (chrono::Utc::now), which the library does not.
 chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
 millwright = { path = "../millwright" }
+# The serve laws boot the program over the seam's test host, whose rows
+# file and sockets the hidden `--adapter-rows` names.
+port-site = { path = "../port-site", features = ["testing"] }
 rusqlite.workspace = true
 serde.workspace = true
+# The agent's law runs the skill's scripts with the settings file that
+# industry workshop create writes for the agent, its one writer.
+service-containers = { path = "../service-containers" }
 # The prototype's oracle kit is checked against its hash list.
 sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }

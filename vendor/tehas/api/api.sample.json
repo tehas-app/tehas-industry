@@ -58,7 +58,9 @@
       "at": 1761400000,
       "wallMs": 24000,
       "cpuMs": 3100,
+      "calls": 3,
       "gh": 3,
+      "adapter": 2,
       "writes": 1,
       "starts": 1,
       "kinds": {
@@ -75,5 +77,8 @@
       "writes": 1
     }
   },
-  "store": "8f14e45fceea167a5a36dedd4bea2543"
+  "store": "8f14e45fceea167a5a36dedd4bea2543",
+  "project": {
+    "recorded": false
+  }
 }

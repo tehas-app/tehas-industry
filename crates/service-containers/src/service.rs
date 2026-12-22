@@ -99,7 +99,7 @@ fn root_dir(r: &Recipe, path: &str, group: &str, mode: &str) -> Built<Step> {
 }
 
 /// The container, its packages, its user and its directories: no shell for
-/// its user, and no setuid file left.
+/// its user, and no setuid file left outside the service's own directory.
 pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Built<Vec<Step>> {
     let on = r.service;
     let pinned = machine::pinned(address);
@@ -136,8 +136,8 @@ pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Bui
             "leave no setuid file in the container",
             on,
             &[
-                "find", "/", "-xdev", "-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s",
-                "{}", "+",
+                "find", "/", "-xdev", "-path", r.state, "-prune", "-o", "-type", "f", "-perm",
+                "/6000", "-exec", "chmod", "ug-s", "{}", "+",
             ],
         )?,
         unless(
@@ -447,15 +447,7 @@ fn running<R: Runner>(r: &Recipe, run: &R) -> bool {
 /// `NoNewPrivs` set, and no capability held or to be had. A missing line is
 /// a no.
 pub(crate) fn sandbox_holds(status: &str) -> bool {
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
-            .map(str::trim)
-    };
-    let none =
-        |name: &str| field(name).is_some_and(|v| v.bytes().all(|b| b == b'0') && !v.is_empty());
-    field("NoNewPrivs") == Some("1") && none("CapEff") && none("CapBnd")
+    bounded::missing_fence(status, &["CapEff", "CapBnd"]).is_none()
 }
 
 /// Refused unless the running service has the sandbox the unit asks for. One

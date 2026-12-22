@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use xtask::quick::{BUILD, Executable, Tests, executables, package_name, tests_for};
+use xtask::quick::{
+    BUILD, DOCS_READERS, Executable, Tests, executables, gate_tests, package_name, selection_line,
+    tests_for,
+};
 
 fn package(dir: &str) -> Option<String> {
     match dir {
@@ -118,4 +121,48 @@ fn every_crate_folder_has_a_package_name() {
             assert!(xtask::quick::package_of(&root, &dir).is_some(), "{dir}");
         }
     }
+}
+
+#[test]
+fn the_gate_tests_the_readers_of_docs_for_a_change_in_docs() {
+    assert_eq!(
+        gate_tests(&paths(&["docs/plans/x.md"]), package),
+        packages(&["workshop", "xtask"])
+    );
+    assert_eq!(
+        gate_tests(
+            &paths(&["docs/a.md", "crates/settings/src/lib.rs"]),
+            package
+        ),
+        packages(&["settings", "workshop", "xtask"])
+    );
+    assert_eq!(gate_tests(&[], package), Tests::None);
+    assert_eq!(
+        gate_tests(
+            &paths(&["crates/workshop/src/lib.rs", "Cargo.lock"]),
+            package
+        ),
+        Tests::All
+    );
+}
+
+#[test]
+fn every_reader_of_docs_is_a_package() {
+    let root = xtask::root();
+    for name in DOCS_READERS {
+        assert!(
+            xtask::quick::package_of(&root, name).as_deref() == Some(name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_gate_s_line_names_each_package_with_what_depends_on_it() {
+    assert_eq!(selection_line(&Tests::None), "none");
+    assert_eq!(selection_line(&Tests::All), "all");
+    assert_eq!(
+        selection_line(&packages(&["settings", "workshop"])),
+        "filter rdeps(=settings) | rdeps(=workshop)"
+    );
 }

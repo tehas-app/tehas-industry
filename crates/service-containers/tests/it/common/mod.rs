@@ -93,14 +93,10 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
-
-    fn github_api(&self) -> String {
-        "http://127.0.0.1:9".to_owned()
-    }
 }
 
 /// The App key each suite's host keeps in its secrets.
-pub const APP_KEY: &str = include_str!("../../../../github-client/tests/fixtures/test-app-key.pem");
+pub const APP_KEY: &str = include_str!("../../../fixtures/test-app-key.pem");
 
 /// The millwright gateway key each suite's host keeps in its secrets.
 pub const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";

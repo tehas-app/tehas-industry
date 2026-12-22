@@ -22,6 +22,8 @@
 //! and with nothing kept, it fails and says why: the step never passes
 //! unrun, and the no-network path has a test of its own.
 
+// The made-up GitHub the 2.1 programs of the hop from 2.1 talk to.
+mod fake_github;
 mod from_2_1;
 
 use std::path::{Path, PathBuf};

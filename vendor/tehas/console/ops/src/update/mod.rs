@@ -4,13 +4,14 @@
 //!
 //!   console update run <console> <arguments>
 //!   console update api
+//!   console update adapter wait <home> <seconds>
 //!   console update assets <host dir> <stage dir>
 //!   console update carry
 //!   console update finish --plan <file> --install-out <file> \
 //!     --install-err <file> --install-rc <n>
 //!   console update release source|installed|newest|keep
 //!   console update release older|stale <version> <version>
-//!   console update files [--check] [--no-steps <source>]... [--sync <name>]... <root> <host>
+//!   console update files [--check] [--no-steps <source>]... [--sync <name>]... [--kit <path>] <root> <host>
 //!   console update files write <path>
 //!   console update findings <euid> [<bash>]
 //!   console update keeps <home> <work dir>
@@ -18,13 +19,15 @@
 //!   console update cycles <home>
 //!   console update units
 //!   console update login <root> <login command> <marker>
+//!   console update root-step <root>
+//!   console update root-unit <root> <unit file> <id> <instance>
 //!   console update pi <instance> <generic settings> <provider> <model> <out>
 //!   console update programs <home> release|build|lab <tree> <program>...
 //!   console update programs stamp <installed program> release|<source sum>
 //!   console update retired
 //!   console update report <root> <instance> <options>
 //!   console update notes <root> <options>
-//!   console update sandbox <host versions> <checkout versions> <dockerfile> <recorded>
+//!   console update sandbox <host versions> <checkout versions> <dockerfile> <recorded> <installed kit.json> <offered kit.json>
 //!   console update sources <workspace> <package>...
 //!   console update steps ids|units|valid <line>|owed|for <source>...|record <source>...
 //!   console update tree <root>
@@ -35,7 +38,8 @@
 //! answers --help. `gate` says, with the settings loaded and before the lock,
 //! whether this run may go on. `prepare` runs under the lock: it reads the steps
 //! an earlier run owes, then moves the code, the checkout in src/update/checkout.rs or a release
-//! in src/update/release.rs. It leaves what comes next in the plan file. `api`
+//! in src/update/release.rs, whose 2.0 to 2.1 path stands rehearsed host free
+//! in src/update/rehearsal.rs. It leaves what comes next in the plan file. `api`
 //! says which of these this console speaks: install.sh may have replaced it while
 //! the update ran, and the one left has to finish it. `finish` reads install.sh's
 //! answer and runs the follow-ups, see src/update/finish.rs. `release` answers
@@ -45,7 +49,9 @@
 //! src/update/programs.rs. `findings` is what install.sh finds
 //! wrong with the instance before it changes anything, see
 //! src/update/findings.rs. `keeps`, `units` and `login` are three questions
-//! about the host, see src/update/host.rs. `pi` makes Pi's settings and model list from the
+//! about the host, see src/update/host.rs. `root-step` words what a person does
+//! as root and `root-unit` says whether the adapter host's unit owes it, see
+//! src/update/root.rs. `pi` makes Pi's settings and model list from the
 //! instance, see src/update/pi.rs. `retired` names the files an older tehas
 //! installed, `report` is the --check report and `notes` what a real run says
 //! about the slice and the sandbox image, see src/update/report.rs. `sandbox`
@@ -58,7 +64,9 @@
 //! `sources`
 //! gives install.sh the
 //! checksum of each program's source, see src/update/sources.rs. `wait` says how long a lock is waited
-//! for, see src/update/wait.rs. `files` makes install.sh's copies, see
+//! for, see src/update/wait.rs. Whether a run may go to its version at all is
+//! src/update/way.rs. `adapter` waits for the adapter host's socket
+//! after install.sh restarted its unit, see src/update/adapter.rs. `files` makes install.sh's copies, see
 //! src/update/files.rs. `carry` is install.sh's one call of the pause carry,
 //! under the dispatcher's hold before the first copy of a program, see
 //! src/update/carry.rs; `finish` holds back a `--pending` run whose carry
@@ -72,13 +80,16 @@
 //! Exit: as each verb says; 64 usage, 69 a pause which could not be
 //! carried, 78 a setting is missing.
 
+mod adapter;
 mod assets;
 pub mod carry;
 mod checkout;
+pub mod entry;
 mod files;
 pub(crate) mod findings;
-mod finish;
+pub(crate) mod finish;
 pub(crate) mod host;
+mod judge;
 #[cfg(test)]
 mod kit;
 mod leftovers;
@@ -87,9 +98,12 @@ mod lock;
 mod pages;
 mod pi;
 mod programs;
-mod push;
+pub(crate) mod push;
+#[cfg(test)]
+mod rehearsal;
 pub mod release;
 mod report;
+pub(crate) mod root;
 mod run;
 mod sandbox;
 mod sources;
@@ -98,6 +112,7 @@ mod tree;
 #[cfg(test)]
 mod types;
 mod wait;
+mod way;
 
 use std::env;
 use std::fs;
@@ -494,6 +509,16 @@ fn pass(host: &Host, asked: &Asked) -> u8 {
         tell("tehas update: --to installs a release, and this host updates from its platform checkout (TEHAS_UPDATE_FROM=git); nothing was changed");
         return 64;
     }
+    // Here and not beside the target's other checks: the ids are recorded
+    // before those.
+    let named = asked.to.as_deref();
+    if let Some(words) = named
+        .filter(|_| crate::github::names_upstream())
+        .and_then(|to| way::back(to, way::running(host)))
+    {
+        tell(&words);
+        return tehas_core::exit::SETTINGS;
+    }
     let hold = Home::new(&host.home).state(State::UpdateHold);
     if asked.to.is_none() {
         match read_hold(&hold) {
@@ -550,23 +575,29 @@ fn gate(asked: &Asked) -> u8 {
         0 if asked.mode == Mode::Check => NO_LOCK,
         // The ids before anything moves: a login that changed hands stops
         // the update, and --accept-id is the person's word that it did not.
-        0 if asked.mode == Mode::Update => the_ids_and_the_pin(&asked.accept),
+        0 if asked.mode == Mode::Update => match the_ids_and_the_pin(&asked.accept) {
+            0 => crate::ids::give_the_bot_its_identity_here(),
+            rc => rc,
+        },
         rc => rc,
     }
 }
 
 /// The ids of the accounts, and on the upstream path the project pin a
-/// setup left to this run when no adapter host answered then. The direct
-/// path keeps its own ending: the record's line is the whole of it. On
-/// the upstream path one mint serves both: the pin goes on record first,
-/// asked of GitHub only when none is on record, and the ids only after
-/// it, so a pin that cannot be had stops the update before any id is
-/// written. A mint that cannot be had is 78 with its
-/// own line naming the mint, never the 75 the command may pass on: the
-/// deferral was the setup's word for a host that was not up yet, and an
-/// update that cannot reach the host has nothing to move on.
+/// setup left to this run when no host answered then. A record that
+/// stands is not asked about again at the upgrade and the hold is at the
+/// mint: the direct path records the id in the run itself, before its
+/// follow-ups start anything, never at the gate where the lock and the
+/// record own their exits (tehas-app/tehas-factory#5226). A mint that
+/// cannot be had is 78 with its own line naming the mint, never the 75
+/// the command may pass on: the deferral was the setup's word for a host
+/// that was not up yet, and an update that cannot reach the host has
+/// nothing to move on.
 pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
     if !crate::github::names_upstream() {
+        // The direct path asks nothing of the pin before the lock: the
+        // new program puts the id on record before its follow-ups run,
+        // and every mint of it is held to the record.
         return crate::ids::record_here(accept);
     }
     let ended = crate::ids::record_then(
@@ -635,6 +666,18 @@ fn prepare(file: &Path, asked: &Asked, site: release::Releases) -> Result<Prepar
     };
     let ok = |rc: u8| if rc == 0 { Ok(()) } else { Err(rc) };
     ok(leftover(&host, &mut plan))?;
+    // The fetch rule (tehas-app/tehas-factory#4792): the entry packages of
+    // the release's own default entries are fetched over https with no
+    // credential, and each hash is checked against the entry's own, here,
+    // under the lock, before the code moves and before install.sh runs:
+    // nothing of the host has stopped or started at this point, so a
+    // package that is not the one its entry names refuses the run while
+    // the host still runs as it did. --check changes nothing and
+    // --pending runs only recorded steps, so neither asks the entries
+    // anything.
+    if plan.mode == Mode::Update {
+        entry::check(&host, site)?;
+    }
     // --pending reads no checkout and no remote: the record is the whole of the
     // work, so a host whose checkout is at a release tag finishes its install.
     if plan.mode != Mode::Pending {
@@ -691,6 +734,8 @@ pub fn main(
         Some((verb, rest)) if verb == "units" => host::units_verb(rest),
         Some((verb, rest)) if verb == "featured" => host::featured_verb(rest),
         Some((verb, rest)) if verb == "login" => host::login_verb(rest),
+        Some((verb, rest)) if verb == "root-step" => root::verb(rest),
+        Some((verb, rest)) if verb == "root-unit" => root::unit_verb(rest),
         Some((verb, rest)) if verb == "pi" => pi::verb(rest),
         Some((verb, rest)) if verb == "programs" => programs::verb(rest),
         Some((verb, rest)) if verb == "retired" => report::retired_verb(rest),
@@ -701,8 +746,9 @@ pub fn main(
         Some((verb, rest)) if verb == "sources" => sources::verb(rest),
         Some((verb, rest)) if verb == "steps" => steps::verb(rest),
         Some((verb, rest)) if verb == "wait" => wait::verb(rest),
+        Some((verb, rest)) if verb == "adapter" => adapter::verb(rest),
         _ => {
-            tell("console update: usage: run <console> <arguments> | api | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
+            tell("console update: usage: run <console> <arguments> | api | adapter wait <home> <seconds> | carry | finish | files <options> <root> <host> | files write <path> | findings <euid> [<bash>] | keeps <home> <work dir> | leftovers [--check] <home> | cycles <home> | tree <root> | units <env file> | featured | login <root> <login command> <marker> | root-step <root> | root-unit <root> <unit file> <id> <instance> | pi <instance> <generic settings> <provider> <model> <out> | programs <home> release|build <tree> <program>... | programs stamp <program> release|<source sum> | release <question> | retired | report <root> <instance> <options> | notes <root> <options> | sandbox <host versions> <checkout versions> <dockerfile> <recorded> | assets <host dir> <stage dir> | sources <workspace> <package>... | steps <question> | wait update|dispatch");
             64
         }
     }
@@ -729,6 +775,32 @@ pub(crate) mod testing {
             fs::write(&path, text).unwrap();
             path
         }
+    }
+
+    /// The entry list of the release told its kit ground by the law that
+    /// asks: with `kit` given, the adapter's entry names that kit file
+    /// and those names; given nothing, the entry names no kit. The laws
+    /// of the kit stand on an entry of their own through this one
+    /// helper, and none of them reads the kit of the shipped entry,
+    /// which names a kit of its own since the fourteenth plugin alpha
+    /// (tehas-app/tehas-factory#5586).
+    pub fn kit_told(text: &str, kit: Option<(&str, &[&str])>) -> String {
+        let mut held: serde_json::Value = serde_json::from_str(text).unwrap();
+        for e in held["entries"].as_array_mut().unwrap() {
+            if e["entry"]["container_hosts"].is_array() {
+                match kit {
+                    Some((hash, names)) => {
+                        e["entry"]["kit_sha256"] = serde_json::json!(hash);
+                        e["entry"]["kit_names"] = serde_json::json!(names);
+                    }
+                    None => {
+                        e["entry"]["kit_sha256"] = serde_json::Value::Null;
+                        e["entry"]["kit_names"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        }
+        held.to_string()
     }
 }
 

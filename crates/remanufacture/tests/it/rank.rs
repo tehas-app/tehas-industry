@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use remanufacture::{
     At, Commit, ROOT, Ranked, Report, Rule, Verdict, history, lines_of, module_of, name_of,
-    parse_log, rank, repo_of_url, table, words,
+    parse_log, rank, table, words,
 };
 
 use queue::milestone::newest_final;
@@ -163,77 +163,6 @@ fn the_newest_release_tag_is_by_version_not_by_text() {
 fn the_newest_release_tag_wants_the_v_and_no_leading_zero() {
     assert_eq!(newest_final(["1.0.0", "v0.9.0"]), Some("v0.9.0"));
     assert_eq!(newest_final(["v01.0.0", "v0.9.0"]), Some("v0.9.0"));
-}
-
-#[test]
-fn the_repo_is_read_from_a_github_remote_only() {
-    for url in [
-        "https://github.com/acme/app.git",
-        "https://github.com/acme/app",
-        "https://github.com/acme/app/",
-        "git@github.com:acme/app.git",
-        "ssh://git@github.com/acme/app.git",
-    ] {
-        assert_eq!(repo_of_url(url).as_deref(), Some("acme/app"), "{url}");
-    }
-    for url in [
-        "https://example.com/acme/app.git",
-        "https://github.com/acme",
-        "https://github.com/acme/app/extra",
-        "https://user:token@github.com/acme/app.git",
-        "/srv/acme/app.git",
-        "https://github.com/../app",
-    ] {
-        assert_eq!(repo_of_url(url), None, "{url}");
-    }
-}
-
-#[test]
-fn the_repo_of_a_github_remote_keeps_its_case_and_one_git() {
-    for (url, repo) in [
-        ("https://github.com/acme/app.git/", "acme/app"),
-        ("https://github.com/acme/app//", "acme/app"),
-        ("git@github.com:acme/app", "acme/app"),
-        ("git@github.com:acme/app/", "acme/app"),
-        ("ssh://git@github.com/acme/app", "acme/app"),
-        ("ssh://git@github.com/acme/app.git/", "acme/app"),
-        ("https://github.com/Acme/App", "Acme/App"),
-        ("https://github.com/acme/app.git.git", "acme/app.git"),
-    ] {
-        assert_eq!(repo_of_url(url).as_deref(), Some(repo), "{url}");
-    }
-    for url in [
-        "",
-        "http://github.com/acme/app.git",
-        "https://GitHub.com/acme/app.git",
-        "https://github.com:443/acme/app.git",
-        "ssh://git@github.com:22/acme/app.git",
-        "ssh://github.com/acme/app.git",
-        "git@ssh.github.com:acme/app.git",
-        "https://gitlab.com/acme/app.git",
-        "https://github.com.evil.example/acme/app.git",
-        "https://github.com//acme/app.git",
-        "https://github.com/acme/app/tree/main",
-    ] {
-        assert_eq!(repo_of_url(url), None, "{url}");
-    }
-}
-
-/// `repo_of_url` has its own three prefixes, so an origin on GitHub's SSH
-/// over HTTPS host is no GitHub remote to it; and it trims no whitespace,
-/// which its caller does before it asks.
-#[test]
-fn the_repo_is_not_read_from_ssh_github_com_or_a_padded_remote_today() {
-    for url in [
-        "ssh://git@ssh.github.com:443/acme/app.git",
-        "ssh://git@ssh.github.com/acme/app.git",
-        "ssh://git@ssh.github.com/acme/app",
-        " https://github.com/acme/app.git",
-        "https://github.com/acme/app.git\n",
-        "git@github.com:acme/app.git ",
-    ] {
-        assert_eq!(repo_of_url(url), None, "{url:?}");
-    }
 }
 
 #[test]

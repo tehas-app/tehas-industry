@@ -3,8 +3,8 @@
 
 use factory_api::{History, HistoryLines, Status};
 use millwright::{
-    Follow, ReadPart, cycle_lines, disk_lines, eras_report, held, image_eras, last_end, last_runs,
-    line_time, mark_refused, mark_time, mark_words, read_refused, references, status_lines,
+    Follow, cycle_lines, disk_lines, eras_report, held, image_eras, last_end, last_runs, line_time,
+    mark_refused, mark_time, mark_words, read_refused, status_lines,
 };
 use serde_json::{Value, json};
 
@@ -30,9 +30,6 @@ fn status(change: impl FnOnce(&mut Value)) -> Status {
 fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
     millwright::cycles(&History::parse(&json!({"api": 1, "runs": lines}).to_string()).unwrap())
 }
-
-/// The factory's repository in these tests.
-const REPO: &str = "acme/acme-web";
 
 #[test]
 fn free_is_the_tightest_known_room_and_never_below_zero() {
@@ -102,49 +99,6 @@ fn a_disk_both_paths_share_is_one_line() {
         disk_lines("fs /h 10 90 overlay\nfs /d 30 90 overlay\n", "7"),
         ["disk overlay 10 90 7", "disk overlay 30 90 7"]
     );
-}
-
-/// The references GitHub would link, and nothing else that has a `#` and
-/// digits (issues #1248, #1249, #1250).
-#[test]
-fn a_list_item_names_only_what_github_would_link() {
-    let names = |line: &str| {
-        references(line, REPO)
-            .iter()
-            .map(ReadPart::name)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names("- #4, (#5) and #6."), ["#4", "#5", "#6"]);
-    assert_eq!(
-        names("- “#4” and “trail/pi#5” and é#6"),
-        ["#4", "trail/pi#5"],
-        "a character wider than a byte before a reference"
-    );
-    assert_eq!(
-        names("- trail/pi-rukas#1896 and tehas-app/tehas-backlog#1184"),
-        ["trail/pi-rukas#1896", "tehas-app/tehas-backlog#1184"],
-        "another repository's number keeps its repository"
-    );
-    assert_eq!(
-        names("- Acme/acme-web#7"),
-        ["#7"],
-        "the epic's own, named in full"
-    );
-    assert_eq!(
-        names("- see https://github.com/trail/pi/issues/12 and github.com/acme/acme-web/pull/9#x"),
-        ["trail/pi#12", "#9"]
-    );
-    for none in [
-        "- --accent: #2457c5",
-        "- `--accent: #2457` in the stylesheet",
-        "- ``a ` #3`` quoted",
-        "- https://example.com/page#12",
-        "- &#123; and x=#4 and word#5 and a/b/c#6",
-        "- #12abc and #0",
-        "- notgithub.com/acme/x/issues/3 and github.com/acme/x/wiki/3",
-    ] {
-        assert_eq!(names(none), Vec::<String>::new(), "{none}");
-    }
 }
 
 #[test]

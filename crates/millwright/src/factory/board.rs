@@ -1,7 +1,7 @@
 //! What the tehas adapter reads of the factory's repository: its stopped
 //! issues, its ready ones, an issue's label changes and park comment, and
-//! an epic's chain. Each is read on tehas's ports as the operator's `gh`
-//! login, one pass of handles at a time (`crate::site::pass`), and made
+//! an epic's chain. Each is read on tehas's ports as the operator,
+//! one pass of handles at a time (`crate::site::pass`), and made
 //! into the verb's lines by `read`. No GitHub path, document or word is
 //! here: the adapter alone knows GitHub.
 //!
@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use github_client::ports::Handles;
+use port_site::pass::Handles;
 use tehas_ports::{
     At, Board, BoardAsk, Bound, ChangeFilter, ChangeStates, CodeHost, Depth, Filter, Got,
-    HappenedKind, Item, Outcome, Report, Site, TicketKey, TicketState, Tickets, Unread, Window,
+    HappenedKind, Item, Outcome, PortName, Report, Site, TicketKey, TicketState, Tickets, Unread,
+    Window,
 };
 
 use super::read::{self, Found, Listed, Part};
@@ -81,7 +82,7 @@ pub async fn stops(site: &Arc<dyn Site>, said: &Said) -> Result<Vec<String>, Str
         ask.history_by_kind = vec![(HappenedKind::Marked, Window::Last(MARKS_READ))];
         ask.changes = closing();
         let got = board.open_work(&ask, Bound::from(STOPS_MAX));
-        (got, board.take_reports())
+        (got, site::taken(PortName::Board, &mut *board))
     })
     .await
     .map_err(|o| failed("the stopped issues", &o, Some(STOPS_MAX)))?;
@@ -108,7 +109,7 @@ pub async fn queued(site: &Arc<dyn Site>, said: &Said, held: &[String]) -> Resul
             ..Filter::default()
         };
         let got = t.list(&filter, Bound::from(READY_MAX));
-        (got, t.take_reports())
+        (got, site::taken(PortName::Tickets, &mut *t))
     })
     .await
     .map_err(|o| failed("the ready issues", &o, Some(READY_MAX)))?;
@@ -144,7 +145,7 @@ pub async fn park(
         let all = Window::Whole(tehas_ports::ALL_MAX);
         ask.history_by_kind = vec![(HappenedKind::Marked, all), (HappenedKind::Unmarked, all)];
         let got = board.work_item(&key, &ask);
-        (got, board.take_reports())
+        (got, site::taken(PortName::Board, &mut *board))
     })
     .await
     .map_err(|o| failed(&format!("#{n}"), &o, None))?;
@@ -183,6 +184,7 @@ pub async fn chain(
         chain.failed = Some(("epic", format!("#{n}: no issue")));
         return chain;
     };
+    let own = repo.to_owned();
     let epic = site::pass(site, said, move |h: &Handles| {
         let mut board = match h.board(&OPERATOR) {
             Ok(b) => b,
@@ -190,12 +192,14 @@ pub async fn chain(
         };
         let mut ask = BoardAsk::new(Depth::Last { notes: EPIC_NOTES });
         ask.history = Some(Window::Last(NonZeroU32::MIN));
-        let got = board.work_item(&epic_key, &ask);
-        (got, board.take_reports())
+        let got = board
+            .work_item(&epic_key, &ask)
+            .and_then(|item| read::epic(&item, &own, |text| h.read_names(text)));
+        (got, site::taken(PortName::Board, &mut *board))
     })
     .await;
     let epic = match epic {
-        Ok(item) => read::epic(&item, repo),
+        Ok(epic) => epic,
         Err(o) => {
             chain.failed = Some(("epic", site::failed(&format!("#{n}"), &o)));
             return chain;
@@ -291,9 +295,9 @@ async fn read_own(
             (Err(o), _, _) | (_, Err(o), _) | (_, _, Err(o)) => return no_handle(o),
         };
         let got = own_parts(&mut *t, &mut *board, &mut *code, &numbers);
-        let mut reports = t.take_reports();
-        reports.extend(board.take_reports());
-        reports.extend(code.take_reports());
+        let mut reports = site::taken(PortName::Tickets, &mut *t);
+        reports.extend(site::taken(PortName::Board, &mut *board));
+        reports.extend(site::taken(PortName::CodeHost, &mut *code));
         (Ok(got), reports)
     })
     .await
@@ -380,8 +384,8 @@ async fn read_elsewhere(
             (Err(o), _) | (_, Err(o)) => return no_handle(o),
         };
         let got = elsewhere_parts(&mut *t, &mut *code, &numbers);
-        let mut reports = t.take_reports();
-        reports.extend(code.take_reports());
+        let mut reports = site::taken(PortName::Tickets, &mut *t);
+        reports.extend(site::taken(PortName::CodeHost, &mut *code));
         (Ok(got), reports)
     })
     .await
@@ -446,8 +450,8 @@ async fn closed_of(
             (Err(o), _) | (_, Err(o)) => return no_handle(o),
         };
         let got = closed_blockers(&mut *t, &mut *code, &blockers);
-        let mut reports = t.take_reports();
-        reports.extend(code.take_reports());
+        let mut reports = site::taken(PortName::Tickets, &mut *t);
+        reports.extend(site::taken(PortName::CodeHost, &mut *code));
         (Ok(got), reports)
     })
     .await

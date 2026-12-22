@@ -148,7 +148,9 @@ pub struct ChangeItem {
     pub files: Option<Whole<ChangedFile>>,
     /// The blueprints of this project it closes, each with its linked
     /// ticket, if asked. A blueprint of another project, or one not found,
-    /// is not listed.
+    /// is not listed. The last edit of these blueprints is not told, so
+    /// `editor` and `edited` are empty whether or not the body was
+    /// edited, and a caller who needs it reads the blueprint itself.
     pub closing: Vec<(Blueprint, Option<TicketDigest>)>,
     /// The other open changes that close the same blueprints, if asked.
     pub siblings: Vec<ChangeDigest>,
@@ -386,23 +388,42 @@ impl Join {
 }
 
 impl Reports for Join {
-    fn take_reports(&mut self) -> Vec<Report> {
+    /// Every handle is asked at every take, and its kinds merged. A handle
+    /// whose take gave no answer is said with a row of its own; the other
+    /// handles answer still, and the silent one is asked again next take.
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         let mut all: Vec<Report> = Vec::new();
-        let taken = [
-            self.tickets.take_reports(),
-            self.blueprints.take_reports(),
-            self.code_host.take_reports(),
-        ];
-        for report in taken.into_iter().flatten() {
-            match all
-                .iter_mut()
-                .find(|r| r.port == report.port && r.outcome == report.outcome)
-            {
-                Some(same) => same.calls = same.calls.saturating_add(report.calls),
-                None => all.push(report),
+        let mut ask = |port: crate::PortName, handle: &mut dyn Reports| match handle.take_reports()
+        {
+            Ok(reports) => {
+                for report in reports {
+                    add_once(&mut all, report);
+                }
             }
-        }
-        all
+            Err(outcome) => {
+                let said = Report {
+                    port,
+                    outcome,
+                    calls: 1,
+                };
+                add_once(&mut all, said);
+            }
+        };
+        ask(crate::PortName::Tickets, &mut *self.tickets);
+        ask(crate::PortName::Blueprints, &mut *self.blueprints);
+        ask(crate::PortName::CodeHost, &mut *self.code_host);
+        Ok(all)
+    }
+}
+
+/// The report joins the taken ones, kinds once: same port and outcome add calls.
+fn add_once(all: &mut Vec<Report>, report: Report) {
+    match all
+        .iter_mut()
+        .find(|r| r.port == report.port && r.outcome == report.outcome)
+    {
+        Some(same) => same.calls = same.calls.saturating_add(report.calls),
+        None => all.push(report),
     }
 }
 
@@ -559,7 +580,11 @@ impl Board for Join {
         target: &TargetId,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
-        let members = self.tickets.members(target, bound)?;
+        let filter = Filter {
+            target: Some(target.clone()),
+            ..Filter::default()
+        };
+        let members = self.tickets.list(&filter, bound)?;
         let keys = members.into_items().into_iter().map(|d| d.key).collect();
         Ok(self.items(keys, ask))
     }

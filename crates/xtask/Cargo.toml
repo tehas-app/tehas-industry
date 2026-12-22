@@ -29,14 +29,14 @@ settings = { path = "../settings" }
 # own router, served in process and seeded with a sample world. Dev-only:
 # xtask ships nothing, and no route here is reachable outside the fixture.
 bytes.workspace = true
-# With its made-up GitHub, which the hop from 2.1 serves both releases.
-github-client = { path = "../github-client", features = ["fake"] }
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 tehas-ports.workspace = true
+# The made-up GitHub of the hop from 2.1 encodes what it hands out.
+base64.workspace = true
 # The made-up factory the hop from 2.1 gives both releases.
 testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true

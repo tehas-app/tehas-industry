@@ -37,6 +37,22 @@ fn factory_config_from_the_settings() {
         BTreeSet::from(["alice".to_string(), "bob".to_string(),])
     );
     assert_eq!(c.mcp_url, "http://acme-web.example.org/mcp");
+    assert_eq!((c.backlog, c.components), (None, None));
+}
+
+#[test]
+fn the_backlog_and_the_components_are_taken_where_they_are_set() {
+    let c = factory_config(
+        "acme-web",
+        INSTANCE,
+        "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/acme-web host=-\"\n",
+        1,
+    )
+    .unwrap();
+    assert_eq!(c.backlog.as_deref(), Some("acme/backlog"));
+    assert_eq!(c.components.as_deref(), Some("web=acme/acme-web host=-"));
+    let c = factory_config("acme-web", INSTANCE, "MW_BACKLOG=\n", 1).unwrap();
+    assert_eq!(c.backlog, None);
 }
 
 #[test]
@@ -120,27 +136,4 @@ fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let keys = sender_keys(&d, &names).unwrap();
     assert_eq!(keys["work-session"], "sender-key-value");
-}
-
-#[test]
-fn a_github_remote_names_its_repository() {
-    use workshop_sync::github::repo_of_remote;
-    for url in [
-        "https://github.com/acme/industry-settings.git\n",
-        "https://github.com/acme/industry-settings",
-        "git@github.com:acme/industry-settings.git",
-    ] {
-        assert_eq!(
-            repo_of_remote(url).as_deref(),
-            Some("acme/industry-settings"),
-            "{url}"
-        );
-    }
-    for url in [
-        "https://gitlab.com/acme/s.git",
-        "https://github.com/acme",
-        "",
-    ] {
-        assert_eq!(repo_of_remote(url), None, "{url}");
-    }
 }

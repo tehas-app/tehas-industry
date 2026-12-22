@@ -68,7 +68,7 @@ fn ids_read_as_create_reads_them() {
 #[test]
 fn the_host_reads_as_init_reads_it() {
     let m = floor();
-    assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 2 })));
+    assert_eq!(m.version(), Ok(Some(Version { major: 7, minor: 7 })));
     let at = "192.0.2.1".parse().unwrap();
     assert_eq!(m.bridge(), Ok(Some(Bridge::At(at, 24))));
     assert_eq!(m.bridge_names(at), Ok(None));

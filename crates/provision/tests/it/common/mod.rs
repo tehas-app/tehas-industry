@@ -98,10 +98,55 @@ impl Runner for Host {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         out(self.call_input(program, args, stdin))
     }
+}
 
-    fn github_api(&self) -> String {
-        "http://127.0.0.1:9".to_owned()
+/// A transport that keeps each line, and answers it with exit 0 and nothing
+/// printed.
+#[derive(Default)]
+struct Lines(std::cell::RefCell<Vec<Vec<String>>>);
+
+impl provision::Transport for Lines {
+    fn call(
+        &self,
+        line: &provision::Line,
+        _: Option<&[u8]>,
+        _: provision::How,
+    ) -> io::Result<Output> {
+        self.0.borrow_mut().push(line.argv());
+        Ok(Output {
+            status: Some(0),
+            ..Output::default()
+        })
     }
+}
+
+/// Every line that Incus gets for what the calls of `port` did in machines.
+pub fn guest_lines(port: &provision::FakeMachines) -> Vec<Vec<String>> {
+    use provision::{Call, Machines as _};
+    let adapter = provision::IncusMachines::new(Lines::default());
+    let body = provision::Secret::new("");
+    for c in port.calls() {
+        // What a call answers is no matter here: only its lines are.
+        let _ = match &c {
+            Call::Exec(t, run, _) => adapter.exec(t, run).map(|_| ()),
+            Call::RunFed(feed, t, run, _) => adapter.run_fed(feed, t, run).map(|_| ()),
+            Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
+            Call::Put(t, to, _) => adapter.put(t, to, &body),
+            Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
+            Call::Remove(t, at) => adapter.remove(t, at),
+            _ => Ok(()),
+        };
+    }
+    adapter.transport().0.borrow().clone()
+}
+
+/// The lines of a run that the pins of the home do not cover.
+pub fn roots_at_home(port: &provision::FakeMachines) -> Vec<String> {
+    provision::roots_in(
+        &guest_lines(port),
+        &["/home/tehas".to_owned()],
+        &[provision::create::CLEAR_SH, " ./bootstrap.sh root tehas"],
+    )
 }
 
 /// The host command a step runs.
@@ -237,10 +282,6 @@ impl Runner for OnPort {
         self.host.input(program, args, stdin)
     }
 
-    fn github_api(&self) -> String {
-        self.host.github_api()
-    }
-
     fn machines(&self) -> impl provision::Machines + '_ {
         &self.port
     }
@@ -364,10 +405,10 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use tehas_ports::{
-    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ChangeToken, ClosedTicket, Comment,
-    CommentId, Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld,
-    MarkId, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted,
-    Priority, Realm, Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
+    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ClosedTicket, Comment, CommentId,
+    Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, Named, NewTicket, Part, Posted,
+    Realm, Refusal, Revision, Site, SitePage, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
     TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
     WebLink, Whole, Window, WithCloser, Within,
 };
@@ -544,11 +585,19 @@ impl Site for LabelsSite {
             log: self.log.clone(),
         })
     }
+
+    fn read_names(&self, _text: &str) -> Got<Vec<Named>> {
+        refused()
+    }
+
+    fn read_page(&self, _page: &SitePage) -> Got<Option<WebLink>> {
+        refused()
+    }
 }
 
 impl tehas_ports::Reports for LabelsWrites {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-        Vec::new()
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        refused()
     }
 }
 
@@ -580,10 +629,6 @@ impl Tickets for LabelsWrites {
     }
 
     fn recent(&mut self, _filter: &Filter, _first: NonZeroU32) -> Got<Took<TicketDigest>> {
-        refused()
-    }
-
-    fn recently_closed(&mut self, _first: NonZeroU32) -> Got<Took<ClosedTicket>> {
         refused()
     }
 
@@ -671,14 +716,6 @@ impl Tickets for LabelsWrites {
         refused()
     }
 
-    fn members(&mut self, _target: &TargetId, _bound: Bound) -> Got<Whole<TicketDigest>> {
-        refused()
-    }
-
-    fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
-        refused()
-    }
-
     fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
         refused()
     }
@@ -746,15 +783,7 @@ impl TicketWrites for LabelsWrites {
         refused()
     }
 
-    fn reopen(&mut self, _key: &TicketKey) -> tehas_ports::Did {
-        refused()
-    }
-
     fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> tehas_ports::Did {
-        refused()
-    }
-
-    fn set_priority(&mut self, _key: &TicketKey, _p: Priority) -> tehas_ports::Did {
         refused()
     }
 
@@ -771,10 +800,6 @@ impl TicketWrites for LabelsWrites {
     }
 
     fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
-        refused()
-    }
-
-    fn remove_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
         refused()
     }
 
@@ -818,5 +843,111 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What the site says of the key a factory's app of its own is asked with:
+/// the port `Runner::app_port` opens, on a child host in production. It
+/// answers the login of the app the key is of, and keeps each ask with its
+/// repository and the ID the assertion was signed for ([`signer`]).
+pub struct OwnApp {
+    /// The login the site knows the key by, or its refusal.
+    pub says: Mutex<Result<String, tehas_ports::Outcome>>,
+    /// Why no child host opens, when none does.
+    pub shut: Mutex<Option<String>>,
+    pub asks: Mutex<Vec<String>>,
+}
+
+impl OwnApp {
+    /// A site that knows every key as the app `login`.
+    pub fn of(login: &str) -> OwnApp {
+        OwnApp {
+            says: Mutex::new(Ok(login.to_owned())),
+            shut: Mutex::default(),
+            asks: Mutex::default(),
+        }
+    }
+
+    /// The port for `repo`, with `proof` answering for the app.
+    pub fn port(
+        &self,
+        repo: &str,
+        proof: &provision::releases::Proof,
+    ) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        if let Some(why) = self.shut.lock().unwrap().clone() {
+            return Err(why);
+        }
+        let ask = format!("{repo} as the app {}", signer(proof));
+        self.asks.lock().unwrap().push(ask);
+        let site = match &*self.says.lock().unwrap() {
+            Err(o) => return Ok(Box::new(crate::create::CredRefused { o: o.clone() })),
+            Ok(login) => tehas_ports::fake::World::new()
+                .named(repo)
+                .with_app(login, &[]),
+        };
+        Ok(Box::new(tehas_ports::fake::FakeSite::new(&site)))
+    }
+}
+
+/// The ID `proof` is signed for, its signature held to the key of the
+/// factory's own app in these laws.
+fn signer(proof: &provision::releases::Proof) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use tehas_ports::CredentialHolder;
+    let token = proof.assertion().expect("the ask is signed");
+    let (signed, mark) = token.secret.expose().rsplit_once('.').unwrap();
+    let pem = include_str!("../../../fixtures/test-app-key-pkcs8.pem");
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = STANDARD.decode(body).unwrap();
+    let key = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        key.public().as_ref(),
+    )
+    .verify(signed.as_bytes(), &URL_SAFE_NO_PAD.decode(mark).unwrap())
+    .expect("the factory's own key signs");
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
+    claims["iss"].as_str().unwrap().to_owned()
+}
+
+/// The factory's `tehas labels` on `port`, as its user runs it through
+/// its `env.sh`: it exits `exit` saying `said`, and exit 0 means every
+/// granting label is pinned. Given last, it answers before every guest
+/// given before it.
+pub fn factory_labels(port: &provision::FakeMachines, exit: i32, said: &str) {
+    let said = said.to_owned();
+    port.guest(move |_, run, _, _| {
+        let [flag, script] = run.cmd.args() else {
+            return None;
+        };
+        if run.cmd.program() != "bash" || flag != "-c" {
+            return None;
+        }
+        script
+            .ends_with("/tehas/bin/tehas labels")
+            .then(|| provision::Ran {
+                ended: provision::Ended::Exit(exit),
+                stdout: Vec::new(),
+                said: said.clone(),
+            })
+    });
+}
+
+/// The runs of `tehas labels` the port was asked, each with who ran it.
+pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
+    port.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            provision::Call::Exec(_, run, _)
+                if words(&run).ends_with("/tehas/bin/tehas labels") =>
+            {
+                Some(run.who)
+            }
+            _ => None,
+        })
         .collect()
 }

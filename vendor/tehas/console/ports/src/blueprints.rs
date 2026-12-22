@@ -7,9 +7,8 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Account, At, AttachmentId, BlueprintNo, Body, Bound, ChangeToken, Cites, CommentId, Cursor,
-    Depth, Did, Got, Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, WebLink, Whole,
-    Within,
+    Account, At, AttachmentId, BlueprintNo, Body, Bound, Cites, CommentId, Cursor, Depth, Did, Got,
+    Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, WebLink, Whole, Within,
 };
 
 /// A blueprint, read to the depth asked.
@@ -252,8 +251,6 @@ pub trait Blueprints: Reports + Cites {
     fn comments_by_id(&mut self, ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)>;
     /// The edits of a body, oldest first: the approval of a changed text.
     fn body_edits(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>>;
-    /// The edits of a comment, oldest first.
-    fn comment_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
     /// The edits of several bodies, one answer for each number in the
     /// order asked, each what `body-edits` gives for it: one that fails
     /// fails alone. An adapter that can ask for several in one request
@@ -280,16 +277,6 @@ pub trait Blueprints: Reports + Cites {
     ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
         Ok(self.body_edits_of(nos, bound))
     }
-    /// The edits of several comments, as `body-edits-of` for bodies.
-    fn comment_edits_of(
-        &mut self,
-        ids: &[CommentId],
-        bound: Bound,
-    ) -> Vec<(CommentId, Got<Whole<Edit>>)> {
-        ids.iter()
-            .map(|id| (id.clone(), self.comment_edits(id, bound)))
-            .collect()
-    }
     /// The first `first` hits by relevance, with `more`, words only,
     /// escaped by the adapter, as the tickets' `search` read.
     fn search(
@@ -304,14 +291,13 @@ pub trait Blueprints: Reports + Cites {
     fn attachments(&mut self, no: BlueprintNo) -> Got<Whole<Attachment>>;
     /// The files a text links to on the site's own store, by the same
     /// rule, in the order the text links them, each once: the text of an
-    /// approval record or an accepted reply, not the current body. Pure,
-    /// no request: the ids are those `attachments` gives for a blueprint
-    /// of this text, and a name or size the text does not hold is None.
-    fn attachments_in(&self, text: &str) -> Vec<Attachment>;
+    /// approval record or an accepted reply, not the current body. The
+    /// ids are those `attachments` gives for a blueprint of this text:
+    /// the site is asked for their files, as for a blueprint, and a name
+    /// or size the text does not hold is None.
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>>;
     /// One attachment into `into`, at most `limit` bytes.
     fn fetch(&mut self, a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;
-    /// Has anything changed since this token.
-    fn changed(&mut self, since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
     /// Blueprints and comments changed since the cursor, each list oldest
     /// first. `bound` counts both lists together. Past it, a page of the
     /// first changes with `more`, and a `next` that resumes after the last
@@ -364,6 +350,4 @@ pub trait BlueprintWrites: Blueprints {
         markers: &MarkerEdit,
         since: &Revision,
     ) -> Got<WebLink>;
-    /// Close the blueprint, done or not.
-    fn close(&mut self, no: BlueprintNo, done: bool) -> Did;
 }

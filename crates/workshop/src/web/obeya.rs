@@ -4,10 +4,10 @@
 //! person's frame session before any of these is reached; here the factory
 //! must be one Obeya is on for.
 //!
-//! Every write is the person's, with their token, through the same code the
-//! ticket page and the queue's drag use, so the millwright and every page
-//! see an ordinary press. What one person's chat holds never reaches another
-//! person's stream.
+//! Every write but the mark of a filed problem is the person's, with their
+//! token, through the same code the ticket page and the queue's drag use, so
+//! the millwright and every page see an ordinary press. What one person's
+//! chat holds never reaches another person's stream.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,13 +16,14 @@ use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
 use super::*;
+use port_site::{callers, pass};
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
-use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::open_work::Speaker;
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -196,7 +197,7 @@ impl App {
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
             (&Method::GET, ["ticket", n]) => self.obeya_ticket(f, n, &person).await,
             (&Method::GET, ["ticket", n, "entry", id]) => self.obeya_entry(f, n, id).await,
-            (&Method::GET, ["ticket", n, "debug"]) => self.obeya_debug(f, n, &person).await,
+            (&Method::GET, ["ticket", n, "debug"]) => self.obeya_debug(f, n).await,
             (&Method::GET, ["report"]) => self.obeya_report_can(&person).await,
             (&Method::POST, ["report"]) => self.obeya_report(&person, req).await,
             (&Method::GET, ["ticket", n, "session"]) => {
@@ -274,7 +275,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -342,7 +342,7 @@ impl App {
             .cloned()
             .ok_or_else(|| format!("no site reaches {repo}"))?;
         let login = tehas_ports::Login::new(login);
-        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PAGE, move |h| {
+        pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
             let mut who = h.identity(&tehas_ports::Actor::Ours(tehas_ports::Scope::Read))?;
             let id = match who.account_by_login(&login) {
                 Ok(a) => a.id,
@@ -357,7 +357,7 @@ impl App {
             }
         })
         .await
-        .map_err(|o| workshop_sync::github::outcome_clause(&o, Speaker::Operator))
+        .map_err(|o| workshop_sync::open_work::outcome_clause(&o, Speaker::Operator))
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -1195,7 +1195,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1312,7 +1311,7 @@ impl App {
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(workshop_sync::pr_of_url)
+                    .and_then(workshop_sync::change_of_link)
                     .map(|p| p.number())
             }));
         }
@@ -1822,7 +1821,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -1940,7 +1938,7 @@ impl App {
         }
         eprintln!(
             "industry-workshop: {lost} {}",
-            workshop_sync::github::outcome_clause(o, Speaker::Operator)
+            workshop_sync::open_work::outcome_clause(o, Speaker::Operator)
         );
         refuse(StatusCode::BAD_GATEWAY, lost)
     }
@@ -1959,7 +1957,7 @@ impl App {
             .cloned()
             .ok_or(Outcome::NotFound)?;
         let key = self.hold_person(person);
-        github_client::ports::blocking(&site, github_client::ports::WORKSHOP_PERSON, move |h| {
+        pass::blocking(&site, callers::WORKSHOP_PERSON, move |h| {
             let mut w = h.ticket_writes(&tehas_ports::Actor::Person(key))?;
             write(w.as_mut())
         })
@@ -1986,25 +1984,121 @@ impl App {
             .map_err(|o| self.refused_write(auth, person, &o, &lost))
     }
 
-    /// Marks a ticket filed as a problem with the project's `bug` mark, the
-    /// label 1.x put on, as the person, so it counts as urgent as every
-    /// problem does. A mark that is on it already is done.
-    async fn mark_problem(
+    /// Marks the ticket `n`, filed as a problem, with the project's `bug`
+    /// mark, the label 1.x put on, so it counts as urgent as every problem
+    /// does. A mark that is on it already is done.
+    ///
+    /// The mark goes on as the App, not the person: the adapter host lets
+    /// no person set a mark. So the workshop asks here what GitHub asked of
+    /// the person's own write: only for one who may triage the project does
+    /// the App mark, and a standing that cannot be read is none.
+    ///
+    /// Only this one fixed mark goes on this way, and only on the ticket of
+    /// the person's own draft. That is mostly the one this request filed,
+    /// but a draft sent again names the ticket it made before, so the mark
+    /// goes on that one again, even where someone took it off meanwhile.
+    ///
+    /// It says whether the mark is on. Its failure never ends the person's
+    /// sign-in, since it is an App write: why is said in the log, and the
+    /// filing answers it. A mark that goes on is said there too, with the
+    /// person it was set for, whom GitHub does not name.
+    async fn mark_problem(&self, f: &str, person: &auth::Person, n: u64) -> bool {
+        let lost = |why: &str| {
+            eprintln!(
+                "industry-workshop: {f}: #{n} was filed, but could not be marked as a problem. {why}"
+            );
+            false
+        };
+        let login = &person.login;
+        if self.obeya_triage(person, f).await != Some(true) {
+            return lost(&format!(
+                "{login} may not triage {f}, or it could not be read"
+            ));
+        }
+        let (Some(key), Ok(bug)) = (ticket_chat::key(n), tehas_ports::MarkName::new(PROBLEM))
+        else {
+            return lost("it has no key, or the mark no name");
+        };
+        let Some(site) = self.tickets.get().and_then(|t| t.sites.get(f)).cloned() else {
+            return lost("no site takes the mark here");
+        };
+        let mark = tehas_ports::Mark::Project(bug);
+        let did = pass::blocking(&site, callers::WORKSHOP_SYNC, move |h| {
+            let mut w = h.ticket_writes(&workshop_sync::open_work::QUEUE_ACTOR)?;
+            w.mark(&key, &mark)
+        })
+        .await;
+        if let Err(o) = did {
+            return lost(&workshop_sync::open_work::outcome_clause(
+                &o,
+                Speaker::Operator,
+            ));
+        }
+        eprintln!("industry-workshop: {f}: the adapter's app marked #{n} as a problem for {login}");
+        true
+    }
+
+    /// What follows once the tickets `numbers` of a filing are made: the
+    /// parts linked, a problem marked, and each put in the release `to`, a
+    /// milestone's number and title on `Sites`. `Err` is the filing's refusal.
+    ///
+    /// The mark is the App's and the release the person's, so either can
+    /// fail alone, and for a person below triage both do: a mark that fails
+    /// keeps no ticket out of its release, and one answer says all that was
+    /// lost.
+    async fn settle_filed(
         &self,
         auth: &SignedIn,
         f: &str,
         person: &auth::Person,
-        n: u64,
+        filing: &rules::Filing,
+        numbers: &[u64],
+        to: (&Sites, u64, &str),
     ) -> Result<(), Box<Response<Out>>> {
-        let lost = format!("#{n} was filed, but could not be marked as a problem.");
-        let (Some(key), Ok(bug)) = (ticket_chat::key(n), tehas_ports::MarkName::new(PROBLEM))
-        else {
-            return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
-        };
-        let mark = tehas_ports::Mark::Project(bug);
-        self.write_as(f, person, move |w| w.mark(&key, &mark))
-            .await
-            .map_err(|o| self.refused_write(auth, person, &o, &lost))
+        let joins = rules::joins_epic(filing);
+        for (up, down) in rules::sub_links(filing.epic, joins, numbers) {
+            self.link_sub(auth, f, person, up, down).await?;
+        }
+        // A problem is one ticket, never split, so it is the only one filed.
+        let marked = !filing.problem || self.mark_problem(f, person, numbers[0]).await;
+        let (sites, milestone, title) = to;
+        let key = self.hold_person(person);
+        for n in numbers {
+            match workshop_sync::milestones::place(sites, key.clone(), *n, milestone).await {
+                Ok(()) => {}
+                Err(Refused::SignedOut(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
+                    auth.end_login(&person.login);
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+                }
+                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
+                    eprintln!("industry-workshop: {f}: #{n}: {why}");
+                    let mark = match marked {
+                        true => "",
+                        false => "marked as a problem, and could not be ",
+                    };
+                    return Err(refuse(
+                        StatusCode::BAD_GATEWAY,
+                        &format!("#{n} was filed, but could not be {mark}put in {title}."),
+                    ));
+                }
+            }
+        }
+        if !marked {
+            let n = numbers[0];
+            return Err(refuse(
+                StatusCode::BAD_GATEWAY,
+                &format!("#{n} was filed, but could not be marked as a problem."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Wakes factory `f`'s sync, so that what was just written shows.
+    fn wake_sync(&self, f: &str) {
+        if let Some(tab) = self.board.tabs.get(f) {
+            tab.sync.notify_one();
+        }
     }
 
     /// `POST .../file`: a ticket as the person, with its sub-tickets linked
@@ -2048,7 +2142,6 @@ impl App {
         }
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
-            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -2085,6 +2178,9 @@ impl App {
             });
             let mut r = ticket_acts::file(&env, &one, person).await;
             if r.status != 200 {
+                if !filed.is_empty() {
+                    self.wake_sync(f);
+                }
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
@@ -2098,39 +2194,16 @@ impl App {
         }
         let numbers: Vec<u64> = filed.iter().filter_map(|v| v["number"].as_u64()).collect();
         if numbers.len() != filed.len() || numbers.is_empty() {
+            self.wake_sync(f);
             return error(StatusCode::BAD_GATEWAY, "The new ticket could not be read.");
         }
-        for (up, down) in rules::sub_links(filing.epic, joins, &numbers) {
-            if let Err(r) = self.link_sub(auth, f, person, up, down).await {
-                return *r;
-            }
-        }
-        // A problem is one ticket, never split, so it is the first filed.
-        if filing.problem
-            && let Err(r) = self.mark_problem(auth, f, person, numbers[0]).await
-        {
+        let settled = self
+            .settle_filed(auth, f, person, &filing, &numbers, (sites, number, &title))
+            .await;
+        // Whatever of it was lost, the tickets are there for the next sync.
+        self.wake_sync(f);
+        if let Err(r) = settled {
             return *r;
-        }
-        let key = self.hold_person(person);
-        for n in &numbers {
-            match workshop_sync::milestones::place(sites, key.clone(), *n, number).await {
-                Ok(()) => {}
-                Err(Refused::SignedOut(why)) => {
-                    eprintln!("industry-workshop: {f}: #{n}: {why}");
-                    auth.end_login(&person.login);
-                    return error(StatusCode::UNAUTHORIZED, "sign in first");
-                }
-                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
-                    eprintln!("industry-workshop: {f}: #{n}: {why}");
-                    return error(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("#{n} was filed, but could not be put in {title}."),
-                    );
-                }
-            }
-        }
-        if let Some(tab) = self.board.tabs.get(f) {
-            tab.sync.notify_one();
         }
         let (head, subs) = match filing.epic.filter(|_| joins) {
             Some(e) => (

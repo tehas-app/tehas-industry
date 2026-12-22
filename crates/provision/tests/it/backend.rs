@@ -21,7 +21,7 @@ fn incus_runs_tehas_as_the_factory_user_without_a_shell() {
             "--cwd",
             "/home/tehas",
             "--",
-            "runuser",
+            "/usr/sbin/runuser",
             "-u",
             "tehas",
             "--",
@@ -56,7 +56,7 @@ fn incus_runs_tehas_refresh_as_the_factory_s_user() {
             "--cwd",
             "/home/tehas",
             "--",
-            "runuser",
+            "/usr/sbin/runuser",
             "-u",
             "tehas",
             "--",
@@ -71,4 +71,28 @@ fn incus_runs_tehas_refresh_as_the_factory_s_user() {
         ]
     );
     assert_eq!(i.refresh_pr_args("acme-web", 0), None);
+}
+
+/// Every line the backend runs in a factory as its user: root starts its
+/// first program by its whole path, and no `PATH` of the user's reaches
+/// root before the switch.
+#[test]
+fn incus_starts_root_s_first_program_by_whole_path() {
+    let i = Incus {
+        user: "tehas".to_owned(),
+        project: None,
+    };
+    let lines = [
+        i.args("acme-web", &["status".to_owned()]),
+        i.command_args("acme-web", &["true"]),
+        i.disk_args("acme-web", true),
+        i.clean_args("acme-web", false),
+        i.refresh_pr_args("acme-web", 50).unwrap(),
+        i.start_args("acme-web", 7).unwrap(),
+    ];
+    for argv in lines {
+        let at = argv.iter().position(|w| w == "--").unwrap();
+        assert!(argv[at + 1].starts_with('/'), "{argv:?}");
+        assert!(!argv[..at].iter().any(|w| w == "--env"), "{argv:?}");
+    }
 }

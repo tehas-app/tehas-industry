@@ -1,69 +1,82 @@
-//! How millwright reaches GitHub: through tehas's ports, one
-//! `github_client::ports::blocking(site, MILLWRIGHT, |h| ..)` per pass of
+//! How millwright reaches the code host: through tehas's ports, one
+//! `port_site::pass::blocking(site, MILLWRIGHT, |h| ..)` per pass of
 //! reads or writes, over the `Site` its caller gives (I4 slice 14). One
 //! site serves one verb: the batch run reads and writes as the App's agent
-//! ([`BATCH`]), the skill's verbs as the operator's `gh` login
-//! ([`OPERATOR`], on [`Operator`]'s sites). No raw GitHub call, status or
+//! ([`BATCH`]), the skill's verbs as the operator ([`OPERATOR`], on
+//! [`Operator`]'s sites). No raw GitHub call, status or
 //! header is read here.
 //!
 //! What each handle met is kept in [`Said`], each port and outcome once
 //! with its calls, which the verb says once at its end.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
-use github_client::ports::{self, GhLogin, Handles, MILLWRIGHT};
+use port_site::callers::{FILE_ISSUE, MILLWRIGHT};
+use port_site::pass::{Handles, blocking};
+use port_site::sites::Sites;
 use tehas_ports::{
     ALL_MAX, Account, AccountKind, Actor, BoardAsk, Caller, Depth, Got, Login, Outcome, PortName,
-    Report, Scope, Site, Window,
+    Report, Reports, Scope, Site, Window,
 };
 
 /// Who the batch run reads and writes as: the App's agent, narrowed as its
 /// token always was.
 pub const BATCH: Actor = Actor::Ours(Scope::Agent);
 
-/// Who the skill's verbs read as: the login `gh` has on the machine.
+/// Who the skill's verbs read as: the operator, the person's own account.
 pub const OPERATOR: Actor = Actor::Operator;
 
-/// The setting that points the skill's verbs at another API root: a
-/// test's stand-in for GitHub. Only `https://` or plain HTTP to this
-/// machine is taken (`ports::api_root`).
+/// The retired setting that once pointed the skill's verbs at a test's
+/// stand-in for the code host. The sites come from the rows file now; the
+/// name stands until the sweep leaves it out with its unit.
 pub const API_SETTING: &str = "MW_GITHUB_API";
 
-/// The skill's sites: each repository's as the operator's own `gh` login,
-/// asked of `gh` once, when a verb first reaches GitHub, on the API root
-/// [`API_SETTING`] names when it is set (slice 12's, for every verb since
-/// slice 16). One site per repository for the verb's life. A root the
-/// setting names and the verbs do not take, or no login, stops the verb
-/// before anything is read.
+/// The rows file the hidden `--adapter-rows` gave at the start, when a
+/// test's host named one: the sites then open over that file
+/// and the folder it stands in, the seam's own naming giving every other
+/// path.
+static ADAPTER_ROWS: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// What `main` calls before any verb: the rows file the hidden
+/// `--adapter-rows` named, if it named one.
+pub fn set_adapter_rows(rows: Option<PathBuf>) {
+    let _ = ADAPTER_ROWS.set(rows);
+}
+
+/// The skill's sites: the host's rows file, or the file a test's host
+/// named with the hidden argument.
+fn sites() -> Result<Sites, String> {
+    match ADAPTER_ROWS.get().and_then(|given| given.as_ref()) {
+        Some(rows) => {
+            let folder = rows
+                .parent()
+                .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            Sites::at(rows, folder)
+        }
+        None => Sites::open(),
+    }
+}
+
+/// The skill's sites: the row's site of each repository, as the rows file
+/// gives it (DS2, 3.4). The file is read when a verb first reaches the
+/// code host, so a verb that stops before never opens it; its plain words
+/// say why when it does not read.
+#[derive(Default)]
 pub struct Operator {
-    login: GhLogin,
-    api: Option<String>,
-    sites: Mutex<HashMap<String, Arc<dyn Site>>>,
+    made: OnceLock<Result<Sites, String>>,
 }
 
 impl Operator {
-    /// The sites of `login`, on `api` when given.
-    pub fn new(login: GhLogin, api: Option<String>) -> Operator {
-        Operator {
-            login,
-            api,
-            sites: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// The operator's site of `repo` (`owner/name`).
+    /// The row's site of `repo` (`owner/name`). Err, in plain words: the
+    /// rows file does not read, or no row names the repository.
     pub fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
-        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = sites.get(repo) {
-            return Ok(Arc::clone(site));
-        }
-        let site = self
-            .login
-            .site("industry-millwright", repo, self.api.as_deref())?;
-        sites.insert(repo.to_owned(), Arc::clone(&site));
-        Ok(site)
+        self.made
+            .get_or_init(sites)
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|sites| sites.site(repo))
     }
 }
 
@@ -73,7 +86,7 @@ impl crate::file_issue::Places for Operator {
     }
 
     fn caller(&self) -> Caller {
-        ports::FILE_ISSUE
+        FILE_ISSUE
     }
 }
 
@@ -82,7 +95,7 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("no runtime to read GitHub on: {e}"))
+        .map_err(|e| format!("no runtime to read the adapter on: {e}"))
 }
 
 /// Says what a verb's handles met, once, on stderr, each line after
@@ -119,7 +132,7 @@ pub fn factory_account(h: &Handles, login: &str) -> (Got<Account>, Vec<Report>) 
             Err(Outcome::NotFound)
         }
     });
-    (got, who.take_reports())
+    (got, taken(PortName::Identity, &mut *who))
 }
 
 /// Whether `a` is `account`: the same kind of account with the same id.
@@ -130,6 +143,18 @@ pub fn same_account(a: Option<&Account>, account: &Account) -> bool {
         other => other,
     };
     a.is_some_and(|a| a.id.is_some() && a.id == account.id && kind(a.kind) == kind(account.kind))
+}
+
+/// What `handle` met since the last take, for a pass to hand on. A take
+/// that fails is itself said, as one report of `port`, the way the port's
+/// own joined reads say it: the pass's answer stands beside it as it came,
+/// so a write that landed is never told as one that did not.
+pub fn taken<R: Reports + ?Sized>(port: PortName, handle: &mut R) -> Vec<Report> {
+    handle.take_reports().unwrap_or_else(|o| {
+        let mut said = Report::new(port, o);
+        said.calls = 1;
+        vec![said]
+    })
 }
 
 /// What a pass's handles met, each kind of outcome once with its calls.
@@ -195,7 +220,7 @@ pub async fn pass<T: Send + 'static>(
     said: &Said,
     pass: impl FnOnce(&Handles) -> (Got<T>, Vec<Report>) + Send + 'static,
 ) -> Got<T> {
-    let (got, reports) = ports::blocking(site, MILLWRIGHT, move |h| Ok(pass(h))).await?;
+    let (got, reports) = blocking(site, MILLWRIGHT, move |h| Ok(pass(h))).await?;
     said.add(reports);
     got
 }
@@ -203,17 +228,13 @@ pub async fn pass<T: Send + 'static>(
 /// The live hold on issue `issue` of `repo`, read whole as the operator:
 /// what `held` prints and `reserved` and the sweep ask. What the read met
 /// is said once on stderr; a read that failed is an error, never no hold.
-pub fn read_hold(
-    api: Option<String>,
-    repo: &str,
-    issue: u64,
-) -> Result<Option<queue::ticket::Hold>, String> {
+pub fn read_hold(repo: &str, issue: u64) -> Result<Option<queue::ticket::Hold>, String> {
     let key = std::num::NonZeroU64::new(issue)
         .map(tehas_ports::TicketKey::Number)
         .ok_or_else(|| format!("#{issue} is no issue number"))?;
     let rt = runtime()?;
     rt.block_on(async {
-        let site = Operator::new(GhLogin::new(), api).site(repo)?;
+        let site = Operator::default().site(repo)?;
         let said = Said::default();
         let item = pass(&site, &said, move |h| {
             let mut board = match h.board(&OPERATOR) {
@@ -221,7 +242,7 @@ pub fn read_hold(
                 Err(o) => return (Err(o), Vec::new()),
             };
             let got = board.work_item(&key, &whole());
-            (got, board.take_reports())
+            (got, taken(PortName::Board, &mut *board))
         })
         .await;
         say(repo, &said);

@@ -69,7 +69,17 @@
         {
           "name": "number",
           "ty": "number?",
-          "source": "argument"
+          "source": "argument",
+          "words": [
+            {
+              "kind": "closed",
+              "word": "CLOSED_EVENT"
+            },
+            {
+              "kind": "reopened",
+              "word": "REOPENED_EVENT"
+            }
+          ]
         }
       ]
     }

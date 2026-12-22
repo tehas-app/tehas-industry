@@ -126,11 +126,9 @@ impl Default for Fake {
             ("teammate", tehas_ports::Standing::Write),
             ("reader", tehas_ports::Standing::Read),
         ] {
-            let world =
-                world
-                    .clone()
-                    .with_account(login, tehas_ports::AccountKind::Person, standing);
-            world.person(workshop::web::person_key(login).as_str(), login);
+            world
+                .clone()
+                .with_account(login, tehas_ports::AccountKind::Person, standing);
         }
         Fake {
             site: ports_fake::Counted::new(&world),
@@ -145,6 +143,14 @@ impl Default for Fake {
 }
 
 impl Fake {
+    /// `person` is known to the World by the key of their own session.
+    fn sign_in(&self, person: &Person) {
+        self.site
+            .world()
+            .clone()
+            .person(person.key(), person.login.as_str());
+    }
+
     fn world(&self) -> &tehas_ports::fake::World {
         self.site.world()
     }
@@ -186,7 +192,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::ports::label_of;
+            let label = queue::ticket::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -395,6 +401,8 @@ struct Server {
     reader: String,
     /// Signed in, with a token GitHub no longer takes.
     ghost: String,
+    /// The key the ghost's session holds, for what the World was sent.
+    ghost_key: String,
 }
 
 async fn server() -> Server {
@@ -449,20 +457,22 @@ async fn server_read(
         .with_host_sites(host_sites),
     );
     let at = seconds();
-    let jules = auth
-        .open_session(Person::new("jules".into(), "tok-jules".into()), at)
-        .unwrap();
-    let mate = auth
-        .open_session(Person::new("teammate".into(), "tok-mate".into()), at)
-        .unwrap();
-    let reader = auth
-        .open_session(Person::new("reader".into(), "tok-reader".into()), at)
-        .unwrap();
-    let ghost = auth
-        .open_session(Person::new("ghost".into(), "tok-ghost".into()), at)
-        .unwrap();
+    let jules = Person::new("jules".into(), "tok-jules".into());
+    let mate = Person::new("teammate".into(), "tok-mate".into());
+    let reader = Person::new("reader".into(), "tok-reader".into());
+    let ghost = Person::new("ghost".into(), "tok-ghost".into());
+    let jules_id = auth.open_session(jules.clone(), at).unwrap();
+    let mate_id = auth.open_session(mate.clone(), at).unwrap();
+    let reader_id = auth.open_session(reader.clone(), at).unwrap();
+    let ghost_id = auth.open_session(ghost.clone(), at).unwrap();
     app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
+    // The World knows each by the key of their own session. `ghost` is
+    // signed in to the workshop, and GitHub no longer takes their token:
+    // the World holds no key of theirs.
+    for p in [&jules, &mate, &reader] {
+        fake.sign_in(p);
+    }
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
@@ -492,7 +502,6 @@ async fn server_read(
             (MANAGED.to_owned(), fake.site.site()),
             (LABELS.to_owned(), fake.site.site()),
         ]),
-        None,
     );
     if let Some((ask, runs)) = assistant {
         app.keep_assistant(ask, [(MANAGED.to_owned(), runs)].into());
@@ -511,10 +520,11 @@ async fn server_read(
         addr,
         store,
         fake,
-        jules,
-        mate,
-        reader,
-        ghost,
+        jules: jules_id,
+        mate: mate_id,
+        reader: reader_id,
+        ghost: ghost_id,
+        ghost_key: ghost.key().to_owned(),
     }
 }
 
@@ -715,7 +725,7 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
 #[tokio::test]
 async fn a_signed_out_press_ends_the_sessions_once() {
     let s = server().await;
-    let ghost = tehas_ports::Actor::Person(workshop::web::person_key("ghost"));
+    let ghost = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(s.ghost_key.clone()));
     let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
     let (status, why) = s
         .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
@@ -4253,7 +4263,16 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
+    // The rig's own write, the mate of the reader in ports_fake: the
+    // comment opens with the marker on its first line, fields `k=v` apart.
+    let tehas_ports::Marker::Project { name, fields, .. } = marker else {
+        unreachable!("queue's hold carries the hold marker");
+    };
+    let mut line = format!("<!-- {}", name.as_str());
+    for (k, v) in &fields {
+        line.push_str(&format!(" {k}={v}"));
+    }
+    format!("{line} -->\n{text}")
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
@@ -4286,7 +4305,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::ports::mark_of("tehas:ready");
+    let ready = queue::ticket::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4321,19 +4340,17 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 502);
         // As GitHub's answer to the note had been lost: no id is known.
         let mut cut = s.store.cut(MANAGED, 398, "reader").unwrap().unwrap();
-        let posted = cut.posted.take().unwrap();
+        cut.posted.take().unwrap();
         s.store.set_cut(MANAGED, 398, "reader", &cut).unwrap();
         if !landed {
-            s.fake
-                .world()
-                .delete_comment(&tehas_ports::CommentId::new(posted));
+            s.fake.world().clear_comments(398);
         }
         reader_may_write(&s);
         let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::ports::mark_of("tehas:ready");
+        let ready = queue::ticket::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }
@@ -4394,7 +4411,7 @@ async fn a_reply_to_a_question_of_an_unknown_kind_is_one_note_and_no_answer() {
 /// and the managed factory watched through `queue`.
 fn in_process(
     s: &Server,
-    queue: workshop_sync::github::QueueSite,
+    queue: workshop_sync::open_work::QueueSite,
 ) -> (
     workshop_sync::Watched,
     std::path::PathBuf,
@@ -4449,10 +4466,9 @@ fn in_process(
 #[tokio::test]
 async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_view() {
     let s = server().await;
-    let queue = workshop_sync::github::QueueSite::new(
-        Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world())),
-        None,
-    );
+    let queue = workshop_sync::open_work::QueueSite::new(Arc::new(
+        tehas_ports::fake::FakeSite::new(s.fake.world()),
+    ));
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -4532,10 +4548,9 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let faulty = Faulty::new(tehas_ports::fake::FakeSite::new(&world))
         .on(Op::Identity(IdentityOp::Me), Fault::Unreachable)
         .times(1);
-    let queue = workshop_sync::github::QueueSite {
+    let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(faulty),
-        kept: None,
-        me: workshop_sync::github::Me::unread(),
+        me: workshop_sync::open_work::Me::unread(|_, _| ()),
     };
     let me = queue.me.clone();
     let (watched, _log, _mcp) = in_process(&s, queue);
@@ -4975,9 +4990,10 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");
     assert!(!page.contains("/host/ticket"), "{page}");
-    // The Releases view has no sign-in, as the dashboard has none.
+    // The Releases view follows its repository now (#2943, the owner's
+    // ruling): a reader of the private one sees it, with the same links.
     let (status, _, page) = s
-        .shell("GET", "/factory/acme-web/releases", false, None, None)
+        .shell("GET", "/factory/acme-web/releases", true, None, None)
         .await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains(&tickets), "{page}");

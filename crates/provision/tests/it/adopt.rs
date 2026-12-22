@@ -180,7 +180,11 @@ fn steps_stop_the_units_then_pipe() {
     );
     assert!(unpack.contains(" 'exec' 'acme-web' "), "{unpack}");
     assert!(
-        unpack.contains("'runuser' '-u' 'tehas' '--' 'tehas' 'state' 'unpack' '-'"),
+        unpack.contains("'/usr/sbin/runuser' '-u' 'tehas' '--' '/usr/bin/env' "),
+        "{unpack}"
+    );
+    assert!(
+        unpack.ends_with(" 'tehas' 'state' 'unpack' '-'"),
         "{unpack}"
     );
 }

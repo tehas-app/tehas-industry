@@ -9,8 +9,8 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    carry_checkout, check_carries, check_scratch, factory_ops, host_secrets_refused_on, is_root,
-    upgrade_gated, want_project,
+    check_scratch, check_settings_on, factory_ops, host_secrets_refused_on, is_root, upgrade_gated,
+    want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -310,7 +310,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
     std::mem::forget(dir);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused.iter().any(|line| line
             == "cannot tell whether the container concierge is on this host: \
@@ -345,7 +345,7 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     std::mem::forget(dir);
     let f = Fake::default();
     f.concierge(true);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         refused
             .iter()
@@ -355,11 +355,30 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     // The container gone: the same check no longer names it.
     let f = Fake::default();
     f.concierge(false);
-    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l);
+    let refused = host_secrets_refused_on(&f, "Uid:\t0\t0\t0\t0\n", &s, &example, &l, &mut |_| {});
     assert!(
         !refused.iter().any(|line| line.contains("concierge")),
         "{refused:?}"
     );
+    // A line of its secrets that may have no name is said, not refused.
+    f.0.answer("systemd-creds decrypt", 0, "A=1\nc2VjcmV0XZhbHVl==\n");
+    let mut said = Vec::new();
+    let status = "Uid:\t0\t0\t0\t0\n";
+    let after = host_secrets_refused_on(&f, status, &s, &example, &l, &mut |m: &str| {
+        said.push(m.to_owned());
+    });
+    assert!(
+        !after.iter().any(|line| line.contains("line 2")),
+        "{after:?}"
+    );
+    let told = |m: &String| {
+        m.starts_with(
+            "note: industry.env: line 2: has nothing after its name's = but more = or what \
+             begins with = or #,",
+        )
+    };
+    assert!(said.iter().any(told), "{said:?}");
+    assert!(!said.iter().any(|m| m.contains("c2Vj")), "{said:?}");
 }
 
 /// What a root run's `/proc/self/status` looks like, and another user's.
@@ -409,66 +428,95 @@ fn obeya_host(name: &str) -> Layout {
     l
 }
 
-/// The check carries only the copy the upgrade made in root's folder: not
-/// another user's run of it, not the checkout, not a folder beside the
-/// copy. A 1.0.x upgrade points the check at the checkout itself, where
-/// nothing is ever carried (#2335).
-#[test]
-fn the_check_carries_only_the_upgrades_own_copy() {
-    let d = TestDir::new("industry-check-carries");
-    let l = Layout::under(&d);
-    let copy = l.upgrade().join("settings");
-    assert!(check_carries(ROOT, &l, &copy));
-    assert!(!check_carries(OTHER, &l, &copy));
-    assert!(!check_carries(ROOT, &l, &l.settings()));
-    assert!(!check_carries(
-        ROOT,
-        &l,
-        &l.upgrade().join("settings-read-1-2")
-    ));
-    assert!(!check_carries(
-        ROOT,
-        &l,
-        std::path::Path::new("/var/lib/industry-upgrade/settings")
-    ));
+/// Every file under `root`, by its path through it and its bytes: the
+/// whole tree, so a test can say that nothing under it was written.
+fn tree_bytes(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_path_buf();
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
-/// The check of the upgrade's copy carries the host's checkout (#2335):
-/// 2.0's names for Obeya go, the lines the carry took stay quoted in the
-/// checkout's own git, and what is left loads under this release. Another
-/// user's run carries nothing, and a checkout whose carried form loads
-/// nothing is refused with the checkout as it was.
+/// The copy 2.1's own upgrade makes in root's folder holds 2.0's names
+/// for Obeya as the checkout does: nothing takes them out. The new
+/// release's check refuses it with 78, from root and from another user
+/// alike, and the checkout is byte for byte what the host's 2.0 program
+/// left, still no tree this release loads: the person takes the names out
+/// by hand (deploy/README.md, "Obeya from 2.0").
 #[test]
-fn the_upgrades_copy_carries_the_checkout() {
-    // Carried by root: the checkout loses the names and loads.
-    let l = obeya_host("industry-carry-checkout");
-    carry_checkout(ROOT, &l).unwrap();
-    let loaded = settings::load(&l.settings()).unwrap_or_else(|p| panic!("{p:?}"));
-    assert!(!loaded.obeya_on());
-    let industry = std::fs::read_to_string(l.settings().join("industry.toml")).unwrap();
-    assert!(!industry.contains("[obeya]"), "{industry}");
-    // A second carry changes nothing: what is carried is a fixed point.
-    carry_checkout(ROOT, &l).unwrap();
-
-    // Another user carries nothing.
-    let l = obeya_host("industry-carry-not-root");
-    let e = carry_checkout(OTHER, &l).unwrap_err();
-    assert!(e.contains("only root"), "{e}");
+fn the_check_of_the_upgrades_copy_refuses_the_obeya_names() {
+    let l = obeya_host("industry-check-writes-nothing");
+    let before = tree_bytes(&l.settings());
+    let copy = l.upgrade().join("settings");
+    let _ = std::fs::remove_dir_all(&copy);
+    settings::copy(&l.settings(), &copy, true).unwrap();
+    for status in [ROOT, OTHER] {
+        let got = check_settings_on(status, &l, &copy, None);
+        assert_eq!(got, Some(ExitCode::from(78)), "{status}");
+        assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
+    }
     assert!(settings::load(&l.settings()).is_err());
+}
 
-    // A checkout whose carried form loads nothing is refused before a
-    // byte is written: here, a factory file that is no TOML.
-    let l = obeya_host("industry-carry-refused");
-    let broken = "tag = \"v2.0.0\"\n[workshop\nobeya = false\n";
-    std::fs::write(l.settings().join("factories/acme-web/factory.toml"), broken).unwrap();
-    let e = carry_checkout(ROOT, &l).unwrap_err();
-    assert!(e.contains("factory.toml"), "{e}");
-    assert_eq!(
-        std::fs::read_to_string(l.settings().join("factories/acme-api/factory.toml")).unwrap(),
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../settings/tests/fixtures/obeya-from-2.0/on-2.0/factories/acme-api/factory.toml"
-        ))
-        .unwrap(),
-        "the untouched file is as it was"
-    );
+/// A released 2.0 program's upgrade stages its copy in the industry home,
+/// not in root's folder. This release's check judges that copy as it
+/// judges every other: 2.0's names for Obeya are refused there, nothing
+/// is written, and the deploy guide's hand path stands.
+#[test]
+fn the_check_of_a_2_0_programs_copy_refuses_the_obeya_names() {
+    let l = obeya_host("industry-check-2-0-staging");
+    let staged = l.home().join("upgrade-settings");
+    let _ = std::fs::remove_dir_all(&staged);
+    copy_tree(&l.settings(), &staged);
+    let before = tree_bytes(&l.settings());
+    let got = check_settings_on(ROOT, &l, &staged, None);
+    assert_eq!(got, Some(ExitCode::from(78)));
+    assert_eq!(tree_bytes(&l.settings()), before, "the check wrote nothing");
+}
+
+/// `industry settings check --repo` run as a person runs it: a line of
+/// industry.toml that does not parse reaches the terminal with its number
+/// and without a token it holds, plain, behind a written line end or
+/// behind a colour code.
+#[test]
+fn settings_check_prints_a_broken_line_without_its_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::HostToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for before in ["", r"x\n", "\u{1b}[31m"] {
+        let dir = TestDir::new("industry-check-broken-line-bin");
+        let broken = format!("[adapter]\napp_id = 1\nnote = {before}{}\n", sample.value);
+        std::fs::write(dir.join("industry.toml"), broken).unwrap();
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(78), "{before:?}: {said}");
+        assert!(
+            said.contains("TOML parse error at line 3"),
+            "{before:?}: {said}"
+        );
+        shown.extend(sample.shows_in(&said).then_some(said));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
 }

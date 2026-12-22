@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=2949>"
+  "body": "<html title=Millwright chat len=2967>"
  },
  {
   "name": "chat api factories",
@@ -70,7 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3627>"
+  "body": "<html title=#1 · acme-web len=3645>"
  },
  {
   "name": "chat api ticket",
@@ -332,7 +332,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
  },
  {
   "name": "chat press waits",
@@ -351,7 +351,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
  },
  {
   "name": "chat move queue",
@@ -389,7 +389,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403}"
  },
  {
   "name": "chat not found",
@@ -603,7 +603,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=14795>"
+  "body": "<html title=example.org len=14791>"
  },
  {
   "name": "usage.json",
@@ -664,7 +664,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web tokens len=9324>"
+  "body": "<html title=acme-web tokens len=9320>"
  },
  {
   "name": "factory page gate",
@@ -691,7 +691,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1638>"
+  "body": "<html title=Sign in · tehas industry len=1634>"
  },
  {
   "name": "shell ticket page",
@@ -718,7 +718,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3492>"
+  "body": "<html title=#1 · acme-web len=3510>"
  },
  {
   "name": "shell ticket page gate",
@@ -745,7 +745,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1640>"
+  "body": "<html title=Sign in · tehas industry len=1636>"
  },
  {
   "name": "shell ticket page letters",
@@ -867,7 +867,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1640>"
+  "body": "<html title=Sign in · tehas industry len=1636>"
  },
  {
   "name": "landing usage.json gate",
@@ -932,7 +932,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1651>"
+  "body": "<html title=Sign in · tehas industry len=1647>"
  },
  {
   "name": "factory milestones.json gate",
@@ -1016,7 +1016,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1630>"
+  "body": "<html title=Sign in · tehas industry len=1626>"
  },
  {
   "name": "factory milestones page",
@@ -1043,7 +1043,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=2553>"
+  "body": "<html title=acme-web milestones len=2571>"
  },
  {
   "name": "factory milestones.json",
@@ -1089,7 +1089,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web releases len=1894>"
+  "body": "<html title=acme-web releases len=1916>"
  },
  {
   "name": "factory releases.json",
@@ -1257,7 +1257,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Fchat.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",
@@ -1284,7 +1284,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",
@@ -1449,7 +1449,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1052>"
+  "body": "<html title=Sign in · tehas industry len=1048>"
  },
  {
   "name": "landing pass bad state",
@@ -1552,7 +1552,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1078>"
+  "body": "<html title=Sign in · tehas industry len=1074>"
  },
  {
   "name": "landing take",
@@ -1579,7 +1579,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1631>"
+  "body": "<html title=Sign in · tehas industry len=1627>"
  },
  {
   "name": "landing take signed in",
@@ -1698,7 +1698,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1633>"
+  "body": "<html title=Sign in · tehas industry len=1629>"
  },
  {
   "name": "obeya no key",
@@ -2028,7 +2028,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1627>"
+  "body": "<html title=Sign in · tehas industry len=1623>"
  },
  {
   "name": "chat auth slash",
@@ -2109,7 +2109,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1624>"
+  "body": "<html title=Sign in · tehas industry len=1620>"
  },
  {
   "name": "landing signin get",
@@ -2125,7 +2125,7 @@
    ],
    [
     "location",
-    "https://github.example.org/login/oauth/authorize?client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>&allow_signup=false"
+    "https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=http%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<state>"
    ],
    [
     "x-content-type-options",
@@ -3167,7 +3167,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#42 · acme-web len=3623>"
+  "body": "<html title=#42 · acme-web len=3641>"
  },
  {
   "name": "host ticket css",

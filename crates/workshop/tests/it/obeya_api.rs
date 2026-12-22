@@ -8,7 +8,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
@@ -27,7 +26,7 @@ use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = fake::USER_TOKEN;
+const PERSON_TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
 struct Rig {
     _dir: TestDir,
@@ -64,6 +63,7 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
         ]),
         endpoints: Vec::new(),
     });
+    let jules = Person::new("jules".into(), PERSON_TOKEN.into());
     app.keep_tickets(
         vec![workshop_sync::ticket_chat::Setup {
             factory: FACTORY.into(),
@@ -73,20 +73,17 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
             machine: Default::default(),
         }],
         // A private repository with no tickets, jules signed in to it and
-        // able to read it.
+        // able to read it, known to it by the key of their own session.
         BTreeMap::from([(
             FACTORY.to_owned(),
             Arc::new(tehas_ports::fake::FakeSite::new(
                 &tehas_ports::fake::World::new()
                     .private()
-                    .person(workshop::web::person_key("jules").as_str(), "jules"),
+                    .person(jules.key(), "jules"),
             )) as Arc<dyn tehas_ports::Site>,
         )]),
-        None,
     );
-    let id = auth
-        .session_for(Person::new("jules".into(), PERSON_TOKEN.into()), now())
-        .unwrap();
+    let id = auth.session_for(jules, now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));

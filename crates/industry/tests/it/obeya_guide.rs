@@ -25,7 +25,7 @@
 //! the state names read from the fixture folder,
 //! the departures file for what the #2263 move retired (2.0's tables,
 //! keys, the key variable and the command), the layout for the host's
-//! paths, the containers module for the workshop's secrets folder, and
+//! paths, the containers module for the workshop's two secrets folders, and
 //! the registry's spec for the plant's state folder. The annexes list
 //! value must be the registry's annex, `[]` for a factory aside. The
 //! section is found by its heading line, read from the settings' own
@@ -847,8 +847,8 @@ fn gaps(guide_text: &str) -> Vec<String> {
 
     // 2.0's names for Obeya, each against the program's own record of
     // what the #2263 move departed: the tables of the settings, and the
-    // key under the workshop's own table, which the upgrade's carry
-    // takes out and the guide's step 2 writes again in 2.1's names.
+    // key under the workshop's own table, which the person takes out by
+    // hand in the guide's step 1 and writes again in 2.1's names in step 2.
     let tables_2_0: Vec<String> = departed("section")
         .into_iter()
         .map(|w| w[w.len() - 1].clone())
@@ -969,6 +969,7 @@ fn gaps(guide_text: &str) -> Vec<String> {
             .join(secrets[0].as_str())
             .display()
             .to_string(),
+        service_containers::workshop::KEYS.to_owned(),
         KEEP_2_0_RELEASES.to_owned(),
     ];
     known_paths.push(
@@ -1187,11 +1188,11 @@ fn a_changed_name_in_the_guide_is_caught() {
         ),
         (
             "the version flag with =",
-            "sudo industry upgrade --version v2.1.0".to_owned(),
-            "sudo industry upgrade --version=v2.1.0".to_owned(),
+            "sudo industry upgrade --version v2.1.1".to_owned(),
+            "sudo industry upgrade --version=v2.1.1".to_owned(),
         ),
         (
-            "the carry's obeya line, one place",
+            "the hand path's obeya line, one place",
             "and the `obeya` line under".to_owned(),
             "and the `obeyah` line under".to_owned(),
         ),
@@ -1271,7 +1272,7 @@ fn the_hostile_edits_of_the_guide_are_caught() {
             "`[obeya.releases]`".into(),
         ),
         (
-            "2.0's table in the carry sentence",
+            "2.0's table in the hand path sentence",
             "takes `[obeya]`".into(),
             "takes `[obeyah]`".into(),
         ),
@@ -1297,13 +1298,13 @@ fn the_hostile_edits_of_the_guide_are_caught() {
         ),
         (
             "a tilde fence hides a longer version flag",
-            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
-            "   ~~~\n   sudo industry upgrade --versions v2.1.0\n   ~~~".into(),
+            "   ```\n   sudo industry upgrade --version v2.1.1\n   ```".into(),
+            "   ~~~\n   sudo industry upgrade --versions v2.1.1\n   ~~~".into(),
         ),
         (
             "a fence with an info string hides a longer version flag",
-            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
-            "   ```sh\n   sudo industry upgrade --versions v2.1.0\n   ```".into(),
+            "   ```\n   sudo industry upgrade --version v2.1.1\n   ```".into(),
+            "   ```sh\n   sudo industry upgrade --versions v2.1.1\n   ```".into(),
         ),
         (
             "an inline span writes a command the CLI has not",
@@ -1450,7 +1451,7 @@ fn the_matcher_refuses_dropped_flag_values_and_takes_the_forms_the_cli_takes() {
         ),
         (
             "the version flag kept with its tag dropped, in step 1's fence",
-            "   sudo industry upgrade --version v2.1.0\n".into(),
+            "   sudo industry upgrade --version v2.1.1\n".into(),
             "   sudo industry upgrade --version\n".into(),
         ),
         (
