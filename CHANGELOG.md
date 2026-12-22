@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.2.0-rc.2 (2026-12-22)
+## v2.2.0-rc.2 (2026-12-23)
 
 The second release candidate of the 2.2 line, on the code of v2.2.0-rc.1 with the cures that its run on a real host called for. An upgrade keeps its factory drained to its end, and the end of an upgrade and an undrain wait until the factory obeys the clear. With tehas v2.2.0-rc.2 and its GitHub plugin v2.0.0 the millwright's lists see issues that have a milestone again, the workshop reads the issues a blocked issue waits on, and a `[[skills]]` repository installs and upgrades again. Your settings and the commands work as in 2.1. The workshop's millwright does less in an agent session (Known issues). It holds the change of v2.1.9 too. A host on v2.1.9, on v2.2.0-rc.1 or on a beta of 2.2 takes it with `sudo industry upgrade --version v2.2.0-rc.2`. A host on an older 2.1 updates to v2.1.9 first, with a plain `sudo industry upgrade`: the latest release is still v2.1.9. These versions belong together: industry v2.2.0-rc.2 and tehas v2.2.0-rc.2. For hosts that may test it on real work: it is what 2.2.0 will be unless a host finds something wrong. Keep a host on 2.1 where a stop would hurt, and a host that reaches GitHub through a proxy alone.
 
