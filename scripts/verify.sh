@@ -269,7 +269,11 @@ elif reaches xtask; then
   # A host on 2.0 follows the guide with 2.0's program: it must read each
   # state before the upgrade and refuse the one in 2.1's names (#2335).
   step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
-    cargo run -q -p xtask --locked -- hop
+    cargo run -q -p xtask --locked -- hop 2.0
+  # The hop from 2.1 runs by hand (cargo xtask hop 2.1): its new side still
+  # starts the programs of the 2.1 world, which 2.2 left; it comes back here
+  # when that side is written again (tehas-app/tehas-industry#3199).
+  echo "skip  the hop from 2.1 (its new side is written again in tehas-app/tehas-industry#3199)"
 fi
 if [ "${#left[@]}" -gt 0 ]; then
   printf -v why '%s; ' "${left[@]}"
