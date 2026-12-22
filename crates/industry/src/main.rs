@@ -2761,9 +2761,29 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 industry_loop::unreadable(current, &mut memory.reviews, &refresh, t, why);
             }
         }
+        // The upgrades' marks are machine notes, read in the project the
+        // settings name, one read for each factory: a factory under one
+        // gets no limit, and one whose mark does not read is counted as
+        // under one.
+        let marks = provision::create::OnProject::new(match &current.backend {
+            Backend::Incus { project, .. } => project.clone(),
+        });
+        let upgrades = current
+            .factories
+            .keys()
+            .filter_map(|name| {
+                let read = match provision::lifecycle::upgrade_marked(&marks, name) {
+                    Ok(false) => return None,
+                    Ok(true) => industry_loop::tick::Upgrading::Marked,
+                    Err(e) => industry_loop::tick::Upgrading::Unread(e),
+                };
+                Some((name.clone(), read))
+            })
+            .collect();
         let state_dir = industry_loop::tick::StateDir {
             path: state,
             disk: provision::disk::hold_beside(state, t),
+            upgrades,
         };
         // The budgets' totals, from the gateway's `usage.db` beside its
         // records (the loop runs as the gateway's user, so it can).

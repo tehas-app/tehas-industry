@@ -16,7 +16,7 @@ use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
-    machine, start, stop, undrain, undrain_held, upgrade,
+    machine, start, stop, undrain, undrain_held, upgrade, upgrade_marked,
 };
 use provision::{Backend, Output, RUN_TIMEOUT};
 use provision::{
@@ -2366,8 +2366,8 @@ async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
         &f.calls(),
         &[
             "port exec a as Root",
-            "tehas@a limit clear",
             "port clear note a Drain",
+            "tehas@a limit clear",
         ],
     );
 }
@@ -2404,10 +2404,10 @@ async fn a_drain_an_earlier_upgrade_left_is_cleared_when_this_one_succeeds() {
     in_order(
         &f.calls(),
         &[
-            "tehas@a drain --wait",
             "port set note a Drain upgrade",
-            "tehas@a limit clear",
+            "tehas@a drain --wait",
             "port clear note a Drain",
+            "tehas@a limit clear",
         ],
     );
     assert!(
@@ -2416,6 +2416,9 @@ async fn a_drain_an_earlier_upgrade_left_is_cleared_when_this_one_succeeds() {
     );
 }
 
+/// The mark goes on before the drain, so the loop never meets the
+/// upgrade's drain unmarked, and comes off before the undrain, so no
+/// factory is undrained under it (tehas-app/tehas-industry#3196).
 #[tokio::test]
 async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
     let d = Dirs::new("v2.31.0");
@@ -2425,12 +2428,137 @@ async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
     in_order(
         &f.calls(),
         &[
-            "tehas@a drain --wait",
             "port set note a Drain upgrade",
-            "tehas@a limit clear",
+            "tehas@a drain --wait",
             "port clear note a Drain",
+            "tehas@a limit clear",
         ],
     );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// A mark that cannot be set stops the upgrade before its drain, with
+/// nothing touched.
+#[tokio::test]
+async fn an_upgrade_whose_mark_is_not_set_stops_before_the_drain() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.port().fail(
+        Op::SetNote,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(e.contains("stops before its drain"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// A drain that never stood leaves no mark: here a person's limit, met by
+/// the drain's own read, refuses it before anything is placed.
+#[tokio::test]
+async fn an_upgrade_whose_drain_never_stood_leaves_no_mark() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer("tehas@a limit --json", &[no_limit(), a_persons_limit()]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("a person set until cleared"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    in_order(
+        &f.calls(),
+        &["port set note a Drain upgrade", "port clear note a Drain"],
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// The upgrade with `backend` answering the factory's commands.
+async fn run_upgrade_on<B: Backend>(f: &Fake, backend: &B, d: &Dirs) -> Result<(), Stop> {
+    upgrade(
+        f,
+        backend,
+        &d.settings,
+        Upgrade {
+            host: &provision::layout::Layout::under(&d.root),
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "a",
+            no_drain: false,
+            tag: None,
+            industry_version: INDUSTRY_VERSION,
+            me: Some(0),
+        },
+        || NOW,
+        &mut quiet(),
+    )
+    .await
+}
+
+/// A drain that stands and only runs out of its wait keeps its mark, so
+/// the next upgrade takes the drain as its own and the loop leaves it
+/// alone; before, the drain stood unmarked and was later read as a
+/// person's.
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_whose_drain_wait_runs_out_keeps_the_drain_and_its_mark() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer("tehas@a drain", &[drain_answer(&[12])]);
+    let (code, e) = outcome(run_upgrade_on(&f, &Slow(&f), &d).await);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("#12 still running after 30m"), "{e}");
+    assert!(e.contains("the drain stays in place"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "never undrained");
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+}
+
+/// A mark that cannot be cleared once the upgrade succeeded keeps the
+/// drain, and says how to clear both: a factory undrained under the mark
+/// would never be given a limit again.
+#[tokio::test]
+async fn an_upgrade_whose_mark_is_not_cleared_keeps_the_drain() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.port().fail(
+        Op::ClearNote,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(e.contains("industry factory undrain a"), "{e}");
+    assert!(said.contains(&"at v2.31.0".to_owned()), "{said:?}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+}
+
+/// The loop's read of the mark: on, off, and a read that fails kept apart
+/// from off.
+#[test]
+fn the_upgrade_mark_reads_on_off_and_failed() {
+    let f = Fake::default();
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+    f.drain_note("upgrade");
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+    f.drain_note("something else");
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+    f.port().fail(
+        Op::Note,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let e = upgrade_marked(&f, "a").unwrap_err();
+    assert!(e.contains("permission denied"), "{e}");
 }
 
 /// Issue 1507: an upgrade that stopped after the move leaves the factory at
@@ -2451,8 +2579,8 @@ async fn a_factory_at_its_tag_with_an_upgrades_drain_is_installed_again_before_t
             "git clone --quiet --branch v2.30.0",
             "./install.sh --check",
             "tehas@a api --json",
-            "tehas@a limit clear",
             "port clear note a Drain",
+            "tehas@a limit clear",
         ],
     );
     assert!(
@@ -2482,8 +2610,8 @@ async fn a_release_at_its_tag_with_an_upgrades_drain_runs_the_update_and_setup_a
             &update_cmd("v2.31.0"),
             "/home/tehas/tehas/current/bin/tehas setup",
             "tehas@a api --json",
-            "tehas@a limit clear",
             "port clear note a Drain",
+            "tehas@a limit clear",
         ],
     );
 }
@@ -3732,8 +3860,8 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
     in_order(
         &f.calls(),
         &[
-            "tehas@a drain --wait",
             "port set note a Drain upgrade",
+            "tehas@a drain --wait",
             "mktemp -d",
             "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
             "port Pull(",
@@ -3773,7 +3901,7 @@ async fn the_clock_is_read_once_after_the_drain_and_before_the_archive() {
     assert_eq!(reads.len(), 1, "{reads:#?}");
     in_order(
         &reads[0],
-        &["tehas@a drain --wait", "port set note a Drain upgrade"],
+        &["port set note a Drain upgrade", "tehas@a drain --wait"],
     );
     assert!(
         !reads[0].iter().any(|c| c.contains("mktemp -d")),

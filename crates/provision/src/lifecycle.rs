@@ -46,41 +46,47 @@ const DRAINING: &str = "draining";
 /// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
+/// Whether `name`'s machine carries an upgrade's mark: `Ok(false)` when it
+/// carries none, and the failure when the mark does not read, kept apart
+/// from no. The loop reads it once a turn for each factory and sends no
+/// limit to a factory under the mark, so a stale status read during the
+/// upgrade never replaces its drain.
+pub fn upgrade_marked<R: Runner>(runner: &R, name: &str) -> Result<bool, String> {
+    let m = hold::machine(name).map_err(|e| e.to_string())?;
+    runner
+        .machines()
+        .note(&m, Note::Drain)
+        .map(|text| text.as_deref() == Some(BY_UPGRADE))
+        .map_err(|e| e.to_string())
+}
+
 /// Whether the drain `name` holds was set by an upgrade. A read that fails
 /// is no: the drain is then kept, as a person's would be.
 fn upgrade_drained<R: Runner>(runner: &R, name: &str) -> bool {
-    hold::machine(name).is_ok_and(|m| {
-        runner
-            .machines()
-            .note(&m, Note::Drain)
-            .is_ok_and(|text| text.as_deref() == Some(BY_UPGRADE))
-    })
+    upgrade_marked(runner, name).unwrap_or(false)
 }
 
-/// Mark the drain `name` holds as an upgrade's, or forget that it was. A
-/// failure is said and changes nothing else: without the mark a later
-/// upgrade keeps the drain, which is the safe side.
-fn mark_upgrade_drain<R: Runner>(runner: &R, name: &str, on: bool, say: &mut impl FnMut(&str)) {
-    let m = match hold::machine(name) {
-        Ok(m) => m,
-        Err(e) => return say(&format!("the drain's mark on {name} was not changed: {e}")),
-    };
+/// Set the upgrade's mark on `name`, or clear it, and say why when that
+/// failed.
+fn set_upgrade_mark<R: Runner>(runner: &R, name: &str, on: bool) -> Result<(), String> {
+    let m = hold::machine(name)
+        .map_err(|e| format!("the drain's mark on {name} was not changed: {e}"))?;
     let port = runner.machines();
     let done = if on {
         port.set_note(&m, Note::Drain, BY_UPGRADE)
     } else {
         port.clear_note(&m, Note::Drain)
     };
-    if let Err(e) = done {
-        say(&e.to_string());
-    }
+    done.map_err(|e| e.to_string())
 }
 
 /// A drain or undrain asked for by a person is theirs from then on, so it
 /// loses the mark an upgrade may have left: the next upgrade keeps it.
 pub fn forget_upgrade_drain<R: Runner>(runner: &R, name: &str, say: &mut impl FnMut(&str)) {
-    if upgrade_drained(runner, name) {
-        mark_upgrade_drain(runner, name, false, say);
+    if upgrade_drained(runner, name)
+        && let Err(e) = set_upgrade_mark(runner, name, false)
+    {
+        say(&e);
     }
 }
 
@@ -1466,9 +1472,30 @@ async fn move_at<R: Runner, B: Backend>(
         ));
     }
     if !no_drain {
-        drain(backend, name, DRAIN_FOR, say).await?;
+        // The mark goes on before the drain, so the loop never meets this
+        // upgrade's drain unmarked: it sends no limit to a marked factory,
+        // and a limit sent while the update keeps the status stale would
+        // replace the drain. A mark that cannot be set stops the upgrade
+        // with nothing touched.
         if !persons {
-            mark_upgrade_drain(runner, name, true, say);
+            set_upgrade_mark(runner, name, true).map_err(|e| {
+                format!("{e}; the upgrade stops before its drain, and nothing was changed")
+            })?;
+        }
+        let mut placed = false;
+        let drained = drain_then(backend, name, DRAIN_FOR, say, &mut || placed = true).await;
+        if let Err(e) = drained {
+            // A drain that never stood leaves no mark. One that stands and
+            // only ran out of its wait keeps it, so the next upgrade takes
+            // the drain as its own and the loop leaves it alone.
+            if !persons && !placed {
+                set_upgrade_mark(runner, name, false).map_err(|c| {
+                    format!(
+                        "{e}; the upgrade's mark stays on a factory not drained, so the loop sends it no limit: {c} (industry factory undrain {name} clears it)"
+                    )
+                })?;
+            }
+            return Err(e);
         }
     }
     match archive {
@@ -1732,8 +1759,15 @@ async fn move_at<R: Runner, B: Backend>(
         return Ok(());
     }
     say(&format!("at {to}"));
+    // The mark goes before the undrain: a factory undrained under the mark
+    // would never be given a limit again. A mark that cannot be cleared
+    // keeps the drain.
+    set_upgrade_mark(runner, name, false).map_err(|e| {
+        format!(
+            "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
+        )
+    })?;
     undrain(backend, name, say).await?;
-    mark_upgrade_drain(runner, name, false, say);
     Ok(())
 }
 
