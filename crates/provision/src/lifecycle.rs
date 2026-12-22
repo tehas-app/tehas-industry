@@ -13,7 +13,7 @@ use factory_api::{Limit, LimitState};
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
-use crate::incus::factory::{Backend, Factory};
+use crate::incus::factory::{Backend, Factory, no_program};
 use crate::machines::{
     Did, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run, Target, Who,
 };
@@ -202,9 +202,9 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
 ///
 /// A create that stopped during the install leaves no tehas in the
 /// factory user's home at all, so either read ends at `runuser`, which
-/// exits 1 when it cannot find the program it is to run
-/// ([`no_program`]): that too is a factory that never came up
-/// (tehas-app/tehas-industry#3179).
+/// exits 1 when it cannot find the program it is to run, in words the
+/// backend alone reads ([`no_program`]): that too is a factory that never
+/// came up (tehas-app/tehas-industry#3179).
 fn never_ran(f: &ReadFailure) -> bool {
     let (command, reason) = match f {
         ReadFailure::Failed {
@@ -230,19 +230,6 @@ fn never_ran(f: &ReadFailure) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `reason` is `runuser`'s own refusal of a factory command whose
-/// program is not in the factory user's home: the backend runs
-/// `<home>/tehas/bin/tehas` through `runuser`, which says it failed to
-/// execute that path, that no such file is there, and exits 1. Any other
-/// exit or words, a program that is there and fails among them, is not
-/// this shape.
-fn no_program(reason: &str) -> bool {
-    reason
-        .strip_prefix("exit 1: runuser: failed to execute /home/")
-        .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
-        .is_some_and(|user| !user.is_empty() && !user.contains(['/', ' ']))
 }
 
 /// The limit as a line says it: its state, and when it ends if it does.
@@ -474,6 +461,17 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
         .await
         .map_err(|e| e.to_string())?;
     Ok(api.tehas)
+}
+
+/// What `create_factory` acts on.
+#[derive(Clone, Copy)]
+pub struct Create<'a> {
+    pub repo: &'a Path,
+    pub secrets: &'a Path,
+    pub name: &'a str,
+    /// The release industry runs, which the factory's env is given, as
+    /// [`create::create`] takes it.
+    pub industry_version: &'a str,
 }
 
 /// What `upgrade` acts on.
@@ -774,17 +772,19 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// manager of the factory's user under a factory that is not drained stops
 /// next, before the machine is touched ([`restart_takes_a_drain`]).
 /// Everything else that stops the create is [`Stop::Failed`].
-#[allow(clippy::too_many_arguments)]
 pub async fn create_factory<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
-    repo: &Path,
-    secrets: &Path,
-    name: &str,
-    industry_version: &str,
+    target: Create<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let Create {
+        repo,
+        secrets,
+        name,
+        industry_version,
+    } = target;
     if let Some(f) = settings.factories.get(name) {
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;

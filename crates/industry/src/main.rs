@@ -1444,10 +1444,12 @@ async fn factory(
                 &runner,
                 &backend,
                 s,
-                repo,
-                secrets,
-                name,
-                industry::version(),
+                lifecycle::Create {
+                    repo,
+                    secrets,
+                    name,
+                    industry_version: industry::version(),
+                },
                 &mut say,
             )
             .await

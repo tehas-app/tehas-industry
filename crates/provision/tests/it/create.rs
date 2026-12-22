@@ -7373,8 +7373,8 @@ impl provision::Backend for Answers {
     }
 }
 
-/// A factory's `tehas status --json`, as factory-api's own tests read it.
-const FACTORY_STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
+/// A factory's `tehas status --json`: tehas's own sample of a quiet one.
+const FACTORY_STATUS: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
 
 /// `industry factory create` of acme-web, as the command runs it, with
 /// `factory` answering for the factory.
@@ -7384,17 +7384,13 @@ async fn command_create(
     d: &Dirs,
     s: &settings::Settings,
 ) -> Result<(), provision::lifecycle::Stop> {
-    provision::lifecycle::create_factory(
-        fake,
-        factory,
-        s,
-        &d.repo,
-        &d.secrets,
-        "acme-web",
-        INDUSTRY_VERSION,
-        &mut |_: &str| {},
-    )
-    .await
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
 }
 
 /// The restart of the manager the create of a factory at work would make,
@@ -7674,17 +7670,7 @@ async fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
     let factory = Answers::default();
-    let r = provision::lifecycle::create_factory(
-        &fake,
-        &factory,
-        &s,
-        &d.repo,
-        &d.secrets,
-        "acme-web",
-        INDUSTRY_VERSION,
-        &mut |_: &str| {},
-    )
-    .await;
+    let r = command_create(&fake, &factory, &d, &s).await;
     assert!(factory.asked().is_empty(), "the factory was asked nothing");
     assert_eq!(
         r,
