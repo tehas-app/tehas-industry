@@ -1698,6 +1698,13 @@ async fn move_at<R: Runner, B: Backend>(
         // The repository the settings loaded and checked with every other
         // value, not a second, lenient read of the file.
         crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+        // Pinned by the factory's own command, as its user, before the
+        // undrain: a cycle after it counts a person's ready label.
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
+        };
+        create::pin_labels(runner, &m, ids, "upgrade", say).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {

@@ -10,9 +10,9 @@ use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
     AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
-    api_args, api_read_ok, drain_args, drain_wait_args, limit_args, limit_clear_args, order_args,
-    quote, state_pack_args, state_unpack_args, status_args, status_text_args, update_args,
-    update_pending_args,
+    api_args, api_read_ok, drain_args, drain_wait_args, labels_args, limit_args, limit_clear_args,
+    order_args, pins_label, quote, state_pack_args, state_unpack_args, status_args,
+    status_text_args, update_args, update_pending_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -329,6 +329,7 @@ fn every_command_built_is_one_tehas_lists() {
         status_text_args(),
         update_args("v1.0.0"),
         update_pending_args(),
+        labels_args(),
         limit_args(),
         limit_clear_args(),
         drain_args(),
@@ -348,6 +349,23 @@ fn every_command_built_is_one_tehas_lists() {
     // The check itself refuses a command or a flag tehas does not list.
     assert!(listed(&rows, &["drain".to_owned(), "--force".to_owned()]).is_err());
     assert!(listed(&rows, &["undrain".to_owned()]).is_err());
+}
+
+/// The pins are read as tehas reads them: a line names the label and its
+/// id, a tab between; any other shape, another label, or an id with no
+/// text is no pin of it.
+#[test]
+fn the_pins_name_a_label_only_on_a_line_of_its_own_with_an_id() {
+    let go = "x:go";
+    assert!(pins_label(b"x:plan\tLA_2\nx:go\tLA_1\n", go));
+    assert!(pins_label(b"x:go\tLA_1 \r\n", go));
+    assert!(!pins_label(b"", go));
+    assert!(!pins_label(b"x:plan\tLA_2\n", go));
+    assert!(!pins_label(b"x:go\t\n", go));
+    assert!(!pins_label(b"x:go LA_1\n", go));
+    assert!(!pins_label(b"x:go-not\tLA_1\n", go));
+    assert!(!pins_label(b"x:go\tLA 1\n", go));
+    assert!(!pins_label(b"\xffx:go\tLA_1\n", go));
 }
 
 #[test]

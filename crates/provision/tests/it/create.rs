@@ -236,6 +236,9 @@ impl Default for Fake {
                 Who::Root => None,
             }
         });
+        // The factory's `tehas labels` pins every label, the ready one
+        // among them, unless a test says otherwise.
+        common::factory_labels(&port, 0, "", Some(common::whole_pins()));
         Fake {
             answers: RefCell::default(),
             calls: RefCell::default(),
@@ -11157,6 +11160,10 @@ fn a_direct_create_asks_nothing_of_the_labels() {
     run_create(&fake, &d, &d.release()).expect("the create reaches its end");
     assert!(fake.labels.asks().is_empty(), "{:#?}", fake.labels.asks());
     assert!(
+        common::labels_runs(&fake.port).is_empty(),
+        "the factory pins its own labels on the direct path"
+    );
+    assert!(
         !fake
             .calls()
             .iter()
@@ -11334,6 +11341,104 @@ fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
         site < push && site < root,
         "the labels come before the install: {calls:#?}"
     );
+}
+
+/// The factory's user, as the create's runs as that user name it.
+fn the_factory_user() -> Who {
+    Who::User {
+        name: tehas(),
+        session: Some(USER_IDS.uid),
+    }
+}
+
+/// The labels industry made on the upstream's path are pinned by the
+/// factory's own `tehas labels`, run as its user through its `env.sh`
+/// once `tehas setup` has set the instance up, and the create then reads
+/// the pins back: without the ready label's pin the factory's credit judge
+/// refuses every person's ready label and starts no work.
+#[test]
+fn an_upstream_create_pins_the_labels_as_the_factory_user_after_the_setup() {
+    let d = Dirs::new();
+    let (fake, r) = upstream_create(&d);
+    r.expect("the create reaches its end");
+    assert_eq!(
+        common::labels_runs(&fake.port),
+        [the_factory_user()],
+        "once, as the factory's user"
+    );
+    let calls = fake.calls();
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let setup = holding(&calls, "/bin/tehas setup ").expect("setup ran");
+    let labels = holding(
+        &calls,
+        "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
+    )
+    .expect("tehas labels ran through the factory's env.sh");
+    let read =
+        holding(&calls, "cat -- \"$TEHAS_HOME/state/labels\"").expect("the pins were read back");
+    assert!(
+        site < setup && setup < labels && labels < read,
+        "made, set up, pinned, read: {calls:#?}"
+    );
+}
+
+/// From a checkout the pins come after the install, which sets the
+/// instance up there, as the factory's user too.
+#[test]
+fn an_upstream_create_from_a_checkout_pins_the_labels_after_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    assert_eq!(common::labels_runs(&fake.port), [the_factory_user()]);
+    let calls = fake.calls();
+    let install = holding(&calls, "./install.sh --check").expect("the install ran");
+    let labels = holding(&calls, "/tehas/bin/tehas labels").expect("tehas labels ran");
+    assert!(install < labels, "after the install: {calls:#?}");
+}
+
+/// A `tehas labels` that fails (78 when its tickets handle cannot open),
+/// pins that cannot be read, or pins with no ready label stop the create
+/// with what to run: it never ends as if the factory could start work.
+#[test]
+fn a_create_whose_labels_are_not_pinned_stops_with_the_command_to_run() {
+    let no_ready = format!("{}\tLA_2\n", queue::ticket::PLAN).into_bytes();
+    for (exit, said, pins, why) in [
+        (
+            78,
+            "console labels: no tickets handle",
+            None,
+            "exit 78: console labels: no tickets handle",
+        ),
+        (
+            1,
+            "tehas labels: not pinned",
+            Some(common::whole_pins()),
+            "exit 1: tehas labels: not pinned",
+        ),
+        (0, "", None, "its pins cannot be read"),
+        (0, "", Some(no_ready), "holds no pin of"),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = fresh_release_machine();
+        publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+        *fake.words.borrow_mut() = Some(upstream_open());
+        common::factory_labels(&fake.port, exit, said, pins);
+        let e = run_create(&fake, &d, &s).expect_err("the create stops");
+        assert!(e.contains(why), "the why: {e}");
+        assert!(e.contains(queue::ticket::READY), "{e}");
+        assert!(e.contains("no work starts"), "{e}");
+        assert!(
+            e.contains("Run `tehas labels` as tehas on the machine of acme-web"),
+            "the command to run: {e}"
+        );
+        assert!(
+            e.contains("`industry factory create acme-web` again"),
+            "{e}"
+        );
+        assert_eq!(common::labels_runs(&fake.port), [the_factory_user()]);
+    }
 }
 
 /// Each of the road's two calls, refused, stops the create before a

@@ -435,6 +435,9 @@ impl Default for Port {
                 _ => None,
             },
         );
+        // The factory's `tehas labels` pins every label, the ready one
+        // among them, unless a test says otherwise.
+        common::factory_labels(&m, 0, "", Some(common::whole_pins()));
         Port(m)
     }
 }
@@ -9002,6 +9005,80 @@ async fn an_upstream_upgrade_makes_the_labels_after_the_install_and_before_the_u
     );
 }
 
+/// The factory's user, as the upgrade's runs as that user name it.
+fn the_factory_user() -> Who {
+    Who::User {
+        name: UserName::new("tehas").unwrap(),
+        session: Some(1001),
+    }
+}
+
+/// The labels the upgrade made on the upstream's path are pinned by the
+/// factory's own `tehas labels`, as its user through its `env.sh`, and
+/// read back before the undrain: a cycle after it counts a person's
+/// ready label.
+#[tokio::test]
+async fn an_upstream_upgrade_pins_the_labels_as_the_factory_user_before_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    assert_eq!(common::labels_runs(f.port()), [the_factory_user()]);
+    in_order(
+        &f.calls(),
+        &[
+            "github site acme/a as app 1",
+            "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
+            "cat -- \"$TEHAS_HOME/state/labels\"",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// A `tehas labels` that fails, or pins with no ready label, stop the
+/// upgrade with what to run, the factory left drained and the undrain
+/// named, as the other failures after the drain do.
+#[tokio::test]
+async fn an_upgrade_whose_labels_are_not_pinned_stays_drained_and_names_what_to_run() {
+    let no_ready = format!("{}\tLA_2\n", queue::ticket::PLAN).into_bytes();
+    for (exit, pins, why) in [
+        (78, None, "exit 78"),
+        (0, Some(no_ready), "holds no pin of"),
+    ] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(upstream_open());
+        publish(&f, "v2.31.0");
+        runs_on(&f, &upstream_block());
+        common::factory_labels(f.port(), exit, "", pins);
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.contains(why), "the why: {e}");
+        assert!(e.contains(queue::ticket::READY), "{e}");
+        assert!(e.contains("no work starts"), "{e}");
+        assert!(
+            e.contains("Run `tehas labels` as tehas on the machine of a"),
+            "the command to run: {e}"
+        );
+        assert!(e.contains("`industry factory upgrade a` again"), "{e}");
+        assert!(
+            e.contains("industry factory undrain a"),
+            "the undrain is named: {e}"
+        );
+        assert!(
+            !f.calls().iter().any(|c| c.contains("tehas@a limit clear")),
+            "never undrained: {:#?}",
+            f.calls()
+        );
+    }
+}
+
 /// When the port's write refuses, the upgrade stops with the named cause
 /// (the labels, the repository and the port's own why), the factory
 /// drained: as the other failures after the drain do, it names the
@@ -9181,6 +9258,10 @@ async fn a_direct_upgrade_asks_nothing_of_the_labels() {
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap_or_else(|e| panic!("a direct upgrade stands: {e:?}\nsaid: {said:#?}"));
     assert!(f.labels.asks().is_empty(), "{:#?}", f.labels.asks());
+    assert!(
+        common::labels_runs(f.port()).is_empty(),
+        "the factory pins its own labels on the direct path"
+    );
     assert!(
         !f.calls().iter().any(|c| c.contains("github site acme/a")),
         "{:#?}",

@@ -913,3 +913,80 @@ fn signer(proof: &provision::releases::Proof) -> String {
     let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
     claims["iss"].as_str().unwrap().to_owned()
 }
+
+/// Where the fake factory of these tests keeps its label pins: its user is
+/// `tehas`, whose `TEHAS_HOME` is `~/tehas`.
+pub const PINS_AT: &str = "/home/tehas/tehas/state/labels";
+
+/// The pins a whole `tehas labels` leaves: the ready label's among them.
+pub fn whole_pins() -> Vec<u8> {
+    format!(
+        "{}\tLA_1\n{}\tLA_2\n",
+        queue::ticket::READY,
+        queue::ticket::PLAN
+    )
+    .into_bytes()
+}
+
+/// The factory's `tehas labels` on `port`, as its user runs it through
+/// its `env.sh`: it leaves `pins` at [`PINS_AT`] when given some, and
+/// exits `exit` saying `said`. The read of the pins through `env.sh`
+/// answers the file there, or exits 1 when there is none, as `cat` does.
+/// Given last, it answers before every guest given before it.
+pub fn factory_labels(
+    port: &provision::FakeMachines,
+    exit: i32,
+    said: &str,
+    pins: Option<Vec<u8>>,
+) {
+    let said = said.to_owned();
+    port.guest(move |_, run, _, files| {
+        let [flag, script] = run.cmd.args() else {
+            return None;
+        };
+        if run.cmd.program() != "bash" || flag != "-c" {
+            return None;
+        }
+        let at = provision::GuestPath::new(PINS_AT).unwrap();
+        if script.ends_with("/tehas/bin/tehas labels") {
+            if let Some(pins) = &pins {
+                files.insert(at, pins.clone());
+            }
+            return Some(provision::Ran {
+                ended: provision::Ended::Exit(exit),
+                stdout: Vec::new(),
+                said: said.clone(),
+            });
+        }
+        if script.ends_with("cat -- \"$TEHAS_HOME/state/labels\"") {
+            return Some(match files.get(&at) {
+                Some(bytes) => provision::Ran {
+                    ended: provision::Ended::Exit(0),
+                    stdout: bytes.clone(),
+                    said: String::new(),
+                },
+                None => provision::Ran {
+                    ended: provision::Ended::Exit(1),
+                    stdout: Vec::new(),
+                    said: format!("cat: {PINS_AT}: No such file or directory"),
+                },
+            });
+        }
+        None
+    });
+}
+
+/// The runs of `tehas labels` the port was asked, each with who ran it.
+pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
+    port.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            provision::Call::Exec(_, run, _)
+                if words(&run).ends_with("/tehas/bin/tehas labels") =>
+            {
+                Some(run.who)
+            }
+            _ => None,
+        })
+        .collect()
+}

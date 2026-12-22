@@ -64,6 +64,14 @@ pub(crate) fn installed_tehas_script(home: &str, args: &str) -> String {
     script_of(home, "tehas", args)
 }
 
+/// A shell line that prints the file `rel` under the factory's `TEHAS_HOME`
+/// as the factory's user in `home`: its `env.sh` read first, which sets
+/// `TEHAS_HOME` and loads the instance as tehas's own commands get them.
+/// `rel` is a relative path with no shell meaning.
+pub(crate) fn tehas_home_file_script(home: &str, rel: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec cat -- \"$TEHAS_HOME/{rel}\"")
+}
+
 /// The shell line of both: `tree` is the folder in `home` with the command.
 fn script_of(home: &str, tree: &str, args: &str) -> String {
     format!(". {home}/tehas/env.sh; exec {home}/{tree}/bin/tehas {args}")
