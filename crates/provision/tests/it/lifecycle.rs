@@ -16,7 +16,7 @@ use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
-    machine, start, stop, undrain, undrain_held, upgrade, upgrade_marked,
+    machine, start, stop, undrain, undrain_asked, undrain_held, upgrade, upgrade_marked,
 };
 use provision::{Backend, Factory, Output, RUN_TIMEOUT};
 use provision::{
@@ -1372,6 +1372,91 @@ async fn an_undrain_that_fails_keeps_the_note() {
     f.answer("tehas@a limit clear", &[out(1, "", "tehas: no")]);
     undrain_held(&f, &f, "a", &mut quiet()).await.unwrap_err();
     assert!(f.held("a").is_some());
+}
+
+// --- A person's undrain and the upgrade's mark ---------------------------------
+
+/// `industry factory undrain` on a factory an upgrade left drained takes
+/// the mark off, then the drain.
+#[tokio::test]
+async fn a_persons_undrain_clears_the_upgrade_mark_then_the_drain() {
+    let f = Fake::default();
+    f.drain_note("upgrade");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap();
+    in_order(
+        &f.calls(),
+        &["port clear note a Drain", "tehas@a limit clear"],
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
+/// A mark that cannot be cleared stops the undrain before anything else:
+/// the loop gives no limit to a factory under the mark, so one undrained
+/// with it on would get none again. The drain and the mark are kept.
+#[tokio::test]
+async fn a_persons_undrain_whose_mark_does_not_clear_keeps_the_drain() {
+    let f = Fake::default();
+    f.drain_note("upgrade");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.port().fail(
+        Op::ClearNote,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let e = undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(e.contains("the drain is kept"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+}
+
+/// A mark that does not read stops the undrain before anything else, as
+/// the loop reads such a factory as marked: the drain is kept.
+#[tokio::test]
+async fn a_persons_undrain_whose_mark_does_not_read_keeps_the_drain() {
+    let f = Fake::default();
+    f.drain_note("upgrade");
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.port().fail(
+        Op::Note,
+        Times::Once,
+        Fault::Unreachable(Said::new("permission denied")),
+    );
+    let e = undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap_err();
+    assert!(e.contains("permission denied"), "{e}");
+    assert!(e.contains("did not read"), "{e}");
+    assert!(e.contains("the drain is kept"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+}
+
+/// With no mark the undrain is the plain one: nothing is cleared but the
+/// drain and the hold note.
+#[tokio::test]
+async fn a_persons_undrain_with_no_mark_is_the_plain_undrain() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a drain", &[drain_answer(&[])]);
+    drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap();
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    let mut said = Vec::new();
+    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert_eq!(f.held("a"), None);
+    assert_eq!(said.last().unwrap(), "the hold note is cleared");
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
 }
 
 #[tokio::test]

@@ -82,8 +82,10 @@ fn set_upgrade_mark<R: Runner>(runner: &R, name: &str, on: bool) -> Result<(), S
     done.map_err(|e| e.to_string())
 }
 
-/// A drain or undrain asked for by a person is theirs from then on, so it
-/// loses the mark an upgrade may have left: the next upgrade keeps it.
+/// A drain asked for by a person is theirs from then on, so it loses the
+/// mark an upgrade may have left: the next upgrade keeps it. A person's
+/// undrain takes the mark off through [`undrain_asked`], which stops when
+/// it cannot.
 pub fn forget_upgrade_drain<R: Runner>(runner: &R, name: &str, say: &mut impl FnMut(&str)) {
     if upgrade_drained(runner, name)
         && let Err(e) = set_upgrade_mark(runner, name, false)
@@ -400,6 +402,34 @@ pub async fn undrain_held<R: Runner, B: Backend>(
             Ok(())
         }
     }
+}
+
+/// `industry factory undrain`, from the command line or the gate: the
+/// upgrade's mark comes off first, and then [`undrain_held`]. The loop
+/// gives no limit to a factory under the mark, or one whose mark does not
+/// read, so a factory undrained with the mark still on would get no limit
+/// again. A mark that cannot be read or cleared stops the undrain before
+/// anything else, and the drain is kept.
+pub async fn undrain_asked<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    match upgrade_marked(runner, name) {
+        Ok(false) => {}
+        Ok(true) => set_upgrade_mark(runner, name, false).map_err(|e| {
+            format!(
+                "the upgrade's mark on {name} was not cleared: {e}; the drain is kept, as a factory undrained under the mark would get no limit again"
+            )
+        })?,
+        Err(e) => {
+            return Err(format!(
+                "the upgrade's mark on {name} did not read: {e}; the drain is kept, as a factory undrained under the mark would get no limit again"
+            ));
+        }
+    }
+    undrain_held(runner, backend, name, say).await
 }
 
 /// Whole minutes, as `12m`.

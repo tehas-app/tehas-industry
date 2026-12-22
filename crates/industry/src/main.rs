@@ -1490,12 +1490,9 @@ async fn factory(
             .await
             .map_err(lifecycle::Stop::Failed)
         }
-        Op::Undrain => {
-            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain_held(&runner, &backend, name, &mut say)
-                .await
-                .map_err(lifecycle::Stop::Failed)
-        }
+        Op::Undrain => lifecycle::undrain_asked(&runner, &backend, name, &mut say)
+            .await
+            .map_err(lifecycle::Stop::Failed),
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
         Op::Stop => lifecycle::stop(&runner, &backend, name, hold, &mut say)
             .await
@@ -1980,8 +1977,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Undrain(name) => {
             record(&format!("{asked}: started"));
-            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain_held(&runner, &backend, name, &mut say).await
+            lifecycle::undrain_asked(&runner, &backend, name, &mut say).await
         }
         Gated::Hold(name) => {
             return match provision::hold_read(&runner, name) {
