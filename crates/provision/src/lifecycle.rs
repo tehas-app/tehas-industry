@@ -199,6 +199,12 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
 /// text, so nothing else reads as these shapes: a wrong command, a wrong
 /// exit or other words at all is a real failure, and keeps stopping the
 /// command that met it.
+///
+/// A create that stopped during the install leaves no tehas in the
+/// factory user's home at all, so either read ends at `runuser`, which
+/// exits 1 when it cannot find the program it is to run
+/// ([`no_program`]): that too is a factory that never came up
+/// (tehas-app/tehas-industry#3179).
 fn never_ran(f: &ReadFailure) -> bool {
     let (command, reason) = match f {
         ReadFailure::Failed {
@@ -208,6 +214,9 @@ fn never_ran(f: &ReadFailure) -> bool {
             command, reason, ..
         } => (command.as_str(), reason.as_str()),
     };
+    if matches!(command, "tehas limit" | "tehas status") && no_program(reason) {
+        return true;
+    }
     match command {
         "tehas limit" => {
             reason.starts_with("exit 78:")
@@ -221,6 +230,19 @@ fn never_ran(f: &ReadFailure) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `reason` is `runuser`'s own refusal of a factory command whose
+/// program is not in the factory user's home: the backend runs
+/// `<home>/tehas/bin/tehas` through `runuser`, which says it failed to
+/// execute that path, that no such file is there, and exits 1. Any other
+/// exit or words, a program that is there and fails among them, is not
+/// this shape.
+fn no_program(reason: &str) -> bool {
+    reason
+        .strip_prefix("exit 1: runuser: failed to execute /home/")
+        .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
+        .is_some_and(|user| !user.is_empty() && !user.contains(['/', ' ']))
 }
 
 /// The limit as a line says it: its state, and when it ends if it does.
@@ -1762,7 +1784,8 @@ fn clear_staging<R: Runner>(runner: &R, name: &str, home: &str) -> Result<Option
 /// its own words say it never came up.
 enum Drained {
     Ran,
-    /// A machine whose create stopped before the instance was pushed: no
+    /// A machine whose create stopped before the instance was pushed, or
+    /// in the install before tehas was in the factory user's home: no
     /// cycle can run on it, so a stop has nothing to wait for.
     Never,
 }

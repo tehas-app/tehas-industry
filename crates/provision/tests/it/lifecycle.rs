@@ -1682,6 +1682,90 @@ async fn destroy_never_forces_on_the_status_words_alone() {
     assert!(!f.ran("tehas@a drain"));
 }
 
+/// What `runuser` says, at exit 1, when the factory's program is not in
+/// its user's home: the words of a machine whose create stopped during the
+/// install, before tehas was there (tehas-app/tehas-industry#3179).
+fn no_program() -> Output {
+    out(
+        1,
+        "",
+        "runuser: failed to execute /home/tehas/tehas/bin/tehas: No such file or directory",
+    )
+}
+
+/// A create that stopped during the install leaves a running machine with
+/// no tehas in the factory user's home: no cycle can run there. The stop
+/// takes it as a factory that never came up and stops the machine, with
+/// no drain; the destroy, whose two reads both meet the missing program,
+/// takes the running machine away with its disk
+/// (tehas-app/tehas-industry#3179).
+#[tokio::test]
+async fn a_machine_whose_create_stopped_in_the_install_is_stopped_and_destroyed() {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_program()]);
+    let mut said = Vec::new();
+    stop(&f, &f, "a", asked(None), &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(f.did(&Call::Stop(a())), "the half-installed machine stops");
+    assert!(said.iter().any(|l| l.starts_with("stopped")), "{said:?}");
+    assert!(
+        !f.ran("tehas@a drain"),
+        "no drain on a factory with no tehas"
+    );
+
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_program()]);
+    f.answer("tehas@a limit --json", &[no_program()]);
+    let mut said = Vec::new();
+    destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.port().calls().last(),
+        Some(&Call::Delete(a(), Force::Yes))
+    );
+    assert_eq!(f.port().presence(&a()), Presence::Missing);
+    assert!(said.iter().any(|l| l.starts_with("destroyed")), "{said:?}");
+    assert!(!f.ran("tehas@a drain"));
+}
+
+/// Only `runuser`'s own words for the missing program, at its exit 1, are
+/// that shape: the same words at another exit, a program that is there and
+/// fails, and a missing file other than the factory's program are real
+/// failures, and the stop keeps the machine running.
+#[tokio::test]
+async fn only_the_missing_program_at_runusers_exit_is_a_factory_that_never_came_up() {
+    for (code, said) in [
+        (
+            127,
+            "runuser: failed to execute /home/tehas/tehas/bin/tehas: No such file or directory",
+        ),
+        (1, "tehas: cannot read the state store"),
+        (
+            1,
+            "runuser: failed to execute /home/tehas/tehas/bin/tehas: Permission denied",
+        ),
+        (
+            1,
+            "runuser: failed to execute /home/tehas/tehas/current/bin/tehas: No such file or directory",
+        ),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a status --json", &[out(code, "", said)]);
+        let e = stop(&f, &f, "a", asked(None), &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains(&format!("exit {code}")), "{said}: {e}");
+        assert!(
+            f.port().never(|c| matches!(c, Call::Stop(_))),
+            "{said}: the machine keeps running"
+        );
+    }
+}
+
 /// A machine whose state will not read is not cleanly stopped either way:
 /// the destroy asks the port to delete it, and a machine that the port
 /// finds stopped or gone is destroyed or told done.
