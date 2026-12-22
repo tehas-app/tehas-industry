@@ -13,13 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use factory_api::{Cycle, CycleKind};
 use std::num::NonZeroU32;
 
-use github_client::ports::{self, WORKSHOP_ACHIEVEMENTS};
+use port_site::{callers::WORKSHOP_ACHIEVEMENTS, pass::blocking};
 use tehas_ports::{
     At, BoardAsk, ChangeStates, CloseReason, Depth, Outcome, TicketState, Window as PortWindow,
     WorkItem,
 };
 
-use crate::github::{self, QUEUE_ACTOR, QueueSite};
+use crate::open_work::{self, QUEUE_ACTOR, QueueSite};
 
 #[path = "achievements_kept.rs"]
 mod kept;
@@ -197,7 +197,7 @@ pub struct Card {
     /// When it was closed, in seconds since the epoch.
     pub closed_at: i64,
     pub epic: bool,
-    /// For an epic, its parts, as `github::parts` reads them.
+    /// For an epic, its parts, as `open_work::parts` reads them.
     pub parts: Vec<u64>,
     /// For an epic, how many of those parts are closed as completed.
     pub parts_done: usize,
@@ -280,7 +280,7 @@ struct Read<'a> {
     /// the window cuts them.
     known: BTreeMap<u64, &'a WorkItem>,
     /// The epics and their parts. Sub-issues or the `epic` label, as
-    /// [`github::is_epic`] decides, which is the rule the queue uses too.
+    /// [`open_work::is_epic`] decides, which is the rule the queue uses too.
     epics: BTreeMap<u64, Vec<u64>>,
     /// Closed as completed in the window, whether or not it is a card: an
     /// epic counts its parts done among these.
@@ -321,7 +321,7 @@ impl<'a> Read<'a> {
             if is_epic(node) {
                 // Its own parts only: an epic that names another epic is not
                 // its parent, and a part is never its own.
-                let parts = github::parts(node)
+                let parts = open_work::parts(node)
                     .into_iter()
                     .filter(|p| *p != issue && !named_epic(&known, *p))
                     .collect();
@@ -699,16 +699,16 @@ fn named_epic(known: &BTreeMap<u64, &WorkItem>, n: u64) -> bool {
     known.get(&n).is_some_and(|i| is_epic(i))
 }
 
-/// Whether a node is an epic: [`github::is_epic`], the rule the queue's
+/// Whether a node is an epic: [`open_work::is_epic`], the rule the queue's
 /// `view` uses — sub-issues, the `epic` label, or a marked title that
 /// industry labels — so the same ticket cannot
 /// read as an epic to the queue and as two unrelated tickets to the panel.
 fn is_epic(issue: &WorkItem) -> bool {
-    github::is_epic(issue)
+    open_work::is_epic(issue)
 }
 
 fn number(issue: &WorkItem) -> Option<u64> {
-    github::number_of(&issue.ticket.digest.key)
+    open_work::number_of(&issue.ticket.digest.key)
 }
 
 /// Whether a line is a cycle.
@@ -821,20 +821,20 @@ pub fn closed_ask() -> BoardAsk {
 /// read, as a page of 1.x's did: the panel keeps its last good read rather
 /// than draw a week with a card missing.
 pub async fn closed_read(q: &QueueSite, since: i64) -> Result<Vec<WorkItem>, String> {
-    let got = ports::blocking(&q.site, WORKSHOP_ACHIEVEMENTS, move |h| {
+    let got = blocking(&q.site, WORKSHOP_ACHIEVEMENTS, move |h| {
         h.board(&QUEUE_ACTOR)?
             .closed_work(&closed_ask(), At::new(since), tehas_ports::ALL_MAX)
     })
     .await
-    .map_err(|o| github::outcome_says("the closed tickets' read", &o))?;
+    .map_err(|o| open_work::outcome_says("the closed tickets' read", &o))?;
     let mut out = Vec::new();
     for (key, item) in got.into_items() {
         match item {
             Ok(i) => out.push(i),
             Err(Outcome::NotFound) => {}
             Err(o) => {
-                let n = github::number_of(&key).unwrap_or(0);
-                return Err(github::outcome_says(
+                let n = open_work::number_of(&key).unwrap_or(0);
+                return Err(open_work::outcome_says(
                     &format!("the closed ticket #{n}'s read"),
                     &o,
                 ));

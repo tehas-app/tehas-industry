@@ -131,7 +131,7 @@ async fn asked(
 ) -> Result<Answer, Unanswered> {
     use tokio::io::AsyncWriteExt as _;
     let failed = Unanswered::Failed;
-    let mut command = tokio::process::Command::new(&gate.program);
+    let mut command = tokio::process::Command::from(bounded::program(&gate.program));
     command
         .args(&gate.args)
         .args(words)

@@ -18,7 +18,9 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 // input keeps its step's bound, where it was asked within 25 s. Otherwise
 // the lines, inputs and words are as at c22f742a. And a push, which rode
 // the runner's flat bound, is ended at its own, PUSH_BOUND, which keeps
-// that bound's 30 min.
+// that bound's 30 min. And the installer run carries TMPDIR of this run's
+// release directory, so the installer's own mktemp staging lands root's
+// alone (tehas-app/tehas-industry#2796).
 const S_RUN: &str = "run_env_within 1800s";
 const PUSH_RUN: &str = "run_env_within 1800s";
 const L_RUN: &str = "run_env_within 7200s";
@@ -35,18 +37,49 @@ const CONFIG: &str = "/home/tehas/.config/tehas";
 
 /// A command as the factory's user in `cwd`, as create's `as_user` wrote it.
 fn user(cwd: &str, cmd: &str) -> String {
+    // A limit in the machine comes first, the user's environment after it.
+    let (limit, cmd) = match cmd.strip_prefix("timeout ") {
+        Some(rest) => {
+            let mut w = rest.splitn(3, ' ');
+            let (kill, secs) = (w.next().unwrap(), w.next().unwrap());
+            (format!("timeout {kill} {secs} "), w.next().unwrap())
+        }
+        None => (String::new(), cmd),
+    };
     format!(
-        "incus exec a --cwd {cwd} --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-         --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-         -- runuser -u tehas -- {cmd}"
+        "incus exec a --cwd {cwd} -- /usr/sbin/runuser -u tehas -- {limit}/usr/bin/env \
+         XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cmd}"
     )
 }
 
-/// A file pushed to the factory's user, mode 0600.
+/// Words for the shell, each quoted.
+fn quoted(line: &str) -> String {
+    line.split(' ')
+        .map(|w| format!("'{w}'"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A file of the factory's user, written as that user, mode 0600.
 fn pushed(from: &str, to: &str) -> String {
-    format!("incus file push {from} a{to} --uid 1001 --gid 1002 --mode 0600")
+    format!(
+        "bash -c exec incus {} '{}' {} < '{from}'",
+        quoted("exec a --cwd / -- /usr/sbin/runuser -u tehas -- sh -c"),
+        provision::PUT_AS_USER_SH,
+        quoted(&format!("put {to} 0600"))
+    )
+}
+
+/// A checkout put in `to` as the factory's user.
+fn pushed_tree(to: &str) -> String {
+    format!(
+        "bash -c set -o pipefail; tar -cf - -C '/tmp/x' -- 'platform' | incus {}",
+        quoted(&format!(
+            "exec a --cwd / -- /usr/sbin/runuser -u tehas -- tar -xpf - -C {to}"
+        ))
+    )
 }
 
 /// Lines with what each was given on its standard input.
@@ -85,8 +118,13 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 /// template's shape, as `release_install` hands it.
 const WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
 
+/// The fresh staging directory the installer's own `mktemp` makes under
+/// the `TMPDIR` the run gives it: a name of the staging template's shape,
+/// root's open to the machine (tehas-app/tehas-industry#2796).
+const STAGE: &str = "/var/lib/tehas-stage.t7Hq2Nxv4P";
+
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK).unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK, STAGE).unwrap()
 }
 
 #[test]
@@ -99,9 +137,14 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {WORK} /root /",
         crate::create::WORK_SH
     );
+    let open = format!("incus exec a -- timeout --kill-after=30s 1710 chmod 755 -- {STAGE}");
+    let stage_check = format!(
+        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {STAGE} /var/lib /var /",
+        crate::create::STAGE_SH
+    );
     let install = format!(
-        "incus exec a -- timeout --kill-after=30s 7110 sh {folder}/install \
-         --version v1.0.0 --from {folder} tehas"
+        "incus exec a --env TMPDIR={STAGE} -- timeout --kill-after=30s 7110 sh \
+         {folder}/install --version v1.0.0 --from {folder} tehas"
     );
     assert_eq!(
         r.take(),
@@ -115,6 +158,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
                 PUSH_RUN,
                 &format!("incus file push --recursive /tmp/release a{WORK}/")
             ),
+            (S_RUN, open.as_str()),
+            (S_RUN, stage_check.as_str()),
             (L_RUN, install.as_str()),
         ])
     );
@@ -124,6 +169,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             "check the release directory and its parents are root's alone",
             "refresh the package index",
             "push the release",
+            "open the staging directory to the machine",
+            "check the staging directory is root's open to the machine",
             "install tehas v1.0.0",
         ]
     );
@@ -141,7 +188,15 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
             ),
             ("incus file push", "push the release"),
             (
-                "incus exec a -- timeout --kill-after=30s 7110 sh",
+                "incus exec a -- timeout --kill-after=30s 1710 chmod",
+                "open the staging directory to the machine",
+            ),
+            (
+                "incus exec a -- timeout --kill-after=30s 1710 sh -c w=$1; shift; [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 755)",
+                "check the staging directory is root's open to the machine",
+            ),
+            (
+                "incus exec a --env TMPDIR=/var/lib/tehas-stage.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
                 "install tehas v1.0.0",
             ),
         ],
@@ -167,10 +222,10 @@ fn files() -> Vec<String> {
     vec!["instance.env".to_owned(), "models.json".to_owned()]
 }
 
-/// Runs the three parts in turn, as `apply` does when nothing fails.
+/// Runs the parts in turn, as `apply` does when nothing fails.
 fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
     let mut said = Vec::new();
-    for part in [&parts.prepare, &parts.apply, &parts.finish] {
+    for part in [&parts.prepare, &parts.apply, &parts.setup, &parts.finish] {
         let (done, s) = run_saying(r, part);
         done.unwrap();
         said.extend(s);
@@ -179,15 +234,30 @@ fn run_parts(r: &Rec, parts: &create::Parts) -> Vec<String> {
 }
 
 const NO_CHECKOUT: &str = "incus exec a -- test -d /home/tehas/tehas/platform/.git";
-const MAKE_CONFIG: &str = "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o tehas -g tehas \
-                           /home/tehas/.config /home/tehas/.config/tehas \
-                           /home/tehas/.config/tehas/instance";
+
+/// The folders of the instance, made by the factory's user.
+fn make_config() -> String {
+    user(
+        HOME,
+        "timeout --kill-after=30s 1710 install -d -m 700 -- /home/tehas/.config \
+         /home/tehas/.config/tehas /home/tehas/.config/tehas/instance",
+    )
+}
+
+fn make_tehas() -> String {
+    user(
+        HOME,
+        "timeout --kill-after=30s 1710 install -d -- /home/tehas/tehas",
+    )
+}
 const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enabled --plain \
                            --no-legend 'tehas-*.timer' 'tehas-*.path' | cut -d' ' -f1 \
                            | xargs -r systemctl --user start";
 const START_ROUTER: &str = "bash -c systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
                             . /home/tehas/tehas/env.sh && \
                             docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d";
+const FOLLOW_UPS: &str = "timeout --kill-after=30s 7110 bash -c . /home/tehas/tehas/env.sh; \
+                          exec /home/tehas/tehas/bin/tehas update --pending";
 const RESTART_MCP: &str = "sh -c systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
                            exec systemctl --user try-restart tehas-mcp.service";
 
@@ -238,20 +308,10 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     let said = run_parts(&r, &parts);
     let mut want = vec![
-        (
-            S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas".to_owned(),
-        ),
+        (S_RUN, make_tehas()),
         ("ask", NO_CHECKOUT.to_owned()),
-        (
-            PUSH_RUN,
-            "incus file push --recursive /tmp/x/platform a/home/tehas/tehas/".to_owned(),
-        ),
-        (
-            S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform".to_owned(),
-        ),
-        (S_RUN, MAKE_CONFIG.to_owned()),
+        (PUSH_RUN, pushed_tree("/home/tehas/tehas/")),
+        (S_RUN, make_config()),
     ];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem")));
     want.extend([
@@ -268,6 +328,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         ),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
+        (LAST_RUN, user(HOME, FOLLOW_UPS)),
         (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh --check")),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {RESTART_MCP}"))),
     ]);
@@ -277,7 +338,6 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         [
             "make ~/tehas",
             "push the platform checkout",
-            "give the checkout to the factory user",
             "make ~/.config/tehas",
             "push instance.env",
             "push models.json",
@@ -291,6 +351,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
             "enable the cleaner's timer",
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
+            create::FOLLOW_UPS,
             "install.sh --check",
             "restart a running MCP server on the new env",
         ]
@@ -300,27 +361,23 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     let (done, said) = run_saying(&r, &parts.prepare);
     done.unwrap();
     assert_eq!(said[1], "push the platform checkout: already done");
-    assert!(r.take().iter().all(|(_, l, _)| !l.contains("file push")));
+    assert!(r.take().iter().all(|(_, l, _)| !l.contains("platform' |")));
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     let base = || Rec::answering(&[(NO_CHECKOUT, 1, "")]);
     each_fails_in_its_words(
         &all,
         base,
         &[
+            (&make_tehas(), "make ~/tehas"),
+            ("bash -c set -o pipefail; tar", "push the platform checkout"),
+            (&make_config(), "make ~/.config/tehas"),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o",
-                "make ~/tehas",
+                &pushed("/tmp/x/env", &format!("{CONFIG}/env")),
+                "push the tokens",
             ),
-            ("incus file push --recursive", "push the platform checkout"),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 chown",
-                "give the checkout to the factory user",
-            ),
-            (MAKE_CONFIG, "make ~/.config/tehas"),
-            ("incus file push /tmp/x/env", "push the tokens"),
-            (
-                "incus file push /tmp/x/github-app.pem",
+                &pushed("/tmp/x/github-app.pem", &format!("{CONFIG}/github-app.pem")),
                 "push the app's key",
             ),
             (
@@ -361,38 +418,29 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
     let r = Rec::default();
     let (done, said) = run_saying(&r, &parts.prepare);
     done.unwrap();
+    let step = |cmd: &str| user(HOME, &format!("timeout --kill-after=30s 1710 {cmd}"));
     assert_eq!(
         r.take(),
-        by(&[
+        owned(&[
+            (S_RUN, make_tehas()),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas"
+                format!(
+                    "incus exec a -- timeout --kill-after=30s 1710 sh -c {} clear /home/tehas tehas-upgrade",
+                    create::CLEAR_SH
+                )
             ),
+            (S_RUN, step("install -d -- /home/tehas/tehas-upgrade")),
+            (PUSH_RUN, pushed_tree("/home/tehas/tehas-upgrade/")),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 rm -rf -- /home/tehas/tehas-upgrade"
-            ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 install -d -o tehas -g tehas /home/tehas/tehas-upgrade"
-            ),
-            (
-                PUSH_RUN,
-                "incus file push --recursive /tmp/x/platform a/home/tehas/tehas-upgrade/"
+                step("mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old")
             ),
             (
                 S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old"
+                step("mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform")
             ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 mv -T /home/tehas/tehas-upgrade/platform /home/tehas/tehas/platform"
-            ),
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 chown -R tehas:tehas /home/tehas/tehas/platform"
-            ),
-            (S_RUN, MAKE_CONFIG),
+            (S_RUN, make_config()),
         ])
     );
     assert_eq!(
@@ -404,7 +452,6 @@ fn an_upgrade_from_a_checkout_stages_it_as_at_c22f742a() {
             "push the new platform checkout",
             "set the old checkout aside",
             "put the new checkout in place",
-            "give the checkout to the factory user",
             "make ~/.config/tehas",
         ]
     );
@@ -447,13 +494,16 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     );
     let r = Rec::default();
     let said = run_parts(&r, &parts);
-    let mut want = vec![(S_RUN, MAKE_CONFIG.to_owned())];
+    let mut want = vec![(S_RUN, make_config())];
     want.extend(the_pushes(&format!("{CONFIG}/github-app.pem.setup")));
     want.extend([
         (LAST_RUN, user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}"))),
         (
             S_RUN,
-            "incus exec a -- timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup".to_owned(),
+            user(
+                HOME,
+                "timeout --kill-after=30s 1710 rm -f -- /home/tehas/.config/tehas/github-app.pem.setup",
+            ),
         ),
         (
             S_RUN,
@@ -462,6 +512,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
         ("ask", check.clone()),
+        (LAST_RUN, user(HOME, FOLLOW_UPS)),
         (L_RUN, checked.clone()),
         (
             S_RUN,
@@ -488,6 +539,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             "start the enabled timers and paths",
             "start the edge router where it is wanted",
             "bring the tools level with the release (bootstrap.sh user): already done",
+            create::FOLLOW_UPS,
             "install.sh --check",
             "switch the MCP server on",
             "start the MCP server with the key",
@@ -502,6 +554,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
         said[4..],
         [
             "bring the tools level with the release (bootstrap.sh user)",
+            create::FOLLOW_UPS,
             "install.sh --check"
         ]
     );
@@ -513,11 +566,12 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
                 L_RUN,
                 user(CURRENT, "timeout --kill-after=30s 7110 ./bootstrap.sh user")
             ),
+            (LAST_RUN, user(HOME, FOLLOW_UPS)),
             (L_RUN, checked),
         ])
     );
 
-    let all = [parts.prepare, parts.apply, parts.finish].concat();
+    let all = [parts.prepare, parts.apply, parts.setup, parts.finish].concat();
     each_fails_in_its_words(
         &all,
         Rec::default,
@@ -526,8 +580,9 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
                 &user(HOME, &format!("timeout --kill-after=30s 7110 {SETUP}")),
                 "tehas setup",
             ),
+            (&user(HOME, FOLLOW_UPS), create::FOLLOW_UPS),
             (
-                "incus exec a -- timeout --kill-after=30s 1710 rm -f",
+                &user(HOME, "timeout --kill-after=30s 1710 rm -f"),
                 "remove the app key setup was given",
             ),
             (
@@ -822,6 +877,62 @@ fn the_previous_files_are_listed_as_at_c22f742a() {
     );
 }
 
+/// The instance home a create made goes with its rollback, after the
+/// question asked before it was made (tehas-app/tehas-industry#2797). These
+/// lines are newer than c22f742a: they are held here beside the rest.
+#[test]
+fn the_instance_home_is_asked_for_removed_and_listed() {
+    let ask = "incus exec a -- test -e /home/tehas/.config/tehas".to_owned();
+    let there = Rec::answering(&[(&ask, 0, "")]);
+    assert!(create::home_there(&there, &m()).unwrap());
+    assert_eq!(there.take(), owned(&[("ask", ask.clone())]));
+    let gone = Rec::default().with(&ask, 1, "", "");
+    assert!(!create::home_there(&gone, &m()).unwrap());
+    let odd = Rec::default().with(&ask, 2, "", BOOM);
+    assert_eq!(
+        create::home_there(&odd, &m()).unwrap_err(),
+        format!("ask whether ~/.config/tehas is there: exit 2: {BOOM}")
+    );
+
+    assert!(
+        create::home_removal_steps(&m(), IDS, false)
+            .unwrap()
+            .is_empty()
+    );
+    let r = Rec::default();
+    let (done, said) = run_saying(&r, &create::home_removal_steps(&m(), IDS, true).unwrap());
+    done.unwrap();
+    assert_eq!(
+        r.take(),
+        owned(&[(
+            S_RUN,
+            user(
+                HOME,
+                &format!("timeout --kill-after=30s 1710 rm -rf -- {CONFIG}")
+            )
+        )])
+    );
+    assert_eq!(said, ["remove ~/.config/tehas, which this run made"]);
+
+    let list = user(
+        HOME,
+        "find /home/tehas/.config -mindepth 1 -maxdepth 1 -printf %P\n",
+    );
+    let r = Rec::answering(&[(&list, 0, "systemd\n")]);
+    create::home_gone(&r, &m(), IDS).unwrap();
+    assert_eq!(r.take(), owned(&[("ask", list.clone())]));
+    let left = Rec::answering(&[(&list, 0, "systemd\ntehas\n")]);
+    assert_eq!(
+        create::home_gone(&left, &m(), IDS).unwrap_err(),
+        format!("{CONFIG} on a is still there after its removal")
+    );
+    let failed = Rec::default().with(&list, 1, "", BOOM);
+    assert_eq!(
+        create::home_gone(&failed, &m(), IDS).unwrap_err(),
+        format!("list ~/.config after the removal: exit 1: {BOOM}")
+    );
+}
+
 const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
 {"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#;
 
@@ -831,14 +942,15 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
         HOME,
         "/home/tehas/tehas/current/libexec/console settings rules --json",
     );
-    let valid = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-                 --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-                 --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+    let valid = "incus exec a --cwd /home/tehas -- /usr/sbin/runuser -u tehas -- /usr/bin/env \
+                 XDG_RUNTIME_DIR=/run/user/1001 \
+                 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+                 PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
                  /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                 --env TEHAS_HOME=/home/tehas/tehas \
-                 --env TEHAS_INSTANCE_DIR=/home/tehas/.config/tehas/instance \
-                 --env TEHAS_WORK_REPO=/home/tehas/tehas/repos/web \
-                 -- runuser -u tehas -- /home/tehas/tehas/current/libexec/console settings valid";
+                 TEHAS_HOME=/home/tehas/tehas \
+                 TEHAS_INSTANCE_DIR=/home/tehas/.config/tehas/instance \
+                 TEHAS_WORK_REPO=/home/tehas/tehas/repos/web \
+                 /home/tehas/tehas/current/libexec/console settings valid";
     let pushed = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n";
     let check = |r: &Rec| {
         let mut said = Vec::new();
@@ -898,10 +1010,10 @@ fn the_settings_check_reads_the_pushed_copy_as_the_shell_does() {
         &format!("{CURRENT}/libexec/console settings rules --json"),
     );
     let valid = user(HOME, &format!("{CURRENT}/libexec/console settings valid")).replace(
-        " -- runuser",
+        &format!(" {CURRENT}/"),
         &format!(
-            " --env TEHAS_HOME={HOME}/tehas --env TEHAS_INSTANCE_DIR={CONFIG}/instance \
-             --env TEHAS_WORK_REPO={HOME}/tehas/repos/web -- runuser"
+            " TEHAS_HOME={HOME}/tehas TEHAS_INSTANCE_DIR={CONFIG}/instance \
+             TEHAS_WORK_REPO={HOME}/tehas/repos/web {CURRENT}/"
         ),
     );
     let pushed = "TEHAS_REPO=acme/web\ncat >/dev/null <<EOF\nTEHAS_CONTROL_ISSUE=1\nEOF\n";
@@ -967,8 +1079,10 @@ fn a_run_past_its_bound_may_have_happened() {
     .unwrap();
     // As the install runs it: the files applied, setup past its bound, then
     // the previous files put back, and nothing of the rest.
-    let step = parts.apply.last().unwrap();
     let (done, _) = run_saying(&r, &parts.apply);
+    done.unwrap();
+    let step = parts.setup.last().unwrap();
+    let (done, _) = run_saying(&r, &parts.setup);
     assert_eq!(done.unwrap_err(), "tehas setup: incus: no answer in 7200s");
     let kept = ["env".to_owned()];
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());

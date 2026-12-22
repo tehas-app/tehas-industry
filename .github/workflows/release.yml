@@ -2,6 +2,15 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
+# What the gate asks of a tag, before anything is built or published: the
+# tag is the program's version; for a candidate and a final, every Kani
+# proof passed on its commit (the job `proofs`) and the count of lines that
+# still name GitHub holds (scripts/riphub-count.py --gate on that commit:
+# the ceiling .tehas/riphub-count.max equals the measurement and every
+# package counted has its row in .tehas/riphub-exceptions.tsv); then
+# scripts/verify.sh, without its larger runs for an alpha, and the
+# release's own checks.
+#
 # A tag is vX.Y.Z, or a pre-release vX.Y.Z-alpha.N, vX.Y.Z-beta.N or
 # vX.Y.Z-rc.N. A
 # pre-release is published as a GitHub pre-release and never as the latest
@@ -20,11 +29,25 @@
 #                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.minisig   its signature
-#   install, install.minisig                    the installer
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz     the same release as one
+#                                               top folder
+#                                               tehas-industry-vX.Y.Z/
+#                                               holding VERSION, COMMIT,
+#                                               LICENSE, bin/, skills/ and
+#                                               adapter/ (the rule of the
+#                                               tag in the provision layout
+#                                               names the tags that have it)
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz.sha256  its hash, for sha256sum -c
+#   tehas-industry-vX.Y.Z-linux-ARCH.tar.gz.minisig its signature
+#   install, install.minisig                    the installer, its TAG line
+#                                               written with this release's
+#                                               tag before it is signed
 #
-# Each signature's trusted comment is "industry <tag> <file>", which
-# `industry bootstrap`, `upgrade` and `install` check, so a signed file of
-# another release or of tehas is refused.
+# A signature's trusted comment names its file's own package word:
+# "industry <tag> <file>" for the old package and for the installer, and
+# "tehas-industry <tag> <file>" for the new one, which `industry bootstrap`,
+# `upgrade` and `install` check against the rule of the tag, so a signed
+# file of another release or of tehas is refused.
 #
 # The same files go to object storage, public read and listing off, where
 # anyone downloads them with no credential (tehas-industry#1824):
@@ -52,8 +75,86 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
+  proofs:
+    # The Kani proofs beside the code (std4 repository section 7,
+    # tehas-app/tehas-industry#2437): every `#[kani::proof]` harness, on
+    # the tag's own commit, before anything is published. A release
+    # candidate and a final are released only when every proof passed on
+    # that exact commit; an alpha and a beta pass over the job (its
+    # `if:`), and `release` runs for them still. Kani installs from the
+    # network and builds with its own pinned nightly, so scripts/verify.sh
+    # does not run the proofs. The form is the factory's release gate's
+    # proofs job: the same pinned Kani, the same checked bundle, the same
+    # kind of runner. [self-hosted, kani-shard-1] is a runner of its own,
+    # since the proofs are long and heavy on memory; it keeps Kani
+    # between runs. One job runs them all: four harnesses, not shards'.
+    # A crate that gains a `#[kani::proof]` joins KANI_CRATES, and the
+    # test in crates/industry-host/tests/it/host_release.rs fails when the
+    # job runs no proof of a crate that has one, or when `release` no
+    # longer needs this job.
+    if: ${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') }}
+    runs-on: [self-hosted, "kani-shard-1"]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # The tag reaches the shell through the environment, never inside a
+      # run line's interpolation.
+      TAG: ${{ github.ref_name }}
+      KANI_VERSION: 0.68.0
+      # The sha256 of kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz,
+      # as the release lists it. Change both together.
+      KANI_BUNDLE_SHA256: 32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3
+      KANI_CRATES: industry-loop
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Kani at the pinned version
+        run: |
+          # Kept on the runner; installed again only when the pin moves.
+          if ! cargo kani --version 2>/dev/null | grep -qx "Kani Rust Verifier $KANI_VERSION (cargo plugin)"; then
+            cargo install --locked kani-verifier --version "$KANI_VERSION"
+            # The bundle is large and a dropped download is common, so it
+            # is fetched with retries and checked before setup takes it.
+            bundle=$RUNNER_TEMP/kani-$KANI_VERSION.tar.gz
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" \
+              "https://github.com/model-checking/kani/releases/download/kani-$KANI_VERSION/kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+            echo "$KANI_BUNDLE_SHA256  $bundle" | sha256sum -c -
+            rm -rf "$HOME/.kani"
+            cargo kani setup --use-local-bundle "$bundle"
+          fi
+          cargo kani --version
+      - name: the proofs
+        run: |
+          # The job is passed over for these two; this says it once more.
+          case $TAG in
+            *-alpha.* | *-beta.*) echo "no proofs for $TAG" >&2; exit 1 ;;
+          esac
+          # cargo kani takes no --locked; the build still reads Cargo.lock.
+          # --package=: -p takes several values and would take a later
+          # word as one.
+          # --all-features: a harness not built is a harness not run.
+          args=(--all-features)
+          for crate in $KANI_CRATES; do args+=("--package=$crate"); done
+          # Kani ends with 0 when it finds no harness at all, so the job
+          # shows first that it found every proof the code holds.
+          cargo kani "${args[@]}" list --format json
+          found=$(tr -d '[:space:]' <kani-list.json | grep -oE '"standard-harnesses":[0-9]+' | cut -d: -f2)
+          held=$(grep -rhE '^[[:space:]]*#\[kani::proof' --include='*.rs' crates | wc -l)
+          [ "$held" -gt 0 ] && [ "$found" = "$held" ] ||
+            { echo "Kani found $found of $held proofs" >&2; exit 1; }
+          cargo kani "${args[@]}" --output-format=terse
   release:
     # The org's runner: cargo, bash, git, jq, curl and python3, no sudo.
+    # Runs when the proofs passed, and for an alpha and a beta tag when
+    # the job was passed over. Without `!cancelled()` GitHub puts its own
+    # success() in front, which a skipped job does not meet, and no alpha
+    # or beta would ever be released. A failed or cancelled proof stops
+    # the release: std4 section 7 releases a candidate and a final only
+    # when every proof passed on that exact commit.
+    needs: proofs
+    if: ${{ !cancelled() && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
     runs-on: [self-hosted, tehas]
     environment: release
     timeout-minutes: 60
@@ -77,6 +178,25 @@ jobs:
             echo "PRERELEASE=false" >>"$GITHUB_ENV"
             echo "MAKE_LATEST=true" >>"$GITHUB_ENV"
           fi
+      - name: the count of lines that name GitHub
+        # A candidate and a final are released only when the counter of the
+        # tag's own commit holds there: its ceiling is the measurement and
+        # every package counted has its exception row. Each line it prints
+        # is a refusal. It reads the commit from git alone, so the one
+        # commit the checkout fetches is enough. An alpha and a beta are not
+        # counted. crates/industry-host/tests/it/host_release.rs holds this
+        # step to its place and its tags.
+        run: |
+          case $TAG in
+            *-alpha.* | *-beta.*) echo "no count gate for $TAG: an alpha and a beta are not counted" ;;
+            *)
+              if ! python3 -I scripts/riphub-count.py --commit HEAD --gate; then
+                echo "the count gate refused $TAG; nothing was built or published" >&2
+                exit 1
+              fi
+              echo "the count holds at $TAG"
+              ;;
+          esac
       - name: minisign and zig at pinned versions
         run: |
           # minisign 0.12 and zig 0.14.1, checked against their hashes.
@@ -135,10 +255,49 @@ jobs:
           fi
           test "$("$bin" --version)" = "v$NODE_VERSION"
           echo "$dir/bin" >> "$GITHUB_PATH"
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
       - name: the gate
-        run: scripts/verify.sh
+        # An alpha runs the gate without the property tests at their larger
+        # numbers and the hop (std4 section 7, and the owner: the whole
+        # suite from the first beta on). A beta, a candidate and a final run
+        # all of it.
+        run: |
+          case $TAG in
+            *-alpha.*) scripts/verify.sh --alpha ;;
+            *) scripts/verify.sh ;;
+          esac
       - name: the release's own checks
         run: scripts/pack-release_test.sh
+      - name: the factory's tarball the adapter pin names
+        # The adapter host's program and component come from this tarball.
+        # Its hash is the pin's, and its signature is tehas's own, so the
+        # pack only ever holds bytes tehas signed. The script of that name
+        # holds the fetch and the checks and names the file to the pack
+        # through the environment; its laws ride the release's own checks.
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-adapter.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP" adapter
+      - name: fetch the tehas release the front's pin names
+        # The front the host puts in place comes from this tarball: its
+        # member is weighed against vendor/tehas-front.pin by the pack, so
+        # the pack only ever holds bytes tehas signed here too.
+        run: scripts/fetch-factory-tarball.sh vendor/tehas-front.pin vendor/tehas/host/release/minisign.pub "$RUNNER_TEMP/front" front
       - name: build both architectures, static
         run: |
           # 0.23.4 on drops -Wl,--fix-cortex-a53-843419, which Rust 1.99 passes
@@ -151,11 +310,23 @@ jobs:
             cargo zigbuild --release --locked --target-dir "$target" \
               --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet
             bin=$target/$arch-unknown-linux-musl/release
+            # The factory's tarball is x86_64's: the pin names one file, and
+            # aarch64 hosts are built without the adapter files.
+            case $arch in
+              x86_64) tehas=$TEHAS_TARBALL front=$FRONT_TARBALL ;;
+              *) tehas=- front=- ;;
+            esac
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-fleet"
+              "$bin/industry-fleet" "$tehas" "$front"
           done
           cp deploy/install "$DIST/install"
+          # The published installer carries its own release: the tag is written
+          # into the bare TAG line here, and the tree's copy keeps none, so a
+          # copy that never came from a release installs nothing.
+          sed -i "s/^TAG=$/TAG=$TAG/" "$DIST/install"
+          [ "$(sed -n 's/^TAG=//p' "$DIST/install")" = "$TAG" ] ||
+            { echo "the published installer does not name $TAG; nothing was published" >&2; exit 1; }
       - name: sign, and check each signature with the key in the tree
         env:
           INDUSTRY_MINISIGN_SECRET_KEY: ${{ secrets.INDUSTRY_MINISIGN_SECRET_KEY }}
@@ -168,11 +339,22 @@ jobs:
           printf '%s\n' "$INDUSTRY_MINISIGN_SECRET_KEY" >"$key"
           for f in "$DIST"/*.tar.gz "$DIST/install"; do
             name=$(basename "$f")
+            case $name in
+              tehas-industry-*) word=tehas-industry ;;
+              *) word=industry ;;
+            esac
             # A key with a password reads it from standard input; one without
             # reads nothing.
             printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$f" -t "industry $TAG $name" >/dev/null
-            minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: industry $TAG $name"
+              minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
+            # The check stands apart from the match and its own failure is
+            # refused outright: piped into the match, a check that dies
+            # reads only as no trusted comment, and a file it never
+            # vouched for could pass on an empty listing. The match of the
+            # trusted comment gates whole and fixed as before.
+            said=$(minisign -V -p deploy/minisign.pub -m "$f") ||
+              { echo "minisign does not vouch for $name with the key in the tree" >&2; exit 1; }
+            printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $TAG $name"
           done
       - name: copy the release to object storage, where it downloads with no credential
         # tehas-industry#1824: `industry upgrade` and `bootstrap` read the

@@ -23,6 +23,7 @@ bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
+port-site = { path = "../port-site" }
 net = { path = "../net" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
@@ -33,11 +34,13 @@ settings = { path = "../settings" }
 sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
-github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# The test host: `Hosts` serves a child run of the millwright its laws aim
+# at over the rows file the seam names.
+port-site = { path = "../port-site", features = ["testing"] }
 # The fake chat that industry-mcp's `chat-send` tests post to.
 bytes.workspace = true
 http-body-util.workspace = true

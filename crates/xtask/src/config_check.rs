@@ -54,18 +54,6 @@ pub struct Checked {
     pub refused: Option<String>,
 }
 
-/// The login a render writes for industry's app, which a factory with an
-/// app of its own trusts as its millwright. Provision asks GitHub for it
-/// with industry's key; the render reads no key, so it writes this stand-in,
-/// of the shape tehas's rule takes (`<slug>[bot]`).
-const MILLWRIGHT_STAND_IN: &str = "industry-app-stand-in[bot]";
-
-/// The kit's word of the login's line, spelled as provision's create
-/// spells it: a law in the tests below reads create's source and pins
-/// the two spellings together, so the render cannot drift from the
-/// install in silence.
-const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
-
 /// Check every instance under `settings`, copying each into `scratch`,
 /// which must not be inside `settings`. A tree with no instance fails: the
 /// check never passes on nothing. With `render`, each loaded factory's
@@ -284,19 +272,16 @@ fn pushed_form(
         &settings::view::Pushed {
             models: &models,
             app_id,
-            // Due exactly when the factory has an app of its own
-            // (`settings::view::Pushed::millwright`).
-            millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
+            // The millwright line and the fifth line were both looked up
+            // as App facts through the built-in client: the lookups are
+            // cut, so the render writes neither, as the install and the
+            // upgrade now write neither.
+            millwright: None,
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugins,
             upstream: upstream.as_ref().map(|u| &u.lines),
-            // The render stands in for the login the install and the
-            // upgrade ask of GitHub, the word as the kit will name it.
-            // The command cannot ask: it renders settings, and never
-            // reaches GitHub.
-            bot_login: (upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN))
-                .then_some(MILLWRIGHT_STAND_IN),
+            bot_login: None,
         },
     )
     .map_err(|e| at(format!("instance.env: {e}")))?;
@@ -441,6 +426,13 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The kit's word of the login's line. The line it used to load was
+    /// looked up as an App fact and the lookup is cut, so no render and
+    /// no push writes it; the word stands in the kit's list and these
+    /// tests keep it opening nothing. The name it was spelled under is
+    /// retired with the lookups.
+    const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
     /// The acme fixture, rewritten and loaded in a directory of its own.
     fn acme() -> (testing::TestDir, settings::Settings) {
         let dir = testing::TestDir::new("xtask-config-check-upstream");
@@ -490,25 +482,10 @@ mod tests {
             .collect()
     }
 
-    /// The render and the install spell the login's word one way: the
-    /// constant above equals the one provision's create declares, read
-    /// from its source, so a rename in one place stops the gate here
-    /// instead of letting the render write a block on a word the kit
-    /// would refuse.
-    #[test]
-    fn the_login_word_is_spelled_one_way_in_both_places() {
-        let create = include_str!("../../provision/src/create.rs");
-        let declared = format!("const ADAPTER_UPSTREAM_LOGIN: &str = {ADAPTER_UPSTREAM_LOGIN:?};");
-        assert!(
-            create.contains(&declared),
-            "provision's create no longer declares the login's word as this file spells it"
-        );
-    }
-
     /// With a kit's words that keep the upstream closed a named listener
     /// changes nothing the render writes, nor with the word open for a
-    /// factory whose tag is before the vendored kit's. With the word open
-    /// and the tag at or past the kit's the render writes the four lines
+    /// factory whose tag takes no upstream. With the word open and a tag
+    /// that takes it the render writes the four lines
     /// the install pushes, between the app's line and the size's, and
     /// nothing else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and
@@ -579,12 +556,10 @@ mod tests {
         words
     }
 
-    /// With the login's word open beside the upstream's the render opens
-    /// the block to its five lines: the login the gateway's minted tokens
-    /// act as, the command's stand-in for the one provision asks GitHub
-    /// for, quoted after the certificate's pair under the comment that
-    /// names it. Without the word the block stays the four lines, and
-    /// without the upstream's word the login's word alone writes nothing.
+    /// With the login's word open beside the upstream's the block stays
+    /// the four lines: the fifth line was looked up as an App fact and
+    /// the lookup is cut, so the word opens no line. Without the
+    /// upstream's word the login's word alone writes nothing either.
     #[test]
     fn the_render_writes_the_fifth_line_only_with_the_login_word() {
         let (dir, s) = acme();
@@ -604,25 +579,15 @@ mod tests {
             "11".repeat(32),
             "22".repeat(32)
         );
-        let five_tail = format!(
-            "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n\
-             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
-             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
-             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
-             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
-             TEHAS_BOT_LOGIN=\"{MILLWRIGHT_STAND_IN}\"\n{size}TEHAS_MAX_CYCLES=1\n",
-            "11".repeat(32),
-            "22".repeat(32)
-        );
         assert!(four.ends_with(&four_tail), "{four}");
         let five = env(&named, &login_open()).unwrap();
-        assert!(five.ends_with(&five_tail), "{five}");
-        // The kit's own words open both words, so they render the five.
-        assert_eq!(env(&named, &provision::kit_words()).unwrap(), five);
-        // The five lines are the four with the comment naming the login and
-        // the line added beside the certificate's pair, nothing else
-        // changing.
-        assert_eq!(four, five.replace(&five_tail, &four_tail));
+        // The fifth line was looked up as an App fact and the lookup is
+        // cut: the login's word opens no line, and the render asks
+        // GitHub nothing.
+        assert!(!five.contains("TEHAS_BOT_LOGIN"), "{five}");
+        assert_eq!(five, four);
+        // The kit's own words open both words, and still render the four.
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), four);
         // The login's word names the line, never the upstream: with the
         // upstream's word closed the render writes neither.
         let mut closed_login = closed();
@@ -662,25 +627,30 @@ mod tests {
         f.adapter_client_key = Some(at.join("client.key"));
     }
 
-    /// With the word open and no upstream to give, the render of the
-    /// factory fails with why, as the install stops; with a kit's words
-    /// that keep the upstream closed the same settings render as they did.
-    /// The vendored kit's own words open the upstream, so they fail the
-    /// render too: a checkout whose listener has no name fails the check,
-    /// as the install stops on it.
+    /// A listener with no name is the path's own trouble: a factory that
+    /// names its client pair reaches the adapter listener, and its render
+    /// fails with why, as the install stops; the vendored kit's own words
+    /// open the upstream, so they fail the render too. A factory that
+    /// names neither half of the pair is no factory on the path (the opt
+    /// in of tehas-app/tehas-industry#2834): the same words render it as
+    /// they always did, with no upstream line.
     #[test]
-    fn with_the_word_open_and_no_upstream_the_render_fails() {
+    fn the_unnamed_listener_is_refused_only_of_a_factory_that_names_the_pair() {
         let (_dir, s) = acme();
         let plain = env(&s, &closed()).unwrap();
         let unnamed = listener(s, None);
+        let none = env(&unnamed, &open()).unwrap();
+        assert_eq!(none, plain, "a factory that has to work names neither");
+        assert!(!none.contains("TEHAS_ADAPTER_UPSTREAM"), "{none}");
+        assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
+        let (dir, s) = acme();
+        let mut asked = listener(s, None);
+        asked.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        client(&dir, asked.factories.get_mut("acme-web").unwrap());
         assert_eq!(
-            env(&unnamed, &open()),
+            env(&asked, &open()),
             Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        assert_eq!(
-            env(&unnamed, &provision::kit_words()),
-            env(&unnamed, &open())
-        );
-        assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
+        assert_eq!(env(&asked, &provision::kit_words()), env(&asked, &open()));
     }
 }

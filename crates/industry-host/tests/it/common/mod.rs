@@ -16,7 +16,7 @@ use industry_host::HostRunner;
 use industry_host::Prompt;
 use provision::Output;
 use provision::create::Runner;
-use provision::github::Reach;
+use provision::layout::Layout;
 use provision::{
     Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
 };
@@ -50,33 +50,6 @@ impl Code {
     pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
         let files: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_bytes())).collect();
         let _ = self.world(repo).release(tag, &files);
-    }
-
-    /// The fake site of `repo`, kept as made for `reach`.
-    pub fn site(&self, repo: &str, reach: &Reach) -> Arc<dyn Site> {
-        let kind = match reach {
-            Reach::App(_) => "app",
-            Reach::Operator(_) => "operator",
-            Reach::Anonymous => "anonymous",
-        };
-        self.reaches.lock().unwrap().push((repo.to_owned(), kind));
-        let site = FakeSite::new(&self.world(repo));
-        let faults: Vec<(Op, Fault)> = self
-            .faults
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(r, _, _)| r == repo)
-            .map(|(_, op, f)| (*op, *f))
-            .collect();
-        if faults.is_empty() {
-            return Arc::new(site);
-        }
-        let mut faulty = Faulty::new(site);
-        for (op, fault) in faults {
-            faulty = faulty.on(op, fault);
-        }
-        Arc::new(faulty)
     }
 
     /// Every later call of `op` on `repo` answers `fault`.
@@ -157,7 +130,34 @@ pub struct Host(
     RefCell<Vec<(String, Vec<String>)>>,
     /// The Incus project the run names, as a `--project` flag gives it.
     std::cell::OnceCell<String>,
+    /// The releases a law gives for the `tehas` command, `None` for the
+    /// pins this program carries.
+    RefCell<Option<Tehas>>,
+    /// What stood at each ask for the `tehas` command, in order.
+    RefCell<Vec<Asked>>,
 );
+
+/// A tehas release as a law makes it: the pin of the adapter files, and
+/// the release whose tarball holds the command.
+pub struct Tehas {
+    pub adapter: industry_host::adapter::Pin,
+    pub front: industry_host::Pin,
+    pub site: Arc<dyn Site>,
+}
+
+/// The host at the moment the `tehas` command was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The folder of the adapter's pin held exactly the pinned files.
+    pub folder: bool,
+    /// The account the child host runs as had been made.
+    pub account: bool,
+}
+
+/// The adapter pin this program carries.
+pub fn carried_pin() -> industry_host::adapter::Pin {
+    industry_host::adapter::parse_pin(industry_host::adapter::ADAPTER_PIN).unwrap()
+}
 
 /// The bridge of the example's `[gateway] listen`.
 const BRIDGE_AT: Bridge = Bridge::At(std::net::Ipv4Addr::new(192, 0, 2, 1), 24);
@@ -167,11 +167,24 @@ pub fn gateway() -> Reaches {
     Reaches::Gateway("192.0.2.1:8480".parse().unwrap())
 }
 
-/// A host that is ready for init: Incus 7.2 with its storage, the bridge
+/// The hosts of the code host's plugin, as a container on the bridge reaches
+/// them: those no factory works without, then those that serve files alone.
+pub fn code_hosts() -> (Vec<Reaches>, Vec<Reaches>) {
+    let entry = provision::releases::vetted_entry().unwrap();
+    let hosts = provision::releases::code_hosts(&entry).unwrap();
+    let reach = |needed: bool| {
+        let of = hosts.iter().filter(|h| h.needed == needed);
+        of.map(|h| Reaches::CodeHost(h.name.clone())).collect()
+    };
+    (reach(true), reach(false))
+}
+
+/// A host that is ready for init: Incus 7.7 with its storage, the bridge
 /// at the example's address on the default profile, and a container on it
-/// reaches GitHub and the example's gateway. No machine is made.
+/// reaches the code host and the example's gateway. No machine is made.
 impl Default for Host {
     fn default() -> Host {
+        let (needed, files) = code_hosts();
         let h = Host(
             fake_host::Host::default(),
             Code::default(),
@@ -180,20 +193,22 @@ impl Default for Host {
             RefCell::default(),
             RefCell::default(),
             std::cell::OnceCell::new(),
+            RefCell::default(),
+            RefCell::default(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
-            .reachable(&[Reaches::GitHub, gateway()]);
+            .reachable(&[needed, files, vec![gateway()]].concat());
         h
     }
 }
 
 impl Host {
-    /// Incus 7.2, with its storage pool when `pool`, and the default
+    /// Incus 7.7, with its storage pool when `pool`, and the default
     /// profile on the bridge when `profile`.
     pub fn incus(&self, pool: bool, profile: bool) -> &FakeMachines {
         self.3
-            .host(Some(Version { major: 7, minor: 2 }), pool, profile)
+            .host(Some(Version { major: 7, minor: 7 }), pool, profile)
     }
 
     /// The machines and the host's side of the machine port.
@@ -210,6 +225,16 @@ impl Host {
     /// The run names the Incus project `name`, as `--project` does.
     pub fn on_project(&self, name: &str) {
         self.6.set(name.to_owned()).unwrap();
+    }
+
+    /// The release the `tehas` command and the adapter files are of.
+    pub fn of_tehas(&self, t: Tehas) {
+        *self.7.borrow_mut() = Some(t);
+    }
+
+    /// What stood at each ask for the `tehas` command since the last look.
+    pub fn asked_tehas(&self) -> Vec<Asked> {
+        self.8.take()
     }
 
     /// Who and what the host was asked to run as a user, in order: each
@@ -308,10 +333,6 @@ impl Runner for Host {
         out(self.call_input(program, args, stdin))
     }
 
-    fn code_host_site(&self, repo: &str, reach: Reach) -> Result<Arc<dyn Site>, String> {
-        Ok(self.1.site(repo, &reach))
-    }
-
     fn downloads_root(&self) -> String {
         DOWNLOADS.to_owned()
     }
@@ -322,6 +343,27 @@ impl Runner for Host {
             Some(b) if b.len() as u64 > limit => Err(format!("{url}: past {limit} bytes")),
             got => Ok(got.cloned()),
         }
+    }
+
+    /// The reading's eye, answered from the code world this host carries
+    /// for `repo`: the fake site stands in place of a child, so no law
+    /// starts one, and the record names which eye answered. The faults a
+    /// law laid on the repository answer from the site itself.
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+        let world = self.1.world(repo);
+        let mut faulty = Faulty::new(FakeSite::new(&world));
+        let faults = self.1.faults.lock().unwrap().clone();
+        for (_, op, fault) in faults.iter().filter(|(at, _, _)| at == repo) {
+            faulty = faulty.on(*op, *fault);
+        }
+        let site: Arc<dyn Site> = Arc::new(faulty);
+        let shown = provision::releases::shown_to_stranger(&site, repo)?;
+        self.1
+            .reaches
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), if shown { "stranger" } else { "app" }));
+        Ok((site, shown))
     }
 }
 
@@ -337,6 +379,33 @@ impl HostRunner for Host {
         self.5.borrow_mut().push((user.to_owned(), cmd.to_vec()));
         let line = provision::host_as_user(user, cmd);
         out(self.call(line.program, &line.args))
+    }
+
+    fn adapter_pin(&self) -> Result<industry_host::adapter::Pin, String> {
+        Ok(match &*self.7.borrow() {
+            Some(t) => t.adapter.clone(),
+            None => carried_pin(),
+        })
+    }
+
+    /// Notes what stands, and refuses as the child host does where its
+    /// files do not; then the shipped install, on the law's release.
+    fn tehas_command(&self, l: &Layout) -> Result<Option<String>, String> {
+        let t = self.7.borrow();
+        let Some(t) = &*t else {
+            return industry_host::install(l, &industry_host::pinned()?, std::env::consts::ARCH);
+        };
+        let dir = industry_host::adapter::program_dir(l, &t.adapter.tag);
+        let folder = industry_host::adapter::folder_holds(&dir, &t.adapter);
+        let account = self.ran("useradd --system --create-home");
+        self.8.borrow_mut().push(Asked { folder, account });
+        industry_host::install_from(l, &t.front, "x86_64", || {
+            if folder {
+                Ok(t.site.clone())
+            } else {
+                Err(format!("{}: the files do not stand here", dir.display()))
+            }
+        })
     }
 }
 
@@ -374,6 +443,51 @@ impl Prompt for Script {
         self.waits.push(message.to_owned());
         Ok(())
     }
+}
+
+/// A release's tarball as bytes: each member of `members`, a name, its
+/// bytes and its mode, written as one regular file, or as a directory
+/// when the name ends in `/` and it holds no bytes. The headers are the
+/// raw tar format the release walk reads, one name per entry under the
+/// GNU magic, and the whole is gzipped.
+pub fn release_tar(members: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    fn header(name: &str, mode: u32, size: u64, dir: bool) -> [u8; 512] {
+        let mut b = [0u8; 512];
+        let put = |b: &mut [u8; 512], at: usize, text: &str| {
+            b[at..at + text.len()].copy_from_slice(text.as_bytes());
+        };
+        put(&mut b, 0, name);
+        put(&mut b, 100, &format!("{mode:07o}\0"));
+        put(&mut b, 108, "0000000\0");
+        put(&mut b, 116, "0000000\0");
+        put(&mut b, 124, &format!("{size:011o}\0"));
+        put(&mut b, 136, "00000000000\0");
+        b[148..156].copy_from_slice(b"        ");
+        b[156] = if dir { b'5' } else { b'0' };
+        b[257..265].copy_from_slice(b"ustar  \0");
+        let sum: u32 = b.iter().map(|x| *x as u32).sum();
+        put(&mut b, 148, &format!("{sum:07o}\0"));
+        b
+    }
+    let mut raw = Vec::new();
+    for (name, bytes, mode) in members {
+        let dir = name.ends_with('/');
+        let size = if dir { 0 } else { bytes.len() as u64 };
+        raw.extend_from_slice(&header(name, *mode, size, dir));
+        if !dir {
+            raw.extend_from_slice(bytes);
+            let rem = bytes.len() % 512;
+            if rem != 0 {
+                raw.resize(raw.len() + 512 - rem, 0);
+            }
+        }
+    }
+    raw.extend_from_slice(&[0u8; 1024]);
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&raw).unwrap();
+    gz.finish().unwrap()
 }
 
 /// The host command a step runs.

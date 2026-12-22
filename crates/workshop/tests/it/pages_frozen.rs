@@ -9,7 +9,7 @@
 //! factory's page, the JSON a page swaps its panels from), and for the rest
 //! the names `workshop` and `site` keep, re-exported then: `workshop::pages`
 //! (`chat`, `ticket`, `ticket_at`, `signin`, `room`, `factory`,
-//! `milestones`, `releases`, `Shell`), `workshop::parts`, `workshop::Sent`,
+//! `milestones`, `releases`, `view_page`, `Shell`), `workshop::parts`, `workshop::Sent`,
 //! `site::markdown`, `site::escape`. The served files are looked for in the
 //! sources of whichever crates draw the pages ([`paths_written`]).
 //!
@@ -60,7 +60,7 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::pages::{self, MenuEntry, PluginFrame, Shell, TicketHome};
-use workshop::web::{App, person_key};
+use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
@@ -467,12 +467,12 @@ impl Rig {
                 .with_host_sites(true);
             // A session is checked against the clock, not the pages' moment.
             let person = Person::new("jules".into(), "gho_not_real".into());
+            let world = tehas_ports::fake::World::new()
+                .private()
+                .person(person.key(), "jules");
             let id = auth.session_for(person, net::now()).unwrap();
             cookie = Some(format!("industry_session={id}"));
             app.sign_in_with(Arc::new(auth));
-            let world = tehas_ports::fake::World::new()
-                .private()
-                .person(person_key("jules").as_str(), "jules");
             world.clone().ticket(42, |t| t.title("Pressed here"));
             app.keep_tickets(
                 vec![workshop_sync::ticket_chat::Setup {
@@ -487,7 +487,6 @@ impl Rig {
                     Arc::new(tehas_ports::fake::FakeSite::new(&world))
                         as Arc<dyn tehas_ports::Site>,
                 )]),
-                None,
             );
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -935,13 +934,15 @@ fn each_page(d: &mut Drawn) {
         origin: "https://obeya-view.example.org".to_owned(),
         version: "v1".to_owned(),
         src: format!("https://obeya-view.example.org/_v/v1/{BAD}"),
+        annex: BAD.to_owned(),
+        view: BAD.to_owned(),
     };
     let person = Shell::bar(
         Some("äiti<b>"),
         vec![
             entry("Industry", "/", true, None),
             entry(BAD, &format!("/{BAD}"), false, None),
-            entry(BAD, "/framed", true, Some(frame)),
+            entry(BAD, "/framed", true, Some(frame.clone())),
         ],
     );
     let (shell, login) = (Some(&person), person.login.as_deref());
@@ -964,6 +965,7 @@ fn each_page(d: &mut Drawn) {
         ("milestones", pages::milestones(ODD, Some(BAD), shell)),
         ("milestones, GitHub's", pages::milestones(WEB, None, shell)),
         ("releases", pages::releases(ODD, Some(BAD), shell)),
+        ("view", pages::view_page(&frame, BAD, Some(ODD), shell)),
     ] {
         d.html(&format!("drawn, {name}, a person's bar"), &html);
     }

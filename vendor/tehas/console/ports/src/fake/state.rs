@@ -7,11 +7,13 @@ use std::sync::{Mutex, MutexGuard};
 use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
-    Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
-    Mergeable, PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath,
-    Review, Scope, SignInCode, StableId, Standing, Status, Tag, TagName, Target, TargetId,
-    TicketEvent, TicketKey, Token, WebLink,
+    Edit, EventId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker, Mergeable,
+    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
+    SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
+    WebLink,
 };
+
+use super::world::Status;
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
 
@@ -216,6 +218,10 @@ pub(crate) struct State {
     /// Each mark's id by the name the site gives it now. An id is made at
     /// first sight and a rename keeps it, as a site's label ids do.
     pub mark_ids: Vec<(String, MarkId)>,
+    /// The time each mark was made, by the name the site gives it now.
+    /// Made once, when a prepare, an `ensure_mark` or a spec makes the
+    /// mark, and a rename keeps it; a mark made another way names no time.
+    pub mark_made: Vec<(String, At)>,
     /// The ids the board's answer carries, by name: what [`World::board_id`]
     /// seeded. A name it does not carry here takes the default id named
     /// from the label, as every label on a site has one; a name in
@@ -258,7 +264,6 @@ pub(crate) struct State {
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
-    pub grant: GrantId,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -269,6 +274,10 @@ pub(crate) struct State {
     pub next_blueprint: u64,
     pub next_change: u64,
     pub next_commit: u64,
+    /// The listed files the store cannot hand out: each fetch of one ends
+    /// with the host's word of an unreachable site. Taught by the test
+    /// with `World::fail_store_file`, as a law teaches a fetch to fail.
+    pub unreachable_files: Vec<crate::AttachmentId>,
 }
 
 /// Where the first blueprint and change of a split world are numbered, so
@@ -321,6 +330,36 @@ impl State {
             id = MarkId::new(format!("LA_{name}-{n}"));
         }
         id
+    }
+
+    /// Record the time a mark was made, once: the first making of its
+    /// name stands, a later one changes nothing. A mark naming no word
+    /// keeps no time, as the marks read answers none for it.
+    pub(crate) fn make_mark(&mut self, mark: &Mark, at: At) {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return;
+        }
+        if !self
+            .mark_made
+            .iter()
+            .any(|(n, _)| super::same_label(n, &name))
+        {
+            self.mark_made.push((name, at));
+        }
+    }
+
+    /// The time the marks read answers for when a mark was made, or
+    /// None where nothing made it at a known time.
+    pub(crate) fn mark_made_at(&self, mark: &Mark) -> Option<At> {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return None;
+        }
+        self.mark_made
+            .iter()
+            .find(|(n, _)| super::same_label(n, &name))
+            .map(|(_, at)| *at)
     }
 
     /// Seed the id the board's read gives for a mark, as a test that
@@ -407,6 +446,16 @@ impl State {
         if let Some(id) = id {
             self.mark_ids.push((new.clone(), id));
         }
+        let made = self
+            .mark_made
+            .iter()
+            .find(|(n, _)| super::same_label(n, &old))
+            .map(|(_, at)| *at);
+        self.mark_made
+            .retain(|(n, _)| !super::same_label(n, &new) && !super::same_label(n, &old));
+        if let Some(at) = made {
+            self.mark_made.push((new.clone(), at));
+        }
         let rename = |m: &mut Mark| {
             if super::same_mark(m, from) {
                 *m = to.clone();
@@ -479,6 +528,7 @@ impl State {
             prepared_marks: Vec::new(),
             project_marks: Vec::new(),
             mark_ids: Vec::new(),
+            mark_made: Vec::new(),
             board_ids: Vec::new(),
             board_cleared: Vec::new(),
             commits: Vec::new(),
@@ -499,7 +549,6 @@ impl State {
             count_any_on: true,
             count_any_unavailable: false,
             checks_collapse_apps: false,
-            grant: GrantId::new("grant-1"),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),
@@ -509,6 +558,7 @@ impl State {
             next_blueprint: blueprints,
             next_change: changes,
             next_commit: 1,
+            unreachable_files: Vec::new(),
         };
         state.grant_projects.push(state.project.clone());
         state.add_account(FACTORY, AccountKind::Ours, Standing::Write);
@@ -588,31 +638,114 @@ impl State {
         item.attachments.push((a, bytes));
     }
 
+    /// A file the site holds on its store, listed as the item's text
+    /// already links it: the answer to the attachments question names it,
+    /// with the name the site gives when the link's last road segment
+    /// carries an ending, and no size told. The caller types by that name,
+    /// as it does on the site: a file whose name speaks a kind it keeps no
+    /// bytes of is known by the name and need not be fetched. The text
+    /// keeps the link where the law wrote it; nothing is added to it. A
+    /// link the item already lists is not listed twice: the site knows its
+    /// file once, so a law that tells the issue again keeps the one
+    /// attachment, its id and the bytes taught under it.
+    pub fn list_file(&mut self, at: usize, link: &str) {
+        if self.items[at]
+            .attachments
+            .iter()
+            .any(|(a, _)| a.link.as_str() == link)
+        {
+            return;
+        }
+        let id = crate::AttachmentId::new(self.fresh_id("file"));
+        let link = crate::WebLink::new(link).expect("the law links a whole web address");
+        let mut a = Attachment::new(id, link);
+        a.name = a
+            .link
+            .as_str()
+            .rsplit('/')
+            .next()
+            .filter(|last| !last.is_empty() && last.contains('.'))
+            .map(|last| last.to_string());
+        self.items[at].attachments.push((a, Vec::new()));
+    }
+
+    /// The bytes the store holds for a file it lists: the answer to the
+    /// attachments question named the link and the world now says what the
+    /// store keeps under it, so the fetch hands them out. Whether an
+    /// attachment of that link stands at all.
+    pub fn give_file_bytes(&mut self, link: &str, bytes: Vec<u8>) -> bool {
+        for item in &mut self.items {
+            for (a, held) in &mut item.attachments {
+                if a.link.as_str() == link {
+                    *held = bytes;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// A listed file the store cannot hand out: its fetch ends with the
+    /// host's word of an unreachable site, and no byte is written.
+    /// Whether an attachment of that link stands at all.
+    pub fn fail_file(&mut self, link: &str) -> bool {
+        let id = self
+            .items
+            .iter()
+            .flat_map(|i| i.attachments.iter())
+            .find(|(a, _)| a.link.as_str() == link)
+            .map(|(a, _)| a.id.clone());
+        match id {
+            Some(id) => {
+                if !self.unreachable_files.contains(&id) {
+                    self.unreachable_files.push(id);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The files a text links to on the fake's store, in the order it
     /// links them, each once: a name and size from the world where it
-    /// holds the file.
+    /// holds the file. A word names a file two ways: as one of the fake's
+    /// own cites, or as the link of a file the world holds on an item,
+    /// what a law seeded with `list_file` and `give_file_bytes`, as the
+    /// site knows a pasted reply image by the address it hands out.
     pub fn attachments_in(&self, text: &str) -> Vec<Attachment> {
         let prefix = super::site::web(FILES);
         let mut found: Vec<Attachment> = Vec::new();
         for word in text.split(|c: char| c.is_whitespace() || "()<>[]\"'".contains(c)) {
-            let Some(id) = word.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            if id.is_empty() || found.iter().any(|a| a.id.as_str() == id) {
+            if let Some(id) = word.strip_prefix(prefix.as_str()) {
+                if id.is_empty() || found.iter().any(|a| a.id.as_str() == id) {
+                    continue;
+                }
+                let held = self
+                    .items
+                    .iter()
+                    .flat_map(|i| i.attachments.iter())
+                    .find(|(a, _)| a.id.as_str() == id)
+                    .map(|(a, _)| a.clone());
+                found.push(held.unwrap_or_else(|| {
+                    Attachment::new(
+                        crate::AttachmentId::new(id),
+                        super::site::web(&format!("{FILES}{id}")),
+                    )
+                }));
                 continue;
             }
+            // Not a cite of the fake: a word may yet stand for a file the
+            // world holds on an item, named by the link it lists it under.
             let held = self
                 .items
                 .iter()
                 .flat_map(|i| i.attachments.iter())
-                .find(|(a, _)| a.id.as_str() == id)
+                .find(|(a, _)| a.link.as_str() == word)
                 .map(|(a, _)| a.clone());
-            found.push(held.unwrap_or_else(|| {
-                Attachment::new(
-                    crate::AttachmentId::new(id),
-                    super::site::web(&format!("{FILES}{id}")),
-                )
-            }));
+            if let Some(a) = held.filter(|a| !found.iter().any(|f| f.id.as_str() == a.id.as_str()))
+            {
+                found.push(a);
+            }
         }
         found
     }

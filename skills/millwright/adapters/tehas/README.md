@@ -1,6 +1,6 @@
 # The tehas adapter
 
-For a factory that runs tehas (a single-project appliance: GitHub issues in,
+For a factory that runs tehas (a single-project appliance: issues in,
 pull requests out, cycles run by pi-rukas in a container). Read with
 `SKILL.md`. Causes of stops seen so far: `parks.md`.
 
@@ -44,8 +44,8 @@ List every part a finding can be about: the factory's repository, the agent
 The scripts run only the factory's own commands as its user, plus reads of
 its logs where the API has no answer yet (marked GAP in the adapter's code,
 `crates/millwright/src/factory`).
-`factory status --sweep` reads `tehas status --json` and, from GitHub as
-`gh` is logged in, when `needs-human-attention` last went on each open issue that carries it. Its
+`factory status --sweep` reads `tehas status --json` and, as
+the chat's account, when `needs-human-attention` last went on each open issue that carries it. Its
 `queued` is what the dispatcher could start: ready issues not running or
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
@@ -98,15 +98,14 @@ issue is first in the ranking, a lane is free, and `factory decisions` shows
 a new `skip` or `hold` of it on two syncs running, the workshop marks it
 stalled: it leaves the order with the dispatcher's reason, and holds no path
 and no lane for what is behind it. It comes back when the dispatcher starts
-it, says nothing of it, or the issue changes on GitHub. When the decisions
+it, says nothing of it, or the issue changes. When the decisions
 cannot be read, nothing is stalled. A `tehas:running` label that no cycle of
 `factory status` holds is read as a leftover: the issue reads by its other
 labels.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release
-installs it; in a session of your own, `cargo install --path crates/millwright`
-from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
+installs it. It reads the issues as the chat's account.
 
 ### Over MCP
 
@@ -134,18 +133,18 @@ when the server refuses a request.
 | --- | --- |
 | `status` | `factory_status` as short lines (health, its text, pause, limit, queue, a line a cycle and a planning session, demand, platform), at most 10 lines a list and 200 characters a line; when `/mcp` refuses, the health page after a `source` line, as below |
 | `status --json` | `factory_status` whole, as JSON, for a field the lines leave out; over SSH, `tehas status --json` |
-| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same read as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`): a stop whose run the sessions do not give says `not read <n>`, which is a run whose word is unknown, not a run that was not a refusal. When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
+| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from the adapter, the same read as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`): a stop whose run the sessions do not give says `not read <n>`, which is a run whose word is unknown, not a run that was not a refusal. When `/mcp` refuses, the health page, as below, and the stops still from the adapter. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
 | `decisions [n]` | `industry-mcp decisions <n>`: `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
 | `park-evidence` | `industry-mcp park-evidence <n>`: `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
 | `eras` | exits 69 until `factory_sessions` carries the agent image |
-| `chain` | unchanged: it reads only GitHub |
+| `chain` | unchanged: it reads only the adapter |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
-| `overlap` | unchanged: `industry-millwright` reads only GitHub |
-| `stuck` | unchanged: `industry-millwright` reads only GitHub |
-| `stale` | unchanged: `industry-millwright` reads only GitHub |
-| `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
+| `overlap` | unchanged: `industry-millwright` reads only the adapter |
+| `stuck` | unchanged: `industry-millwright` reads only the adapter |
+| `stale` | unchanged: `industry-millwright` reads only the adapter |
+| `merges` | unchanged: `industry-millwright` reads only the adapter, so it answers in the chat where a factory file read would exit 69 |
 | `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
 
 The server does not say how many slots are free. The sweep's `free` is 0
@@ -167,9 +166,9 @@ same origin, asked with no key, and print from it after a first line
 `source health-page (mcp refused: <status>)`. The page has the health, the
 queue, the cycles, the demand, the limit and the pause, so the sweep's
 `health`, `free`, `waiting` and `queued` lines are there; the `stopped`
-lines come from GitHub either way. They exit 77 only when the page does
+lines come from the adapter either way. They exit 77 only when the page does
 not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
-broken read path, not a factory that is down: read `/health` and GitHub, and
+broken read path, not a factory that is down: read `/health` and the adapter, and
 say in the report what was not read.
 
 `disk` runs the factory's own `tehas disk --json` (`--full` with `--full`)
@@ -263,7 +262,8 @@ millwright binary reads it as approved and offers only `person` and `ask`:
 its `tehas:ready` would build the unrefined request, and its own
 `tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
 
-- read why the session stopped (the bot's last comments, `planning.md`);
+- read why the session stopped (the bot's last comments,
+  `industry-millwright issue <n> --comments`; `planning.md`);
 - ask the owner one named question when a choice holds it (the request
   reads two ways, a part is the owner's to decide);
 - hand it to the owner in the chat with its link and the one step to take:
@@ -283,15 +283,14 @@ it takes the `tehas:ready` off, comments "Tehas took `tehas:ready` off this
 issue and started nothing ... An epic is never started", and starts nothing
 (tehas `host/docs/operating.md`). List the open ones it declined:
 
-    gh api -X GET search/issues --jq '.items[].number' \
-      -f q="repo:$MW_REPO is:issue is:open in:comments \"an epic is never started\""
+    industry-millwright epics
 
-The search also finds issues that quote the phrase. For each, read the
-`tehas:ready` events (`gh api "repos/$MW_REPO/issues/<n>/timeline"
---paginate`): the epic was made ready when its last `labeled` event came
-from an account in `TEHAS_ALLOWED_LABELERS` and the bot took the label off
-after it. It is taken up when `mw-mem act` already holds an `epic` action on
-it at or after that label. A ready from anyone else, the millwright's own
+The verb prints each open epic whose approve mark moved, one event a line:
+`#<n> approved by=<login> at=<ISO> <title>`, or the same with `set back`.
+The epic was made ready when its last approve came from an account in
+`TEHAS_ALLOWED_LABELERS` and the bot took the label off after it. It is
+taken up when `mw-mem act` already holds an `epic` action on it at or after
+that label. A ready from anyone else, the millwright's own
 included, asks for nothing.
 
 The parts are the sub-issues, in `factory chain` order. A part is planned
@@ -356,14 +355,13 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
 - A native "blocked by" link to an open issue holds too, with or without
   `tehas:blocked`, and the queue shows it as a wait. An old link holds after
-  the marker moves on: remove it on GitHub when it no longer applies.
+  the marker moves on: remove it on the code host when it no longer applies.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
   since"), even when the cause is gone. The edit ends the approval, so the
   requeue is the owner's: propose a one-line resume note that names what
   changed (the fix that merged), then hand the issue to the owner in the
-  chat with its link (see "Who starts a cycle"). In a session whose `gh` is
-  an allowed labeller's, add the note, then remove and add `tehas:ready`.
+  chat with its link (see "Who starts a cycle").
 - The blocked marker's numbers may be pull requests: the dispatcher reads
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll
@@ -393,7 +391,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   `tehas:awaiting-merge` or `needs-human-attention` and no `tehas:running`,
   and only when the pull request is the one open pull request that closes
   the issue. The dispatcher
-  then drops it for reasons GitHub mostly does not show: a refresh of it
+  then drops it for reasons the code host mostly does not show: a refresh of it
   that parked (never retried on its own), its cap, a changed body. Industry
   asks again when the head or the labels change, and every 10 minutes while
   they do not: `tehas refresh --pr N` declines one it does not take with
@@ -427,7 +425,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
   session is open on it; end it first").
-- `Closes #n` in a part a person wrote by hand may not have fired: GitHub
+- `Closes #n` in a part a person wrote by hand may not have fired: github.com
   closes only what a merged pull request's own text links. Before you count
   such a part done, check the issue's own state.
 
@@ -459,14 +457,13 @@ A cycle's pull request that does not close the issue its branch names is a
 cannot be read, or is of another repository, the verb writes nothing.
 
 The verb writes through tehas's ports (a mark on or off the pull request,
-and its title), not `gh pr edit`, which asks a question a bot's token may
-not answer (#120). It writes as `gh` is logged in. In the chat that is the chat's App; in a session of your own it is
-your account. Who may start a cycle does not come into it.
+and its title). It writes as the chat's account. Who may start a cycle does
+not come into it.
 
 The labels follow the issue only as often as the verb runs, once a pass. Read
 the state from `factory stuck`, which goes by the issue's labels. A pull
-request with no state label is not one that is merged: `gh pr view <n> --json
-state,mergedAt` says that.
+request with no state label is not one that is merged: `industry-millwright
+change <n>` says that, with `state=merged`.
 
 ## Asking the factory to finish
 
@@ -499,7 +496,8 @@ Ask only when all of these hold:
   approved, and nobody outside `TEHAS_ALLOWED_LABELERS` changed the title
   or text since. `reserved is <issue>` exiting 0 or 2 stops the ask too.
 
-The ask is a comment, then the label, from the same login:
+The ask is a comment (`industry-millwright comment <n> <file>`), then the
+label, from the same login:
 
 ```
 <!-- tehas:millwright issue=<n> action=finish -->
@@ -509,12 +507,12 @@ The ask is a comment, then the label, from the same login:
 The first line is the marker alone, with the issue's own number. The reason
 follows and goes into the draft's body as written, so name the cap, the
 failing lines and why they are not the change's; an empty reason is
-refused. Then, within ten minutes, `gh issue edit <n> --add-label
-tehas:finish`. Never edit the comment after: the poll reads only the
+refused. Then, within ten minutes, `industry-millwright mark <n>
++tehas:finish`. Never edit the comment after: the poll reads only the
 asker's newest marked comment that nobody edited after the label.
 
 `tehas:finish` is made by `tehas labels` on the factory's repository, which
-is the owner's to run. When the label is missing, `gh` refuses: do not create
+is the owner's to run. When the label is missing, the verb refuses: do not create
 it, tell the owner.
 
 The next poll takes the label off and answers with one comment of the bot's:
@@ -567,7 +565,7 @@ as possibly load until a rerun passes or fails again.
 
 ## Refusals seen
 
-Agent harnesses have refused: `gh pr merge`, editing bot comments, writes to
+Agent harnesses have refused: a merge, editing bot comments, writes to
 host files over ssh, deleting remote branches without the owner's explicit
 word. Under auto mode on 2026-10-26, also: taking a label off an issue in
 review, closing a pull request or an issue (even superseded ones), and

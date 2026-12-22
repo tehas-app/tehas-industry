@@ -6,7 +6,7 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 
 ## Holds
 
-A person holds an issue to say "don't touch this until I say so". On GitHub
+A person holds an issue to say "don't touch this until I say so". On the code host
 a hold is a comment whose first line begins `<!-- industry:hold by=<login>`,
 posted by that person, with `tehas:ready` taken off. The workshop writes it
 as these two lines, then a blank line and how to release it:
@@ -20,7 +20,7 @@ second line, a quoted marker, another login in `by=`. Its author is then the
 holder, and `held` prints the reason as "a hold comment that does not
 read (...)". Name it in the report so the person can mend it. It is live
 until a `tehas:ready` is added after it, and only a person adds that. The millwright
-reads the hold on GitHub, not in industry's store, so it holds where industry
+reads the hold on the code host, not in industry's store, so it holds where industry
 is not running.
 
 `reserved is <issue>` reads it (`industry-millwright held`) and exits 0 for a

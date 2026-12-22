@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::create::{BOOT_ASK, BOOT_KILL, HostLine};
 use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
-    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
+    MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Run, Size, UserName, Who,
 };
 
 /// The one spelling of the program.
@@ -44,10 +44,25 @@ profiles:
 pub const PUT_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
     && cat > \"$t\" && chown \"$2\" \"$t\" && chmod \"$3\" \"$t\" && mv -f \"$t\" \"$1\"";
 
+/// [`PUT_SH`] for a file of a user, run as that user: `$1` is the file and
+/// `$2` its mode. What a run that was cut left beside the file goes first.
+pub const PUT_AS_USER_SH: &str = "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" \
+    && rm -f \"$t\" && cat > \"$t\" && chmod \"$2\" \"$t\" && mv -f \"$t\" \"$1\"";
+
 /// The throwaway container the bridge probe makes and removes, and its image.
 pub(crate) const PROBE: &str = "industry-check";
 const PROBE_IMAGE: &str = "images:alpine/3.22";
-const GITHUB_LOOP: &str = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+/// Prints each host of `$2` on that answers on port 443, asked side by side
+/// and each again until it answers or `$1` seconds are over: a machine that
+/// has just started has no network for its first seconds. A try takes 3 s at
+/// most, a name that does not resolve too. Only the connect is asked: a host
+/// that serves nothing at `/` is reached all the same.
+const REACHED_SH: &str = "end=$(($(date +%s) + $1)); shift; for h do \
+    (until timeout 3 nc -z -w 3 \"$h\" 443 2>/dev/null; \
+    do [ \"$(date +%s)\" -lt \"$end\" ] || exit; sleep 1; done; echo \"$h\") & done; wait";
+/// `$1` of [`REACHED_SH`]: with its last pause and its last try the line ends
+/// inside the bound on a question, 25 s.
+const REACHED_FOR: &str = "18";
 
 /// How long `timeout` waits after a limit before it kills: on the host for
 /// a pull, as in a machine for a run's `guest_limit` ([`GUEST_KILL_AFTER`]).
@@ -326,32 +341,43 @@ pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
     Line::incus(p.first(out))
 }
 
+/// The machine's `runuser`, by its whole path: root starts it, and a name
+/// alone would be looked up on the `PATH` of the run.
+pub(crate) const RUNUSER: &str = "/usr/sbin/runuser";
+
+/// The machine's `env`, by its whole path, which sets a user's run's
+/// environment once the run is the user's.
+const ENV: &str = "/usr/bin/env";
+
 /// `run` in `n`: as root, or as a user by `runuser`, which is no login, with
 /// the user's systemd manager reachable when the run asks for a session.
-/// None for a limit in the machine under one second.
+/// A user's environment is set by `env` after the switch, so `incus` hands
+/// root none of it. None for a limit in the machine under one second.
 pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
     let mut out = words(&["exec", n]);
     if let Some(cwd) = &run.cwd {
         out.extend(["--cwd".to_owned(), cwd.as_str().to_owned()]);
     }
-    if let Who::User {
-        session: Some(uid), ..
-    } = &run.who
-    {
-        let runtime = format!("/run/user/{uid}");
-        out.extend([
-            "--env".to_owned(),
-            format!("XDG_RUNTIME_DIR={runtime}"),
-            "--env".to_owned(),
-            format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
-        ]);
-    }
-    for (k, v) in &run.env {
-        out.extend(["--env".to_owned(), format!("{}={v}", k.as_str())]);
-    }
-    out.push("--".to_owned());
-    if let Who::User { name, .. } = &run.who {
-        out.extend(words(&["runuser", "-u", name.as_str(), "--"]));
+    let env = run.env.iter().map(|(k, v)| format!("{}={v}", k.as_str()));
+    let mut users_env = Vec::new();
+    match &run.who {
+        Who::Root => {
+            for e in env {
+                out.extend(["--env".to_owned(), e]);
+            }
+            out.push("--".to_owned());
+        }
+        Who::User { name, session } => {
+            if let Some(uid) = session {
+                let runtime = format!("/run/user/{uid}");
+                users_env.extend([
+                    format!("XDG_RUNTIME_DIR={runtime}"),
+                    format!("DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"),
+                ]);
+            }
+            users_env.extend(env);
+            out.extend(words(&["--", RUNUSER, "-u", name.as_str(), "--"]));
+        }
     }
     if let Some(limit) = run.guest_limit {
         out.extend([
@@ -359,6 +385,10 @@ pub(crate) fn exec(p: &Project, n: &str, run: &Run) -> Option<Line> {
             kill_after(),
             whole_secs(limit)?.to_string(),
         ]);
+    }
+    if !users_env.is_empty() {
+        out.push(ENV.to_owned());
+        out.extend(users_env);
     }
     out.push(run.cmd.program().to_owned());
     out.extend(run.cmd.args().iter().cloned());
@@ -458,19 +488,30 @@ fn root(p: &Project, n: &str, args: &[&str]) -> Line {
     Line::incus(p.first(out))
 }
 
+/// `args` as `user` in `n`, from a folder that every user may enter.
+fn own(p: &Project, n: &str, user: &UserName, args: &[&str]) -> Line {
+    let mut out = words(&["exec", n, "--cwd", "/", "--", RUNUSER, "-u"]);
+    out.extend(words(&[user.as_str(), "--"]));
+    out.extend(words(args));
+    Line::incus(p.first(out))
+}
+
 /// `feed`'s output into `run` in `n`, in one bash line whose pipe fails
 /// when either side does. The `incus` line inside carries the project, as
 /// its own would: the shell does not add it.
 pub(crate) fn run_fed(p: &Project, feed: &HostCommand, n: &str, run: &Run) -> Option<Line> {
-    let script = format!(
-        "set -o pipefail; {} | {}",
-        feed.as_str(),
-        shell_line(&exec(p, n, run)?)
-    );
-    Some(Line {
+    Some(fed(feed.as_str(), &exec(p, n, run)?))
+}
+
+fn fed(feed: &str, line: &Line) -> Line {
+    bash(format!("set -o pipefail; {feed} | {}", shell_line(line)))
+}
+
+fn bash(script: String) -> Line {
+    Line {
         program: "bash",
         args: vec!["-c".to_owned(), script],
-    })
+    }
 }
 
 /// `line` for a shell: the program, then each word quoted.
@@ -483,36 +524,84 @@ pub(crate) fn shell_line(line: &Line) -> String {
     format!("{} {}", line.program, quoted.join(" "))
 }
 
-/// The host's `from` at `to` in `n`.
-pub(crate) fn push(p: &Project, n: &str, from: &HostPath, to: &GuestFile, tree: bool) -> Line {
+/// The host's `from` at `to` in `n`: through Incus's file interface, which
+/// writes as root, or as the user it belongs to. None for a group's file,
+/// and for a user's that names no mode.
+pub(crate) fn push(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+) -> Option<Line> {
+    let root_s = match &to.owner {
+        None => false,
+        Some(Owner::Root) => true,
+        Some(Owner::Group(_)) => return None,
+        Some(Owner::User(user)) => return push_as_user(p, n, from, to, tree, user),
+    };
     let mut out = words(&["file", "push"]);
     if tree {
         out.push("--recursive".to_owned());
     }
     out.push(from.as_str().to_owned());
     out.push(format!("{n}{}", to.path.as_str()));
-    if let Some(ids) = to.owner {
-        out.extend([
-            "--uid".to_owned(),
-            ids.uid.to_string(),
-            "--gid".to_owned(),
-            ids.gid.to_string(),
-        ]);
+    if root_s {
+        out.extend(words(&["--uid", "0", "--gid", "0"]));
     }
     if let Some(mode) = to.mode {
         out.extend(["--mode".to_owned(), format!("{:04o}", mode.bits())]);
     }
-    Line::incus(p.first(out))
+    Some(Line::incus(p.first(out)))
 }
 
-/// [`PUT_SH`] in `n` for `to`, its body on standard input.
+/// `from` written by `user` at `to` in `n`, whose folder the user owns. A
+/// file is opened on the host before anything runs in the machine, so one
+/// that is not there changes nothing; a tree keeps the modes it has on the
+/// host.
+fn push_as_user(
+    p: &Project,
+    n: &str,
+    from: &HostPath,
+    to: &GuestFile,
+    tree: bool,
+    user: &UserName,
+) -> Option<Line> {
+    use factory_api::factory::quote;
+    let at = to.path.as_str();
+    if !tree {
+        let line = put_as_user(p, n, user, at, &format!("{:04o}", to.mode?.bits()));
+        return Some(bash(format!(
+            "exec {} < {}",
+            shell_line(&line),
+            quote(from.as_str())
+        )));
+    }
+    let (parent, name) = (from.as_path().parent()?, from.as_path().file_name()?);
+    let feed = format!(
+        "tar -cf - -C {} -- {}",
+        quote(parent.to_str()?),
+        quote(name.to_str()?)
+    );
+    Some(fed(
+        &feed,
+        &own(p, n, user, &["tar", "-xpf", "-", "-C", at]),
+    ))
+}
+
+/// [`PUT_AS_USER_SH`] in `n` as `user`, the body on standard input.
+fn put_as_user(p: &Project, n: &str, user: &UserName, at: &str, mode: &str) -> Line {
+    own(p, n, user, &["sh", "-c", PUT_AS_USER_SH, "put", at, mode])
+}
+
+/// The put of `to` in `n`, its body on standard input: [`PUT_SH`] as root,
+/// or [`PUT_AS_USER_SH`] as the user it belongs to.
 pub(crate) fn put(p: &Project, n: &str, to: &PutFile) -> Line {
     let mode = format!("{:04o}", to.mode.bits());
     let owner = match &to.owner {
         Owner::Root => "root:root".to_owned(),
-        Owner::Ids(ids) => format!("{}:{}", ids.uid, ids.gid),
-        Owner::User(u) => format!("{0}:{0}", u.as_str()),
         Owner::Group(g) => format!("root:{}", g.as_str()),
+        Owner::User(u) => return put_as_user(p, n, u, to.path.as_str(), &mode),
     };
     root(
         p,
@@ -711,14 +800,15 @@ pub(crate) fn probe_refused() -> String {
     format!("cannot start a container from {PROBE_IMAGE} on the bridge")
 }
 
-pub(crate) fn probe_reach(p: &Project, target: Reach) -> Line {
-    match target {
-        Reach::GitHub => root(p, PROBE, &["sh", "-c", GITHUB_LOOP]),
-        Reach::Gateway(at) => {
-            let (ip, port) = gateway(at);
-            root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
-        }
-    }
+/// Asks all of `hosts` in one line, which prints those it reached.
+pub(crate) fn probe_hosts(p: &Project, hosts: &[&str]) -> Line {
+    let ask = ["sh", "-c", REACHED_SH, "sh", REACHED_FOR];
+    root(p, PROBE, &[&ask, hosts].concat())
+}
+
+pub(crate) fn probe_gateway(p: &Project, at: SocketAddr) -> Line {
+    let (ip, port) = gateway(at);
+    root(p, PROBE, &["nc", "-z", "-w", "3", &ip, &port])
 }
 
 fn gateway(at: SocketAddr) -> (String, String) {
@@ -730,9 +820,33 @@ pub(crate) fn probe_delete(p: &Project) -> Line {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::machines::{GuestCommand, HostCommand};
+    use crate::machines::{EnvName, GuestCommand, HostCommand};
+
+    /// The line names the hosts it reached and no other, also one that
+    /// answers only at a later try, and ends at its time.
+    #[test]
+    fn the_hosts_line_prints_the_hosts_it_reached() {
+        let d = testing::TestDir::new("probe-hosts");
+        testing::write_exe(
+            &d.join("nc"),
+            "#!/bin/sh\n[ \"$1 $2 $3 $5\" = '-z -w 3 443' ] || exit 2\ncase $4 in\n\
+             up.example) exit 0 ;;\n\
+             late.example) [ -e \"$0.late\" ] && exit 0; : >\"$0.late\"; exit 1 ;;\n\
+             *) exit 1 ;;\nesac\n",
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", REACHED_SH, "sh", "3"])
+            .args(["down.example", "up.example", "late.example"])
+            .env("PATH", format!("{}:/usr/bin:/bin", d.path().display()))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let mut reached: Vec<&str> = said.lines().collect();
+        reached.sort_unstable();
+        assert_eq!(reached, ["late.example", "up.example"]);
+    }
 
     #[test]
     fn a_limit_is_whole_seconds_or_none() {
@@ -994,6 +1108,81 @@ mod tests {
         assert!(e.contains("1000"), "names who it runs as: {e}");
         assert!(e.contains("industry"), "names the user it needs: {e}");
         assert!(e.contains("sudo"), "says how to run it: {e}");
+    }
+
+    /// The words `incus` gets before the `--` of its `exec`, and the words
+    /// after it, which root runs first.
+    pub(crate) fn split_exec(argv: &[String]) -> (&[String], &[String]) {
+        let at = argv.iter().position(|w| w == "--").expect("an exec line");
+        (&argv[..at], &argv[at + 1..])
+    }
+
+    /// Root starts the first program of a user's line in a machine by its
+    /// whole path, and the `PATH` that `incus exec` hands root names none
+    /// of the user's folders: the user's own `PATH` is set only once the
+    /// line runs as that user.
+    pub(crate) fn assert_root_starts_by_whole_path(argv: &[String], home: &str) {
+        let (before, guest) = split_exec(argv);
+        let first = guest.first().expect("a program");
+        assert!(
+            first.starts_with('/'),
+            "{first} by its whole path: {argv:?}"
+        );
+        let env: Vec<&String> = before
+            .windows(2)
+            .filter(|w| w[0] == "--env")
+            .map(|w| &w[1])
+            .collect();
+        assert!(
+            !env.iter().any(|w| w.starts_with("PATH=")),
+            "no PATH for root: {argv:?}"
+        );
+        assert!(
+            !env.iter().any(|w| w.contains(home)),
+            "nothing of {home} for root: {argv:?}"
+        );
+    }
+
+    /// A user's run, with the user's `PATH`, its session and a limit in
+    /// the machine: root starts runuser by its whole path, and the user's
+    /// `PATH` still reaches the command, set after the switch.
+    #[test]
+    fn a_users_run_starts_its_root_program_by_whole_path() {
+        let user_path = "/home/u/tehas/bin:/home/u/.local/bin:/usr/bin:/bin";
+        let run = Run {
+            who: Who::User {
+                name: UserName::new("u").unwrap(),
+                session: Some(1001),
+            },
+            cwd: Some(GuestPath::new("/home/u").unwrap()),
+            env: vec![(EnvName::new("PATH").unwrap(), user_path.to_owned())],
+            guest_limit: Some(Duration::from_secs(60)),
+            ..Run::new(
+                Who::Root,
+                GuestCommand::new("tehas", &["status"]).unwrap(),
+                Duration::from_secs(90),
+            )
+        };
+        let argv = exec(&Project::default(), "a", &run).unwrap().argv();
+        assert_root_starts_by_whole_path(&argv, "/home/u");
+        let (_, guest) = split_exec(&argv);
+        assert_eq!(guest[..3], ["/usr/sbin/runuser", "-u", "u"]);
+        assert!(
+            guest.contains(&format!("PATH={user_path}")),
+            "the user's PATH reaches the command: {argv:?}"
+        );
+        assert_eq!(guest[guest.len() - 2..], ["tehas", "status"]);
+    }
+
+    /// A file written by its user, and a tree unpacked by its user: root
+    /// starts runuser by its whole path there too.
+    #[test]
+    fn a_users_put_starts_its_root_program_by_whole_path() {
+        let user = UserName::new("u").unwrap();
+        let line = put_as_user(&Project::default(), "a", &user, "/home/u/x", "0600");
+        assert_root_starts_by_whole_path(&line.argv(), "/home/u");
+        let line = own(&Project::default(), "a", &user, &["tar", "-xpf", "-"]);
+        assert_root_starts_by_whole_path(&line.argv(), "/home/u");
     }
 
     /// A run with no command has no first word to make the program: it

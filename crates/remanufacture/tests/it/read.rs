@@ -198,10 +198,10 @@ fn a_clone_of_another_repository_is_refused() {
 }
 
 /// The clone's origin is read trimmed and matched to the repository with no
-/// regard to case; an origin on GitHub's SSH over HTTPS host is refused today,
-/// since the reader of the origin knows three forms of a GitHub remote alone.
+/// regard to case, in every form git writes a remote of GitHub, SSH over
+/// HTTPS included.
 #[test]
-fn the_origin_is_matched_by_its_github_forms_today() {
+fn the_origin_is_matched_by_its_github_forms() {
     let d = dir("origin-forms");
     let root = product(d.path());
     for origin in [
@@ -210,15 +210,23 @@ fn the_origin_is_matched_by_its_github_forms_today() {
         "https://github.com/Acme/App.git",
         "git@github.com:acme/app.git",
         "ssh://git@github.com/acme/app.git/",
+        "ssh://git@ssh.github.com:443/acme/app.git",
+        "ssh://git@ssh.github.com/acme/app.git",
+        " https://github.com/acme/app.git ",
     ] {
         git(&root, NOW, &["remote", "set-url", "origin", origin]);
         Product::open(&root, "acme/app").unwrap_or_else(|e| panic!("{origin}: {e:?}"));
         Product::open(&root, "ACME/APP").unwrap_or_else(|e| panic!("{origin}: {e:?}"));
     }
     for origin in [
-        "ssh://git@ssh.github.com:443/acme/app.git",
-        "ssh://git@ssh.github.com/acme/app.git",
         "http://github.com/acme/app.git",
+        "https://github.com/acme/app//",
+        "https://github.com/acme",
+        "https://github.com/../app",
+        "https://github.com.evil.example/acme/app.git",
+        "git@ssh.github.com:acme/app.git",
+        "ssh://git@github.com:22/acme/app.git",
+        "/srv/acme/app.git",
         "https://github.com:443/acme/app.git",
         "https://user:token@github.com/acme/app.git",
         "https://gitlab.com/acme/app.git",

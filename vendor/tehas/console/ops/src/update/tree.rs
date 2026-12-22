@@ -36,6 +36,17 @@ pub fn verb(given: &[String]) -> u8 {
     0
 }
 
+/// What git names this tree by in another clone: the tag of a release, or the
+/// commit of a checkout. None for a tree that says neither.
+pub(super) fn named(root: &Path) -> Option<String> {
+    let tree = Tree::of(root);
+    let text = |bytes| String::from_utf8(bytes).ok();
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    text(tree.version)
+        .filter(|v| super::release::tag_ok(v))
+        .or_else(|| text(tree.commit).filter(|c| c.len() == 40 && c.bytes().all(hex)))
+}
+
 #[derive(Debug, PartialEq)]
 struct Tree {
     commit: Vec<u8>,
@@ -94,7 +105,7 @@ fn footer_byte(b: u8) -> bool {
 }
 
 /// What git printed, or None when it failed.
-fn git(root: &Path, words: &[&str]) -> Option<String> {
+pub(super) fn git(root: &Path, words: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(root).args(words).stderr(Stdio::null());
     let (rc, said) = output(&mut cmd);
@@ -205,6 +216,25 @@ mod tests {
         fs::remove_file(root.join("VERSION")).unwrap();
         assert_eq!(Tree::of(&root).commit, b"");
         assert_eq!(Tree::of(&root).version, b"");
+    }
+
+    #[test]
+    fn a_release_is_named_by_its_tag_and_a_checkout_by_its_commit() {
+        let d = dir("tree-named");
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(named(d.0.path()), None);
+        d.file("VERSION", "v1.2.3;id\n");
+        assert_eq!(named(d.0.path()), None);
+        d.file("COMMIT", &format!("{sha}\n"));
+        assert_eq!(named(d.0.path()).as_deref(), Some(sha));
+        d.file("VERSION", "v1.2.3-beta.1\n");
+        assert_eq!(named(d.0.path()).as_deref(), Some("v1.2.3-beta.1"));
+        let root = d.0.join("checkout");
+        fs::create_dir_all(&root).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        run(&root, &["tag", "v1.2.0"]);
+        assert_eq!(named(&root), Some(run(&root, &["rev-parse", "HEAD"])));
     }
 
     #[test]

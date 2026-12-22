@@ -5,6 +5,12 @@
 //! with its own. An annex's program name and repository are the registry's
 //! (`settings::view::annex`, #2527 A2), so nothing here names an annex. This
 //! program's own version and industry's key are `host::release`'s.
+//!
+//! Industry's own release has two shapes, and the rule of the tag says which
+//! one a tag has: one function answers for a tag, and the naming and the
+//! checking of a file both ask it, so a name, a top folder and a trusted
+//! comment that belong together can only come from here. The readers go on
+//! asking [`files`] and [`tarball`], which ask the rule.
 
 use minisign_verify::{PublicKey, Signature};
 use std::path::Path;
@@ -23,15 +29,181 @@ pub fn arch(uname_m: &str) -> Result<&'static str, String> {
     }
 }
 
-/// The tarball of a tag for an architecture.
+/// The first tag whose release is the new package:
+/// `tehas-industry-<tag>-linux-<arch>.tar.gz` with one top folder named
+/// `tehas-industry-<tag>`, its programs standing in `bin/`, its `.sha256`
+/// and `.minisig` beside it and the trusted comment naming the repository
+/// (design record DS10, section 3.1). The next tag cut after the pack of
+/// both files landed. It is written once and never moves.
+const FIRST_NEW: &str = "v2.2.0-alpha.5";
+
+/// Tags past [`FIRST_NEW`] that still have the old three, the flat
+/// package of 2.0 and 2.1: pre-releases cut on the 2.3 line before that
+/// line merged 2.2, which nobody upgrades to. When that line cuts one
+/// more before the merge, its name goes here and into the list of
+/// patterns in `deploy/install`; the test
+/// `the_installer_holds_the_shape_list_to_the_rule` refuses when the two
+/// lists stop answering the same for a tag.
+const OLD_PAST_FIRST_NEW: [&str; 1] = ["v2.3.0-alpha.1"];
+
+/// Whether `tag` names the new package: at or past [`FIRST_NEW`], save
+/// the named pre-releases of the 2.3 line. `None` is a string that is not
+/// a release tag: the naming of [`tarball`] holds such a string to the
+/// old name, as it did before the rule existed, and [`verify_industry`]
+/// refuses it, so nothing that trusts a name reads one out of a tag no
+/// reader can weigh. A missing file of the shape a tag has is an error,
+/// never a reason to try the other name.
+fn is_new(tag: &str) -> Option<bool> {
+    if OLD_PAST_FIRST_NEW.contains(&tag) {
+        return Some(false);
+    }
+    let first = release_tag(FIRST_NEW)?;
+    Some(release_tag(tag)? >= first)
+}
+
+/// A release tag read to be compared. Versions compare as tags do: the
+/// three numbers first, then the pre-release, alpha under beta under rc
+/// under no pre-release at all, so `v2.2.0-rc.1` stands under `v2.2.0`
+/// and over `v2.2.0-beta.9`. `None` is a string that is not a release
+/// tag: `v`, three dot-separated numbers, and an optional `-alpha.N`,
+/// `-beta.N` or `-rc.N` whose number carries no leading zero.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ReleaseTag {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// The pre-release kind and number: 0 alpha, 1 beta, 2 rc, 3 none,
+    /// and the number reads 0 where there is none.
+    pre: (u8, u64),
+}
+
+fn release_tag(text: &str) -> Option<ReleaseTag> {
+    let rest = text.strip_prefix('v')?;
+    let (core, pre) = match rest.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (rest, None),
+    };
+    let mut parts = core.split('.');
+    let major = tag_number(parts.next()?)?;
+    let minor = tag_number(parts.next()?)?;
+    let patch = tag_number(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        None => (3, 0),
+        Some(pre) => {
+            let (kind, num) = pre.split_once('.')?;
+            let kind = match kind {
+                "alpha" => 0,
+                "beta" => 1,
+                "rc" => 2,
+                _ => return None,
+            };
+            (kind, tag_number(num)?)
+        }
+    };
+    Some(ReleaseTag {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+/// One dot-separated number of a tag: ASCII digits, no leading zero save
+/// a `0` alone.
+fn tag_number(text: &str) -> Option<u64> {
+    if text.is_empty()
+        || !text.bytes().all(|b| b.is_ascii_digit())
+        || (text.len() > 1 && text.starts_with('0'))
+    {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// The tarball of a tag for an architecture, by the rule of the tag: the
+/// new package at and past [`FIRST_NEW`], the old flat one before it. The
+/// name is fixed by the tag: the readers download what is named here and
+/// nothing else.
 pub fn tarball(tag: &str, arch: &str) -> String {
-    format!("industry-{tag}-linux-{arch}.tar.gz")
+    match is_new(tag) {
+        Some(true) => format!("tehas-industry-{tag}-linux-{arch}.tar.gz"),
+        _ => format!("industry-{tag}-linux-{arch}.tar.gz"),
+    }
 }
 
 /// The tarball, its hash and its signature.
 pub fn files(tag: &str, arch: &str) -> [String; 3] {
     let t = tarball(tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
+}
+
+/// The one top folder of the new package of a tag: `tehas-industry-<tag>`,
+/// the folder every member of a [`tarball`] of the new shape stands under.
+/// The name is fixed by the tag, whatever the tag's shape: a work folder
+/// is judged by what stands in it, not by what the rule says of the tag.
+pub fn top_folder(tag: &str) -> String {
+    format!("tehas-industry-{tag}")
+}
+
+/// Whether `tag` names the new package: at and past [`FIRST_NEW`], save
+/// the named pre-releases of the 2.3 line. A reader that must choose the
+/// shape of a download by the tag alone asks this; a reader of an already
+/// unpacked release asks [`judge_unpacked`] instead, which knows the shape
+/// by the folder. A string that is not a release tag is not new, as
+/// [`tarball`] holds such a string to the old name.
+pub fn release_is_new(tag: &str) -> bool {
+    is_new(tag).unwrap_or(false)
+}
+
+/// The shape of an unpacked release in a work folder: the flat top of the
+/// old package of 2.0 and 2.1, or the one top folder of the new one.
+#[derive(Debug)]
+pub enum Unpacked {
+    /// The programs stand at the top of the folder and its skills beside
+    /// them: the flat package of a tag before [`FIRST_NEW`], and the
+    /// folder a 2.1 host's hand leaves for its successor whatever the tag.
+    Flat,
+    /// Every member stands under `tehas-industry-<tag>`: the new package.
+    New,
+}
+
+/// The shape of the release unpacked in `new`, known by the folder alone
+/// and never by a guess: [`Unpacked::Flat`] when `new/industry` is a
+/// regular file and no folder named [`top_folder`] of `tag` stands in
+/// `new`, and [`Unpacked::New`] when `new/<top>/bin/industry` is a regular
+/// file and no regular file `industry` stands at the top of `new`. Every
+/// host read of an unpacked release asks this and reads what it answers.
+/// Both answers standing at once is refused, and so is neither: each
+/// refusal names the two places it weighed. A link is neither answer,
+/// both standing on `symlink_metadata`.
+pub fn judge_unpacked(new: &Path, tag: &str) -> Result<Unpacked, String> {
+    let top = top_folder(tag);
+    let file = |p: std::path::PathBuf| std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file());
+    let dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let flat = file(new.join("industry"));
+    let folder = dir(&new.join(&top));
+    let fresh = file(new.join(&top).join("bin").join("industry"));
+    if flat && folder {
+        return Err(format!(
+            "{} holds both a regular industry at its top and the folder {top}: the \
+             unpacked release stands in both shapes at once",
+            new.display()
+        ));
+    }
+    if fresh && !flat {
+        return Ok(Unpacked::New);
+    }
+    if flat && !folder {
+        return Ok(Unpacked::Flat);
+    }
+    Err(format!(
+        "{} holds neither a regular industry at its top nor {top}/bin/industry: the \
+         unpacked release answers no shape",
+        new.display()
+    ))
 }
 
 /// What every front of tehas's releases is called before its tag.
@@ -188,14 +360,166 @@ fn tehas_member_capped(
     entries_max: u64,
     bytes_max: u64,
 ) -> Result<Vec<u8>, String> {
-    use std::io::Read;
     let name = tehas_tarball(tag);
     let top = format!("tehas-{tag}");
     let member = format!("{top}/{inner}");
+    let mut found: Option<Vec<u8>> = None;
+    let mut on = |e: ReleaseEntry<'_>| {
+        if e.path != member {
+            return Ok(());
+        }
+        if e.dir {
+            return Err(EntryRefusal::Say(format!(
+                "{name}: {:?} is {}, not a regular file",
+                e.shown,
+                member_kind(b'5')
+            )));
+        }
+        let too_big = || format!("{name}: {inner} is more than the {max} bytes it may be");
+        if e.size > max {
+            return Err(EntryRefusal::Say(too_big()));
+        }
+        // The header names the bytes the entry holds, and the check
+        // above holds them to `max`, so this read fills the buffer or
+        // the stream ended inside the entry's data.
+        let mut bytes = vec![0u8; e.size as usize];
+        let mut got = 0;
+        while got < bytes.len() {
+            match e.bytes.read(&mut bytes[got..]) {
+                Ok(0) => return Err(EntryRefusal::Say(ends_inside(&name, e.shown))),
+                Ok(n) => got += n,
+                Err(err) => return Err(EntryRefusal::Unreadable(err)),
+            }
+        }
+        found = Some(bytes);
+        Ok(())
+    };
+    walk_entries(
+        gz,
+        &name,
+        Some(&top),
+        Caps {
+            entries_max,
+            bytes_max,
+            member_max: None,
+            member: Some(&member),
+        },
+        &mut on,
+    )?;
+    found.ok_or_else(|| format!("{name} holds no {member}"))
+}
+
+/// An industry release's most entries and most decompressed bytes, and
+/// the most bytes one member may hold: a release packs far fewer of each,
+/// so a gzip bomb ends in a refusal and not in memory, even though the
+/// bytes carry a signature. A member over [`INDUSTRY_MEMBER_MAX`] is
+/// refused naming the member.
+pub const INDUSTRY_RELEASE_ENTRIES_MAX: u64 = 2000;
+pub const INDUSTRY_RELEASE_BYTES_MAX: u64 = 512 * 1024 * 1024;
+pub const INDUSTRY_MEMBER_MAX: u64 = 128 * 1024 * 1024;
+
+/// One entry of a release as the shared walk hands it to the caller, its
+/// bytes still on the stream: `path` is the entry's plain path, with the
+/// top folder inside it when the package has one, `shown` is its header
+/// name for refusals, `dir` says a directory (whose `size` is 0 and whose
+/// `bytes` yield nothing), `mode` is the permission bits of the header's
+/// mode field as the tarball gives them (setuid, setgid and sticky
+/// included: the caller decides what it keeps), and `bytes` yields the
+/// entry's data, at most `size` of them, the walk taking the rest when
+/// the caller leaves any.
+pub struct ReleaseEntry<'a> {
+    pub path: &'a str,
+    pub shown: &'a str,
+    pub dir: bool,
+    pub mode: u32,
+    pub size: u64,
+    pub bytes: &'a mut dyn std::io::Read,
+}
+
+/// Why the caller refused the entry the walk handed it: its own sentence,
+/// or the io error the stream answered under its read, which the walk
+/// turns into the words it keeps for such streams.
+pub enum EntryRefusal {
+    Say(String),
+    Unreadable(std::io::Error),
+}
+
+/// The walk of industry's release tarball named `tarball`, its gzip bytes
+/// read from `gz`, every member handed to `on_entry` as it is read: the
+/// whole package is never in memory, and no member is held beyond the
+/// bytes the caller reads as it goes. `top` is [`top_folder`] of the tag
+/// when the package has one top folder; `None` is the flat shape, whose
+/// names are still plain and still held to the caps. The refusals are the
+/// ones [`tehas_member`] keeps, told of the tarball by name; a member
+/// over [`INDUSTRY_MEMBER_MAX`] is refused naming the member.
+pub fn walk_release<G, F>(
+    gz: G,
+    tarball: &str,
+    top: Option<&str>,
+    mut on_entry: F,
+) -> Result<(), String>
+where
+    G: std::io::Read,
+    F: FnMut(ReleaseEntry<'_>) -> Result<(), EntryRefusal>,
+{
+    walk_entries(
+        gz,
+        tarball,
+        top,
+        Caps {
+            entries_max: INDUSTRY_RELEASE_ENTRIES_MAX,
+            bytes_max: INDUSTRY_RELEASE_BYTES_MAX,
+            member_max: Some(INDUSTRY_MEMBER_MAX),
+            member: None,
+        },
+        &mut on_entry,
+    )
+}
+
+/// The one strict walk, shared by [`tehas_member`] and [`walk_release`]:
+/// never a second one. It reads every 512-byte block itself, in the raw
+/// tar format, under the rules [`tehas_member`]'s page names, and hands
+/// each entry to the caller as it is read. `top` is the one top folder
+/// every entry must stand under, `None` for the flat shape with no top
+/// (whose names are still plain and within the caps); `member`, when
+/// given, names the path the caller is bound to take whole: the walk
+/// holds no size check ahead of it that the caller does not make itself.
+/// `member_max`, when given, bounds every member and is refused naming
+/// the member. The reader under the walk refuses the stream once it has
+/// yielded `bytes_max` plus the framing the tar format adds around the
+/// bytes themselves, exactly as [`tehas_member`]'s page says.
+/// The caps one walk holds to: the entries and total bytes the archive
+/// may unpack to, the bytes one member may hold when the caller bounds
+/// every member, and the one path the caller is bound to take whole.
+struct Caps<'a> {
+    entries_max: u64,
+    bytes_max: u64,
+    member_max: Option<u64>,
+    member: Option<&'a str>,
+}
+
+fn walk_entries<G, F>(
+    gz: G,
+    name: &str,
+    top: Option<&str>,
+    caps: Caps<'_>,
+    on_entry: &mut F,
+) -> Result<(), String>
+where
+    G: std::io::Read,
+    F: FnMut(ReleaseEntry<'_>) -> Result<(), EntryRefusal>,
+{
+    use std::io::Read as _;
+    let Caps {
+        entries_max,
+        bytes_max,
+        member_max,
+        member,
+    } = caps;
     let blown = std::rc::Rc::new(std::cell::Cell::new(false));
     let unreadable = |e: std::io::Error| {
         if blown.get() {
-            member_bomb(&name, bytes_max, entries_max)
+            member_bomb(name, bytes_max, entries_max)
         } else {
             format!("{name} does not read as a gzip tarball: {e}")
         }
@@ -207,7 +531,6 @@ fn tehas_member_capped(
         max: bytes_max.saturating_add(framing),
         blown: blown.clone(),
     };
-    let mut found: Option<Vec<u8>> = None;
     // Paths held already, files and directories alike, each without its
     // trailing slash: no two entries may share one, so every later lookup
     // reads the one file that was checked. The set is ordered so a path
@@ -230,7 +553,7 @@ fn tehas_member_capped(
         }
         entries += 1;
         if entries > entries_max || unpacked > bytes_max {
-            return Err(member_bomb(&name, bytes_max, entries_max));
+            return Err(member_bomb(name, bytes_max, entries_max));
         }
         // The name is the 100-byte name field of the header, ended at its
         // first NUL: the walk takes no name from anywhere else, and no
@@ -249,7 +572,7 @@ fn tehas_member_capped(
         // is refused too, the walk being the stricter reader. The
         // digits must also equal the sum of the block with the field
         // itself read as spaces.
-        let given = checksum_field(&block).ok_or_else(|| checksum_refusal(&name, &shown))?;
+        let given = checksum_field(&block).ok_or_else(|| checksum_refusal(name, &shown))?;
         if given != header_sum(&block) {
             return Err(unreadable(std::io::Error::other(
                 "a header's checksum does not hold",
@@ -277,14 +600,18 @@ fn tehas_member_capped(
         // and a correct checksum spelled in eight octal digits with no
         // room left for its terminator. The walk refuses all of these as
         // the stricter reader.
+        // The mode is the one of these fields the walk hands on: its
+        // permission bits go to the caller, which judges them itself.
+        let Some(mode) = header_number(&block[100..108], 7) else {
+            return Err(numeric_refusal(name, &shown, "mode"));
+        };
         for (at, len, digits_max, field) in [
-            (100usize, 8usize, 7usize, "mode"),
-            (108, 8, 7, "uid"),
+            (108usize, 8usize, 7usize, "uid"),
             (116, 8, 7, "gid"),
             (136, 12, 11, "mtime"),
         ] {
             if header_number(&block[at..at + len], digits_max).is_none() {
-                return Err(numeric_refusal(&name, &shown, field));
+                return Err(numeric_refusal(name, &shown, field));
             }
         }
         // The type is refused on sight, before a byte of the entry's data
@@ -355,17 +682,30 @@ fn tehas_member_capped(
             ));
         }
         let plain = text.strip_suffix('/').unwrap_or(&text);
-        let under = plain == top || plain.strip_prefix(&format!("{top}/")).is_some();
+        // The rules of a plain path hold with a top or without one; the
+        // top folder, when the package has one, is the one place under
+        // which every entry stands.
+        let under = match top {
+            Some(top) => plain == top || plain.strip_prefix(&format!("{top}/")).is_some(),
+            None => true,
+        };
         if !under
             || !plain
                 .split('/')
                 .all(|c| !c.is_empty() && c != "." && c != "..")
         {
-            return Err(format!(
-                "{name}: {shown:?} is not a plain path under {top}/: every entry is \
-                 {top} or under it, with no empty part, no . part, no .. part and no \
-                 leading /"
-            ));
+            let outside = match top {
+                Some(top) => format!(
+                    "{name}: {shown:?} is not a plain path under {top}/: every entry is \
+                     {top} or under it, with no empty part, no . part, no .. part and no \
+                     leading /"
+                ),
+                None => format!(
+                    "{name}: {shown:?} is not a plain path: no entry holds an empty part, \
+                     a . part, a .. part or a leading /"
+                ),
+            };
+            return Err(outside);
         }
         if !seen.insert(plain.to_owned()) {
             return Err(format!(
@@ -403,67 +743,70 @@ fn tehas_member_capped(
             }
             files.insert(plain.to_owned());
         }
-        if plain == member {
-            if kind == b'5' {
+        let requested = member == Some(plain);
+        let size = entry_size(&block, name, &shown)?;
+        if !requested {
+            // POSIX stores no data for a directory, and GNU tar reads no
+            // data for one either: the bytes behind a directory header
+            // are its next entries. A walk that skipped them would never
+            // see what a host's tar unpacks there, so a directory that
+            // declares data is refused on its header, before a byte
+            // behind it is read.
+            if kind == b'5' && size != 0 {
                 return Err(format!(
-                    "{name}: {shown:?} is {}, not a regular file",
+                    "{name}: {shown:?} is {} holding {size} bytes: no data is stored \
+                     for a directory, and a host's tar reads those bytes as the next \
+                     entries",
                     member_kind(kind)
                 ));
             }
-            let size = entry_size(&block, &name, &shown)?;
-            let too_big = || format!("{name}: {inner} is more than the {max} bytes it may be");
-            if size > max {
-                return Err(too_big());
+            if let Some(cap) = member_max
+                && size > cap
+            {
+                return Err(format!(
+                    "{name}: {shown:?} is more than the {cap} bytes one member of a \
+                     release may hold"
+                ));
             }
-            // The header names the bytes the entry holds, and the check
-            // above holds them to `max`, so this read fills the buffer or
-            // the stream ended inside the entry's data.
-            let mut bytes = vec![0u8; size as usize];
-            let mut got = 0;
-            while got < bytes.len() {
-                match stream.read(&mut bytes[got..]) {
-                    Ok(0) => return Err(ends_inside(&name, &shown)),
-                    Ok(n) => got += n,
-                    Err(e) => return Err(unreadable(e)),
-                }
+            let left = bytes_max - unpacked;
+            if size > left {
+                return Err(member_bomb(name, bytes_max, entries_max));
             }
-            unpacked += size;
-            if !skip_padding(&mut stream, size).map_err(unreadable)? {
-                return Err(ends_inside(&name, &shown));
+        }
+        // The entry is handed over as it is read: the caller takes its
+        // bytes through `entry` and the walk takes whatever the caller
+        // leaves, every byte through the counting reader under it. The
+        // header names the bytes the entry holds: fewer than that and
+        // the stream ended inside the entry's data, the state a host's
+        // tar calls an error rather than the end of an archive.
+        let mut entry = EntryRead {
+            stream: &mut stream,
+            left: size,
+        };
+        let handed = on_entry(ReleaseEntry {
+            path: plain,
+            shown: &shown,
+            dir: kind == b'5',
+            mode: (mode & 0o7777) as u32,
+            size,
+            bytes: &mut entry,
+        });
+        match handed {
+            Ok(()) => {}
+            Err(EntryRefusal::Say(s)) => return Err(s),
+            Err(EntryRefusal::Unreadable(e)) => return Err(unreadable(e)),
+        }
+        while entry.left > 0 {
+            let mut sink = [0u8; 1024];
+            match entry.read(&mut sink) {
+                Ok(0) => return Err(ends_inside(name, &shown)),
+                Ok(_) => {}
+                Err(e) => return Err(unreadable(e)),
             }
-            found = Some(bytes);
-            continue;
         }
-        // An entry elsewhere: its bytes are counted and dropped, only their
-        // total is held to the cap.
-        let size = entry_size(&block, &name, &shown)?;
-        // POSIX stores no data for a directory, and GNU tar reads no data
-        // for one either: the bytes behind a directory header are its next
-        // entries. A walk that skipped them would never see what a host's
-        // tar unpacks there, so a directory that declares data is refused
-        // on its header, before a byte behind it is read.
-        if kind == b'5' && size != 0 {
-            return Err(format!(
-                "{name}: {shown:?} is {} holding {size} bytes: no data is stored for \
-                 a directory, and a host's tar reads those bytes as the next entries",
-                member_kind(kind)
-            ));
-        }
-        let left = bytes_max - unpacked;
-        if size > left {
-            return Err(member_bomb(&name, bytes_max, entries_max));
-        }
-        // The header names the bytes the entry holds: fewer than that and
-        // the stream ended inside the entry's data, the state a host's tar
-        // calls an error rather than the end of an archive.
-        let read = std::io::copy(&mut (&mut stream).take(size), &mut std::io::sink())
-            .map_err(unreadable)?;
-        if read != size {
-            return Err(ends_inside(&name, &shown));
-        }
-        unpacked += read;
+        unpacked += size;
         if !skip_padding(&mut stream, size).map_err(unreadable)? {
-            return Err(ends_inside(&name, &shown));
+            return Err(ends_inside(name, &shown));
         }
     }
     // The decompressed stream is read to its end, through the same
@@ -486,9 +829,29 @@ fn tehas_member_capped(
     )
     .map_err(unreadable)?;
     if drained > 512 + TEHAS_MEMBER_PADDING_MAX {
-        return Err(trailing_too_long(&name));
+        return Err(trailing_too_long(name));
     }
-    found.ok_or_else(|| format!("{name} holds no {member}"))
+    Ok(())
+}
+
+/// The data of one entry as the walk hands it over: yields the entry's
+/// own bytes, no more, every one through the counting reader under the
+/// walk. The walk drains what the caller leaves.
+struct EntryRead<'a, G> {
+    stream: &'a mut Counting<G>,
+    left: u64,
+}
+
+impl<G: std::io::Read> std::io::Read for EntryRead<'_, G> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let want = buf.len().min(self.left as usize);
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.stream.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// One 512-byte block of the walk: a header, or the clean end of the
@@ -882,9 +1245,13 @@ pub fn is_key(key: &str) -> bool {
     PublicKey::decode(key).is_ok()
 }
 
-/// `data` is industry's release `file` of `tag`, signed with `key`: its
-/// trusted comment is `industry <tag> <file>`, so Obeya's files, and
-/// industry's of another tag, are refused.
+/// `data` is industry's release `file` of `tag`, signed with `key`. The
+/// rule of the tag says the shape, and with it the whole trusted comment
+/// the signature must carry: `industry <tag> <file>` for the old flat
+/// package of a tag before [`FIRST_NEW`], and `tehas-industry <tag>
+/// <file>` for the new package of one at and past it. So Obeya's files,
+/// industry's of another tag, and the other shape's file of this very
+/// tag are all refused: what a tag's release is, one function says.
 pub fn verify_industry(
     key: &str,
     data: &[u8],
@@ -892,7 +1259,20 @@ pub fn verify_industry(
     tag: &str,
     file: &str,
 ) -> Result<(), String> {
-    verify_signed(key, data, signature, "industry", tag, file)
+    let new = is_new(tag).ok_or_else(|| format!("not a release tag: {tag}"))?;
+    let (word, other_shape) = if new {
+        ("tehas-industry", format!("industry-{tag}-"))
+    } else {
+        ("industry", format!("tehas-industry-{tag}-"))
+    };
+    if file.starts_with(&other_shape) {
+        let shape = if new { "new" } else { "old" };
+        return Err(format!(
+            "{file}: the release of {tag} is the {shape} package, so no file of the \
+             other shape answers for it"
+        ));
+    }
+    verify_signed(key, data, signature, word, tag, file)
 }
 
 /// The tarball of tehas `tag` in `dir`, read whole once its own checks
@@ -919,13 +1299,12 @@ pub fn checked_tehas_tarball(dir: &Path, key: &str, tag: &str) -> Result<Vec<u8>
 #[cfg(feature = "fakes")]
 const TEHAS_TEST_SEED: u8 = 7;
 
-/// The public half of the seeded fixture key, as [`checked_tehas_tarball`]
-/// takes a key. The fetch of a release holds this key beside the vendored
-/// one only under the `fakes` feature, so a test can build a release
-/// without tehas's private key; a shipped binary builds without the
-/// feature and the vendored key is the only one that holds.
+/// The public half of the seeded fixture key the made releases sign with:
+/// the text a fetch under the `fakes` feature trusts beside the vendored
+/// one, so a test can build a release without tehas's private key. The
+/// same bytes [`signed_tehas_release`] returns as its key.
 #[cfg(feature = "fakes")]
-pub(crate) fn tehas_fixture_key() -> String {
+pub fn tehas_fixture_key() -> String {
     TestKey::from_seed(TEHAS_TEST_SEED).public_text()
 }
 
@@ -1341,5 +1720,73 @@ mod cap_laws {
             after < mid + 8 * 1024,
             "VmHWM: {before} kB before the read, {mid} kB after building, {after} kB after"
         );
+    }
+}
+
+/// The byte cap of the shared walk, run on both tops through
+/// [`walk_entries`] with small caps so it answers in seconds: the walk
+/// refuses the archive at the header of the entry whose data would take
+/// the total past the cap, before a byte of it is read.
+#[cfg(test)]
+mod industry_walk_laws {
+    use super::{Caps, EntryRefusal, ReleaseEntry, walk_entries};
+    use std::io::Write;
+
+    /// One 512-byte tar header written by hand, checksum holding.
+    fn header(path: &str, kind: u8, size: u64) -> [u8; 512] {
+        let mut block = [0u8; 512];
+        block[..path.len()].copy_from_slice(path.as_bytes());
+        block[100..107].copy_from_slice(b"000644\0");
+        block[108..116].copy_from_slice(b"0000000\0");
+        block[116..124].copy_from_slice(b"0000000\0");
+        block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        block[136..147].copy_from_slice(b"00000000000");
+        block[156] = kind;
+        block[257..262].copy_from_slice(b"ustar");
+        block[263..265].copy_from_slice(b"00");
+        block[148..156].fill(b' ');
+        let sum: u32 = block.iter().map(|b| *b as u32).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    }
+
+    #[test]
+    fn the_byte_cap_cuts_the_stream_over_the_total_over_both_tops() {
+        for top in [Some("tehas-industry-v9.9.9"), None] {
+            let at = |p: &str| match top {
+                Some(t) => format!("{t}/{p}"),
+                None => p.to_owned(),
+            };
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(&header(&at("bin/industry"), b'0', 10))
+                .unwrap();
+            enc.write_all(b"x---------").unwrap();
+            enc.write_all(&[0u8; 502]).unwrap();
+            // The next member declares more than the byte cap, under the
+            // member cap: the walk refuses at its header.
+            enc.write_all(&header(&at("bin/big"), b'0', 16 << 20))
+                .unwrap();
+            enc.write_all(&[0u8; 1024]).unwrap();
+            let gz = enc.finish().unwrap();
+            let mut on = |e: ReleaseEntry<'_>| {
+                let mut sink = Vec::new();
+                std::io::Read::read_to_end(e.bytes, &mut sink).map_err(EntryRefusal::Unreadable)?;
+                Ok(())
+            };
+            let e = walk_entries(
+                &gz[..],
+                "the release",
+                top,
+                Caps {
+                    entries_max: 16,
+                    bytes_max: 1 << 16,
+                    member_max: Some(16 << 20),
+                    member: None,
+                },
+                &mut on,
+            )
+            .unwrap_err();
+            assert!(e.contains("unpacks more than the 65536 bytes"), "{e}");
+        }
     }
 }

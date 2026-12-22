@@ -1,0 +1,8 @@
+// The shape of wasi:filesystem's name, as small as the check of
+// `tests/laws/imports.rs` needs.
+
+package wasi:filesystem@0.2.4;
+
+interface types {
+  ask: func(n: u32) -> u32;
+}

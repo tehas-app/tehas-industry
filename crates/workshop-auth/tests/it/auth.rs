@@ -217,7 +217,7 @@ fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
             1_001,
         )
         .unwrap_err();
-    assert_eq!(e, "GitHub's answer holds no code");
+    assert_eq!(e, "the sign-in's answer holds no code");
     let (state, nonce) = started(&a);
     assert!(
         a.finish("http://chat.tehas", "good", &state, Some(&nonce), 1_001)
@@ -815,4 +815,83 @@ fn ids_from_auths_made_without_with_ids_differ_and_vary_at_every_place() {
             ids.iter().map(|id| id.as_bytes()[place]).collect();
         assert!(digits.len() > 1, "place {place} is the same in every id");
     }
+}
+
+// The person's token lives in this process's memory alone (I-P15b,
+// #2926): these are the laws of the session that keeps it.
+
+/// The person as the gateway's exchange answered them: account 7, and a
+/// token whose kept end is `ends`.
+fn signed_in(login: &str, token: &str, ends: i64) -> Person {
+    Person::signed_in(login.into(), "7".into(), token.into(), ends)
+}
+
+#[test]
+fn two_browsers_of_one_login_are_two_sessions_with_two_keys() {
+    // The key is the session's, not the login's and not the cookie's:
+    // two browsers of one login are two sessions with two tokens.
+    let a = Auth::new(sites());
+    let one = signed_in("jules", "gho_first", i64::MAX);
+    let two = signed_in("jules", "gho_second", i64::MAX);
+    assert_ne!(one.key(), two.key(), "two sessions, two keys");
+    let id_one = a.open_session(one.clone(), 1_000).unwrap();
+    let id_two = a.open_session(two.clone(), 1_000).unwrap();
+    // One browser signs out; the other still presses with its own token.
+    a.sign_out(Some(&format!("{COOKIE}={id_one}")));
+    let lent = a
+        .person_by_key(two.key(), 1_001)
+        .expect("the other session lends");
+    assert_eq!(lent.token(), "gho_second");
+    assert_eq!(lent.account(), "7");
+    assert_eq!(lent.key(), two.key());
+    assert_eq!(lent.ends(), i64::MAX);
+    assert!(
+        a.person(Some(&format!("{COOKIE}={id_two}")), 1_001)
+            .is_some()
+    );
+    assert!(
+        a.person_by_key(one.key(), 1_001).is_none(),
+        "the signed-out key lends nothing"
+    );
+}
+
+#[test]
+fn a_key_of_no_session_lends_nothing() {
+    let a = Auth::new(sites());
+    a.open_session(signed_in("jules", "gho_first", i64::MAX), 1_000)
+        .unwrap();
+    assert!(a.person_by_key("no-such-key", 1_001).is_none());
+}
+
+#[test]
+fn the_kept_end_ends_every_session_of_the_login() {
+    // The kept end is end_login's second reason: a token that ends in the
+    // middle of the day takes the whole login's sessions with it, and
+    // after it nothing is lent.
+    let a = Auth::new(sites());
+    let p = signed_in("jules", "gho_dying", 2_000);
+    let key = p.key().to_owned();
+    let one = a.open_session(p.clone(), 1_000).unwrap();
+    let two = a.open_session(p, 1_000).unwrap();
+    assert!(a.person(Some(&format!("{COOKIE}={one}")), 1_999).is_some());
+    assert!(a.person(Some(&format!("{COOKIE}={two}")), 2_000).is_none());
+    assert!(
+        a.person(Some(&format!("{COOKIE}={one}")), 2_000).is_none(),
+        "the whole login ends, not the one browser"
+    );
+    assert!(
+        a.person_by_key(&key, 2_000).is_none(),
+        "nothing after the end"
+    );
+}
+
+#[test]
+fn neither_a_person_nor_the_auth_shows_the_token() {
+    let a = Auth::new(sites());
+    let p = signed_in("jules", "gho_secret", i64::MAX);
+    a.open_session(p.clone(), 1_000).unwrap();
+    let shown = format!("{p:?}");
+    assert!(!shown.contains("gho_secret"), "{shown}");
+    assert!(shown.contains("Secret"), "the token shows as a Secret");
+    assert!(!format!("{a:?}").contains("gho_secret"));
 }

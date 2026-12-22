@@ -22,11 +22,11 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use github_client::ports;
+use port_site::pass::{self, ASKABLE, Marked, marked};
 use queue::ticket;
 use tehas_ports::{
-    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
-    Sent, Site, TicketKey, TicketState, Unread, Within,
+    Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, PortName, Priority,
+    Report, Sent, Site, TicketKey, TicketState, Unread, Within,
 };
 
 /// The verb's usage, as the script's header says it.
@@ -41,12 +41,12 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
   comment <backlog-issue> <body-file>  comments on one backlog issue; it
                                        never writes anywhere else
   visibility <component>               prints private or public: private
-                                       only when GitHub answers a plain
+                                       only when the adapter answers a plain
                                        \"private\": true for its repository
 Severity: critical, high, medium or low.";
 
 /// GitHub failed.
-pub const GH_FAILED: u8 = 1;
+pub const ADAPTER_FAILED: u8 = 1;
 /// An open backlog issue has this title.
 pub const ALREADY_OPEN: u8 = 3;
 pub const BAD_USAGE: u8 = 64;
@@ -223,17 +223,15 @@ pub struct Stop {
 impl Stop {
     fn gh(why: String) -> Stop {
         Stop {
-            code: GH_FAILED,
+            code: ADAPTER_FAILED,
             why,
         }
     }
 
-    /// A body refused for a marker it holds, before any request.
-    fn marker(what: &str) -> Stop {
-        Stop {
-            code: MARKER,
-            why: format!("the body holds a marker of tehas or industry; not {what}"),
-        }
+    /// A text refused before any request for its markers, at the exit of
+    /// [`MARKER`].
+    fn marker(why: String) -> Stop {
+        Stop { code: MARKER, why }
     }
 }
 
@@ -351,10 +349,10 @@ pub fn uncertain(outcome: &Outcome) -> bool {
 async fn on<T: Send + 'static>(
     at: &impl Places,
     site: &Arc<dyn Site>,
-    run: impl FnOnce(&ports::Handles, &Actor, &mut Vec<Report>) -> Got<T> + Send + 'static,
+    run: impl FnOnce(&pass::Handles, &Actor, &mut Vec<Report>) -> Got<T> + Send + 'static,
 ) -> Got<T> {
     let by = crate::site::OPERATOR;
-    let (got, reports) = ports::blocking(site, at.caller(), move |h| {
+    let (got, reports) = pass::blocking(site, at.caller(), move |h| {
         let mut reports = Vec::new();
         let got = run(h, &by, &mut reports);
         Ok((got, reports))
@@ -367,6 +365,29 @@ async fn on<T: Send + 'static>(
 /// The site of `repo`, or why it could not be made, as a stop.
 fn reach(at: &impl Places, repo: &str) -> Result<Arc<dyn Site>, Stop> {
     at.site(repo).map_err(Stop::gh)
+}
+
+/// Why writing `texts` to `site` is refused: the site answers for each
+/// text, before any search, label or write, and nothing else of a text is
+/// asked. A site that cannot tell refuses too (rule 2), and so does a text
+/// too long to be asked about, each in words of its own.
+fn marker_stop(site: &dyn Site, place: &str, not: &str, texts: &[&str]) -> Option<Stop> {
+    texts.iter().find_map(|text| {
+        if text.len() > ASKABLE {
+            return Some(Stop::marker(format!(
+                "{place} is too long to be asked about markers of tehas or industry; not {not}"
+            )));
+        }
+        match marked(site, text) {
+            Marked::No => None,
+            Marked::Yes => Some(Stop::marker(format!(
+                "{place} holds a marker of tehas or industry; not {not}"
+            ))),
+            Marked::Untold => Some(Stop::marker(format!(
+                "{place}: the site could not be asked about markers of tehas or industry; not {not}"
+            ))),
+        }
+    })
 }
 
 /// Why a repository's search found nothing to give: its site could not
@@ -405,7 +426,7 @@ pub async fn search_in(
     let took = on(at, &site, move |h, by, reports| {
         let mut t = h.tickets(by)?;
         let got = t.search(&asked, within, open, first);
-        reports.extend(t.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *t));
         got
     })
     .await
@@ -459,7 +480,8 @@ pub async fn search(s: &Settings, at: &impl Places, words: &str) -> (Vec<Found>,
 
 /// Files `f` in the backlog. Refused first: a component the settings do
 /// not name, a severity, an empty title, a body or a title that looks like
-/// it holds a token or key. Then an open backlog issue of the same title
+/// it holds a token or key, a body or a title the backlog's site reads
+/// as holding a marker of ours. Then an open backlog issue of the same title
 /// stops it ([`ALREADY_OPEN`]); then the component's label is made or put
 /// back in its colour, and the issue is filed with its labels, which are
 /// asked for, not promised. The issue's link, or why not. A filing whose answer
@@ -484,10 +506,11 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         return Err(stop);
     }
     let text = filed_body(&f.text, s, &f.component);
-    if ports::holds_marker(&text) || ports::holds_marker(&f.title) {
-        return Err(Stop::marker("filed"));
-    }
     let backlog = s.backlog.as_str();
+    let site = reach(at, backlog)?;
+    if let Some(stop) = marker_stop(&site, "the body", "filed", &[&text, &f.title]) {
+        return Err(stop);
+    }
     let open = search_repo(
         at,
         backlog,
@@ -525,12 +548,11 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         target: None,
         parent: None,
     };
-    let site = reach(at, backlog)?;
     let filed = match on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let made = w.ensure_mark(&spec).map_err(|o| (o, true));
         let got = made.and_then(|()| w.file(&new).map_err(|o| (o, false)));
-        reports.extend(w.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *w));
         Ok(got)
     })
     .await
@@ -563,7 +585,9 @@ fn may_have_filed(backlog: &str, lost: &Outcome) -> Stop {
 }
 
 /// Comments on backlog issue `issue` with `text`, never anywhere else; the
-/// comment's link. A comment whose answer was lost is not posted again.
+/// comment's link. A text the backlog's site reads as holding a marker of
+/// ours is refused before the first request. A comment whose answer was
+/// lost is not posted again.
 pub async fn comment(
     s: &Settings,
     at: &impl Places,
@@ -573,8 +597,10 @@ pub async fn comment(
     if let Some(stop) = secret("the body", text, "posted") {
         return Err(stop);
     }
-    if ports::holds_marker(text) {
-        return Err(Stop::marker("posted"));
+    let backlog = s.backlog.as_str();
+    let site = reach(at, backlog)?;
+    if let Some(stop) = marker_stop(&site, "the body", "posted", &[text]) {
+        return Err(stop);
     }
     let Some(key) = std::num::NonZeroU64::new(issue).map(TicketKey::Number) else {
         return Err(Stop {
@@ -582,13 +608,11 @@ pub async fn comment(
             why: USAGE.to_owned(),
         });
     };
-    let backlog = s.backlog.as_str();
-    let site = reach(at, backlog)?;
     let body = text.to_owned();
     let posted = on(at, &site, move |h, by, reports| {
         let mut w = h.ticket_writes(by)?;
         let got = w.note(&key, &body, &[]);
-        reports.extend(w.take_reports());
+        reports.extend(crate::site::taken(PortName::Tickets, &mut *w));
         got
     })
     .await;
@@ -612,7 +636,7 @@ async fn private(at: &impl Places, repo: &str) -> Result<bool, String> {
     on(at, &site, |h, by, reports| {
         let mut c = h.code_host(by)?;
         let got = c.facts();
-        reports.extend(c.take_reports());
+        reports.extend(crate::site::taken(PortName::CodeHost, &mut *c));
         got
     })
     .await
@@ -679,15 +703,11 @@ pub async fn run(
             if let Some(why) = secret(&body.display().to_string(), &text, "filed") {
                 return stop(err, why);
             }
-            if ports::holds_marker(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} holds a marker of tehas or industry; not filed",
-                        body.display()
-                    ),
-                );
-                return MARKER;
+            match reach(at, s.backlog.as_str())
+                .map(|site| marker_stop(&site, &body.display().to_string(), "filed", &[&text]))
+            {
+                Ok(Some(why)) | Err(why) => return stop(err, why),
+                Ok(None) => {}
             }
             let finding = Finding {
                 component: component.clone(),
@@ -711,15 +731,11 @@ pub async fn run(
             if let Some(why) = secret(&body.display().to_string(), &text, "posted") {
                 return stop(err, why);
             }
-            if ports::holds_marker(&text) {
-                say(
-                    err,
-                    &format!(
-                        "{} holds a marker of tehas or industry; not posted",
-                        body.display()
-                    ),
-                );
-                return MARKER;
+            match reach(at, s.backlog.as_str())
+                .map(|site| marker_stop(&site, &body.display().to_string(), "posted", &[&text]))
+            {
+                Ok(Some(why)) | Err(why) => return stop(err, why),
+                Ok(None) => {}
             }
             match comment(s, at, *issue, &text).await {
                 Ok(link) => {

@@ -11,3 +11,14 @@ pub fn workshop(home: &Path) -> Command {
     c.env("HOME", home);
     c
 }
+
+/// `industry-workshop` as the agent's unit starts it: under
+/// `setpriv --no-new-privs`, so it and all it starts can gain no privilege,
+/// as `NoNewPrivileges=yes` makes it. The agent's verb reads that of its own
+/// process and starts no pi without it.
+pub fn workshop_fenced(home: &Path) -> Command {
+    let mut c = Command::new("setpriv");
+    c.args(["--no-new-privs", env!("CARGO_BIN_EXE_industry-workshop")]);
+    c.env("HOME", home);
+    c
+}

@@ -77,12 +77,15 @@ impl Pattern {
 /// files, the workspace manifest and README, the example settings, the
 /// scripts, the workflows, the skills and the deploy files. The architecture
 /// script and its tests are tehas-standard's, the same bytes in every
-/// repository, so this repository's retired words do not bind them.
+/// repository, so this repository's retired words do not bind them. The
+/// RipHub counter and its cases name the words they count, retired ones
+/// among them, as the patterns and samples of the count.
 fn scanned(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["crates", "testing", ..] => false,
         ["scripts", "architecture.py" | "architecture_test.py"] => false,
+        ["scripts", "riphub-count.py" | "riphub_count_test.py"] => false,
         ["crates", _, "src" | "assets", _, ..] => true,
         ["crates", _, "Cargo.toml" | "build.rs" | "askama.toml"] => true,
         ["Cargo.toml" | "README.md"] => true,

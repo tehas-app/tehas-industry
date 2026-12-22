@@ -1,24 +1,48 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/adapter-routes.schema.json",
-  "title": "The GitHub adapter's port mapping",
-  "description": "The route table of the GitHub adapter (#3326): mapping 1 of the adapter's port. The plugin renders it, and its release carries it as dist/routes.json. The factory reads it only from the released package, by its vetted hash (#3345), never a hand-written copy. Every object is closed. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it, so a field the plugin adds is added here first. Its enums are closed and fail closed, with no room for a value they do not name: a table with a new value needs a newer factory. tehas plugin check accepts it at dist/routes.json and nowhere else (console/core/src/plugin/dist.rs). A graphql route names a persisted operation: its document is in dist/operations.json under api/adapter-operations.schema.json, with the same name.",
+  "title": "The adapter's port mapping",
+  "description": "The route table of an adapter: mapping 1 of the adapter's ports. The plugin renders it, and its release carries it as dist/routes.json. The factory reads it only from the released package, by its vetted hash (#3345), never a hand-written copy. Every object is closed. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it, so a field the plugin adds is added here first. Its enums are closed and fail closed, with no room for a value they do not name: a table with a new value needs a newer factory. tehas plugin check accepts it at dist/routes.json and nowhere else (console/core/src/plugin/dist.rs). A route that persists names a persisted operation: its document is in dist/operations.json under api/adapter-operations.schema.json, with the same name. The source word `carried` names the one figure a write takes from the answer of a read this very call made: it stands alone, typed number, on a write alone, on the one remove route and variable the vetted entry's reach names as the carrier of its chosen row, and never on a read and never on a read route. It is no general licence: a second carrier, a carrier of another type, a carrier named by no reach, or a carrier anywhere else refuses the table, and the host holds every carried send to the call's own reading and refuses it whole, before the send, when that reading does not answer this very figure.",
   "type": "object",
-  "required": ["mapping", "origins", "routes"],
+  "required": [
+    "mapping",
+    "origins",
+    "routes"
+  ],
   "additionalProperties": false,
   "properties": {
-    "mapping": {"const": 1},
+    "mapping": {
+      "const": 1
+    },
     "origins": {
       "type": "array",
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["id", "host", "credential"],
+        "required": [
+          "id",
+          "host",
+          "credential"
+        ],
         "additionalProperties": false,
         "properties": {
-          "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-          "host": {"type": "string", "pattern": "^[a-z0-9.-]+$"},
-          "credential": {"enum": ["factory", "person", "none"]}
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "host": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+$"
+          },
+          "credential": {
+            "enum": [
+              "factory",
+              "person",
+              "none",
+              "app",
+              "taken"
+            ]
+          }
         }
       }
     },
@@ -27,27 +51,76 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["operation", "kind", "origin", "pools", "credential"],
+        "required": [
+          "operation",
+          "kind",
+          "origin",
+          "pools",
+          "credential"
+        ],
         "additionalProperties": false,
-        "if": {"properties": {"kind": {"const": "graphql"}}},
-        "else": {"not": {"required": ["type"]}},
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "graphql"
+            }
+          }
+        },
+        "else": {
+          "not": {
+            "required": [
+              "type"
+            ]
+          }
+        },
         "properties": {
-          "operation": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"},
-          "kind": {"enum": ["rest", "graphql", "sink"]},
+          "operation": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"
+          },
+          "kind": {
+            "enum": [
+              "rest",
+              "graphql",
+              "sink"
+            ]
+          },
           "type": {
             "description": "A graphql route's operation type, which its document's own type must equal: query or mutation. A graphql route that leaves it out is a query, and no other kind of route has it.",
-            "enum": ["query", "mutation"]
+            "enum": [
+              "query",
+              "mutation"
+            ]
           },
-          "method": {"enum": ["GET", "POST", "PATCH", "PUT", "DELETE"]},
-          "path": {"type": "string", "pattern": "^/"},
-          "origin": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "method": {
+            "enum": [
+              "GET",
+              "POST",
+              "PATCH",
+              "PUT",
+              "DELETE"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "origin": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
           "keys": {
             "type": "array",
             "items": {
               "type": "array",
               "prefixItems": [
-                {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
-                {"type": "string"}
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                {
+                  "type": "string"
+                }
               ],
               "minItems": 2,
               "maxItems": 2
@@ -56,34 +129,106 @@
           "pools": {
             "type": "array",
             "minItems": 1,
-            "items": {"enum": ["calls", "priced", "search", "writes"]}
+            "items": {
+              "enum": [
+                "calls",
+                "priced",
+                "search",
+                "writes"
+              ]
+            }
           },
-          "credential": {"enum": ["factory", "person", "none"]},
-          "accept": {"type": "string"},
-          "expect_size": {"type": "string"},
-          "limit": {"type": "string"},
+          "credential": {
+            "enum": [
+              "factory",
+              "person",
+              "none",
+              "app",
+              "taken"
+            ]
+          },
+          "accept": {
+            "type": "string"
+          },
+          "expect_size": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "string"
+          },
           "when": {
             "type": "object",
-            "required": ["after", "status"],
+            "required": [
+              "after",
+              "status"
+            ],
             "additionalProperties": false,
             "properties": {
-              "after": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"},
-              "status": {"type": "integer", "minimum": 100, "maximum": 599}
+              "after": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"
+              },
+              "status": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              }
             }
           },
           "variables": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["name", "ty", "source"],
+              "required": [
+                "name",
+                "ty",
+                "source"
+              ],
               "additionalProperties": false,
               "properties": {
-                "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]*$"
+                },
                 "ty": {
-                  "description": "The variable's type, a word of the contract's list (host/docs/contract.md): number, bigid, sha, ref, tag, label, login, datetime, text(max), bool, id, list(ty), and any of them with ? after it for a value that may be null.",
+                  "description": "The variable's type, a word of the contract's list (host/docs/contract.md): number, bigid, sha, ref, tag, filename (1 to 255 bytes of visible ASCII, no /, ?, #, % or \\, never the lone . or .., so a name the site itself writes percent encoded is refused), label, login, datetime, text(max), bool, cursor (one to two hundred fifty-six of the page mark's characters, 1 to 256 of [A-Za-z0-9+/=_-]), word (a letter or underscore, then letters, digits, _ and -, to 64 of them), code (letters, digits, dash and underscore, 1 to 256), link (an https address of visible characters, body only), client (1 to 255 visible ASCII, body only), list(ty), and any of them with ? after it for a value that may be null. The four credential words word, client, code and link are filled by the host alone: each stands bare, never inside list() and never with ?, and only on a variable whose source is instance, taken or holder, never on adapter, argument or intent and never as an intent field's ty.",
                   "type": "string"
                 },
-                "source": {"enum": ["instance", "argument", "intent"]}
+                "source": {
+                  "enum": [
+                    "instance",
+                    "argument",
+                    "intent",
+                    "adapter",
+                    "carried",
+                    "taken",
+                    "holder"
+                  ]
+                },
+                "words": {
+                  "description": "The rows that turn the caller's words into the site's for this variable: each row names a kind the caller's rule makes, by the word the call gives it, and the site's word it stands for. A variable with rows fills every word of the call through them, in the table's order: a word no row names leaves the route out of the call, as a value the call does not give does. A variable of none fills verbatim, as it always did. Only a variable the call fills has rows: the instance's word and the component's are turned by no table.",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind",
+                      "word"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "description": "The kind the caller's rule makes, in its own word: a word of the happened kinds of api/adapter/adapter.wit. The reader holds the list.",
+                        "type": "string",
+                        "pattern": "^[a-z][a-z-]*$"
+                      },
+                      "word": {
+                        "description": "The site's word the row stands for.",
+                        "type": "string",
+                        "pattern": "^[A-Z][A-Z0-9_]*$"
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -93,27 +238,64 @@
     "methods": {
       "description": "Each port method the adapter supports, by its name, such as code-host-writes.mark_change: its credential kind, the most writes one call of it may make, a conditional one too, the route operations it may send, and for a write method its typed intent. A method the table leaves out is unsupported.",
       "type": "object",
-      "propertyNames": {"pattern": "^[a-z][a-z-]*\\.[a-z_]+$"},
+      "propertyNames": {
+        "pattern": "^[a-z][a-z-]*\\.[a-z_]+$"
+      },
       "additionalProperties": {
         "type": "object",
-        "required": ["credential", "writes", "operations"],
+        "required": [
+          "credential",
+          "writes",
+          "operations"
+        ],
         "additionalProperties": false,
-        "if": {"properties": {"writes": {"const": 0}}},
-        "then": {"not": {"required": ["intent"]}},
+        "if": {
+          "properties": {
+            "writes": {
+              "const": 0
+            }
+          }
+        },
+        "then": {
+          "not": {
+            "required": [
+              "intent"
+            ]
+          }
+        },
         "properties": {
-          "credential": {"enum": ["factory", "person", "none"]},
-          "writes": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+          "credential": {
+            "enum": [
+              "factory",
+              "person",
+              "none",
+              "app",
+              "taken"
+            ]
+          },
+          "writes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
           "operations": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"}
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_.]*$"
+            }
           },
           "intent": {
             "description": "A write method's typed intent (spec 10.3): each field core sends with a call of it, such as change, by its name, with its type, a ty word of the contract's list as a variable's. The list is closed: a call whose intent holds a field it does not name, or a value outside the field's type, is refused. A method of no writes has none.",
             "type": "object",
-            "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
-            "additionalProperties": {"type": "string"}
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       }

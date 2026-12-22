@@ -9,8 +9,8 @@ use factory_api::{Cycle, CycleKind, History, HistoryLines, Status};
 use queue::ticket::READY;
 use queue::{BlockedLink, Linked, Says};
 use tehas_ports::{
-    AccountKind, Act, At, BlockerState, ChangeState, Comment, Happened, Item, Mark, Ref, State,
-    TicketDigest, TicketEvent, TicketKey, TicketState, WorkItem,
+    AccountKind, Act, At, BlockerState, ChangeState, Comment, Got, Happened, Item, Mark, Named,
+    Ref, State, TicketDigest, TicketEvent, TicketKey, TicketState, WorkItem,
 };
 
 use crate::facts::{APPROVE, NEEDS_PERSON};
@@ -298,7 +298,7 @@ pub fn label_changes(
 pub fn park_comment(comments: &[Comment]) -> String {
     comments
         .iter()
-        .rfind(|c| github_client::ports::names_handoff(&c.body) || c.body.contains("cycle stopped"))
+        .rfind(|c| crate::pulls::names_handoff(&c.body) || c.body.contains("cycle stopped"))
         .map_or_else(|| "none".to_owned(), |c| c.body.chars().take(900).collect())
 }
 
@@ -368,7 +368,7 @@ impl Part {
 }
 
 /// A part of `repo` when that names another repository than `own`, else
-/// of the epic's own. `repo` is already checked as `owner/name`.
+/// of the epic's own. `repo` is a project as its site names it.
 fn part_of(repo: &str, number: u64, own: &str) -> Part {
     let repo = repo.to_ascii_lowercase();
     if repo == own.to_ascii_lowercase() {
@@ -379,106 +379,6 @@ fn part_of(repo: &str, number: u64, own: &str) -> Part {
             number,
         }
     }
-}
-
-/// A character GitHub allows in an owner's or a repository's name.
-fn name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
-}
-
-/// `owner/name` when `s` is exactly that.
-fn repo_name(s: &str) -> Option<&str> {
-    let (o, n) = s.split_once('/')?;
-    let ok = |p: &str| !p.is_empty() && p.chars().all(name_char);
-    (ok(o) && ok(n) && n != "." && n != "..").then_some(s)
-}
-
-/// The digits that open `s`, as a number, when what follows them ends the
-/// word: `#2457c5` is a colour and `#12_x` a name, not references.
-fn number_at(s: &str) -> Option<u64> {
-    let len = s.bytes().take_while(u8::is_ascii_digit).count();
-    let after = s[len..].chars().next();
-    if len == 0 || len > 9 || after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
-    s[..len].parse().ok().filter(|n| *n > 0)
-}
-
-/// The text of `line` outside its code spans: GitHub links no reference in
-/// code, and a stylesheet or a command quoted there is where a `#` and
-/// digits are expected.
-fn outside_code(line: &str) -> String {
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some(at) = rest.find('`') {
-        out.push_str(&rest[..at]);
-        let ticks = rest[at..].bytes().take_while(|b| *b == b'`').count();
-        let fence = &rest[at..at + ticks];
-        let after = &rest[at + ticks..];
-        match after.find(fence) {
-            Some(end) => {
-                out.push(' ');
-                rest = &after[end + ticks..];
-            }
-            None => {
-                out.push_str(fence);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The references in one line of an epic's body, as GitHub links them: a
-/// bare `#n` of the epic's own repository, `owner/name#n`, and an issue's
-/// or a pull request's address on github.com. `own` is the epic's
-/// `owner/name`. A `#` after a letter, `/`, `&` or `=` begins no reference:
-/// a fragment, an entity or a value.
-pub fn references(line: &str, own: &str) -> Vec<Part> {
-    let text = outside_code(line);
-    let mut found: Vec<(usize, Part)> = Vec::new();
-    for (at, _) in text.match_indices('#') {
-        let Some(n) = number_at(&text[at + 1..]) else {
-            continue;
-        };
-        let before = &text[..at];
-        // The character that ends the word may be wider than a byte, as a
-        // quote mark in `“#12”` is.
-        let word_at = before
-            .char_indices()
-            .rfind(|(_, c)| !(name_char(*c) || *c == '/'))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let word = &before[word_at..];
-        if word.is_empty() {
-            let prev = before.chars().next_back();
-            if prev.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '&' | '=' | '/'))) {
-                found.push((at, Part::own(n)));
-            }
-        } else if let Some(repo) = repo_name(word) {
-            found.push((at, part_of(repo, n, own)));
-        }
-    }
-    for (at, _) in text.match_indices("github.com/") {
-        if text[..at].ends_with(|c: char| name_char(c) && c != '.') {
-            continue;
-        }
-        let mut seg = text[at + "github.com/".len()..].splitn(4, '/');
-        let (Some(o), Some(r), Some(kind), Some(rest)) =
-            (seg.next(), seg.next(), seg.next(), seg.next())
-        else {
-            continue;
-        };
-        let repo = format!("{o}/{r}");
-        if !matches!(kind, "issues" | "pull") || repo_name(&repo).is_none() {
-            continue;
-        }
-        if let Some(n) = number_at(rest) {
-            found.push((at, part_of(&repo, n, own)));
-        }
-    }
-    found.sort_by_key(|(at, _)| *at);
-    found.into_iter().map(|(_, p)| p).collect()
 }
 
 /// A body's list items outside fenced code: lines that start with `- `,
@@ -512,18 +412,38 @@ fn list_items(body: &str) -> Vec<&str> {
     items
 }
 
-/// The references of a body's list items, and how many items name none.
-fn listed(body: &str, own: &str) -> (Vec<Part>, usize) {
+/// The parts a body's list items name, as `names` reads a text, and how many
+/// items name none. Each item is read by itself: a stray backtick of one
+/// would pair with the next one's. An item without a digit names no number
+/// and is not asked about. Err: a reading failed, which is never an item
+/// that names nothing.
+fn listed(
+    body: &str,
+    own: &str,
+    names: impl Fn(&str) -> Got<Vec<Named>>,
+) -> Got<(Vec<Part>, usize)> {
     let mut found = Vec::new();
     let mut bare = 0;
     for item in list_items(body) {
-        let refs = references(item, own);
-        if refs.is_empty() {
+        let named = if item.contains(|c: char| c.is_ascii_digit()) {
+            names(item)?
+        } else {
+            Vec::new()
+        };
+        let before = found.len();
+        found.extend(named.iter().filter_map(|n| {
+            let number = match &n.item {
+                Item::Ticket(TicketKey::Number(no)) => no.get(),
+                Item::Change(no) => no.get(),
+                Item::Ticket(TicketKey::Key(_)) => return None,
+            };
+            Some(part_of(n.project.as_str(), number, own))
+        }));
+        if found.len() == before {
             bare += 1;
         }
-        found.extend(refs);
     }
-    (found, bare)
+    Ok((found, bare))
 }
 
 /// A part an epic lists.
@@ -553,7 +473,7 @@ impl Listed {
 pub enum Source {
     SubIssues,
     Marker,
-    /// The references of the body's list items: the epic has neither
+    /// The items the body's list names: the epic has neither
     /// sub-issues nor a marker.
     List,
 }
@@ -564,7 +484,8 @@ pub struct Epic {
     pub title: String,
     pub parts: Vec<Listed>,
     pub source: Source,
-    /// The body's list items that name no issue.
+    /// The body's list items that name no issue, counted where the list is
+    /// the source.
     pub bare_items: usize,
 }
 
@@ -591,9 +512,10 @@ impl Epic {
 }
 
 /// The epic's title and its parts in order: its sub-issues, else the issues
-/// its own blocked marker names, else the references of its body's list
-/// items. `own` is the epic's `owner/name`.
-pub fn epic(item: &WorkItem, own: &str) -> Epic {
+/// its own blocked marker names, else the items its body's list names. `own`
+/// is the epic's `owner/name`. `names` reads what a text names, as the site
+/// does, and is asked for the list alone. Err: such a reading failed.
+pub fn epic(item: &WorkItem, own: &str, names: impl Fn(&str) -> Got<Vec<Named>>) -> Got<Epic> {
     let t = &item.ticket;
     let sub: Vec<Listed> = t
         .parts
@@ -614,25 +536,26 @@ pub fn epic(item: &WorkItem, own: &str) -> Epic {
         .into_iter()
         .map(|n| Listed::Number(Part::own(n)))
         .collect();
-    let (list, bare_items) = listed(&t.text, own);
-    let (parts, source) = if !sub.is_empty() {
-        (sub, Source::SubIssues)
+    let (parts, source, bare_items) = if !sub.is_empty() {
+        (sub, Source::SubIssues, 0)
     } else if !mark.is_empty() {
-        (mark, Source::Marker)
+        (mark, Source::Marker, 0)
     } else {
-        (list.into_iter().map(Listed::Number).collect(), Source::List)
+        let (list, bare) = listed(&t.text, own, names)?;
+        let list = list.into_iter().map(Listed::Number).collect();
+        (list, Source::List, bare)
     };
     let mut seen = HashSet::new();
     let parts = parts
         .into_iter()
         .filter(|p| seen.insert(p.clone()))
         .collect();
-    Epic {
+    Ok(Epic {
         title: t.digest.title.clone(),
         parts,
         source,
         bare_items,
-    }
+    })
 }
 
 /// What the chain found for one part.
@@ -694,7 +617,9 @@ pub fn part_line(name: &str, found: &Found, repo: &str, closed: &BTreeSet<u64>) 
             return format!("{name} not found: no issue or pull request has this number");
         }
         Found::NoRepository => {
-            return format!("{name} not found: GitHub shows no such repository to this token");
+            return format!(
+                "{name} not found: the code host shows no such repository to this token"
+            );
         }
         Found::Change { state, title } => {
             return format!(

@@ -28,26 +28,27 @@
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
 //!   filed there with their own token, `{"url", "number", "repo",
-//!   "private"}`.
+//!   "private"}`. A workshop with no Obeya set up keeps no site of
+//!   `report::REPO`, and refuses with `report::NO_OBEYA`.
 //!
-//! Every call goes through tehas's ports as the person (I4 slice 20b): the
-//! ticket's history on its factory's site, and the report on a site of
-//! `report::REPO` of its own, never as the App.
+//! The reads go through tehas's ports on the factory's site as the App. A
+//! filing of the report is a press as the person, whose token the
+//! workshop's lender lends to the adapter host for the pass alone.
 
 use std::num::NonZeroU32;
 
-use github_client::ports::WORKSHOP_REPORT;
+use port_site::{callers, pass};
 use tehas_ports::{
-    Actor, BoardAsk, Body, Depth, HappenedKind, NewTicket, Outcome, PersonKey, Priority, Site,
-    Unread, Window, WorkItem,
+    Actor, BoardAsk, Body, Depth, HappenedKind, NewTicket, Outcome, Priority, Site, Unread, Window,
+    WorkItem,
 };
 
 use super::*;
 use crate::report;
 use mcp::FactoryTool;
 use workshop_sync::Event;
-use workshop_sync::github::Speaker;
 use workshop_sync::obeya as rules;
+use workshop_sync::open_work::Speaker;
 
 /// How many of the newest comments, and of the newest marks put on and of
 /// those taken off, are read. Past them the oldest are left out, and the
@@ -65,26 +66,28 @@ const REPORTERS_KEEP: i64 = 10 * 60;
 const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
 const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
-const UNASKED: &str = "GitHub could not say whether your account can open issues there.";
 const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
+
+/// What a person is told when nobody could say whether they may file.
+fn unasked() -> String {
+    format!(
+        "{} could not say whether your account can open issues there.",
+        port_site::entry::label()
+    )
+}
 
 impl App {
     /// `GET .../ticket/<n>/debug`: what the forge, industry's store and the
     /// factory API say happened to ticket `n`, oldest first. What could not
     /// be read is named in `unread`, never guessed.
-    pub(super) async fn obeya_debug(
-        &self,
-        f: &str,
-        n: &str,
-        person: &auth::Person,
-    ) -> Response<Out> {
+    pub(super) async fn obeya_debug(&self, f: &str, n: &str) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Some(auth) = self.auth.get() else {
+        if self.auth.get().is_none() {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
+        }
         let issue = match self.read_issue(t, setup, n, Age::Recent).await {
             Ok(Some(i)) => i,
             Ok(None) => return error(StatusCode::NOT_FOUND, NO_TICKET),
@@ -96,7 +99,6 @@ impl App {
         let Some(site) = self.tickets.get().and_then(|t| t.sites.get(f)).cloned() else {
             return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
         };
-        let key = self.hold_person(person);
         let consoles = self.consoles.get().and_then(|c| c.get(f)).cloned();
         let factory = async {
             let Some(c) = consoles else {
@@ -107,18 +109,14 @@ impl App {
             };
             tokio::join!(waited(c.session_lines(n)), waited(c.status()))
         };
-        let (timeline, (sessions, status)) = tokio::join!(timeline(&site, key, n), factory);
+        let (timeline, (sessions, status)) = tokio::join!(timeline(&site, n), factory);
         let timeline = match timeline {
             Ok(Some(t)) => t,
             Ok(None) | Err(Outcome::NotFound) => return error(StatusCode::NOT_FOUND, NO_TICKET),
-            Err(Outcome::SignedOut) => {
-                auth.end_login(&person.login);
-                return error(StatusCode::UNAUTHORIZED, "sign in first");
-            }
             Err(o) => {
                 eprintln!(
                     "industry-workshop: {f} #{n}: the timeline: {}",
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
                 return error(StatusCode::BAD_GATEWAY, UNREAD_TIMELINE);
             }
@@ -198,7 +196,7 @@ impl App {
             return Ok(*got);
         }
         let me = Actor::Person(self.hold_person(person));
-        let asked = github_client::ports::blocking(&site, WORKSHOP_REPORT, move |h| {
+        let asked = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
             h.code_host(&me)?.facts()
         })
         .await;
@@ -213,9 +211,9 @@ impl App {
                 eprintln!(
                     "industry-workshop: {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
-                return Err(refuse(StatusCode::BAD_GATEWAY, UNASKED));
+                return Err(refuse(StatusCode::BAD_GATEWAY, &unasked()));
             }
         };
         lock(&self.reporters).insert(key, (at, got));
@@ -266,6 +264,11 @@ impl App {
             Ok(r) => r,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
+        // A workshop with no Obeya set up keeps no report site: the person
+        // is told so, and nothing is asked or filed.
+        if self.report_site.get().is_none() {
+            return error(StatusCode::FORBIDDEN, report::NO_OBEYA);
+        }
         let private = match self.reporter(person, true).await {
             Ok(Some(p)) => p,
             Ok(None) => return error(StatusCode::FORBIDDEN, &report::cannot_file()),
@@ -285,12 +288,12 @@ impl App {
             target: None,
             parent: None,
         };
-        let filed = github_client::ports::blocking(&site, WORKSHOP_REPORT, move |h| {
+        let filed = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
             h.ticket_writes(&me)?.file(&new)
         })
         .await;
         match filed {
-            Ok(posted) => match workshop_sync::github::number_of(&posted.id) {
+            Ok(posted) => match workshop_sync::open_work::number_of(&posted.id) {
                 Some(number) => json_answer(
                     StatusCode::OK,
                     &json!({"url": posted.link.as_str(), "number": number,
@@ -310,7 +313,7 @@ impl App {
                 eprintln!(
                     "industry-workshop: filing in {}: {}",
                     report::REPO,
-                    workshop_sync::github::outcome_clause(&o, Speaker::Operator)
+                    workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
                 error(StatusCode::BAD_GATEWAY, NOT_FILED)
             }
@@ -326,13 +329,11 @@ async fn waited<T>(read: workshop_sync::ticket_chat::Fut<'_, T>) -> Result<T, St
 }
 
 /// Ticket `n`'s comments and the marks put on and taken off it, the
-/// newest [`TIMELINE`] of each, read as the person through the factory's
-/// site; None when there is no such ticket.
-async fn timeline(
-    site: &Arc<dyn Site>,
-    person: PersonKey,
-    n: u64,
-) -> Result<Option<WorkItem>, Outcome> {
+/// newest [`TIMELINE`] of each, read as the App through the factory's
+/// site, once the reader's gate has said the person may see the debug
+/// output: the host refuses the board to a person's handle, so this read
+/// has no person's spelling. None when there is no such ticket.
+async fn timeline(site: &Arc<dyn Site>, n: u64) -> Result<Option<WorkItem>, Outcome> {
     let Some(key) = ticket_chat::key(n) else {
         return Ok(None);
     };
@@ -341,8 +342,8 @@ async fn timeline(
         (HappenedKind::Marked, Window::Last(TIMELINE)),
         (HappenedKind::Unmarked, Window::Last(TIMELINE)),
     ];
-    let got = github_client::ports::blocking(site, WORKSHOP_REPORT, move |h| {
-        let mut board = h.board(&Actor::Person(person))?;
+    let got = pass::blocking(site, callers::WORKSHOP_REPORT, move |h| {
+        let mut board = h.board(&Actor::Ours(tehas_ports::Scope::Read))?;
         match board.work_item(&key, &ask) {
             // A comment too large to give whole: every comment cut to the
             // adapter's bound, and the answer says `capped`.

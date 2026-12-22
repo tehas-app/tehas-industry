@@ -42,7 +42,7 @@ fn facts(now: &Ticket) -> Facts<'_> {
 fn running() -> Running {
     Running {
         issue: 398,
-        since: at(T0),
+        since: Some(at(T0)),
         step: Some("lens-review".to_owned()),
         step_number: Some(9),
         step_total: Some(11),
@@ -821,6 +821,33 @@ fn the_factory_updating_its_pull_request() {
     assert!(part(&parts(&v), "since").is_none(), "no run, no time");
 }
 
+/// A cycle the factory gave no start is one running with no age: the
+/// status view shows the age as unknown and keeps the rest of the line
+/// (tehas-industry#2838).
+#[test]
+fn an_updating_cycle_with_no_start_shows_its_age_as_unknown() {
+    let run = Running {
+        since: None,
+        ..running()
+    };
+    let v = shown(&Facts {
+        run: Some(&run),
+        ..facts(&Ticket::Refreshing)
+    });
+    assert_eq!(what(&v), "The factory is updating the pull request");
+    assert!(part(&parts(&v), "since").is_none(), "no age is shown");
+    assert_eq!(
+        part(&parts(&v), "text")
+            .map(|p| p["text"].as_str().unwrap().to_owned())
+            .as_deref(),
+        Some("The factory did not say when this update started.")
+    );
+    // The other fields of the cycle still hold the line: it is an update
+    // running, not a lost one.
+    assert_eq!(marks(&v), ["done", "done", "done", "done", "now", "todo"]);
+    assert_eq!(v["detail"]["tone"], "review");
+}
+
 #[test]
 fn retried_after_a_stop_shows_the_new_run_and_no_red() {
     let mut history = planned();
@@ -946,7 +973,11 @@ fn the_place_is_the_start_order_of_what_can_start() {
 /// Ticket 1 as the board reads it: closed or open, with `marks`, in the
 /// target "0.9 Ripeä Ilves", closed twice, by `first` and then by
 /// `teammate`, and closed by the changes `prs`.
-fn issue(open: bool, marks: &[&str], prs: &[(u64, ChangeState)]) -> tehas_ports::WorkItem {
+fn issue(
+    open: bool,
+    marks: &[tehas_ports::Mark],
+    prs: &[(u64, ChangeState)],
+) -> tehas_ports::WorkItem {
     use tehas_ports::{CloseReason, Happened};
     let mut world = tehas_ports::fake::World::new().target("t1", "0.9 Ripeä Ilves", None);
     for (no, state) in prs {
@@ -956,7 +987,7 @@ fn issue(open: bool, marks: &[&str], prs: &[(u64, ChangeState)]) -> tehas_ports:
     let world = world.ticket(1, |t| {
         let mut t = t.target("t1");
         for m in marks {
-            t = t.mark(github_client::ports::mark_of(m));
+            t = t.mark(m.clone());
         }
         if !open {
             let closed = || Happened::Closed {
@@ -998,7 +1029,11 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
     let v = serde_json::to_value(line).unwrap();
     assert!(v.to_string().contains("by jules"), "{v}");
 
-    let open = issue(true, &["tehas:awaiting-merge"], &[(462, ChangeState::Open)]);
+    let open = issue(
+        true,
+        &[tehas_ports::Mark::State(tehas_ports::State::AwaitingMerge)],
+        &[(462, ChangeState::Open)],
+    );
     let pr = ticket_chat::pull_request(&open).unwrap();
     assert_eq!((pr.no.get(), &pr.state), (462, &ChangeState::Open));
     assert_eq!(
@@ -1015,34 +1050,44 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
     assert_eq!(ticket_chat::pull_request(&none), None);
     assert!(!ticket_chat::shipped(&none, None));
     assert!(ticket_chat::shipped(
-        &issue(false, &["tehas:shipped"], &[]),
+        &issue(
+            false,
+            &[tehas_ports::Mark::State(tehas_ports::State::Shipped)],
+            &[]
+        ),
         None
     ));
 }
 
 #[test]
-fn a_plan_label_is_a_planning_flow() {
+fn a_plan_mark_is_a_planning_flow() {
     use workshop_sync::ticket_chat;
     assert!(ticket_chat::planning_labels(&issue(
         true,
-        &["tehas:plan"],
+        &[tehas_ports::Mark::Act(tehas_ports::Act::Plan)],
         &[]
     )));
     assert!(ticket_chat::planning_labels(&issue(
         true,
-        &["tehas:refine", "tehas:question"],
+        &[
+            tehas_ports::Mark::Act(tehas_ports::Act::Refine),
+            tehas_ports::Mark::State(tehas_ports::State::Question),
+        ],
         &[]
     )));
     assert!(!ticket_chat::planning_labels(&issue(
         true,
-        &["tehas:ready", "tehas:question"],
+        &[
+            tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+            tehas_ports::Mark::State(tehas_ports::State::Question),
+        ],
         &[]
     )));
 }
 
 #[test]
 fn a_pull_request_from_the_history_is_one_on_github_only() {
-    let pr = workshop_sync::pr_of_url("https://github.com/acme/widget/pull/9").unwrap();
+    let pr = workshop_sync::change_of_link("https://github.com/acme/widget/pull/9").unwrap();
     assert_eq!(
         (pr.number(), pr.url()),
         (9, "https://github.com/acme/widget/pull/9")
@@ -1056,13 +1101,13 @@ fn a_pull_request_from_the_history_is_one_on_github_only() {
         "https://github.com/acme/wid get/pull/9",
         "https://github.com/acme/widget/pull/",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad}");
     }
 }
 
 #[test]
 fn a_pull_request_from_the_history_is_its_plain_page_alone() {
-    let pr = workshop_sync::pr_of_url("https://github.com/Acme/Wid_get.2/pull/12").unwrap();
+    let pr = workshop_sync::change_of_link("https://github.com/Acme/Wid_get.2/pull/12").unwrap();
     assert_eq!(
         (pr.number(), pr.url()),
         (12, "https://github.com/Acme/Wid_get.2/pull/12")
@@ -1083,29 +1128,25 @@ fn a_pull_request_from_the_history_is_its_plain_page_alone() {
         "https://github.com/acme/widget/pull/9\n",
         "https://github.com/acme/widget/pull/-9",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad:?}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad:?}");
     }
 }
 
-/// The number is one to nine digits with no leading zero, and an owner or
-/// repository of `.` or `..` passes the name rule, where the remote readers
-/// refuse both and the deck and the ticket page take any digits.
+/// The number is one to nine digits with no leading zero, and the names
+/// follow the rule of the ports' reader, which takes none of dots alone.
 #[test]
-fn a_pull_request_number_and_name_follow_their_own_rule_today() {
-    for (url, number) in [
-        ("https://github.com/acme/widget/pull/999999999", 999_999_999),
-        ("https://github.com/../widget/pull/9", 9),
-        ("https://github.com/acme/./pull/9", 9),
-    ] {
-        let pr = workshop_sync::pr_of_url(url).unwrap_or_else(|| panic!("{url}"));
-        assert_eq!((pr.number(), pr.url()), (number, url));
-    }
+fn a_pull_request_number_is_at_most_nine_digits_and_its_names_are_names() {
+    let url = "https://github.com/acme/widget/pull/999999999";
+    let pr = workshop_sync::change_of_link(url).expect("nine digits");
+    assert_eq!((pr.number(), pr.url()), (999_999_999, url));
     for bad in [
+        "https://github.com/../widget/pull/9",
+        "https://github.com/acme/./pull/9",
         "https://github.com/acme/widget/pull/0",
         "https://github.com/acme/widget/pull/007",
         "https://github.com/acme/widget/pull/1000000000",
     ] {
-        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
+        assert_eq!(workshop_sync::change_of_link(bad), None, "{bad}");
     }
 }
 

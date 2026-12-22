@@ -4,8 +4,9 @@
 
 mod common;
 
+mod adapter_app_setup;
+mod adapter_handshake;
 mod bootstrap_download;
-mod github_setup;
 mod host_annexes;
 mod host_check;
 mod host_creds;
@@ -16,7 +17,6 @@ mod host_plugins;
 mod host_preflight;
 mod host_release;
 mod host_settings;
-mod host_skill_repos;
 mod host_upgrade;
 mod host_view_lists;
 mod ops;

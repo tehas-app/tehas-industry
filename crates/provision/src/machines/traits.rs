@@ -55,10 +55,11 @@ pub trait Machines: MachineState {
     /// `run` with the output of `feed`, run on the host, on its standard
     /// input. Either side failing fails it.
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
-    /// The host's file, or with `tree` its directory, at `to`.
+    /// The host's file at `to`, or with `tree` its directory, or a file with
+    /// the name and the mode it has, in `to`.
     fn push(&self, t: &Target, from: &HostPath, to: &GuestFile, tree: bool) -> Did;
     /// `body` written beside `to` and renamed over it, so a reader never
-    /// sees half of it.
+    /// sees half of it, by root or by the user it belongs to.
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did;
     /// The program at `from` as `/usr/local/bin/<name>`, put in place in
     /// one rename.

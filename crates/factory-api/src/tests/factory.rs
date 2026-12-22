@@ -10,8 +10,9 @@ use std::task::{Context, Poll, Waker};
 
 use crate::factory::{
     AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
-    api_args, api_read_ok, drain_args, drain_wait_args, limit_args, limit_clear_args, order_args,
-    quote, state_pack_args, state_unpack_args, status_args, status_text_args, update_args,
+    api_args, api_read_ok, drain_args, drain_wait_args, labels_args, limit_args, limit_clear_args,
+    order_args, quote, state_pack_args, state_unpack_args, status_args, status_text_args,
+    update_args, update_pending_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -327,6 +328,8 @@ fn every_command_built_is_one_tehas_lists() {
         status_args(),
         status_text_args(),
         update_args("v1.0.0"),
+        update_pending_args(),
+        labels_args(),
         limit_args(),
         limit_clear_args(),
         drain_args(),

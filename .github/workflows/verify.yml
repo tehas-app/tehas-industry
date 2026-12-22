@@ -1,10 +1,15 @@
-# The gate, on every pull request and on main: scripts/verify.sh, which runs
-# the name lint, rustfmt, clippy and the workspace's tests. release.yml runs
-# it again before it builds a release. The one secret it may use is
-# GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
-# a run without it checks addresses only and says so. The tests run a
-# script in Node, which a step here installs. The pages' own tests, with the
-# browser and the type checker they need, are the Interface's.
+# The gate, on every pull request and on every push to main, v2.1 and
+# v22_riphub: scripts/verify.sh, which runs the name lint, rustfmt, clippy
+# and the workspace's tests. An ordinary pull request gets the light check,
+# scripts/verify.sh --changed: the tests of the packages its change touches
+# and of what depends on them, stopping at the first failure. A batch's pull
+# request (a head branch under train/) and every push get the whole gate,
+# and release.yml runs it again before it builds a release. The one secret
+# it may use is GENERIC_NAMES, the private list of names for
+# scripts/check-generic.sh; a run without it checks addresses only and says
+# so. The tests run a script in Node, which a step here installs. The pages'
+# own tests, with the browser and the type checker they need, are the
+# Interface's.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -14,14 +19,17 @@ on:
     # labeled: adding express-lane starts a run on the speed lane.
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main, v2.1]
+    branches: [main, v2.1, v22_riphub]
 permissions:
   contents: read
 # A new push to a pull request cancels the run it supersedes. Runs on main are
-# never cancelled, so every commit on main gets a result.
+# never cancelled, so every commit on main gets a result. A labeled event
+# never cancels: its job skips itself for any label but express-lane, and a
+# skipped run that cancelled the real in-progress verify would leave the
+# commit with no check at all.
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 jobs:
   verify:
     # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
@@ -36,6 +44,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # The light check measures the change from the merge base with
+          # the branch the pull request goes into.
+          fetch-depth: 0
       - name: names list for scripts/check-generic.sh
         env:
           GENERIC_NAMES: ${{ secrets.GENERIC_NAMES }}
@@ -96,8 +107,36 @@ jobs:
           fi
           test "$("$bin" --version)" = "v$NODE_VERSION"
           echo "$dir/bin" >> "$GITHUB_PATH"
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
       - name: scripts/verify.sh
-        run: scripts/verify.sh
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          INDUSTRY_VERIFY_BASE: origin/${{ github.base_ref }}
+        run: |
+          case "$EVENT:$HEAD_REF" in
+            pull_request:train/*) scripts/verify.sh ;;
+            pull_request:*) scripts/verify.sh --changed ;;
+            *) scripts/verify.sh ;;
+          esac
       - name: remove the names list
         if: always()
         run: rm -f scripts/check-generic.names

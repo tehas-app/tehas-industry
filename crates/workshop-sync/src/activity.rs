@@ -36,8 +36,9 @@ pub struct Act {
     pub detail: String,
 }
 
-/// The memory the chat's sessions write: pi gets the chat's `HOME` and not
-/// its `MW_MEMORY`, so `mw-mem` in a session uses its default under `home`.
+/// The memory under `home`, where `mw-mem` keeps it without `MW_MEMORY`:
+/// the workshop's own, where the agent's unit names none (serve's
+/// `--memory`).
 pub fn memory_path(home: &Path) -> PathBuf {
     home.join(".local/share/millwright/memory.db")
 }
@@ -46,14 +47,25 @@ pub fn memory_path(home: &Path) -> PathBuf {
 /// A memory that is not there yet, or has no actions table yet, has no
 /// actions. Factories not in `factories` are left out: one memory serves
 /// every factory millwright has worked on, here or by hand elsewhere.
+///
+/// The memory is the agent sessions' file, in a folder of the agent's: a
+/// link in its place is an error and is never followed, so it reads no
+/// file of the workshop's as the memory.
 pub fn read(path: &Path, factories: &BTreeSet<String>) -> Result<Vec<Act>, String> {
-    if !path.exists() {
-        return Ok(Vec::new());
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(format!("{}: not a plain file", path.display()));
+        }
+        Ok(_) => {}
     }
     let err = |e: rusqlite::Error| format!("{}: {e}", path.display());
     let db = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(err)?;
     // mw-mem writes while the page reads; it waits 5 s for a lock too.

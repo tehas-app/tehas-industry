@@ -8,17 +8,22 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Every program is started by its `program`, without a group of ours.
+bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 net = { path = "../net" }
+# The readers of an address: the shipped host compiled in, no host asked.
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
+tehas-ports.workspace = true
 tokio.workspace = true
 # The liveness beat a session writes, in the type the loop reads it by (#1981).
 wire = { path = "../wire" }

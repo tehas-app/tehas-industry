@@ -12,14 +12,16 @@
 //! its head's checks (`CodeHost::checks`), and the writes `mark_change`,
 //! `unmark_change` and `edit_change` of the title alone.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use chrono::DateTime;
+use port_site::pass::Handles;
 use queue::Mark;
 use tehas_ports::{
-    Account, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, Conclusion, Depth,
-    Got, Happened, HappenedKind, MarkerEdit, Overall, Site, State, TicketDigest, Window,
+    Account, Board, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, CodeHost,
+    Conclusion, Depth, Got, Happened, HappenedKind, MarkerEdit, Outcome, Overall, PortName, Report,
+    Site, State, TicketDigest, TicketKey, Unread, Window,
 };
 
 use crate::site::{self, OPERATOR, Said};
@@ -78,19 +80,151 @@ fn linked(p: &ChangeItem) -> Result<(u64, &TicketDigest), String> {
         .ok_or_else(|| format!("it does not close issue #{number}"))
 }
 
+/// The line a read the board cut says instead of acting: how many read.
+pub(crate) fn cut_said(read: usize, what: &str, doing: &str) -> String {
+    let n = if read == 0 {
+        "none".to_owned()
+    } else {
+        read.to_string()
+    };
+    format!(
+        "the board cut {what}: {n} read, so nothing is {doing}. Run it again when every change reads whole."
+    )
+}
+
+/// The open changes, going on in smaller asks when the board cuts: the ask
+/// again with nothing beside the changes, then each change gets back what
+/// that ask held; any further cut answers the counting line and no verb
+/// acts. A cut read never ends as a short list, and never invents that a
+/// change closes an issue: only this very change among the issue's open
+/// changes puts it into `closing`, as the whole ask fills it from what the
+/// change closes.
+pub(crate) fn open_on_cut(
+    board: &mut (dyn Board + Send),
+    h: &Handles,
+    ask: ChangeAsk,
+    list: Bound,
+    words: (&'static str, &'static str),
+) -> (Result<Vec<ChangeItem>, String>, Vec<Report>) {
+    let (what, doing) = words;
+    let mut items = match board.open_changes(&ask, list) {
+        Ok(whole) => return (Ok(whole.into_items()), Vec::new()),
+        Err(Outcome::Unread(Unread::Cut)) => {
+            let mut less = ask.clone();
+            less.files = None;
+            less.closing = false;
+            less.siblings = None;
+            less.activity = None;
+            match board.open_changes(&less, list) {
+                Ok(whole) => whole.into_items(),
+                Err(Outcome::Unread(Unread::Cut)) => {
+                    return (Err(cut_said(0, what, doing)), Vec::new());
+                }
+                Err(o) => return (Err(site::failed(what, &o)), Vec::new()),
+            }
+        }
+        Err(o) => return (Err(site::failed(what, &o)), Vec::new()),
+    };
+    // The code host handle belongs to the walk alone: opened after the
+    // cut, never before the first ask, so a read that was never cut
+    // cannot fail on opening it. Its reports go out with the walk's
+    // answer, taken by the pass as the board's are, or the count of
+    // requests misses the walk.
+    let mut code = match h.code_host(&OPERATOR) {
+        Ok(c) => c,
+        Err(o) => return (Err(site::failed(what, &o)), Vec::new()),
+    };
+    let walked = read_back(board, code.as_mut(), &mut items, &ask, list, what, doing);
+    (
+        walked.map(|()| items),
+        site::taken(PortName::CodeHost, &mut *code),
+    )
+}
+
+/// Each change of the smaller ask gets back what the first ask held of it:
+/// its files, its events, and the issue its branch names with the open
+/// changes that close that issue. Whether this very change is among those
+/// changes is what says it closes the issue, so the walk cannot tell a
+/// change closes what it does not, and the cut read answers as the whole
+/// one does. Any further cut ends the read with the counting line, naming
+/// how many changes were read.
+fn read_back(
+    board: &mut (dyn Board + Send),
+    code: &mut (dyn CodeHost + Send),
+    items: &mut [ChangeItem],
+    ask: &ChangeAsk,
+    list: Bound,
+    what: &'static str,
+    doing: &'static str,
+) -> Result<(), String> {
+    for (read, item) in items.iter_mut().enumerate() {
+        if let Some(each) = ask.files {
+            match code.changed_files(item.change.no, each) {
+                Ok(read_files) => item.files = Some(read_files),
+                Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+                Err(o) => return Err(site::failed("a pull request's files", &o)),
+            }
+        }
+        if let Some(window) = ask.activity {
+            match code.activity(item.change.no, window) {
+                Ok(activity) => item.activity = Some(activity),
+                Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+                Err(o) => return Err(site::failed("a pull request's events", &o)),
+            }
+        }
+        if !ask.closing {
+            continue;
+        }
+        let Some(no) = queue::issue_of(item.change.head.as_str()).and_then(NonZeroU64::new) else {
+            continue;
+        };
+        // The work item is asked for its changes always, whether or not
+        // the caller wanted the siblings: being among the open changes
+        // that close the issue is the answer to whether this change
+        // closes it.
+        let mut wask = BoardAsk::new(Depth::Cut { notes: 0 });
+        let bound = ask.siblings.unwrap_or(list);
+        wask.changes = Some((tehas_ports::ChangeStates::Open, Window::Whole(bound)));
+        match board.work_item(&TicketKey::Number(no), &wask) {
+            Ok(work) => {
+                if work.changes.items.iter().any(|c| c.no == item.change.no) {
+                    if let Some(b) = work.blueprints.iter().find(|b| b.no.get() == no.get()) {
+                        item.closing
+                            .push((b.clone(), work.ticket.digest.clone().into()));
+                    }
+                    if ask.siblings.is_some() {
+                        item.siblings = work
+                            .changes
+                            .items
+                            .iter()
+                            .filter(|c| c.no != item.change.no)
+                            .cloned()
+                            .collect();
+                    }
+                }
+            }
+            Err(Outcome::NotFound) => {}
+            Err(Outcome::Unread(Unread::Cut)) => return Err(cut_said(read, what, doing)),
+            Err(o) => return Err(site::failed("the issue of a pull request", &o)),
+        }
+    }
+    Ok(())
+}
+
 /// The factory's open pull requests from a cycle's branch, as the
 /// operator reads them: the factory's account by `login`, then the open
 /// pull requests that account opened, with the issues each closes, each
 /// held to that account again. A factory login that names no account of
 /// its kind with an id fails the read, as do more than [`PULLS_MAX`] open
-/// pull requests of the factory's.
+/// pull requests of the factory's. A cut of a busy project goes on in
+/// smaller asks ([`open_on_cut`]) or answers a counting line.
 pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<Factorys, String> {
     let factory = login.to_owned();
     let account = site::pass(site, said, move |h| site::factory_account(h, &factory))
         .await
         .map_err(|o| site::failed(&format!("the factory's login {login}"), &o))?;
     let author = account.id.clone();
-    let read = site::pass(site, said, move |h| {
+    let pulls = site::pass(site, said, move |h| {
         let mut board = match h.board(&OPERATOR) {
             Ok(b) => b,
             Err(o) => return (Err(o), Vec::new()),
@@ -107,16 +241,19 @@ pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<
             siblings: None,
             activity: None,
         };
-        let got = board.open_changes(
-            &ask,
+        let (got, mut reports) = open_on_cut(
+            board.as_mut(),
+            h,
+            ask,
             Bound::from(NonZeroU32::new(PULLS_MAX).unwrap_or(NonZeroU32::MIN)),
+            ("the open pull requests", "written"),
         );
-        (got, board.take_reports())
+        reports.extend(site::taken(PortName::Board, &mut *board));
+        (Ok(got), reports)
     })
     .await
-    .map_err(|o| site::failed("the open pull requests", &o))?;
-    let pulls = read
-        .into_items()
+    .map_err(|o| site::failed("the open pull requests", &o))??;
+    let pulls = pulls
         .into_iter()
         .filter(|p| {
             queue::issue_of(p.change.head.as_str()).is_some()
@@ -204,7 +341,7 @@ pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String
                 ));
             }
         }
-        (Ok(out), w.take_reports())
+        (Ok(out), site::taken(PortName::CodeHost, &mut *w))
     })
     .await;
     match wrote {
@@ -225,11 +362,60 @@ fn label_of(m: &tehas_ports::Mark) -> &'static str {
         .map_or("-", |i| queue::STATE_LABELS[i])
 }
 
+/// What opens a comment on GitHub.
+const COMMENT: &str = "<!--";
+/// pi-rukas's word for its handoff.
+const WORD: &str = "pi-rukas:handoff";
+
+/// What a handoff marker says: the issue it is of, as written when it is a
+/// number written plainly, and its cap, None for `none` or one not given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Handoff {
+    issue: Option<u64>,
+    cap: Option<String>,
+}
+
+/// The first handoff marker in `body`, None when there is none. One whose
+/// issue is not followed by ` cap=` names no issue and no cap.
+///
+/// pi-rukas's handoff marker is not one of tehas's markers
+/// (`host/markers.tsv` has no row for it), so a comment holding it reads
+/// through the ports as text, the line kept in its body. Its reading is
+/// industry's own, and the millwright keeps it here beside its readers, as
+/// the millwright read it before the adapter did.
+fn handoff(body: &str) -> Option<Handoff> {
+    let open = format!("{COMMENT} {WORD} issue=");
+    let at = body.find(&open)?;
+    let rest = &body[at + open.len()..];
+    let Some((number, rest)) = rest.split_once(" cap=") else {
+        return Some(Handoff {
+            issue: None,
+            cap: None,
+        });
+    };
+    let issue = number
+        .parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == number);
+    let cap = rest
+        .split_whitespace()
+        .next()
+        .filter(|c| *c != "none")
+        .map(str::to_owned);
+    Some(Handoff { issue, cap })
+}
+
+/// Whether `body` names pi-rukas's handoff anywhere, as a stopped cycle's
+/// comment does.
+pub(crate) fn names_handoff(body: &str) -> bool {
+    body.contains(WORD)
+}
+
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
-/// marker, as the adapter reads it (`github_client::ports::handoff`), or
-/// the words tehas's cycle writes where it has no marker.
+/// marker, as the millwright reads it above, or the words tehas's cycle
+/// writes where it has no marker.
 pub fn cap_of(body: &str, issue: u64) -> Option<String> {
-    if let Some(h) = github_client::ports::handoff(body) {
+    if let Some(h) = handoff(body) {
         return h.cap.filter(|_| h.issue == Some(issue));
     }
     let at = body.find(PROSE)? + PROSE.len();
@@ -346,12 +532,12 @@ pub async fn stuck(site: &Arc<dyn Site>, said: &Said, f: &Factorys, now: i64) ->
             let mut reports = Vec::new();
             let item = h.board(&OPERATOR).and_then(|mut b| {
                 let got = b.work_item(&key, &stop_ask());
-                reports.extend(b.take_reports());
+                reports.extend(site::taken(PortName::Board, &mut *b));
                 got
             });
             let checks = h.code_host(&OPERATOR).and_then(|mut c| {
                 let got = c.checks(&head, None);
-                reports.extend(c.take_reports());
+                reports.extend(site::taken(PortName::CodeHost, &mut *c));
                 got
             });
             (Ok((item, checks)), reports)

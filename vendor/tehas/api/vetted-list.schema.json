@@ -1,6 +1,28 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/vetted-list.schema.json",
+  "$defs": {
+    "code": {
+      "description": "A code (3.2's def): letters, digits, dash and underscore, one to two hundred and fifty-six. A row's kind names it; the hop fills it whole.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,256}$"
+    },
+    "link": {
+      "description": "A link (3.2's def): an https address of visible characters, body only.",
+      "type": "string",
+      "pattern": "^https://[!-~]+$"
+    },
+    "client": {
+      "description": "A value of the App's client (3.2's def): one to two hundred and fifty-five visible ASCII, body only.",
+      "type": "string",
+      "pattern": "^[!-~]{1,255}$"
+    },
+    "scope": {
+      "description": "A scope marker (3.2's def): a body text that is exactly {word}; it becomes the object of the scope's permissions.",
+      "type": "string",
+      "pattern": "^\\{[A-Za-z_][A-Za-z0-9_-]*\\}$"
+    }
+  },
   "title": "The signed vetted list of our own plugins",
   "description": "plugins.json of tehas-app/tehas-plugins, the list the reader trusts only through its Sigstore signature, never through where it fetched it from (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302). The shape ships in 2.1: it is frozen at 2.1.0 and only added to after it. Every object is closed, so a field the reader does not know refuses the list, and a field tehas adds is added here first. serial increases with every signing, and the reader's accept rule discards a list below the one accepted; once past expires, the reader approves no new commit and holds nothing that runs. Each plugin row names its state; a vetted or revoked row carries its entry, a building or refused row none. An entry names its version beside its commit, and the reader keeps a memory of the entries of the lists it accepts, with these rules (tehas-app/tehas-factory#4145). Seen: every entry of a vetted or revoked row is seen, refused by these rules or not; a row whose own state is refused carries no entry. Repositories and revocations compare ASCII case folded. One commit per version: the first commit seen for a repository's version is its commit for good, and a list that names one version at two commits binds neither. One repository per plugin: the first repository seen for a plugin is its repository for good. Taken: a release is taken once an accepted list has it vetted, not revoked and passing these rules, with the grants it asked when first taken. Same binding, no more grants: the same plugin, repository, version and commit may ask no grant beyond those it was taken with. Minor bump: the rules measure an entry when it is first taken, in the order the reader takes releases, not in version order. An entry may not ask a grant that the highest taken release of the same plugin below it on the same <major>.<minor> did not ask, nor a grant that the lowest taken release above it on that line did not ask; where no taken release lies below or above it on that line, there is no limit, and each refusal names the release it measured against. A grant dropped in a patch comes back only with a minor bump. A release taken once is not measured again; refused and revoked rows never measure a neighbour and never freeze a release. The reader approves a pin only when its plugin's own entry passes these rules and the entry's version is the manifest's at the pin. The reader in console/core/src/plugin/vetted.rs is held to this schema and to its samples by that module's tests; the reader is the stricter: an adapter's entry carries routes_sha256 and origins and an ordinary plugin's carries neither.",
   "type": "object",
@@ -223,6 +245,1065 @@
                       "pattern": "^[A-Za-z0-9_./-]+$"
                     },
                     "credential": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "label": {
+                "description": "What people see, copied from the manifest: an adapter's entry has it, an ordinary plugin's has none.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 24
+              },
+              "operations": {
+                "description": "Each persisted document by the name of its operation, with the sha256 of its text. Held when the reach persists.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "reach": {
+                "description": "The provider knowledge of the adapter, said once in tehas's words: the roots it opens, the rows it reads, the one document it keeps, and the words that read them. The manifest declares it and the entry holds it byte for byte; the host refuses the whole reach when one law breaks.",
+                "type": "object",
+                "required": [
+                  "roots"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roots": {
+                    "description": "The roots the reach opens, one to four: whole segments, literals and the instance's own words.",
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "origin",
+                        "path",
+                        "barred"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "origin": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]*$"
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/[!-~]*$",
+                          "maxLength": 256
+                        },
+                        "barred": {
+                          "description": "Words no segment bound by this root may be.",
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          },
+                          "uniqueItems": true,
+                          "maxItems": 64
+                        }
+                      }
+                    }
+                  },
+                  "locators": {
+                    "description": "Words that name a repository or an account in a query key, beside the ones the rule always holds.",
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                    },
+                    "uniqueItems": true,
+                    "maxItems": 64
+                  },
+                  "exact": {
+                    "description": "The rows read by their shape alone: the row is the route.",
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "origin",
+                        "method",
+                        "path",
+                        "vars",
+                        "keys",
+                        "credential",
+                        "methods"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "origin": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]*$"
+                        },
+                        "method": {
+                          "enum": [
+                            "GET",
+                            "POST",
+                            "PATCH",
+                            "PUT",
+                            "DELETE"
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/[!-~]*$",
+                          "maxLength": 256
+                        },
+                        "vars": {
+                          "description": "Each variable the path and the call name, with its kind and source.",
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": [
+                              "ty",
+                              "source"
+                            ],
+                            "additionalProperties": false,
+                            "properties": {
+                              "ty": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 32,
+                                "pattern": "^(code|link|client|scope|word|number|text|bigid|login|tag|filename|sha|ref|label|datetime|bool|cursor)(\\(\\d{1,5}\\))?(\\?)?$",
+                                "description": "The kind, one of the contract words: code, link, client, scope (the $defs beside), word, number, text with a bound, bigid, login, tag, filename, sha, ref, label, datetime, bool and cursor. An exact row names any of these for its own variables, save the four credential words code, link, client and word, which stand only on a variable whose source the host or the credential ports fill, and the scope word, which stands only on the rows the credential ports answer."
+                              },
+                              "source": {
+                                "enum": [
+                                  "instance",
+                                  "argument",
+                                  "intent",
+                                  "adapter",
+                                  "holder",
+                                  "taken"
+                                ]
+                              },
+                              "after": {
+                                "description": "A literal of at most eight visible characters put behind the value: the bot account's [bot].",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 8,
+                                "pattern": "^[!-~]{1,8}$"
+                              }
+                            }
+                          }
+                        },
+                        "keys": {
+                          "description": "Each query key the row takes, with its kind.",
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 32
+                          }
+                        },
+                        "body": {
+                          "description": "The body the row holds whole, or none. A write carries none.",
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "credential": {
+                          "description": "The class of the calls this row serves.",
+                          "enum": [
+                            "factory",
+                            "person",
+                            "none",
+                            "app",
+                            "taken"
+                          ]
+                        },
+                        "search": {
+                          "description": "Set on the one row a search reads.",
+                          "const": true
+                        },
+                        "methods": {
+                          "description": "The ports this row answers.",
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z-]*\\.[a-z_]+$"
+                          }
+                        },
+                        "at": {
+                          "description": "Member by member, one to four: the shape the row reads its answer by, beside the words of answer. 0 is the only element of a list of one.",
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 4,
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              },
+                              {
+                                "type": "integer",
+                                "const": 0
+                              }
+                            ]
+                          }
+                        },
+                        "answer": {
+                          "description": "How the host takes the answer apart: what to take out, what must hold, and what the component may see. Only on the rows of the credential ports (H15); a row with nothing to take has none.",
+                          "type": "object",
+                          "required": [
+                            "take"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "take": {
+                              "description": "Each word the host takes, by the path to it. At least one.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 4,
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                                    },
+                                    {
+                                      "type": "integer",
+                                      "const": 0
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            "equal": {
+                              "description": "Top members that must hold this text, or the answer is refused.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string"
+                              }
+                            },
+                            "standings": {
+                              "description": "Only with level: each word of the site and the port's word for it.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "enum": [
+                                  "none",
+                                  "read",
+                                  "triage",
+                                  "write",
+                                  "maintain",
+                                  "admin"
+                                ]
+                              }
+                            },
+                            "show": {
+                              "description": "Top members the component sees, scalars of 200 bytes at most, a longer one left out. Only for a row that takes a secret.",
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            }
+                          }
+                        },
+                        "app": {
+                          "description": "The App's credential shape: the one assertion the holder signs, the levels lowest first, the permissions beside them.",
+                          "type": "object",
+                          "required": [
+                            "assertion",
+                            "levels",
+                            "beside"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "assertion": {
+                              "const": "jwt-rs256"
+                            },
+                            "levels": {
+                              "description": "The levels, lowest first; the first word is read (H22).",
+                              "type": "array",
+                              "minItems": 1,
+                              "maxItems": 8,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            },
+                            "beside": {
+                              "description": "Permissions taken beside the asked ones, each at one level exactly.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                              }
+                            }
+                          }
+                        },
+                        "grants": {
+                          "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
+                          "type": "object",
+                          "maxProperties": 7,
+                          "propertyNames": {
+                            "enum": [
+                              "full",
+                              "cycle",
+                              "cycle-merge",
+                              "session",
+                              "read",
+                              "files",
+                              "agent"
+                            ]
+                          },
+                          "additionalProperties": {
+                            "type": "object",
+                            "maxProperties": 16,
+                            "additionalProperties": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            }
+                          }
+                        },
+                        "needs": {
+                          "description": "What the scope full cannot do without (3.8). There exactly when full is.",
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          }
+                        },
+                        "pages": {
+                          "description": "The links of the entry, the pages of the provider (3.13). A page's origin is the entry's, its variables are {owner}, {login}, {client-id}, {back}, {state} alone, and the client secret is in no page (H21).",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "sign-in": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "new-app": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "new-app-group": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "install": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "app": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "app-group": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            },
+                            "home": {
+                              "type": "object",
+                              "required": [
+                                "origin",
+                                "path"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "origin": {
+                                  "description": "The host of the page: that it is the entry's own is held where the entry's origins are read.",
+                                  "type": "string",
+                                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+                                  "maxLength": 253
+                                },
+                                "path": {
+                                  "type": "string",
+                                  "pattern": "^/[!-~]*$",
+                                  "maxLength": 256
+                                },
+                                "query": {
+                                  "description": "The query, each value text; a value may hold a page variable (H21).",
+                                  "type": "object",
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "maxLength": 1024
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "form": {
+                          "description": "The wizard's form. With no form the wizard takes an existing App only.",
+                          "type": "object",
+                          "required": [
+                            "field",
+                            "state",
+                            "body"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "field": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            },
+                            "state": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            },
+                            "body": {
+                              "description": "The body of names the core renders with grants.full; a {scope} text becomes the object of the scope's permissions.",
+                              "type": "object",
+                              "additionalProperties": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "chosen": {
+                    "description": "The writes a person makes, the body with it.",
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "method",
+                        "path"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "method": {
+                          "enum": [
+                            "POST",
+                            "PATCH",
+                            "PUT",
+                            "DELETE"
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/[!-~]*$",
+                          "maxLength": 256
+                        },
+                        "carried": {
+                          "description": "The carrier of the figure this write takes from the answer of the read it names, as the reach reads it: the figure of the write's path, the read it comes from, the field of that answer, and the two arguments that name the same item on each side. At most one carrier stands in a reach, as at most one path row stands in the table.",
+                          "type": "object",
+                          "required": [
+                            "variable",
+                            "read",
+                            "field",
+                            "read_arg",
+                            "write_arg"
+                          ],
+                          "additionalProperties": false,
+                          "properties": {
+                            "variable": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+                              "maxLength": 128
+                            },
+                            "field": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "read_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            },
+                            "write_arg": {
+                              "type": "string",
+                              "pattern": "^[a-z][a-z0-9_-]*$",
+                              "maxLength": 64
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "persisted": {
+                    "description": "The one document the origin keeps for the instance.",
+                    "type": "object",
+                    "required": [
+                      "origin",
+                      "path"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "origin": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]*$"
+                      },
+                      "path": {
+                        "type": "string",
+                        "pattern": "^/[!-~]*$",
+                        "maxLength": 256
+                      }
+                    }
+                  },
+                  "search": {
+                    "description": "How a search reads. The scope names the repository, held exactly once, and stands in no other list; no plain or dated word begins as a locator.",
+                    "type": "object",
+                    "required": [
+                      "scope",
+                      "plain",
+                      "dated",
+                      "refused"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "scope": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "plain": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "dated": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "refused": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "field": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "argument": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "key": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "order": {
+                        "description": "Each order key, with the words it takes.",
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "array",
+                          "minItems": 1,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "authored": {
+                    "description": "How an authored document is written back.",
+                    "type": "object",
+                    "required": [
+                      "path",
+                      "write",
+                      "id",
+                      "author"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "pattern": "^/[!-~]*$",
+                        "maxLength": 256
+                      },
+                      "write": {
+                        "enum": [
+                          "PATCH",
+                          "PUT",
+                          "POST"
+                        ]
+                      },
+                      "id": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "author": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "kind": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "own": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32
+                      }
+                    }
+                  },
+                  "answers": {
+                    "description": "How an answer is taken apart: which fields hold it, and which name what it speaks of. Held whenever the reach persists.",
+                    "type": "object",
+                    "required": [
+                      "data",
+                      "roots",
+                      "identity",
+                      "references",
+                      "accounts",
+                      "account_keys",
+                      "self_keys",
+                      "stub_keys",
+                      "bare_keys",
+                      "connection",
+                      "items",
+                      "linked"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "data": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "roots": {
+                        "description": "Each list by its name, with where its items came from.",
+                        "type": "object",
+                        "additionalProperties": {
+                          "enum": [
+                            "own",
+                            "found",
+                            "self",
+                            "ids"
+                          ]
+                        }
+                      },
+                      "identity": {
+                        "description": "How a thing in an answer is identified.",
+                        "type": "object",
+                        "required": [
+                          "at",
+                          "number",
+                          "name"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "at": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                            },
+                            "uniqueItems": true,
+                            "maxItems": 64
+                          },
+                          "number": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          },
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                          }
+                        }
+                      },
+                      "references": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "accounts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "account_keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "self_keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "stub_keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "bare_keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "connection": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      },
+                      "linked": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "cut": {
+                        "description": "The field that says where an answer was cut.",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      }
+                    }
+                  },
+                  "headers": {
+                    "description": "The headers that cross.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "send": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "read": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                        },
+                        "uniqueItems": true,
+                        "maxItems": 64
+                      },
+                      "request_id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+                      }
+                    }
+                  }
+                }
+              },
+              "docs": {
+                "description": "The address of the adapter's own manual page.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^https://[^?#@]+$",
+                "maxLength": 256
+              },
+              "git_root": {
+                "description": "The one address git may reach, ending on a slash a shell reads as the end of the line. Its host is one of the entry's origins, held in code.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/$",
+                "maxLength": 128
+              },
+              "container_hosts": {
+                "description": "The hosts a container may reach, each a lowercase domain.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true,
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z][a-z0-9-]*[a-z0-9]$"
+                }
+              },
+              "kit_sha256": {
+                "description": "The sha256 of the kit the adapter was built with.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "kit_names": {
+                "description": "The kit's names, each a word.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "uniqueItems": true,
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                }
+              },
+              "token_shapes": {
+                "description": "The shapes of the adapter's tokens: what a token begins with, what it goes on with, and how long it is at the least.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "prefix",
+                    "rest",
+                    "least"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "prefix": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{3,16}$"
+                    },
+                    "rest": {
+                      "enum": [
+                        "alnum",
+                        "word",
+                        "base64url"
+                      ]
+                    },
+                    "least": {
+                      "type": "integer",
+                      "minimum": 10,
+                      "maximum": 64
+                    },
+                    "person": {
                       "type": "boolean"
                     }
                   }

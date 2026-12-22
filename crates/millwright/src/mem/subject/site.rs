@@ -1,5 +1,5 @@
 //! [`Subjects`] through tehas's ports (I4 slice 15): one pass of
-//! `github_client::ports::blocking` over the repository's site, as the
+//! `port_site::pass::blocking` over the repository's site, as the
 //! site's actor, counted under `MILLWRIGHT`. `what_are` says what each
 //! number is; the issues are read by `several` and the pull requests by
 //! `changes`, which gives each its `updated`. Each number
@@ -9,7 +9,8 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use github_client::ports::{self, Handles, MILLWRIGHT};
+use port_site::callers::MILLWRIGHT;
+use port_site::pass::{self, Handles};
 use tehas_ports::{
     Actor, Bound, ChangeFilter, ChangeNo, ChangeState, ChangeStates, Item, Outcome, Site,
     TicketKey, TicketState,
@@ -62,7 +63,7 @@ impl Subjects for SiteSubjects {
         let by = self.by.clone();
         let asked = numbers.to_vec();
         let names = Arc::clone(&site);
-        let read = rt.block_on(ports::blocking(&site, MILLWRIGHT, move |h| {
+        let read = rt.block_on(pass::blocking(&site, MILLWRIGHT, move |h| {
             Ok(read(h, &by, &asked, names.as_ref()))
         }));
         match read {
@@ -168,7 +169,7 @@ fn read(h: &Handles, by: &Actor, numbers: &[u64], site: &dyn Site) -> Read {
             let one = got.iter().find(|(m, _)| m == n).map(|(_, g)| g.clone());
             (
                 *n,
-                one.unwrap_or_else(|| Err("GitHub did not answer for it".to_owned())),
+                one.unwrap_or_else(|| Err("the adapter did not answer for it".to_owned())),
             )
         })
         .collect()

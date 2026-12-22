@@ -10,7 +10,7 @@ use std::time::Duration;
 use factory_api::factory::REFRESH_TIMEOUT;
 use tokio::process::Command;
 
-use super::argv::{Line, PROGRAM};
+use super::argv::{Line, PROGRAM, RUNUSER};
 use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
 
 pub use factory_api::factory::{Backend, Factory, Output};
@@ -55,7 +55,18 @@ pub async fn read_disk<B: Backend + Sync>(
 /// then the binary of the release in use, `~/tehas/current` (a link to
 /// `versions/<tag>`). `args` is words with no shell meaning.
 pub(crate) fn tehas_script(home: &str, args: &str) -> String {
-    format!(". {home}/tehas/env.sh; exec {home}/tehas/current/bin/tehas {args}")
+    script_of(home, "tehas/current", args)
+}
+
+/// [`tehas_script`] with the installed command, `~/tehas/bin/tehas`, which a
+/// factory from a checkout has too: only a release has `~/tehas/current`.
+pub(crate) fn installed_tehas_script(home: &str, args: &str) -> String {
+    script_of(home, "tehas", args)
+}
+
+/// The shell line of both: `tree` is the folder in `home` with the command.
+fn script_of(home: &str, tree: &str, args: &str) -> String {
+    format!(". {home}/tehas/env.sh; exec {home}/{tree}/bin/tehas {args}")
 }
 
 /// The system part of the `PATH` a factory command run by industry gets,
@@ -227,7 +238,7 @@ impl Incus {
         let mut out = self.project_flag();
         out.extend(
             [
-                "exec", factory, "--cwd", &home, "--", "runuser", "-u", &self.user, "--",
+                "exec", factory, "--cwd", &home, "--", RUNUSER, "-u", &self.user, "--",
             ]
             .map(str::to_owned),
         );

@@ -2,15 +2,19 @@
 //! is the list industry 2.0 released, never written again; every name on
 //! it is in the code or has its line in `api/surface-2.1-departures.txt`,
 //! which names, by hand, each 2.0 name 2.1 removes and the issue that
-//! removes it; no departure is in the code; and `api/surface-2.1.txt` is
-//! what `cargo xtask surface` writes. The test also fails when a name on
+//! removes it; no departure is in the code; and the list of the line this
+//! tree is on, `api/surface-2.3.txt` here, is what `cargo xtask surface`
+//! writes. The test also fails when a name on
 //! the surface is also in `retired.names`, and when an entry of the
 //! generator's `NOT_PUBLIC` matches nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage_commands};
+use xtask::surface::{
+    FILE_2_1, FILE_2_2, FILE_2_3, NOT_PUBLIC, Surface, Why, file, generate, glob, names,
+    released_minor, text, usage_commands,
+};
 use xtask::{root, sha256_hex};
 
 use super::retired;
@@ -33,12 +37,29 @@ fn found() -> &'static Surface {
     FOUND.get_or_init(|| generate(&root()).unwrap_or_else(|e| panic!("cargo xtask surface: {e}")))
 }
 
+/// The released minor of this tree, read once for every test here.
+fn line() -> &'static String {
+    static LINE: OnceLock<String> = OnceLock::new();
+    LINE.get_or_init(|| {
+        released_minor(&root()).unwrap_or_else(|e| panic!("cargo xtask surface: {e}"))
+    })
+}
+
+/// The list of the line this tree is on, the file the tool writes.
+fn listed_file() -> &'static str {
+    static LISTED: OnceLock<&'static str> = OnceLock::new();
+    LISTED.get_or_init(|| {
+        file(line())
+            .unwrap_or_else(|| panic!("the tool has no surface list for industry {}", line()))
+    })
+}
+
 fn read(file: &str) -> String {
     std::fs::read_to_string(root().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
 
 fn listed() -> String {
-    read(FILE)
+    read(listed_file())
 }
 
 /// The departures file's lines, each name with its issue: `<name>`, a tab,
@@ -150,12 +171,85 @@ fn a_departure_line_needs_its_tab_and_its_issue() {
     }
 }
 
-/// Rule 3, below: the 2.1 list is what the generator writes.
+/// Rule 3, below: the line's list is what the generator writes.
 #[test]
 fn the_list_is_what_the_generator_writes() {
     assert!(
-        listed() == text(&found().names),
-        "{FILE} is stale: run cargo xtask surface"
+        listed() == text(line(), &found().names),
+        "{} is stale: run cargo xtask surface",
+        listed_file()
+    );
+}
+
+/// The line the tree names decides the file the tool writes, and each
+/// released line keeps its own list: a tree on a line with none stops
+/// rather than write a list no law reads.
+#[test]
+fn the_tree_names_the_list_the_tool_writes() {
+    assert_eq!(line(), "2.3", "this tree is on the 2.3 line");
+    assert_eq!(listed_file(), FILE_2_3);
+    assert_eq!(file("2.1"), Some(FILE_2_1));
+    assert_eq!(file("2.2"), Some(FILE_2_2));
+    assert_eq!(file("2.3"), Some(FILE_2_3));
+    assert_eq!(file("3.0"), None, "no list for a line it does not know");
+}
+
+/// A manifest that names no version, or one that is malformed, stops the
+/// tool rather than have it write a list the tree did not name.
+#[test]
+fn a_manifest_without_a_version_stops_the_tool() {
+    for (body, want) in [
+        (
+            "[package]\nname = \"industry\"\nversion = \"2.1.0\"\n",
+            Ok("2.1"),
+        ),
+        (
+            "[package]\nname = \"industry\"\nversion = \"2.2.0-alpha.8\"\n",
+            Ok("2.2"),
+        ),
+        (
+            "[package]\nname = \"industry\"\nversion = \"10.3.1-rc.2\"\n",
+            Ok("10.3"),
+        ),
+        ("[package]\nname = \"industry\"\n", Err(())),
+        ("[package]\nversion = \"2.2\"\n", Err(())),
+        ("[package]\nversion = \"x.y.z\"\n", Err(())),
+    ] {
+        let dir = testing::TestDir::new("xtask-surface-minor");
+        std::fs::create_dir_all(dir.join("crates/industry")).unwrap();
+        std::fs::write(dir.join("crates/industry/Cargo.toml"), body).unwrap();
+        let got = released_minor(&dir);
+        match want {
+            Ok(minor) => assert_eq!(got.unwrap(), minor, "{body:?}"),
+            Err(()) => assert!(got.is_err(), "{body:?} taken"),
+        }
+    }
+}
+
+/// The header describes the line the file lists, and keeps naming the
+/// tool that writes the file and the law that checks it.
+#[test]
+fn the_header_names_its_line_its_tool_and_its_law() {
+    let one: BTreeSet<String> = ["command industry".to_owned()].into_iter().collect();
+    let made = text("2.2", &one);
+    assert!(
+        made.starts_with("# The public surface of industry 2.2: one name per line"),
+        "{made}"
+    );
+    assert!(
+        made.contains("cargo xtask surface"),
+        "the tool is not named: {made}"
+    );
+    assert!(
+        made.contains("api/surface-2.1-departures.txt"),
+        "the law is not named: {made}"
+    );
+    assert!(made.ends_with("command industry\n"), "{made}");
+    // The 2.1 line's header is unchanged: its file stands as 2.1 wrote it.
+    let first = read(FILE_2_1).lines().next().unwrap_or_default().to_owned();
+    assert_eq!(
+        first,
+        "# The public surface of industry 2.1: one name per line, its kind first."
     );
 }
 
@@ -1455,40 +1549,45 @@ fn route_table_registrations_are_read() {
     );
 }
 
-/// The landing shapes and the workshop's own dispatcher are internal:
-/// neither source lists a public route. A public route or a public entry
-/// added to either source breaks this pin (#2090).
+/// The landing shapes and the workshop's own dispatcher are internal but
+/// for the two routes of an annex's framed views: the page of a view
+/// opened as a page (#2587) and the relay of its calls (#2586). Any other
+/// public route or public entry added to either source breaks this pin
+/// (#2090).
 #[test]
-fn the_landing_and_handle_sources_list_no_public_routes() {
+fn the_landing_and_handle_sources_list_only_the_views_public_routes() {
     let root = root();
     let mut checked = 0;
-    for r in xtask::surface::ROUTES
-        .iter()
-        .filter(|r| r.func == "landing_router" || r.func == "dispatch")
-    {
+    for (func, want_list, want_public) in [
+        (
+            "landing_router",
+            &["GET /v/<part>/<view>"][..],
+            &["GET /v/<part>/<view>"][..],
+        ),
+        (
+            "dispatch",
+            &["* /relay/<annex>/<path>"][..],
+            &["GET /relay/<annex>/<path>", "POST /relay/<annex>/<path>"][..],
+        ),
+    ] {
+        let r = xtask::surface::ROUTES
+            .iter()
+            .find(|r| r.func == func)
+            .unwrap_or_else(|| panic!("{func} is in the table"));
         let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
         let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
             .unwrap_or_else(|e| panic!("{}: {e}", r.func));
         assert!(!found.is_empty(), "{} reads no routes", r.func);
-        let public: Vec<&String> = found
+        let public: Vec<&str> = found
             .iter()
             .filter(|route| {
                 r.public
                     .is_none_or(|list| list.iter().any(|p| glob(p, route)))
             })
+            .map(String::as_str)
             .collect();
-        assert!(
-            public.is_empty(),
-            "{}: {} of {} routes are public: {public:?}",
-            r.func,
-            public.len(),
-            found.len()
-        );
-        assert!(
-            r.public.is_none_or(<[_]>::is_empty),
-            "{}: its public list is not empty",
-            r.func
-        );
+        assert_eq!(public, want_public, "{}: its public routes", r.func);
+        assert_eq!(r.public, Some(want_list), "{}: its public list", r.func);
         checked += 1;
     }
     assert_eq!(checked, 2, "both sources stay in the table");
@@ -1720,4 +1819,19 @@ fn the_adapter_upstream_word_is_building_not_public() {
         .collect();
     assert_eq!(entry.len(), 1, "the word's NOT_PUBLIC entry");
     assert_eq!(entry[0].1, Why::Building);
+}
+
+/// The relay of an annex's framed views reads and sends three headers of
+/// its own (#2586): each is a `header` line of the surface, read from its
+/// owner's constant, so a rename trips the surface check.
+#[test]
+fn the_relays_headers_are_on_the_surface() {
+    let surface = xtask::surface::generate(&root()).expect("the surface reads");
+    for name in [
+        "header x-industry-relay",
+        "header x-industry-method",
+        "header x-industry-framed",
+    ] {
+        assert!(surface.names.iter().any(|n| n == name), "{name}");
+    }
 }

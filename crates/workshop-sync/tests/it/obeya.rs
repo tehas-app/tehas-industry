@@ -177,6 +177,39 @@ fn ask(n: u64) -> String {
     )
 }
 
+const SIG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A comment with its markers as values of the port's own type, beside its
+/// words.
+fn with(mut c: Value, markers: Value) -> Value {
+    c["markers"] = markers;
+    c
+}
+
+/// The millwright's ask of ticket `n`: its words, and its marker as a value.
+fn asked(n: u64) -> Value {
+    with(
+        comment(&ask(n)),
+        json!([{"millwright": {"issue": n, "action": "ask"}}]),
+    )
+}
+
+/// A millwright act of ticket `n`, its marker as a value beside a word.
+fn acted(login: &str, n: u64, action: &str) -> Value {
+    with(
+        said_by(login, "x"),
+        json!([{"millwright": {"issue": n, "action": action}}]),
+    )
+}
+
+/// A park of ticket `n` under `login`, its marker as a value.
+fn park_by(login: &str, n: u64) -> Value {
+    with(
+        said_by(login, "Stopped."),
+        json!([{"park": {"issue": n, "step": "build", "kind": "stop", "sig": SIG}}]),
+    )
+}
+
 fn item(issue: u64, state: State) -> Item {
     Item {
         issue,
@@ -257,7 +290,7 @@ fn parked(n: u64, comments: Vec<Value>) -> Value {
 
 #[test]
 fn an_ask_with_no_answer_after_it_is_open() {
-    let i = parked(431, vec![comment("hello"), comment(&ask(431))]);
+    let i = parked(431, vec![comment("hello"), asked(431)]);
     assert_eq!(
         open_ask(&i, 431, &who(), &writers(&["acme-bot"])),
         Some(Ask {
@@ -269,10 +302,7 @@ fn an_ask_with_no_answer_after_it_is_open() {
 
 #[test]
 fn a_writers_comment_after_the_ask_answers_it() {
-    let i = parked(
-        431,
-        vec![comment(&ask(431)), said_by("Jules", "Per account.")],
-    );
+    let i = parked(431, vec![asked(431), said_by("Jules", "Per account.")]);
     assert_eq!(open_ask(&i, 431, &who(), &writers(&["jules"])), None);
     assert_eq!(ask_candidates(&i, 431, &who()), writers(&["jules"]));
 }
@@ -281,10 +311,7 @@ fn a_writers_comment_after_the_ask_answers_it() {
 fn a_comment_of_someone_who_cannot_write_answers_nothing() {
     // The millwright passes over a reader's comment (facts.rs), so the ask
     // stays open, and a writer's comment would still be taken as the answer.
-    let i = parked(
-        431,
-        vec![comment(&ask(431)), said_by("passer-by", "Per address!")],
-    );
+    let i = parked(431, vec![asked(431), said_by("passer-by", "Per address!")]);
     assert!(open_ask(&i, 431, &who(), &writers(&["jules"])).is_some());
     assert!(
         open_ask(&i, 431, &who(), &BTreeSet::new()).is_some(),
@@ -297,14 +324,12 @@ fn a_comment_of_someone_who_cannot_write_answers_nothing() {
 fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
     // Machine comments about another ticket: no answer, and nothing that
     // moves this ticket's ask on.
-    let park = "<!-- tehas:park issue=9 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
-    let retry = "<!-- tehas:millwright issue=9 action=retry -->\nAgain.";
     let i = parked(
         431,
         vec![
-            comment(&ask(431)),
-            comment(park),
-            comment(retry),
+            asked(431),
+            park_by("acme-bot", 9),
+            acted("acme-bot", 9, "retry"),
             comment("A plain word of the App's."),
         ],
     );
@@ -317,26 +342,41 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
     // The millwright reads an answer only to its last decision since the
     // last park (facts.rs): a later decision, or a park of the factory
     // after the ask, leaves the ask with no one to answer it.
-    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
-    let retry = "<!-- tehas:millwright issue=431 action=retry -->\nAgain.";
-    for later in [park, retry] {
+    for later in [park_by("acme-bot", 431), acted("acme-bot", 431, "retry")] {
         let i = parked(
             431,
-            vec![
-                comment(&ask(431)),
-                comment(later),
-                said_by("jules", "Per account."),
-            ],
+            vec![asked(431), later.clone(), said_by("jules", "Per account.")],
         );
         assert_eq!(open_ask(&i, 431, &who(), &BTreeSet::new()), None, "{later}");
         assert!(ask_candidates(&i, 431, &who()).is_empty(), "{later}");
     }
     // A new ask after a park waits again.
-    let i = parked(
-        431,
-        vec![comment(&ask(431)), comment(park), comment(&ask(431))],
-    );
+    let i = parked(431, vec![asked(431), park_by("acme-bot", 431), asked(431)]);
     assert!(open_ask(&i, 431, &who(), &BTreeSet::new()).is_some());
+}
+
+/// The App's login is read as it stands when the question is asked: an ask
+/// that was nobody's is the millwright's once a sync read the login, in a
+/// setup made before it (tehas-app/tehas-industry#3114).
+#[test]
+fn an_ask_is_the_millwrights_once_the_login_is_read() {
+    let login = workshop_sessions::AppLogin::default();
+    let setup = workshop_sync::ticket_chat::Setup {
+        factory: "acme-web".into(),
+        repo: "acme/acme-web".into(),
+        tickets: settings::Tickets::Managed,
+        markers: ["Jules".to_owned()].into(),
+        machine: Machine {
+            millwright: login.clone(),
+            factory: login.clone(),
+        },
+    };
+    let i = parked(431, vec![asked(431)]);
+    let asks = || open_ask(&i, 431, &setup.machine, &BTreeSet::new()).is_some();
+    assert!(!asks() && !setup.takes_from("acme-bot[bot]") && !setup.takes_from(""));
+    login.learn("acme-bot[bot]");
+    assert!(asks() && setup.takes_from("acme-bot[bot]"));
+    assert!(setup.takes_from("jules") && !setup.takes_from("mona"));
 }
 
 #[test]
@@ -348,19 +388,21 @@ fn a_marker_counts_only_from_the_account_that_writes_it() {
         millwright: "acme-industry[bot]".into(),
         factory: "acme-factory".into(),
     };
-    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef -->\nStopped.";
-    let mine = said_by("acme-industry", &ask(431));
+    let mine = with(
+        said_by("acme-industry", &ask(431)),
+        json!([{"millwright": {"issue": 431, "action": "ask"}}]),
+    );
     // A person who pastes the ask's marker asks nothing.
     let pasted = parked(431, vec![said_by("jules", &ask(431))]);
     assert_eq!(open_ask(&pasted, 431, &who, &BTreeSet::new()), None);
     // The millwright's ask, under the other App's login or a person's
     // pasted park after it, still waits.
-    for after in [said_by("acme-bot", park), said_by("jules", park)] {
+    for after in [park_by("acme-bot", 431), park_by("jules", 431)] {
         let i = parked(431, vec![mine.clone(), after]);
         assert!(open_ask(&i, 431, &who, &BTreeSet::new()).is_some());
     }
     // The factory's own park ends it.
-    let i = parked(431, vec![mine.clone(), said_by("acme-factory", park)]);
+    let i = parked(431, vec![mine.clone(), park_by("acme-factory", 431)]);
     assert_eq!(open_ask(&i, 431, &who, &BTreeSet::new()), None);
     // A comment of either App answers nothing.
     let i = parked(
@@ -392,7 +434,7 @@ fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
     // cycle, planning session or start owns. A hold leaves the ask open:
     // the answer is read once the hold lifts.
     let open = |labels: &[&str]| {
-        let i = issue(431, labels, vec![comment(&ask(431))]);
+        let i = issue(431, labels, vec![asked(431)]);
         open_ask(&i, 431, &who(), &BTreeSet::new()).is_some()
     };
     assert!(open(&[ticket::NEEDS_PERSON]));
@@ -407,7 +449,7 @@ fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
     ] {
         assert!(!open(&[ticket::NEEDS_PERSON, busy]), "{busy}");
     }
-    let mut closed = parked(431, vec![comment(&ask(431))]);
+    let mut closed = parked(431, vec![asked(431)]);
     closed["state"] = json!("CLOSED");
     assert_eq!(open_ask(&closed, 431, &who(), &BTreeSet::new()), None);
     assert!(ask_candidates(&closed, 431, &who()).is_empty());
@@ -486,12 +528,12 @@ fn the_millwrights_acts_are_told_in_obeyas_words() {
         431,
         &[],
         vec![
-            comment("<!-- tehas:millwright issue=431 action=retry -->\nx"),
-            comment("<!-- tehas:millwright issue=431 action=change -->\nx"),
-            comment("<!-- tehas:millwright issue=431 action=person -->\nx"),
-            comment(&ask(431)),
+            acted("acme-bot", 431, "retry"),
+            acted("acme-bot", 431, "change"),
+            acted("acme-bot", 431, "person"),
+            asked(431),
             comment("A person's word."),
-            comment("<!-- tehas:millwright issue=9 action=retry -->\nx"),
+            acted("acme-bot", 9, "retry"),
         ],
     );
     let what: Vec<String> = millwright_acts(&i, 431)
@@ -507,7 +549,7 @@ fn the_millwrights_acts_are_told_in_obeyas_words() {
             "The millwright asks: Per account,\nor per address?",
         ]
     );
-    let mut i = issue(431, &[], vec![comment(&ask(431))]);
+    let mut i = issue(431, &[], vec![asked(431)]);
     i["body"] = json!("What it asks.\n\n## Decisions by millwright (2026-11-18)\n\nNone.");
     let acts = millwright_acts(&i, 431);
     assert_eq!(
@@ -525,13 +567,29 @@ fn no_act_of_the_millwright_goes_untold() {
         431,
         &[],
         vec![
-            comment("<!-- tehas:millwright issue=431 action=finish -->\nOutside."),
-            comment("<!-- tehas:millwright issue=431 action=answer -->\nYes."),
-            comment("<!-- tehas:millwright issue=431 action=split -->\nx"),
-            comment("A note first.\n<!-- tehas:millwright issue=431 action=retry -->"),
-            // A marker on a later line reads as one: the adapter's reader
-            // of markers takes no line to be the decision's (slice 14).
-            comment("Asked.\n<!-- tehas:millwright issue=431 action=ask -->"),
+            with(
+                comment("Outside."),
+                json!([{"millwright": {"issue": 431, "action": "finish"}}]),
+            ),
+            with(
+                comment("Yes."),
+                json!([{"millwright": {"issue": 431, "action": "answer"}}]),
+            ),
+            // A marker that does not read is told as the millwright's word.
+            with(
+                comment("x"),
+                json!([{"millwright": {"issue": 431, "action": "split"}}]),
+            ),
+            with(
+                comment("A note first."),
+                json!([{"millwright": {"issue": 431, "action": "retry"}}]),
+            ),
+            // The adapter's reader of markers takes no line to be the
+            // decision's (slice 14).
+            with(
+                comment("Asked."),
+                json!([{"millwright": {"issue": 431, "action": "ask"}}]),
+            ),
         ],
     );
     let what: Vec<String> = millwright_acts(&i, 431)
@@ -614,7 +672,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
 
     let row = ticket_row(
         407,
-        &issue(407, &[ticket::NEEDS_PERSON], vec![comment(&ask(407))]),
+        &issue(407, &[ticket::NEEDS_PERSON], vec![asked(407)]),
         &rows,
     );
     assert_eq!(

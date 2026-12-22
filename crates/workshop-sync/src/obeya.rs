@@ -13,11 +13,9 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
-use github_client::ports::mark_of;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
-use queue::ticket::Ticket;
-use queue::ticket::{PLAN, PLANNING, READY, REFINE, RUNNING};
+use queue::ticket::{Ticket, mark_of};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;
@@ -25,10 +23,11 @@ use serde_json::{Value, json};
 use settings::secrets::same;
 use tehas_ports::WorkItem;
 
-use crate::github;
 use crate::milestones;
+use crate::open_work;
 use crate::ticket_chat;
 use workshop_auth::Served;
+use workshop_sessions::AppLogin;
 
 /// What an annex's grants must hold for each route under its door.
 mod grants;
@@ -65,10 +64,16 @@ pub fn kind(t: &Ticket) -> &'static str {
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
 
-/// The labels of a ticket a cycle or a planning session owns, or whose
+/// The marks of a ticket a cycle or a planning session owns, or whose
 /// start is asked for: the millwright reads no answer on it then
 /// (millwright's `facts::BUSY`).
-const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
+const BUSY: [tehas_ports::Mark; 5] = [
+    tehas_ports::Mark::State(tehas_ports::State::Running),
+    tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+    tehas_ports::Mark::Act(tehas_ports::Act::Plan),
+    tehas_ports::Mark::State(tehas_ports::State::Planning),
+    tehas_ports::Mark::Act(tehas_ports::Act::Refine),
+];
 
 /// The accounts whose marked comments are the machine's, as the millwright
 /// tells them (millwright's `facts::Factory`): its own login, which writes
@@ -77,8 +82,8 @@ const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 /// or `<slug>`, as `queue::login::same_login` compares them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
-    pub millwright: String,
-    pub factory: String,
+    pub millwright: AppLogin,
+    pub factory: AppLogin,
 }
 
 /// An open ask of the millwright on a ticket: its question and choices.
@@ -175,7 +180,7 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
 /// no mark can have (`TicketDigest::labels`, tehas's Decided 130), such as
 /// `won't fix`. Display alone: nothing decides by the names.
 pub fn labels_shown_of(item: &WorkItem) -> BTreeSet<String> {
-    let mut labels = github::labels_of(item);
+    let mut labels = open_work::labels_of(item);
     labels.extend(
         (item.ticket.digest.labels.iter())
             .filter(|l| tehas_ports::MarkName::new(l.as_str()).is_err())
@@ -197,7 +202,7 @@ pub fn urgent_of(item: &WorkItem, view: &View, n: u64, managed: bool) -> bool {
     // An issue the queue does not list, as an epic's own, has no factory
     // state; one that waits for approval adds nothing to urgency.
     let state = view.state(n).cloned().unwrap_or(State::NeedsApproval);
-    let labels = github::labels_of(item);
+    let labels = open_work::labels_of(item);
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
     release::urgent(&now, &state, &labels, None)
 }
@@ -267,7 +272,7 @@ pub fn ticket_row(n: u64, item: &WorkItem, r: &Rows) -> Value {
         "title": digest.title,
         "url": digest.link.as_str(),
         "author": digest.author.as_ref().map(|a| a.login.as_str()),
-        "createdAt": github::created(item),
+        "createdAt": open_work::created(item),
         "state": state(&now),
         "hold": hold,
         "waits": ticket_chat::waits_of(view, n),
@@ -401,7 +406,7 @@ fn ticket_title(view: &View, n: u64) -> String {
 }
 
 /// An open ticket an answer leaves out because the last sync could not
-/// read it, with why in a person's words (`github::outcome_clause` with
+/// read it, with why in a person's words (`open_work::outcome_clause` with
 /// `Speaker::Plain`, which never names the code host's product).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LeftOut {

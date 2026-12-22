@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
-# loading, reserved issues, traits and the memory, with gh and ssh stubbed.
+# loading, reserved issues, traits and the memory, with industry-millwright,
+# industry-workshop and industry-mcp stubbed.
 # The factory verbs themselves are industry-millwright's, with Rust tests
 # (crates/millwright/tests/it/factory.rs), and so are all of the memory's verbs,
 # run through the mw-mem shim (crates/millwright/tests/it/mem.rs), the industry
@@ -208,8 +209,8 @@ check "retiring no lesson fails" 1 $?
 check "and logs nothing" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from actions")"
 out=$(m act 12 label "tehas:ready") && m observe eras "x"
 check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
-# The asks read each ask's issue on GitHub before they print, so their cases
-# run against a fake GitHub in crates/millwright/tests/it/mem.rs.
+# The asks read each ask's issue through the adapter before they print, so their cases
+# run against the adapter's fake in crates/millwright/tests/it/mem.rs.
 # Three: the act, the observation and the lesson retired above.
 check "act and observe write rows" 3 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 check "the memory holds the options column" 1 \
@@ -315,7 +316,7 @@ sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
     rev TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
     ended_at TEXT, findings TEXT NOT NULL DEFAULT '');
   INSERT INTO audits_old SELECT * FROM audits; DROP TABLE audits; ALTER TABLE audits_old RENAME TO audits;"
-rows=$(sqlite3 "$tmp/prepatrol.db" 'select count(*) || " " || max(id) from audits')
+rows=$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits")
 check "the lens record reads the same" security "$(MW_MEMORY=$tmp/prepatrol.db m audit next comp-a)"
 check "an older memory takes today's audits table" 1 \
   "$(sqlite3 "$tmp/prepatrol.db" "select count(*) from sqlite_master where type = 'table' and name = 'audits' and sql like '%''patrol''%'")"
@@ -348,20 +349,12 @@ check "stats count security items apart" 1 "$(grep -cE '^security items +1' <<<"
 check "stats count shipped tickets" 1 "$(grep -cE '^shipped +1' <<<"$st")"
 check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select security from triage where id = $t3")"
 
-# A stub gh that logs its arguments and answers lists from $GH_OPEN and
-# GraphQL from $GH_GRAPHQL, for the adapter's cases below. file-issue's cases
-# are Rust tests now: crates/millwright/tests/it/file_issue.rs.
+# A bin folder first on PATH: the cases below write their stubs of
+# industry-millwright, industry-workshop and industry-mcp there, so they come
+# before the real binary. file-issue's cases are Rust tests now:
+# crates/millwright/tests/it/file_issue.rs.
 mkdir -p "$tmp/bin"
-cat >"$tmp/bin/gh" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GH_LOG"
-case "$1 $2" in
-  "issue list") cat "$GH_OPEN" 2>/dev/null ;;
-  "api graphql") cat "$GH_GRAPHQL" 2>/dev/null ;;
-esac
-SH
-chmod +x "$tmp/bin/gh"
-export PATH="$tmp/bin:$PATH" GH_LOG=$tmp/gh.log GH_OPEN=$tmp/open
+export PATH="$tmp/bin:$PATH"
 
 # Settings from the industry's settings repository, then the local file.
 mkdir -p "$tmp/other" "$tmp/settings/s1"

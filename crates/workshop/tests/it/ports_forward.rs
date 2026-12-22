@@ -1,23 +1,36 @@
 //! The forwarding half of the sites and boards these tests wrap (IND-B65
-//! rank 2): one [`PassSite`] and one [`PassBoard`], each answering every
-//! method of its port as the site or board under it does, with a hook
-//! slot for each method a wrapper answers differently. A wrapper keeps its
-//! state, hands the pass the hooks it needs, and writes only what it
-//! changes; what it hooks nothing for stays the inner one's, written once
-//! here rather than once per wrapper.
+//! rank 2): one [`PassSite`], one [`PassBoard`] and one [`PassWrites`],
+//! each answering every method of its port as the one under it does, with
+//! a hook slot for each method a wrapper answers differently. A wrapper
+//! keeps its state, hands the pass the hooks it needs, and writes only what
+//! it changes; what it hooks nothing for stays the inner one's, written
+//! once here rather than once per wrapper.
+//!
+//! The sites tell the host's truth: three reads are refused to a person,
+//! whole, as the real host refuses them ([`PersonBoard`] and
+//! [`PersonTickets`]). Everything else a person asks is the inner
+//! handle's, and the App's handles answer all of it.
 
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use tehas_ports::{
-    Actor, At, Blocker, BlueprintWrites, Blueprints, Board, BoardAsk, Bound, Caller, ChangeAsk,
-    ChangeItem, CodeHost, CodeHostWrites, Got, Identity, Mark, Marker, MeterRow, OpenWork, Realm,
-    Report, Reports, Site, TargetId, TicketKey, TicketWrites, Tickets, Whole, WorkItem,
+    AccountId, Actor, Applied, At, Blocker, BlueprintWrites, Blueprints, Board, BoardAsk, Bound,
+    Caller, ChangeAsk, ChangeItem, Cite, Cites, CloseReason, Closed, ClosedTicket, CodeHost,
+    CodeHostWrites, Comment, CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind,
+    Identity, Item, Kind, Mark, MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind,
+    MeterRow, Named, NewTicket, OpenWork, Outcome, Part, Posted, Realm, Report, Reports, Revision,
+    Site, SitePage, Step, StepPart, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, WebLink, Whole,
+    Window, WithCloser, Within, WorkItem,
 };
 
 /// A hook for one of the handle methods: it gets the inner site to make
 /// its handles from, and the call's own arguments.
 type WritesHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn TicketWrites + Send>> + Send + Sync>;
+type TicketsHook =
+    Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn Tickets + Send>> + Send + Sync>;
 type CodeHostHook =
     Arc<dyn Fn(&dyn Site, &Actor, Caller) -> Got<Box<dyn CodeHost + Send>> + Send + Sync>;
 type CodeHostWritesHook =
@@ -37,6 +50,7 @@ type WorkHook =
 /// None, and the method is the inner site's.
 #[derive(Clone, Default)]
 pub(crate) struct Hooks {
+    pub(crate) tickets: Option<TicketsHook>,
     pub(crate) ticket_writes: Option<WritesHook>,
     pub(crate) code_host: Option<CodeHostHook>,
     pub(crate) code_host_writes: Option<CodeHostWritesHook>,
@@ -84,7 +98,11 @@ impl Site for PassSite {
         self.inner.realms()
     }
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
-        self.inner.tickets(by, caller)
+        let got = match &self.hooks.tickets {
+            Some(h) => h(self.inner(), by, caller),
+            None => self.inner.tickets(by, caller),
+        };
+        as_person(by, got, |t| Box::new(PersonTickets { inner: t }))
     }
     fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
         match &self.hooks.ticket_writes {
@@ -117,10 +135,11 @@ impl Site for PassSite {
         }
     }
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
-        match &self.hooks.board {
+        let got = match &self.hooks.board {
             Some(f) => f(&*self.inner, by, caller),
             None => self.inner.board(by, caller),
-        }
+        };
+        as_person(by, got, |b| Box::new(PersonBoard { inner: b }))
     }
     fn meter(&self) -> Vec<MeterRow> {
         self.inner.meter()
@@ -139,6 +158,15 @@ impl Site for PassSite {
             Some(f) => f(self, until),
             None => self.inner.until(until),
         }
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.inner.read_page(page)
+    }
+    fn project_of(&self, remote: &tehas_ports::GitRemote) -> Option<tehas_ports::ProjectName> {
+        self.inner.project_of(remote)
     }
 }
 
@@ -165,7 +193,7 @@ impl PassBoard {
 }
 
 impl Reports for PassBoard {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -201,5 +229,387 @@ impl Board for PassBoard {
         numbers: &[std::num::NonZeroU64],
     ) -> Vec<(std::num::NonZeroU64, Got<Blocker>)> {
         self.inner.as_blockers(numbers)
+    }
+}
+
+/// A writes handle answering every method as the handle under it does,
+/// except `mark`, and `set_target` where it is told so, which it answers
+/// with one outcome: as the adapter host refuses a person's mark, as GitHub
+/// sets nothing for a person below triage, and as a test makes the App's
+/// mark fail.
+pub(crate) struct PassWrites {
+    inner: Box<dyn TicketWrites + Send>,
+    said: Outcome,
+    target_too: bool,
+}
+
+impl PassWrites {
+    /// Over `inner`, with every `mark` answered by `said`.
+    pub(crate) fn marking(inner: Box<dyn TicketWrites + Send>, said: Outcome) -> PassWrites {
+        PassWrites {
+            inner,
+            said,
+            target_too: false,
+        }
+    }
+
+    /// Over `inner`, as for a person below triage: GitHub drops the label
+    /// and the milestone in silence, and the adapter, which reads the answer
+    /// back, says `Forbidden` of each.
+    pub(crate) fn below_triage(inner: Box<dyn TicketWrites + Send>) -> PassWrites {
+        PassWrites {
+            inner,
+            said: Outcome::Forbidden,
+            target_too: true,
+        }
+    }
+}
+
+impl Reports for PassWrites {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.inner.take_reports()
+    }
+}
+
+impl Cites for PassWrites {
+    fn cite(&self, what: &Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl Tickets for PassWrites {
+    fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        self.inner.ticket(key, depth, history)
+    }
+    fn what_is(&mut self, number: NonZeroU64) -> Got<Item> {
+        self.inner.what_is(number)
+    }
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        self.inner.what_are(numbers)
+    }
+    fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.inner.list(filter, bound)
+    }
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        self.inner.recent(filter, first)
+    }
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        self.inner.count(filter)
+    }
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        self.inner.several(keys)
+    }
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        self.inner.several_with_closers(keys)
+    }
+    fn history(
+        &mut self,
+        key: &TicketKey,
+        window: Window,
+        only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        self.inner.history(key, window, only)
+    }
+    fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        self.inner.notes(key, window)
+    }
+    fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.inner.note_edits(id, bound)
+    }
+    fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        self.inner.blockers(key)
+    }
+    fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        self.inner.parts(key)
+    }
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        self.inner.search(words, within, open, first)
+    }
+    fn filed_by(&mut self, by: &AccountId, since: At, bound: Bound) -> Got<Whole<Filed>> {
+        self.inner.filed_by(by, since, bound)
+    }
+    fn find_marked(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        self.inner.find_marked(mark, kind, key, open)
+    }
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        self.inner.kinds()
+    }
+    fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.inner.marks(bound)
+    }
+    fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        self.inner.targets(bound)
+    }
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        self.inner.new_ticket_link(title, text)
+    }
+}
+
+impl TicketWrites for PassWrites {
+    fn apply(
+        &mut self,
+        key: &TicketKey,
+        step: &Step,
+    ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        self.inner.apply(key, step)
+    }
+    fn prepare(&mut self) -> Result<(), Unprepared> {
+        self.inner.prepare()
+    }
+    fn prepare_one(&mut self, mark: &Mark) -> Did {
+        self.inner.prepare_one(mark)
+    }
+    fn ensure_mark(&mut self, spec: &MarkSpec) -> Did {
+        self.inner.ensure_mark(spec)
+    }
+    fn mark(&mut self, _key: &TicketKey, _mark: &Mark) -> Did {
+        Err(self.said.clone())
+    }
+    fn unmark(&mut self, key: &TicketKey, mark: &Mark) -> Did {
+        self.inner.unmark(key, mark)
+    }
+    fn close(&mut self, key: &TicketKey, reason: &CloseReason) -> Did {
+        self.inner.close(key, reason)
+    }
+    fn close_at(&mut self, key: &TicketKey, reason: &CloseReason) -> Closed {
+        self.inner.close_at(key, reason)
+    }
+    fn note(&mut self, key: &TicketKey, body: &str, markers: &[Marker]) -> Got<Posted<CommentId>> {
+        self.inner.note(key, body, markers)
+    }
+    fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>> {
+        self.inner.file(new)
+    }
+    fn edit(
+        &mut self,
+        key: &TicketKey,
+        title: Option<&str>,
+        text: Option<&str>,
+        markers: &MarkerEdit,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        self.inner.edit(key, title, text, markers, since)
+    }
+    fn set_kind(&mut self, key: &TicketKey, kind: Option<&Kind>) -> Did {
+        self.inner.set_kind(key, kind)
+    }
+    fn wait_on(&mut self, key: &TicketKey, on: &Item) -> Did {
+        self.inner.wait_on(key, on)
+    }
+    fn stop_waiting(&mut self, key: &TicketKey, on: &Item) -> Did {
+        self.inner.stop_waiting(key, on)
+    }
+    fn assign(&mut self, key: &TicketKey, who: &AccountId) -> Did {
+        self.inner.assign(key, who)
+    }
+    fn add_part(&mut self, parent: &TicketKey, child: &TicketKey) -> Did {
+        self.inner.add_part(parent, child)
+    }
+    fn new_target(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
+        self.inner.new_target(title, due)
+    }
+    fn edit_target(&mut self, id: &TargetId, edit: &TargetEdit) -> Did {
+        self.inner.edit_target(id, edit)
+    }
+    fn set_target(&mut self, key: &TicketKey, target: Option<&TargetId>) -> Did {
+        if self.target_too {
+            return Err(self.said.clone());
+        }
+        self.inner.set_target(key, target)
+    }
+}
+
+/// Wraps a handle for a person's call, as the host does: the refused
+/// methods answer `forbidden` with nothing sent, every other method is
+/// the inner handle's. The App's handles come through unwrapped.
+fn as_person<T>(by: &Actor, got: Got<T>, wrap: impl FnOnce(T) -> T) -> Got<T> {
+    match (by, got) {
+        (Actor::Person(_), Ok(handle)) => Ok(wrap(handle)),
+        (_, got) => got,
+    }
+}
+
+/// A board answering as the one under it does, with the one read the
+/// host refuses a person: the ticket as the board reads it.
+struct PersonBoard {
+    inner: Box<dyn Board + Send>,
+}
+
+impl Reports for PersonBoard {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.inner.take_reports()
+    }
+}
+
+impl Board for PersonBoard {
+    fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork> {
+        self.inner.open_work(ask, bound)
+    }
+    fn work_item(&mut self, _key: &TicketKey, _ask: &BoardAsk) -> Got<WorkItem> {
+        Err(Outcome::Forbidden)
+    }
+    fn closed_work(
+        &mut self,
+        ask: &BoardAsk,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.inner.closed_work(ask, since, bound)
+    }
+    fn target_work(
+        &mut self,
+        ask: &BoardAsk,
+        target: &TargetId,
+        bound: Bound,
+    ) -> Got<Whole<(TicketKey, Got<WorkItem>)>> {
+        self.inner.target_work(ask, target, bound)
+    }
+    fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>> {
+        self.inner.open_changes(ask, bound)
+    }
+    fn as_blockers(
+        &mut self,
+        numbers: &[std::num::NonZeroU64],
+    ) -> Vec<(std::num::NonZeroU64, Got<Blocker>)> {
+        self.inner.as_blockers(numbers)
+    }
+}
+
+/// A tickets handle answering as the one under it does, with the two
+/// reads the host refuses a person: whether a number is a ticket, and a
+/// person's own filings.
+struct PersonTickets {
+    inner: Box<dyn Tickets + Send>,
+}
+
+impl Reports for PersonTickets {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
+        self.inner.take_reports()
+    }
+}
+
+impl Cites for PersonTickets {
+    fn cite(&self, what: &Cite) -> String {
+        self.inner.cite(what)
+    }
+    fn link(&self, what: &Cite) -> Option<WebLink> {
+        self.inner.link(what)
+    }
+}
+
+impl Tickets for PersonTickets {
+    fn ticket(&mut self, key: &TicketKey, depth: Depth, history: Option<Window>) -> Got<Ticket> {
+        self.inner.ticket(key, depth, history)
+    }
+    fn what_is(&mut self, _number: NonZeroU64) -> Got<Item> {
+        Err(Outcome::Forbidden)
+    }
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        self.inner.what_are(numbers)
+    }
+    fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
+        self.inner.list(filter, bound)
+    }
+    fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        self.inner.recent(filter, first)
+    }
+    fn count(&mut self, filter: &Filter) -> Got<u64> {
+        self.inner.count(filter)
+    }
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        self.inner.several(keys)
+    }
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        self.inner.several_with_closers(keys)
+    }
+    fn history(
+        &mut self,
+        key: &TicketKey,
+        window: Window,
+        only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        self.inner.history(key, window, only)
+    }
+    fn notes(&mut self, key: &TicketKey, window: Window) -> Got<Took<Comment>> {
+        self.inner.notes(key, window)
+    }
+    fn note_edits(&mut self, id: &CommentId, bound: Bound) -> Got<Whole<Edit>> {
+        self.inner.note_edits(id, bound)
+    }
+    fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>> {
+        self.inner.blockers(key)
+    }
+    fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
+        self.inner.parts(key)
+    }
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
+    }
+    fn search(
+        &mut self,
+        words: &str,
+        within: Within,
+        open: Option<bool>,
+        first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        self.inner.search(words, within, open, first)
+    }
+    fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
+        Err(Outcome::Forbidden)
+    }
+    fn find_marked(
+        &mut self,
+        mark: &Mark,
+        kind: &MarkerKind,
+        key: &MarkerKey,
+        open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        self.inner.find_marked(mark, kind, key, open)
+    }
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        self.inner.kinds()
+    }
+    fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.inner.marks(bound)
+    }
+    fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
+        self.inner.targets(bound)
+    }
+    fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta> {
+        self.inner.delta(from, bound)
+    }
+    fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+        self.inner.new_ticket_link(title, text)
     }
 }

@@ -26,9 +26,13 @@ pub use interface_pages::{
 
 /// Names the release the pages belong to, which their foot writes: the
 /// industry crate's version, which is what the release is tagged with.
-/// `build.rs` reads it.
+/// `build.rs` reads it. It names the adapter too, the shipped entry's label
+/// and web host: the pages say the label where a person reads the adapter's
+/// name, and link a ticket only to that host. Without it they say "the
+/// adapter" and link nothing.
 pub fn name_release() {
     pages::set_version(env!("INDUSTRY_VERSION"));
+    pages::set_adapter(port_site::entry::label(), port_site::entry::web_host());
 }
 
 /// `from` as the page model that reads the same JSON document, or why it is

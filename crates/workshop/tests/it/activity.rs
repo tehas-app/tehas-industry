@@ -115,3 +115,20 @@ fn notes_and_checks_are_not_read_and_do_not_take_a_place() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].verb, "label");
 }
+
+/// The memory is the agent's sessions' file, in the agent's folder: the
+/// workshop reads it where it is and follows no link put in its place, so
+/// a link there to a file of the workshop's reads as an error, never as
+/// that file's rows.
+#[test]
+fn the_activity_follows_no_link_in_the_memorys_place() {
+    let d = dir();
+    let other = d.path().join("other.db");
+    let db = memory(&other);
+    act(&db, "2026-11-01T10:00:00Z", "web", 1, "label", "theirs");
+    drop(db);
+    let path = d.path().join("memory.db");
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    let got = workshop_sync::read(&path, &names(&["web"]));
+    assert!(got.is_err(), "{got:?}");
+}

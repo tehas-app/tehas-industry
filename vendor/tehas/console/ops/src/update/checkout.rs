@@ -5,6 +5,7 @@
 use super::{output, say, tell, timed, Host, Mode, Plan};
 use crate::store::merged;
 use std::process::{Command, Stdio};
+use tehas_core::plugin::hosts::shipped;
 use tehas_core::release;
 
 /// Seconds for git fetch from origin.
@@ -87,8 +88,9 @@ pub(crate) fn pull(host: &Host, plan: &mut Plan) -> u8 {
     // The URL as written, not as git's insteadOf rewrites it: the name the
     // instance gives is the one read from, and the one that may have moved.
     let url = asked(checkout, &["config", "--get", "remote.origin.url"]);
-    if let Some(moved) =
-        release::on_github(&url).and_then(|r| release::moved(&r, release::Holder::Origin(checkout)))
+    if let Some(moved) = shipped()
+        .project_of(&url)
+        .and_then(|r| release::moved(&r, release::Holder::Origin(checkout)))
     {
         say(&format!("checkout: {moved}"));
     }

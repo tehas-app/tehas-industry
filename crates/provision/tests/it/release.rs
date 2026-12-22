@@ -1828,6 +1828,12 @@ struct Diff {
     /// The name on [`STRICTER`] for a refusal a host's tar does not
     /// share. Empty where a host's tar refuses the archive too.
     stricter: &'static str,
+    /// Whether a host's tar unpacks the whole archive under the law, or
+    /// the member alone. A case at the entries limit unpacks the member
+    /// alone: both readers still read every entry, the listing and this
+    /// run's scan of the archive do that, but the disk need not hold the
+    /// limit's folders (tehas-app/tehas-industry#2876).
+    whole: bool,
 }
 
 /// A case the walk must accept, answering these member bytes.
@@ -1839,6 +1845,7 @@ fn accept(name: &str, gz: Vec<u8>, member: &'static [u8], listed: usize) -> Diff
         listed,
         max: 1 << 20,
         stricter: "",
+        whole: true,
     }
 }
 
@@ -1853,6 +1860,7 @@ fn refuse(name: &str, gz: Vec<u8>, stricter: &'static str) -> Diff {
         listed: 0,
         max: 1 << 20,
         stricter,
+        whole: true,
     }
 }
 
@@ -2622,24 +2630,35 @@ fn diff_cases() -> Vec<Diff> {
         release_bytes(),
         3,
     ));
-    cases.push(accept(
-        "many-99990",
-        {
-            use std::io::Write;
-            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            enc.write_all(&block(&top, b'5', b"", "")).unwrap();
-            enc.write_all(&block(&member, b'0', release_bytes(), ""))
-                .unwrap();
-            for i in 0..99_990 {
-                let path = format!("{top}/e{i:06}");
-                enc.write_all(&block(&path, b'5', b"", "")).unwrap();
-            }
-            enc.write_all(&[0u8; 1024]).unwrap();
-            enc.finish().unwrap()
-        },
-        release_bytes(),
-        99_992,
-    ));
+    // The entries limit, just under the 100,000 a release may hold. Both
+    // readers read every entry: the walk counts them into the answer and
+    // a host's tar lists them and reads them again for the member below.
+    // This case unpacks the member alone rather than the whole archive:
+    // the law's folder needs no 99,990 folders on the disk, which can
+    // use up the file slots of a small temp folder
+    // (tehas-app/tehas-industry#2876).
+    cases.push(Diff {
+        whole: false,
+        ..accept(
+            "many-99990",
+            {
+                use std::io::Write;
+                let mut enc =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                enc.write_all(&block(&top, b'5', b"", "")).unwrap();
+                enc.write_all(&block(&member, b'0', release_bytes(), ""))
+                    .unwrap();
+                for i in 0..99_990 {
+                    let path = format!("{top}/e{i:06}");
+                    enc.write_all(&block(&path, b'5', b"", "")).unwrap();
+                }
+                enc.write_all(&[0u8; 1024]).unwrap();
+                enc.finish().unwrap()
+            },
+            release_bytes(),
+            99_992,
+        )
+    });
 
     // The refusals the walk shares with a host's tar: no stricter name is
     // needed where tar exits non zero.
@@ -3757,6 +3776,7 @@ fn diff_cases() -> Vec<Diff> {
         listed: 0,
         max: 4,
         stricter: "the member over the bytes the caller allows",
+        whole: true,
     });
     cases.push(refuse(
         "many-100001",
@@ -3805,13 +3825,32 @@ fn make_readable(dir: &Path) {
     }
 }
 
+/// How many entries stand under `dir`, folders and files alike.
+fn count_entries(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                1 + count_entries(&entry.path())
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 /// The differential law: every case of [`diff_cases`] through the walk
 /// and through GNU tar 1.35 alike. The law fails when a host's tar
 /// refuses an archive the walk accepts, and when both read the archive
 /// and differ in the member's name, type, size or bytes, or in the
-/// number of entries listed. A walk refusal passes only on a name of
-/// [`STRICTER`], and every name of that list must be shown by a case a
-/// host's tar read, so the list stays short and true.
+/// number of entries listed. An accepted case's member is unpacked with
+/// a host's tar and read back whole; a case at the entries limit
+/// unpacks the member alone, so the disk holds no limit of folders
+/// while tar reads every entry all the same ([`Diff::whole`]). A walk
+/// refusal passes only on a name of [`STRICTER`], and every name of
+/// that list must be shown by a case a host's tar read, so the list
+/// stays short and true.
 #[test]
 fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
     let line = gnu_tar_version_line();
@@ -3889,11 +3928,17 @@ fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
                 );
                 let into = dir.join(format!("unpack-{}", c.name));
                 std::fs::create_dir_all(&into).unwrap();
-                let rc = std::process::Command::new("tar")
-                    .arg("-xzf")
-                    .arg(&path)
-                    .arg("-C")
-                    .arg(&into)
+                let mut unpack = std::process::Command::new("tar");
+                unpack.arg("-xzf").arg(&path).arg("-C").arg(&into);
+                if !c.whole {
+                    // The case at the entries limit unpacks the member
+                    // alone. A host's tar still reads every entry to
+                    // find it, so both readers are compared all the
+                    // same, and the disk need not hold the limit's
+                    // 99,990 folders (tehas-app/tehas-industry#2876).
+                    unpack.arg(&member);
+                }
+                let rc = unpack
                     .output()
                     .unwrap_or_else(|e| panic!("the differential law cannot run tar: {e}"))
                     .status
@@ -3905,6 +3950,19 @@ fn the_differential_law_runs_every_case_through_gnu_tar_and_the_walk() {
                     "{}: a host's tar listed the archive and refused to unpack it (rc {rc})",
                     c.name
                 );
+                if !c.whole {
+                    // The law's own pin: a case that unpacks the member
+                    // alone leaves the member and its folders under the
+                    // folder, not the archive's entries.
+                    let under = count_entries(&into);
+                    assert!(
+                        under <= 4,
+                        "{}: the law unpacks the member alone and found {under} entries \
+                         under {}: a host's tar wrote the whole archive",
+                        c.name,
+                        into.display()
+                    );
+                }
                 let unpacked = std::fs::read(into.join(&member))
                     .unwrap_or_else(|e| panic!("{}: no member {member}: {e}", c.name));
                 assert_eq!(
@@ -4073,4 +4131,924 @@ fn a_signed_release_gives_the_member_reader_its_installer() {
     )
     .unwrap();
     assert_eq!(got, release_bytes());
+}
+
+// --- the rule of the tag: which package a tag names ------------------------
+
+use provision::layout::{files, tarball};
+
+/// The old flat file of `tag`, as 2.0 and 2.1 shipped it.
+fn old_file(tag: &str, arch: &str) -> String {
+    format!("industry-{tag}-linux-{arch}.tar.gz")
+}
+
+/// The new file of `tag`: the repository's name, and the one top folder
+/// of it that the name derives.
+fn new_file(tag: &str, arch: &str) -> String {
+    format!("tehas-industry-{tag}-linux-{arch}.tar.gz")
+}
+
+/// Bytes, signature and key made under the whole trusted comment
+/// `comment`: the fixture signer of the `fakes` feature, so a law can
+/// hold a comment to a shape and a tag.
+fn signed_as(comment: &str, tag: &str) -> (Vec<u8>, String, String) {
+    let (made, key) = signed_tehas_release_under_comment(comment, tag, &[("x", b"payload")]);
+    (
+        made[0].1.clone(),
+        String::from_utf8(made[2].1.clone()).unwrap(),
+        key,
+    )
+}
+
+#[test]
+fn a_tag_from_first_new_has_the_new_package_and_an_older_one_the_old() {
+    for tag in [
+        "v0.1.0",
+        "v2.0.0-rc.1",
+        "v2.1.0",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.4",
+    ] {
+        assert_eq!(tarball(tag, "x86_64"), old_file(tag, "x86_64"), "{tag}");
+        let t = old_file(tag, "aarch64");
+        assert_eq!(
+            files(tag, "aarch64"),
+            [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")],
+            "{tag}"
+        );
+    }
+    for tag in [
+        "v2.2.0-alpha.5",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.9",
+        "v2.2.0",
+        "v2.3.1",
+        "v9.9.9",
+    ] {
+        let t = new_file(tag, "x86_64");
+        assert_eq!(tarball(tag, "x86_64"), t, "{tag}");
+        assert_eq!(
+            files(tag, "x86_64"),
+            [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")],
+            "{tag}"
+        );
+        // The whole trusted comment names the repository, the tag and
+        // the file: the top folder the tag derives, and nothing else.
+        let (data, sig, key) = signed_as(&format!("tehas-industry {tag} {t}"), tag);
+        verify_industry(&key, &data, &sig, tag, &t).unwrap();
+    }
+}
+
+#[test]
+fn a_listed_tag_of_the_2_3_line_has_the_old_package() {
+    let tag = "v2.3.0-alpha.1";
+    let old = old_file(tag, "x86_64");
+    assert_eq!(tarball(tag, "x86_64"), old);
+    assert_eq!(tarball(tag, "aarch64"), old_file(tag, "aarch64"));
+    // Its own shape answers for it, whole: the comment of the old word,
+    // the old name.
+    let (data, sig, key) = signed_as(&format!("industry {tag} {old}"), tag);
+    verify_industry(&key, &data, &sig, tag, &old).unwrap();
+    // Sorting past the first new tag of its own line does not make it
+    // new: the name it sorts under is the name it answers under.
+    let new = new_file(tag, "x86_64");
+    let e = verify_industry(&key, &data, &sig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+}
+
+#[test]
+fn a_missing_file_never_tries_the_other_name() {
+    // A new tag: its own shape answers, whole.
+    let tag = "v2.2.0-alpha.5";
+    let new = new_file(tag, "x86_64");
+    let old = old_file(tag, "x86_64");
+    let (ndata, nsig, nkey) = signed_as(&format!("tehas-industry {tag} {new}"), tag);
+    verify_industry(&nkey, &ndata, &nsig, tag, &new).unwrap();
+    // The other shape is refused for this tag three ways: by its name,
+    // by its comment, and by both at once. A reader never walks over to
+    // it: the file that is not there stays the error.
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &old).unwrap_err();
+    assert!(e.contains("the new package"), "{e}");
+    let (odata, osig, okey) = signed_as(&format!("industry {tag} {old}"), tag);
+    let e = verify_industry(&okey, &odata, &osig, tag, &old).unwrap_err();
+    assert!(e.contains("industry"), "{e}");
+    let e = verify_industry(&okey, &odata, &osig, tag, &new).unwrap_err();
+    assert!(e.contains("not as"), "{e}");
+    // An old tag, mirrored.
+    let tag = "v2.1.0-rc.4";
+    let new = new_file(tag, "x86_64");
+    let old = old_file(tag, "x86_64");
+    let (odata, osig, okey) = signed_as(&format!("industry {tag} {old}"), tag);
+    verify_industry(&okey, &odata, &osig, tag, &old).unwrap();
+    let e = verify_industry(&okey, &odata, &osig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+    let (ndata, nsig, nkey) = signed_as(&format!("tehas-industry {tag} {new}"), tag);
+    // The new comment under the old tag's own name: refused at the
+    // comment, the shape check having passed.
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &old).unwrap_err();
+    assert!(e.contains("not as"), "{e}");
+    let e = verify_industry(&nkey, &ndata, &nsig, tag, &new).unwrap_err();
+    assert!(e.contains("the old package"), "{e}");
+    // A string that is no release tag answers for no shape and is
+    // refused before any file is weighed.
+    for bad in [
+        "",
+        "2.2.0",
+        "v2.2",
+        "v2.2.0.",
+        "v2.2.0-alpha",
+        "v2.2.0-alpha.01",
+        "v2.2.0-dev.1",
+        "v2.2.0-alpha.1.1",
+        "v2.2.0+build",
+        "latest",
+    ] {
+        let e = verify_industry(&nkey, &ndata, &nsig, bad, &new).unwrap_err();
+        assert!(e.contains("not a release tag"), "{bad:?}: {e}");
+    }
+}
+
+/// The installer names its own release's file from a list of patterns
+/// and compares nothing, being the script that runs before any program
+/// is there. This holds that list to the rule the readers follow, tag by
+/// tag (design record DS10, section 3.1).
+#[test]
+fn the_installer_holds_the_shape_list_to_the_rule() {
+    let install =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"))
+            .unwrap();
+    let body = install
+        .split_once("# rule-of-the-tag begin")
+        .expect("the rule of the tag in deploy/install")
+        .1;
+    let body = body
+        .split_once("# rule-of-the-tag end")
+        .expect("the end of the rule-of-the-tag list in deploy/install")
+        .0;
+    let mut patterns: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let line = line.trim().replace('\\', "");
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // The patterns are what stands before the arm's closing
+        // parenthesis: past it lies the shape word, to the case
+        // delimiter, and no pattern. The law reads no further, so a
+        // word past the delimiter can never join the list as the
+        // list grows.
+        let (pats, arm_over) = match line.split_once(')') {
+            Some((pats, _)) => (pats, true),
+            None => (line, false),
+        };
+        for p in pats.split('|') {
+            let p = p.trim();
+            if !p.is_empty() {
+                patterns.push(p.to_owned());
+            }
+        }
+        if arm_over {
+            break;
+        }
+    }
+    assert!(patterns.len() >= 9, "the list lost patterns: {patterns:?}");
+    for tag in [
+        "v0.0.1",
+        "v0.1.0",
+        "v1.0.0",
+        "v1.9.9",
+        "v2.0.0",
+        "v2.0.0-rc.1",
+        "v2.0.1",
+        "v2.1.0",
+        "v2.1.9",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.2",
+        "v2.2.0-alpha.3",
+        "v2.2.0-alpha.4",
+        "v2.2.0-alpha.5",
+        "v2.2.0-alpha.6",
+        "v2.2.0-beta.1",
+        "v2.2.0-rc.1",
+        "v2.2.0",
+        "v2.2.1",
+        "v2.3.0-alpha.1",
+        "v2.3.0-alpha.2",
+        "v2.3.0",
+        "v3.0.0",
+    ] {
+        let listed = patterns.iter().any(|pat| match pat.strip_suffix(".*") {
+            Some(prefix) => tag.starts_with(&format!("{prefix}.")),
+            None => pat == tag,
+        });
+        assert_eq!(
+            listed,
+            tarball(tag, "x86_64") == old_file(tag, "x86_64"),
+            "{tag} is read differently by the installer's list and by the rule",
+        );
+    }
+}
+
+// --- the installer's new shape: laws that drive deploy/install ---------------------------
+
+/// The text of `deploy/install`, the copy the laws here read.
+fn install_text() -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/install"))
+        .unwrap()
+}
+
+/// The hidden rows-file argument is a test host's to give and no host's
+/// to hold: no file under `deploy/` names it, so no shipped unit carries
+/// it and no installer can give it.
+#[test]
+fn no_shipped_unit_names_the_rows_argument() {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let deploy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+    let mut files = Vec::new();
+    walk(&deploy, &mut files);
+    assert!(!files.is_empty(), "deploy/ holds no file to read");
+    for f in files {
+        let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
+        assert!(!text.contains("--adapter-rows"), "{} names it", f.display());
+    }
+}
+
+/// The block of `install` between two whole-line comment markers. The
+/// laws of this section run what the installer itself runs, never a
+/// copy kept beside it: the markers stand alone on their lines, so the
+/// text between them is exactly what the script's shell or awk reads.
+fn install_block<'a>(install: &'a str, begin: &str, end: &str) -> &'a str {
+    install
+        .split_once(begin)
+        .unwrap_or_else(|| panic!("deploy/install holds no {begin} marker"))
+        .1
+        .split_once(end)
+        .unwrap_or_else(|| panic!("deploy/install holds no {end} marker"))
+        .0
+        .trim()
+}
+
+/// Run a script through the host's `sh`, with `args` as its own, and
+/// answer with its exit code, its output and its errors.
+fn run_sh(script: &str, args: &[&str]) -> (i32, String, String) {
+    let dir = testing::TestDir::new("industry-provision-install-law");
+    let file = dir.join("law.sh");
+    std::fs::write(&file, script).unwrap();
+    let out = std::process::Command::new("sh")
+        .arg(&file)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("the law cannot run sh: {e}"));
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The installer picks the shape by the rule of the tag, and this law
+/// drives that choice: the shape case statement of `deploy/install`,
+/// its list and its default whole, runs under the host's `sh` on tags
+/// about the first new tag, and must answer for every one of them as
+/// the rule of the release layout does. The new package stands at the
+/// first new tag and past it; before it, and on the named pre-releases
+/// past it, the old flat package (design record DS10, section 3.1).
+#[test]
+fn the_installer_picks_the_shape_by_the_rule_of_the_tag() {
+    let install = install_text();
+    let begin = install
+        .find("# rule-of-the-tag begin")
+        .expect("the rule of the tag in deploy/install");
+    let statement_at = install[..begin]
+        .rfind("case $version in")
+        .expect("the case statement of the rule of the tag in deploy/install");
+    let end = begin
+        + install[begin..]
+            .find("# rule-of-the-tag end")
+            .expect("the end of the rule-of-the-tag list in deploy/install");
+    let esac = end
+        + install[end..]
+            .find("esac")
+            .expect("the esac of the shape case");
+    let statement = &install[statement_at..esac + "esac".len()];
+    let script = format!("set -eu\nversion=$1\nshape=\n{statement}\nprintf '%s\\n' \"$shape\"\n");
+    for tag in [
+        "v0.0.1",
+        "v1.9.9",
+        "v2.0.0",
+        "v2.0.0-rc.1",
+        "v2.1.0",
+        "v2.1.9",
+        "v2.2.0-alpha.1",
+        "v2.2.0-alpha.4",
+        "v2.2.0-alpha.5",
+        "v2.2.0-alpha.6",
+        "v2.2.0-beta.1",
+        "v2.2.0",
+        "v2.3.0-alpha.1",
+        "v2.3.0-alpha.2",
+        "v3.0.0",
+    ] {
+        let (rc, out, err) = run_sh(&script, &[tag]);
+        assert_eq!(
+            rc, 0,
+            "{tag}: the shape statement of the installer failed: {err}"
+        );
+        let want = if tarball(tag, "x86_64") == old_file(tag, "x86_64") {
+            "old"
+        } else {
+            "new"
+        };
+        assert_eq!(
+            out.trim(),
+            want,
+            "{tag}: the installer's shape choice and the rule of the tag disagree"
+        );
+    }
+}
+
+/// The installer's tag grammar is the release rule's grammar: the two
+/// functions of `deploy/install` between the grammar markers run under
+/// the host's `sh`, and accept exactly the strings the rule reads as a
+/// release tag. Words trailing the digits and zeros leading them are no
+/// tags: nothing is ever signed under such a name, and the installer
+/// must accept what the rule accepts and nothing more, so the two
+/// grammars cannot drift apart (design record DS10, section 3.1).
+#[test]
+fn the_installer_accepts_exactly_the_tags_the_rule_accepts() {
+    let install = install_text();
+    let grammar = install_block(&install, "# tag-grammar begin", "# tag-grammar end");
+    let script = format!("set -eu\n{grammar}\ntag_ok \"$1\"\n");
+    for tag in [
+        "v0.0.0",
+        "v0.0.1",
+        "v1.2.3",
+        "v2.2.0-alpha.5",
+        "v2.3.0-rc.101",
+        "v10.20.30",
+        "v1.2.3-rc.0",
+        "v0.0.0-beta.0",
+        "v9999999999999999999.0.0",
+        // The words that trail the digits and the zeros that lead them,
+        // which the pattern grammar of the installer let through: the
+        // rule refuses both, and so must the installer.
+        "v1.2.3foo",
+        "v1.2.3-rc.1extra",
+        "v01.2.3",
+        "v1.02.3",
+        "v1.2.03",
+        "v1.2.3-rc.01",
+        "v0.0.0-rc.007",
+        "v1.2",
+        "v1.2.3.4",
+        "v1.2.3.",
+        "v1..2.3",
+        "v",
+        "v-",
+        "v1.2.3-",
+        "v1.2.3-alpha",
+        "v1.2.3-rc",
+        "v1.2.3-rc.",
+        "v1.2.3-rc.1.1",
+        "v1.2.3-rc.1-2",
+        "v1.2.3-dev.1",
+        "v1.2.3-Alpha.1",
+        "v1.2.3+build",
+        "v 1.2.3",
+        "v1.2.3 -rc.1",
+        "1.2.3",
+        "latest",
+        "",
+        // A run of digits the rule cannot parse into its number is no
+        // number to it, and no tag either.
+        "v1.2.3-rc.111111111111111111111",
+    ] {
+        let accepts = run_sh(&script, &[tag]).0 == 0;
+        let refused = verify_industry(
+            &fixture("test-key.pub"),
+            b"release bytes",
+            "not a signature",
+            tag,
+            "whatever",
+        )
+        .err()
+        .is_some_and(|e| e.contains("not a release tag"));
+        assert_eq!(
+            accepts, !refused,
+            "{tag:?}: the installer's grammar and the release rule read different strings"
+        );
+    }
+}
+
+/// The list guard of the installer's new shape: the awk program between
+/// the guard markers of `deploy/install` weighs the listing a host's tar
+/// gives for a real archive, as the installer weighs it. A package of
+/// plain files and folders under the one top folder passes, and each
+/// executable among them is named whole to the mode list, a name
+/// holding a space and all. An entry that is no plain file or folder,
+/// and an entry outside the top folder, are refused, each named by its
+/// whole name.
+#[test]
+fn the_list_guard_refuses_anything_but_plain_entries_under_the_one_top() {
+    let install = install_text();
+    let program = install_block(&install, "# list-guard begin", "# list-guard end");
+    let dir = testing::TestDir::new("industry-provision-list-guard");
+    let awk = dir.join("guard.awk");
+    std::fs::write(&awk, format!("{program}\n")).unwrap();
+    let top = "tehas-industry-v9.9.9";
+
+    // The guard as the installer runs it: the listing of the archive
+    // through a host's tar, into the program with the top folder and
+    // the mode list beside it.
+    let run_guard = |name: &str, archive: &Path| -> (i32, String, String) {
+        let exec = dir.join(format!("exec-{name}"));
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("LC_ALL=C tar -tzvf \"$1\" | LC_ALL=C awk -f \"$2\" -v top=\"$3\" -v exec=\"$4\"")
+            .arg("law")
+            .arg(archive)
+            .arg(&awk)
+            .arg(top)
+            .arg(&exec)
+            .output()
+            .unwrap_or_else(|e| panic!("the law cannot run the guard: {e}"));
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    use std::os::unix::fs::PermissionsExt;
+    let pkg = dir.join("pkg");
+    std::fs::create_dir_all(pkg.join(top).join("bin")).unwrap();
+    std::fs::create_dir_all(pkg.join(top).join("skills")).unwrap();
+    std::fs::write(pkg.join(top).join("bin/industry"), b"program\n").unwrap();
+    std::fs::write(pkg.join(top).join("skills/SKILL.md"), b"skill\n").unwrap();
+    std::fs::set_permissions(
+        pkg.join(top).join("bin/industry"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(pkg.join(top).join("a b"), b"executable with a space\n").unwrap();
+    std::fs::set_permissions(
+        pkg.join(top).join("a b"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let pack = |out: &Path, members: &[&str]| {
+        let made = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(out)
+            .arg("--owner=0")
+            .arg("--group=0")
+            .arg("--numeric-owner")
+            .arg("--sort=name")
+            .arg("-C")
+            .arg(&pkg)
+            .args(members)
+            .output()
+            .unwrap_or_else(|e| panic!("the law cannot run tar: {e}"));
+        assert!(
+            made.status.success(),
+            "the law cannot pack: {}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    };
+
+    // The plain package passes, and its executables stand on the mode
+    // list by their whole names: the guard reads the name from the rest
+    // of the listing line, not from a field counted between blanks, so
+    // the spaced name reaches the mode list in one piece.
+    let good = dir.join("good.tar.gz");
+    pack(&good, &[top]);
+    let (rc, out, err) = run_guard("good", &good);
+    assert_eq!(rc, 0, "the guard refused a plain package: {out} {err}");
+    assert_eq!(out, "", "the guard spoke of a package it let through");
+    let mut modes: Vec<String> = std::fs::read_to_string(dir.join("exec-good"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    modes.sort();
+    assert_eq!(
+        modes,
+        vec![format!("{top}/a b"), format!("{top}/bin/industry")],
+        "the mode list lost or mangled a whole name"
+    );
+
+    // A link is no plain file nor folder, and is refused by its name.
+    std::os::unix::fs::symlink("/etc/hosts", pkg.join(top).join("link")).unwrap();
+    let linked = dir.join("link.tar.gz");
+    pack(&linked, &[top]);
+    let (rc, out, _err) = run_guard("link", &linked);
+    assert_eq!(rc, 1, "the guard read a link as a plain member");
+    assert!(
+        out.contains("an entry that is no plain file or folder:") && out.contains("link"),
+        "{out}"
+    );
+    std::fs::remove_file(pkg.join(top).join("link")).unwrap();
+
+    // An entry outside the one top folder is refused, named whole with
+    // its space: a guard that weighed only the first blank-cut field
+    // would name it by half its name and let the other half pass for
+    // something else.
+    std::fs::create_dir_all(pkg.join("stray dir")).unwrap();
+    std::fs::write(pkg.join("stray dir/file"), b"x\n").unwrap();
+    let stray = dir.join("stray.tar.gz");
+    pack(&stray, &[top, "stray dir"]);
+    let (rc, out, _err) = run_guard("stray", &stray);
+    assert_eq!(
+        rc, 1,
+        "the guard let a member outside the top folder through"
+    );
+    assert!(
+        out.contains("an entry outside the top folder: stray dir/"),
+        "{out}"
+    );
+}
+
+/// The script leaves the mark that init restarts the gateway by, before it
+/// puts a program in place, and only on a host that init ran on.
+#[test]
+fn an_install_marks_the_gateway_that_runs_as_stale() {
+    let install = install_text();
+    let dir = testing::TestDir::new("industry-provision-gateway-stale");
+    let stale = provision::layout::Layout::under(&dir).gateway_stale();
+    assert!(
+        install.contains(&format!(
+            "\nSTALE=/{}\n",
+            stale.strip_prefix(&dir).unwrap().display()
+        )),
+        "the mark is the one init reads"
+    );
+    let (begin, end) = ("# gateway-stale begin", "# gateway-stale end");
+    let harness = format!(
+        "set -eu\nSTALE=$1\n{}\n",
+        install_block(&install, begin, end)
+    );
+    let run = || run_sh(&harness, &[stale.to_str().unwrap()]);
+    assert_eq!(run().0, 0);
+    assert!(!stale.exists(), "a host that init never ran on");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    assert_eq!(run().0, 0);
+    assert!(stale.exists());
+    assert!(
+        install.find(end) < install.find("install -m 0755"),
+        "the mark stands before the first program"
+    );
+}
+
+/// The adapter install of the installer's new shape: the block between
+/// the adapter markers of `deploy/install` runs under the host's `sh`
+/// as the installer runs it, and moves the package's adapter folder to
+/// the host's place for the tag with the modes the script sets: folders
+/// 0755 and files 0644 whatever the package held. A link is refused
+/// before the standing version is touched, a standing version is
+/// replaced whole with no hold left beside it, an x86_64 package
+/// without its adapter folder is refused, and an aarch64 one is
+/// content without it.
+#[test]
+fn the_adapter_install_moves_the_folder_in_with_the_modes_the_script_sets() {
+    let install = install_text();
+    let block = install_block(&install, "# adapter-install begin", "# adapter-install end");
+    let harness = format!(
+        "set -eu\ndie() {{ echo \"install: $1\" >&2; exit \"${{2:-1}}\"; }}\n\
+         ADAPTER=$1\nname=$2\ntop=$3\nversion=$4\nsrc=$5\narch=$6\n{block}\n"
+    );
+    fn make_adapter(src: &Path, program: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(src.join("adapter/dist")).unwrap();
+        std::fs::write(src.join("adapter/tehas-adapter"), program).unwrap();
+        std::fs::write(src.join("adapter/dist/routes.json"), b"{}\n").unwrap();
+        // The package's own modes, which the script must overwrite.
+        std::fs::set_permissions(src.join("adapter"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        std::fs::set_permissions(
+            src.join("adapter/tehas-adapter"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            src.join("adapter/dist"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+    }
+    let holds = |adapter: &Path| -> Vec<String> {
+        std::fs::read_dir(adapter)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect()
+    };
+
+    let dir = testing::TestDir::new("industry-provision-adapter-install");
+    let adapter = dir.join("adapter-root");
+    std::fs::create_dir_all(&adapter).unwrap();
+    let top = "tehas-industry-v9.9.9";
+    let version = "v9.9.9";
+    let name = format!("{top}-linux-x86_64.tar.gz");
+    let src = dir.join("x").join(top);
+    make_adapter(&src, b"the new program\n");
+    // The version stood here before, from the release before.
+    let standing = adapter.join(version);
+    std::fs::create_dir_all(&standing).unwrap();
+    std::fs::write(standing.join("tehas-adapter"), b"the old program\n").unwrap();
+
+    let (rc, out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            src.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(rc, 0, "the adapter install failed: {out}{err}");
+    assert_eq!(
+        std::fs::read(standing.join("tehas-adapter")).unwrap(),
+        b"the new program\n",
+        "the adapter folder of the new shape did not move into place"
+    );
+    assert!(standing.join("dist/routes.json").is_file());
+    // The modes are the script's, not the package's.
+    use std::os::unix::fs::PermissionsExt;
+    let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode_of(&standing), 0o755, "the adapter folder's mode");
+    assert_eq!(
+        mode_of(&standing.join("dist")),
+        0o755,
+        "a kept folder's mode"
+    );
+    assert_eq!(
+        mode_of(&standing.join("tehas-adapter")),
+        0o644,
+        "the adapter program's mode"
+    );
+    assert_eq!(
+        mode_of(&standing.join("dist/routes.json")),
+        0o644,
+        "a kept file's mode"
+    );
+    // The swap left nothing held back: the old copy went with the new
+    // one's arrival, and no hold name stands beside the version.
+    assert!(
+        holds(&adapter).is_empty(),
+        "the adapter install left holds behind: {:?}",
+        holds(&adapter)
+    );
+
+    // A link in the package's adapter folder is refused before the
+    // standing version is touched: the refusal leaves it whole.
+    std::os::unix::fs::symlink("/etc/hosts", src.join("adapter/sneaky")).unwrap();
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            src.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(rc, 1, "a link in the adapter folder was installed");
+    assert!(err.contains("holds a link"), "{err}");
+    assert_eq!(
+        std::fs::read(standing.join("tehas-adapter")).unwrap(),
+        b"the new program\n",
+        "the refused install moved the standing version away"
+    );
+    assert!(
+        holds(&adapter).is_empty(),
+        "the refused install left holds behind: {:?}",
+        holds(&adapter)
+    );
+    std::fs::remove_file(src.join("adapter/sneaky")).unwrap();
+
+    // No adapter folder in the package: x86_64 is refused its adapter
+    // files, and an aarch64 package is content without them.
+    let bare = dir.join("bare").join(top);
+    std::fs::create_dir_all(&bare).unwrap();
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            bare.to_str().unwrap(),
+            "x86_64",
+        ],
+    );
+    assert_eq!(
+        rc, 1,
+        "an x86_64 package without an adapter folder installed"
+    );
+    assert!(err.contains(&format!("has no {top}/adapter")), "{err}");
+    let (rc, _out, err) = run_sh(
+        &harness,
+        &[
+            adapter.to_str().unwrap(),
+            &name,
+            top,
+            version,
+            bare.to_str().unwrap(),
+            "aarch64",
+        ],
+    );
+    assert_eq!(
+        rc, 0,
+        "an aarch64 package was refused although it holds no adapter files: {err}"
+    );
+}
+
+/// The judge of an unpacked work folder knows the shape by the folder
+/// alone, never by the tag: the flat top is legal under a new tag, for
+/// that is what the hand of a 2.1 host leaves.
+#[test]
+fn the_judge_takes_the_flat_top_under_a_new_tag() {
+    let r = testing::TestDir::new("industry-judge-flat");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("industry"), "the program").unwrap();
+    assert!(matches!(
+        provision::layout::judge_unpacked(&new, "v9.9.9"),
+        Ok(provision::layout::Unpacked::Flat),
+    ));
+}
+
+/// Both shapes standing in one work folder are refused, and the refusal
+/// names the two places it weighed: the top `industry` and the top folder.
+#[test]
+fn the_judge_refuses_both_shapes_naming_both() {
+    let r = testing::TestDir::new("industry-judge-both");
+    let new = r.join("new");
+    let top = provision::layout::top_folder("v9.9.9");
+    std::fs::create_dir_all(new.join(&top).join("bin")).unwrap();
+    std::fs::write(new.join("industry"), "x").unwrap();
+    std::fs::write(new.join(&top).join("bin").join("industry"), "x").unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("both"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&top), "{e}");
+}
+
+/// A work folder that answers neither shape is refused too, by name.
+#[test]
+fn the_judge_refuses_neither_shape_naming_both() {
+    let r = testing::TestDir::new("industry-judge-neither");
+    let new = r.join("new");
+    std::fs::create_dir_all(&new).unwrap();
+    let e = provision::layout::judge_unpacked(&new, "v9.9.9").unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    assert!(e.contains("industry"), "{e}");
+    assert!(e.contains(&provision::layout::top_folder("v9.9.9")), "{e}");
+}
+
+/// The shared walk over both tops: a link, an entry outside the top, a
+/// path that is not plain, a name the 100-byte field cannot hold, a
+/// duplicate, and a PAX or GNU block are each refused, over the top
+/// folder and over the flat shape alike; the three caps each refuse with
+/// their own words, the member cap naming the member; and the flat walk
+/// hands plain names over to the caller as they are read.
+#[test]
+fn the_walk_refuses_what_a_release_may_not_carry_over_both_tops() {
+    let top = provision::layout::top_folder("v9.9.9");
+    let tops: [Option<&str>; 2] = [Some(top.as_str()), None];
+    let at = |top: Option<&str>, p: &str| match top {
+        Some(t) => format!("{t}/{p}"),
+        None => p.to_owned(),
+    };
+    let header = |path: &str, kind: u8, size: u64| -> Vec<u8> {
+        let mut block = vec![0u8; 512];
+        block[..path.len()].copy_from_slice(path.as_bytes());
+        block[100..107].copy_from_slice(b"000644\0");
+        block[108..116].copy_from_slice(b"0000000\0");
+        block[116..124].copy_from_slice(b"0000000\0");
+        block[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        block[136..147].copy_from_slice(b"00000000000");
+        block[156] = kind;
+        block[257..262].copy_from_slice(b"ustar");
+        block[263..265].copy_from_slice(b"00");
+        block[148..156].fill(b' ');
+        let sum: u32 = block.iter().map(|b| *b as u32).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    };
+    let file = |path: &str, data: &[u8]| -> Vec<u8> {
+        let mut out = header(path, b'0', data.len() as u64);
+        out.extend_from_slice(data);
+        out.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
+        out
+    };
+    let gz = |blocks: Vec<u8>| -> Vec<u8> {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&blocks).unwrap();
+        enc.write_all(&[0u8; 1024]).unwrap();
+        enc.finish().unwrap()
+    };
+    let walked = |gz: &[u8], top: Option<&str>| -> Result<Vec<String>, String> {
+        let mut paths = Vec::new();
+        provision::layout::walk_release(gz, "the release", top, |e| {
+            let mut sink = Vec::new();
+            e.bytes
+                .read_to_end(&mut sink)
+                .map_err(provision::layout::EntryRefusal::Unreadable)?;
+            paths.push(e.path.to_owned());
+            Ok(())
+        })
+        .map(|()| paths)
+    };
+    for top in tops {
+        // A link, of either kind, is refused at its header by name.
+        let e = walked(&gz(header(&at(top, "bin/link"), b'2', 0)), top).unwrap_err();
+        assert!(e.contains("symbolic link"), "{e}");
+        // A path that is not plain: no empty, `.` or `..` part, no leading `/`.
+        for bad in ["../x", "", "a//b", "./x", "/x"] {
+            let e = walked(&gz(header(bad, b'0', 0)), top).unwrap_err();
+            assert!(e.contains("not a plain path"), "{bad}: {e}");
+        }
+        // A name the 100-byte field cannot hold: the writer's only
+        // spellings are the prefix field and the GNU long name, and
+        // both are refused at the header.
+        let mut with_prefix = header(&at(top, "bin/x"), b'0', 0);
+        with_prefix[345..350].copy_from_slice(b"deep/");
+        with_prefix[148..156].fill(b' ');
+        let sum: u32 = with_prefix.iter().map(|b| *b as u32).sum();
+        with_prefix[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let e = walked(&gz(with_prefix), top).unwrap_err();
+        assert!(e.contains("prefix field"), "{e}");
+        let e = walked(&gz(header("././@LongLink", b'L', 0)), top).unwrap_err();
+        assert!(e.contains("GNU long name"), "{e}");
+        // A duplicate path, whether a file or a directory.
+        let mut b = file(&at(top, "bin/x"), b"abc");
+        b.extend_from_slice(&file(&at(top, "bin/x"), b"def"));
+        let e = walked(&gz(b), top).unwrap_err();
+        assert!(e.contains("twice"), "{e}");
+        // A PAX extension block, refused at its header.
+        let e = walked(&gz(header(&at(top, "PaxHeader"), b'x', 0)), top).unwrap_err();
+        assert!(e.contains("PAX extended header"), "{e}");
+        // The caps, each in its own words.
+        let mut b = Vec::new();
+        for i in 0..=provision::layout::INDUSTRY_RELEASE_ENTRIES_MAX {
+            b.extend_from_slice(&file(&at(top, &format!("f{i}")), b"x"));
+        }
+        let e = walked(&gz(b), top).unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "holds more than the {} entries",
+                provision::layout::INDUSTRY_RELEASE_ENTRIES_MAX
+            )),
+            "{e}"
+        );
+        // The member cap refuses naming the member.
+        let e = walked(
+            &gz(header(
+                &at(top, "bin/over"),
+                b'0',
+                provision::layout::INDUSTRY_MEMBER_MAX + 1,
+            )),
+            top,
+        )
+        .unwrap_err();
+        assert!(e.contains("bin/over"), "{e}");
+        assert!(
+            e.contains(&format!(
+                "more than the {} bytes",
+                provision::layout::INDUSTRY_MEMBER_MAX
+            )),
+            "{e}"
+        );
+    }
+    // With a top, an entry outside it is refused; without one, plain
+    // names ride on and are handed to the caller as they are read.
+    let e = walked(&gz(header("elsewhere", b'0', 0)), Some(top.as_str())).unwrap_err();
+    assert!(e.contains("not a plain path under"), "{e}");
+    let mut b = header(&top, b'5', 0);
+    b.extend_from_slice(&file(&format!("{top}/bin/industry"), b"x"));
+    assert_eq!(
+        walked(&gz(b), Some(top.as_str())).unwrap(),
+        vec![top.clone(), format!("{top}/bin/industry")],
+    );
+    let mut b = Vec::new();
+    b.extend_from_slice(&file("bin/industry", b"x"));
+    b.extend_from_slice(&header("skills", b'5', 0));
+    assert_eq!(
+        walked(&gz(b), None).unwrap(),
+        vec!["bin/industry".to_owned(), "skills".to_owned()],
+    );
 }

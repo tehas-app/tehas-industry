@@ -60,7 +60,7 @@ const KERNEL: (u32, u32) = (6, 12);
 const SYSTEMD: u32 = 255;
 /// The lowest Incus the host may run. Not named `INCUS`, which the
 /// incus-argv check reads as a command line written outside the adapter.
-const LOWEST_INCUS: (u32, u32) = (7, 2);
+const LOWEST_INCUS: (u32, u32) = (7, 7);
 
 /// The project industry's machines live in when the settings name none:
 /// this word alone. A client on another is only a warning: such a host

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Item as PortItem, Kind, Refusal, Site, TicketKey, WorkItem, Write};
 use workshop_sync::Org;
-use workshop_sync::github::{self, QueueSite};
+use workshop_sync::open_work::{self, QueueSite};
 
 use crate::support;
 
@@ -287,18 +287,17 @@ impl Pass {
     async fn keep(&self, refused: &mut Refused, now: i64) -> Result<workshop_sync::Report, String> {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
-            kept: None,
-            me: workshop_sync::github::Me::known(),
+            me: workshop_sync::open_work::Me::known(),
         };
-        let (work, _) = github::open_work(&read, 0).await.unwrap();
+        let (work, _) = open_work::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
-        let q = QueueSite::new(site, None);
+        let q = QueueSite::new(site);
         workshop_sync::keep(&q, &work, REPO, &view(), refused, now).await
     }
 
     /// The fields writes the World holds, in order.
     fn writes(&self) -> Vec<String> {
-        let n = |k: &TicketKey| github::number_of(k).unwrap_or(0);
+        let n = |k: &TicketKey| open_work::number_of(k).unwrap_or(0);
         let on = |i: &PortItem| match i {
             PortItem::Ticket(k) => n(k),
             PortItem::Change(c) => c.get(),
@@ -338,7 +337,10 @@ async fn keep_writes_the_changes_as_the_app() {
 }
 
 /// The start order is the one signal of order the factory gets (#822): the
-/// pass writes a ticket's kind and links, never its priority.
+/// pass writes a ticket's kind and links. A priority write left the ports'
+/// write interface with the eleventh alpha, so none can stand at all: the
+/// law holds the writes the pass does make, which are kinds and links
+/// alone.
 #[tokio::test]
 async fn keep_writes_no_priority() {
     let mut i = node(5, "fix: x");
@@ -347,12 +349,6 @@ async fn keep_writes_no_priority() {
     let r = p.keep(&mut Refused::default(), NOW).await.unwrap();
     assert_eq!(r.written, [6]);
     assert_eq!(p.writes(), ["kind #6 Bug"]);
-    assert!(
-        !p.world
-            .wrote()
-            .iter()
-            .any(|w| matches!(w.what, Write::SetPriority { .. }))
-    );
 }
 
 #[tokio::test]
@@ -611,14 +607,20 @@ fn only_app_links_are_ever_removed() {
 
 #[test]
 fn an_app_link_stands_while_anything_names_it_or_nothing_is_known() {
-    let app = |body: &str| linked_by(Some(actor("bot")), body);
+    let app = |markers: Option<Value>| {
+        let mut i = linked_by(Some(actor("bot")), "");
+        if let Some(m) = markers {
+            i["markers"] = m;
+        }
+        i
+    };
     // A marker still names it.
-    assert!(retracted(app("tehas:blocked by=2")).is_empty());
+    assert!(retracted(app(Some(json!([{"blocked": [2]}])))).is_empty());
     // Its markers do not read.
-    assert!(retracted(app("<!-- tehas:blocked by=0 -->")).is_empty());
+    assert!(retracted(app(Some(json!([{"unreadable": "blocked"}])))).is_empty());
     // The read did not see all its comments: an older one may name it.
-    let mut full = app("");
-    full["comments"] = json!({"nodes": (0..workshop_sync::github::COMMENTS_READ)
+    let mut full = app(None);
+    full["comments"] = json!({"nodes": (0..workshop_sync::open_work::COMMENTS_READ)
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect::<Vec<_>>()});
     assert!(retracted(full).is_empty());
@@ -670,22 +672,23 @@ async fn keep_retracts_the_app_s_link_no_marker_names() {
 
 #[test]
 fn what_the_markers_name_is_read_from_each_ticket() {
-    let i =
-        |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
+    let i = |n: u64, markers: Value| {
+        one(&json!({"number": n, "body": "", "markers": markers, "comments": {"nodes": []}}))
+    };
     assert_eq!(
-        workshop_sync::named(&i(3, "tehas:blocked by=2")),
+        workshop_sync::named(&i(3, json!([{"blocked": [2]}]))),
         Some(vec![2])
     );
     assert_eq!(
-        workshop_sync::named(&i(4, "<!-- tehas:blocked by=0 -->")),
+        workshop_sync::named(&i(4, json!([{"unreadable": "blocked"}]))),
         None
     );
-    assert_eq!(workshop_sync::named(&i(5, "")), Some(vec![]));
+    assert_eq!(workshop_sync::named(&i(5, json!([]))), Some(vec![]));
 }
 
 #[test]
 fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
-    let comments: Vec<Value> = (0..workshop_sync::github::COMMENTS_READ)
+    let comments: Vec<Value> = (0..workshop_sync::open_work::COMMENTS_READ)
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect();
     let i = one(&json!({"number": 3, "body": "", "comments": {"nodes": comments}}));

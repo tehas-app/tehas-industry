@@ -382,7 +382,7 @@ pub struct Synced {
     pub read_at: Option<i64>,
     pub next: Vec<u64>,
     /// Each issue the overlap hold kept out of the start order on the last
-    /// sync, with why (`github::overlap_says`), for the page (#824).
+    /// sync, with why (`open_work::overlap_says`), for the page (#824).
     pub held: BTreeMap<u64, String>,
     /// Why the labels are left as they are, when the last sync failed.
     pub paused: Option<String>,
@@ -394,7 +394,7 @@ pub struct Synced {
     /// is built from it with no call to GitHub.
     pub open: BTreeMap<u64, tehas_ports::WorkItem>,
     /// Each open issue the last sync could not read, with why in a
-    /// person's words (`github::outcome_clause`, `Speaker::Plain`): in no
+    /// person's words (`open_work::outcome_clause`, `Speaker::Plain`): in no
     /// view and not in `open`. Obeya's answers list them as `left_out`.
     pub left_out: BTreeMap<u64, String>,
     /// When the sync under way began its read, and when the one that gave

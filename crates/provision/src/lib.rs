@@ -20,7 +20,12 @@
 //! and the system units named there), the GitHub reads of an install
 //! ([`github`]) and the disk guard ([`disk`]). The others are
 //! crate-private, the factory API's backend over Incus with them, and
-//! every item a reader names from them has a name here at the root. Where
+//! every item a reader names from them has a name here at the root.
+//! Among them the adapter rules (`adapter`: the certificate making and
+//! renewal, the pin shape and the one run shift, the rules a rows file
+//! must pass and the one writer of the machine's), the machine's own, which
+//! its adapter hosts in industry-host and the workshop container's in
+//! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
 //! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
@@ -31,10 +36,11 @@
 
 pub mod create;
 pub mod disk;
-pub mod github;
 pub mod layout;
 pub mod lifecycle;
+pub mod releases;
 
+mod adapter;
 mod adopt;
 mod analytics;
 mod archive;
@@ -46,6 +52,11 @@ mod incus;
 mod journal;
 mod machines;
 
+pub use adapter::{
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
+    cert_pin, cert_probe, change_rows, check_rows, ensure_cert, is_hex64, is_row_id, parse_pin,
+    parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki, workshop_rows,
+};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
@@ -79,7 +90,9 @@ pub use hold::{
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
-pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
+pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
+#[cfg(feature = "fakes")]
+pub use incus::guest::{roots_in, users_folders};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
 pub use incus::transport::{Replay, Sample};
@@ -90,8 +103,8 @@ pub use machines::fake::{
 };
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Image, Invalid, Keep, Kind,
-    Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
+    Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
     NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
     Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
     Version, Who,

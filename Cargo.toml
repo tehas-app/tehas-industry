@@ -11,7 +11,6 @@ members = [
     "crates/fleet",
     "crates/gate-client",
     "crates/gateway",
-    "crates/github-client",
     "crates/industry",
     "crates/industry-host",
     "crates/industry-loop",
@@ -19,6 +18,7 @@ members = [
     "crates/millwright",
     "crates/model-client",
     "crates/net",
+    "crates/port-site",
     "crates/provision",
     "crates/queue",
     "crates/redact",
@@ -37,7 +37,7 @@ members = [
     "crates/xtask",
 ]
 # A path dependency under the root would join the members on its own.
-exclude = ["vendor/tehas/console/ports"]
+exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
@@ -48,10 +48,10 @@ exclude = ["vendor/tehas/console/ports"]
 # Cargo.lock holds the tag's commit. Only crates/workshop's src/ui.rs names
 # the pages and their models, and only crates/site the page layer it passes
 # on; the A2UI reader is for xtask's tests.
-a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.5" }
-interface-model = { package = "tehas-interface-model", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.5" }
-interface-pages = { package = "tehas-interface-pages", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.5" }
-interface-site = { package = "tehas-interface-site", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.5" }
+a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.6" }
+interface-model = { package = "tehas-interface-model", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.6" }
+interface-pages = { package = "tehas-interface-pages", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.6" }
+interface-site = { package = "tehas-interface-site", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.6" }
 # The axum move (#2091): the union of the feature sets the workshop and the
 # gateway ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
@@ -62,8 +62,6 @@ blake2 = "0.10"
 bytes = "1"
 calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-# Pinned: github-client's marker oracle holds its reader to a corpus
-# recorded with this comrak (src/ports/tests/markers_oracle.rs).
 comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -77,6 +75,12 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 # each target; no call of its own is made.
 libc = "0.2"
 minisign-verify = "0.2"
+# The workshop's drop from root: the user's identity and the calls that
+# shed it (setgroups, setgid, setuid) and the one that stops a core dump
+# (set_dumpable); the real group that bounded starts a program with
+# (getgid); and the agent's wait for its stream's hang-up (poll). Nothing
+# else of nix is used, and no unsafe.
+nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll"] }
 pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
@@ -91,6 +95,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = "1.12"
 rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "ring"] }
 serde = { version = "1", features = ["derive"] }
+# tehas's adapter api, vendored whole by the same pull: the caller links the
+# caller's half, so the component feature and the wasmtime and URL reader it
+# holds stay out of this build and lock.
+tehas-adapter-api = { path = "vendor/tehas/console/adapter-api", default-features = false }
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
 tehas-ports = { path = "vendor/tehas/console/ports" }
@@ -105,9 +113,6 @@ toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
-# Wipes a buffer that held a secret before its memory is freed: the
-# person's tokens' requests, answers and sealed files (#1846).
-zeroize = "1"
 
 [workspace.package]
 edition = "2024"

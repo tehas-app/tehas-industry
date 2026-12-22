@@ -22,8 +22,8 @@ pub use fault::{
     Boot, Did, Ended, Fault, Got, Op, Presence, Refusal, SAID_MAX, Said, Sent, Status,
 };
 pub use names::{
-    EnvName, GuestPath, HostPath, Image, Invalid, MachineName, NameSuffix, ProgramName, Service,
-    Target, UserName,
+    EnvName, GuestPath, HostName, HostPath, Image, Invalid, MachineName, NameSuffix, ProgramName,
+    Service, Target, UserName,
 };
 pub use traits::{BridgeProbe, MachineHost, MachineState, Machines};
 pub(crate) use values::GIB;

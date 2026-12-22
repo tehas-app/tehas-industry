@@ -9,8 +9,9 @@
 //! and the factory's pages the landing's, and the queue's ticket links
 //! (`/host/ticket/<n>`) reach the chat site's ticket page. Every request
 //! carries the seeded session, so the pages render signed-in without
-//! GitHub; the "signed-out" sample carries none and its own sign-in ends
-//! the walk, the fixture keeping a cookie jar per world (fixture book).
+//! GitHub; the "signed-out" sample carries none, and its sign-in is
+//! refused: the fixture lends no person's token, and it keeps a cookie
+//! jar per world (fixture book).
 //! `POST /__oracle/reset` builds the next world in `<scratch-dir>`
 //! and every following request answers from it; the body may name a
 //! sample: "default", "empty-chat", "unread", "signed-out".
@@ -118,10 +119,15 @@ fn put_issue(world: &World) {
         .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-oracle"))
         .expect("the fixture may write its own sample");
     let key = world.key(1);
-    for label in [queue::ticket::READY, queue::ticket::PRODUCTION] {
-        writes
-            .mark(&key, &github_client::ports::mark_of(label))
-            .expect("the sample's marks stand");
+    // The two marks the sample stands on the ticket: tehas's ready act,
+    // and the production phase carried by its own name.
+    let marks = [
+        tehas_ports::Mark::Act(tehas_ports::Act::Approve),
+        tehas_ports::MarkName::new(queue::ticket::PRODUCTION)
+            .map_or(tehas_ports::Mark::Unknown, tehas_ports::Mark::Project),
+    ];
+    for mark in &marks {
+        writes.mark(&key, mark).expect("the sample's marks stand");
     }
 }
 
@@ -437,7 +443,6 @@ async fn build(
             ),
             (ACME_API.to_owned(), Arc::clone(&site)),
         ]),
-        None,
     );
 
     let setup = milestone_setup();
@@ -473,19 +478,11 @@ async fn build(
         )
     };
     app.sign_in_with(auth);
-    // The sign-in roads: the fake's identity answers the link and trades
-    // the one code for the sample's person, in every world and first of
-    // all in the signed-out one, whose walk is the one that signs in. The
-    // link lands on the fixture's own `/sign-in` step, which hands it to
-    // the callback (fixture book).
-    world.sign_in("snap-code", LOGIN);
-    app.sign_in_sites(
-        BTreeMap::from([(
-            format!("http://{INDUSTRY_LABEL}:{public}"),
-            Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
-        )]),
-        github_client::ports::People::new(),
-    );
+    // No sign-in sites are armed and no code is dealt: the fixture lends
+    // no person's token, so the walk that signs in is cut and the
+    // fixture's own `/sign-in` step refuses it (fixture book). The
+    // signed-in samples ride the seeded session and never needed the
+    // walk; the workshop's own callback refuses a stranger's as its own.
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -640,20 +637,13 @@ async fn serve(dir: &Path) -> Result<(), String> {
                         return Ok(answer(json_answer(StatusCode::OK, &said)));
                     }
                     if path == "/sign-in" {
-                        let state = req
-                            .uri()
-                            .query()
-                            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("state=")))
-                            .unwrap_or("");
-                        let r = Response::builder()
-                            .status(StatusCode::SEE_OTHER)
-                            .header(
-                                hyper::header::LOCATION,
-                                format!("/auth/callback?code=snap-code&state={state}"),
-                            )
-                            .body(Full::new(Bytes::from("oracle-fixture: sign-in")))
-                            .unwrap();
-                        return Ok(answer(r));
+                        // Fail closed: the fixture holds no lent person's
+                        // token, so the step that once handed the walk to
+                        // the callback refuses it instead.
+                        return Ok(answer(error(
+                            StatusCode::NOT_FOUND,
+                            "no sign-in here: the fixture lends no person's token",
+                        )));
                     }
                     let (label, inner) = route(&path);
                     // A page's islands mount a beat after its first

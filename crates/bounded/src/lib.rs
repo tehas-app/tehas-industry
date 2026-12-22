@@ -15,7 +15,13 @@
 //! - only a child still running at the bound has its group killed: the
 //!   child's pid names the group only until it is reaped, and after that
 //!   it may name another group.
+//!
+//! Beside it stands [`program`], the command every program of the
+//! workshop's serve is started by, bounded or not.
+//! And [`missing_fence`], what a process's own status says of the fence a
+//! program it starts runs under.
 
+use std::ffi::OsStr;
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -23,6 +29,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+mod fence;
+
+pub use fence::missing_fence;
+
+/// A command that starts `program` with the real group of this process as
+/// its only one of the three: real, effective and saved, whichever group this
+/// process holds as its effective one. While the two are equal this changes
+/// nothing. A tokio command is made of it with `From`.
+pub fn program(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.gid(nix::unistd::getgid().as_raw());
+    command
+}
 
 /// What a run keeps of the program's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,7 +409,7 @@ fn on_a_terminal() -> bool {
 /// until it is. bash's own `kill`, as a script needs bash anyway and a
 /// `kill` program may not be there.
 fn end_group(child: &Child) {
-    let _ = Command::new("bash")
+    let _ = program("bash")
         .args(["-c", "kill -KILL -- \"$1\"", "bash"])
         .arg(format!("-{}", child.id()))
         .stdin(Stdio::null())

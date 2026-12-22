@@ -47,7 +47,8 @@ impl Checkout {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[adapter]\napp_id = 123456\n\n\
+                 [backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
                  [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
@@ -129,9 +130,11 @@ impl Checkout {
     }
 }
 
+/// The App key as the boot secret holds it: the provision fixture, in the
+/// base64 an env line takes.
 fn key_line() -> String {
     use base64::Engine;
-    let pem = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
+    let pem = include_str!("../../../provision/fixtures/test-app-key.pem");
     format!(
         "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(pem)

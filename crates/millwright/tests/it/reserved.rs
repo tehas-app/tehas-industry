@@ -8,10 +8,16 @@ use crate::github_reach;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 
 use millwright::{NotDropped, ReservedSettings, added, reserved_dropped, rewritten, settings};
+use port_site::testing::Hosts;
+use tehas_ports::fake::{BoardOp, Fault, Op, World};
+use tehas_ports::{AccountKind, Item, Site, Standing, TicketKey};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
+
+use crate::seam;
 
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/reserved")
@@ -93,20 +99,30 @@ fn factory() -> Factory {
     Factory { dir, _fake: fake }
 }
 
-/// Alice holds issue `n` on GitHub.
-fn hold(dir: &Path, n: u64) {
-    let c = github_reach::comment(
-        900 + n,
-        n,
-        "alice",
-        "2026-11-05T10:00:00Z",
-        &hold_comment("alice", "wait for the design", &[]),
-    );
-    std::fs::write(
-        dir.join(format!("held-{n}.json")),
-        github_reach::work_item(n, &[c]).to_string(),
-    )
-    .unwrap();
+/// The world behind the seam host of these laws: `o/local`, the listed
+/// numbers open with no hold, `held` carrying alice's live hold.
+fn world(numbers: &[u64], held: Option<u64>) -> World {
+    let (text, marker) = queue::ticket::hold("alice", "wait for the design", &[]);
+    let w =
+        World::new()
+            .named("o/local")
+            .with_account("alice", AccountKind::Person, Standing::Read);
+    numbers.iter().copied().chain(held).fold(w, |w, n| {
+        w.ticket(n, |t| {
+            let t = t.title("t");
+            if Some(n) == held {
+                t.comment_marked("alice", &text, vec![marker.clone()])
+            } else {
+                t
+            }
+        })
+    })
+}
+
+/// The sites of `w` as the one repository these laws ask for.
+fn serve(w: &World, faults: &[(Op, Fault)]) -> Hosts {
+    let site: Arc<dyn Site> = seam::faulty(w, faults);
+    Hosts::of(&[("o/local", site)])
 }
 
 fn run_with(dir: &Path, path: &str, args: &[&str]) -> Output {
@@ -185,13 +201,20 @@ fn a_number_in_a_range_is_reserved_and_reads_no_hold() {
 #[test]
 fn a_number_outside_the_list_asks_github_for_its_hold() {
     let dir = factory();
+    let w = world(&[13], None);
+    let seen = seam::faulty(&w, &[]);
+    let site = seen.clone() as Arc<dyn Site>;
+    let _hosts = Hosts::of(&[("o/local", site)]);
+    seam::point(&dir.join("bin"), &_hosts);
     assert_eq!(code(&run(&dir, &["is", "13"])), 1);
-    let log = gh_log(&dir);
+    let asked = seen.asked();
     assert!(
-        log.contains("owner=o") && log.contains("name=local"),
-        "{log}"
+        asked.iter().any(|c| {
+            c.op == Op::Board(BoardOp::WorkItem)
+                && c.item == Some(Item::Ticket(TicketKey::Number(13.try_into().unwrap())))
+        }),
+        "{asked:?}"
     );
-    assert!(log.contains("number=13"), "{log}");
 }
 
 #[test]
@@ -205,7 +228,8 @@ fn is_of_a_non_number_exits_64() {
 #[test]
 fn a_held_issue_is_reserved_and_says_who_held_it() {
     let dir = factory();
-    hold(&dir, 13);
+    let _hosts = serve(&world(&[], Some(13)), &[]);
+    seam::point(&dir.join("bin"), &_hosts);
     let o = run(&dir, &["is", "13"]);
     assert_eq!(code(&o), 0);
     assert_eq!(err(&o), "millwright: held #13 by=alice wait for the design");
@@ -214,7 +238,8 @@ fn a_held_issue_is_reserved_and_says_who_held_it() {
 #[test]
 fn another_issue_held_does_not_reserve_this_one() {
     let dir = factory();
-    hold(&dir, 14);
+    let _hosts = serve(&world(&[13], Some(14)), &[]);
+    seam::point(&dir.join("bin"), &_hosts);
     assert_eq!(code(&run(&dir, &["is", "13"])), 1);
 }
 
@@ -309,22 +334,34 @@ fn add_of_a_non_number_exits_64_and_writes_nothing() {
 fn why_names_where_a_reservation_comes_from() {
     let dir = factory();
     let shared = dir.join("shared/millwright.env");
+    let w = world(&[5, 7], Some(13));
+    let _up = serve(&w, &[]);
+    seam::point(&dir.join("bin"), &_up);
     let o = run(&dir, &["why", "5"]);
     assert_eq!(out(&o), format!("shared {}", shared.display()));
     assert_eq!(out(&run(&dir, &["why", "7"])), "none");
-    hold(&dir, 13);
     assert_eq!(
         out(&run(&dir, &["why", "13"])),
         "held #13 by=alice wait for the design"
     );
-    std::fs::write(dir.join("fail"), "").unwrap();
-    assert_eq!(code(&run(&dir, &["why", "7"])), 2);
+    // A GitHub whose read of the hold fails stops `why` too.
+    let _down = serve(&w, &[(Op::Board(BoardOp::WorkItem), Fault::Unreachable)]);
+    seam::point(&dir.join("bin"), &_down);
+    let o = run(&dir, &["why", "7"]);
+    assert_eq!(code(&o), 2);
+    assert!(
+        err(&o).contains("the hold of #7 was not read"),
+        "the faulted hold read names itself, the line only the fault can give: {}",
+        err(&o)
+    );
 }
 
 #[test]
 fn after_an_add_the_local_list_is_the_one_loaded() {
     let dir = factory();
     let local = dir.join("local.env");
+    let _hosts = serve(&world(&[5, 30], None), &[]);
+    seam::point(&dir.join("bin"), &_hosts);
     run(&dir, &["add", "30"]);
     assert_eq!(
         out(&run(&dir, &["why", "30"])),
@@ -439,11 +476,4 @@ fn rewritten_keeps_every_other_line() {
         rewritten(text, &["3".into(), "4-5".into()]),
         "A=1\nB=2\nMW_RESERVED=\"3 4-5\"\n"
     );
-}
-
-/// A hold comment as the workshop posts it: queue's hold, written in by
-/// the adapter's words, as a 1.0.x install wrote it too.
-fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
-    let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::write(&text, &[marker]).unwrap()
 }

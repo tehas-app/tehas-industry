@@ -7,7 +7,6 @@ use settings::Settings;
 use super::HostRunner;
 use super::check;
 use super::creds;
-use super::front;
 use super::machine;
 use super::preflight;
 use super::prompt::Prompt;
@@ -79,6 +78,96 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
         .map(|m| m.factories.keys().cloned().collect())
 }
 
+/// The pinned adapter files in the folder of their own tag, and then the
+/// `tehas` command, which is read through the child host that folder holds:
+/// on a new host, and where the pin moved, nothing stands there before
+/// this. Files that are not the pin's stop the run; a command that cannot
+/// be had is said and stops nothing. The pin it stood, for the hosts.
+fn stand_tehas<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<crate::adapter::Pin, Stop> {
+    let pin = r.adapter_pin().map_err(Stop::Failed)?;
+    if crate::adapter::place_program(l, &pin, None, own_tag, say).map_err(Stop::Failed)? {
+        let stale = crate::adapter::hosts_stale(l);
+        std::fs::write(&stale, "")
+            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    }
+    match r.tehas_command(l) {
+        Ok(Some(m)) => say(&m),
+        Ok(None) => {}
+        Err(e) => say(&e),
+    }
+    Ok(pin)
+}
+
+/// The adapter hosts, as `init` stands them up: the users, the
+/// certificates, the rows file and the units, then systemd's word on each
+/// row after it has read the units. A row that fails is said and does not
+/// stop the others; the run then stops with the failures, so it exits 1
+/// with the other rows left standing. True when anything changed.
+fn adapter_plan<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    settings_url: &str,
+    pin: &crate::adapter::Pin,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<crate::adapter::Sync, Stop> {
+    let repo = crate::adapter::settings_repo(settings_url).map_err(Stop::Settings)?;
+    let named = settings::view::Named {
+        settings: &repo,
+        backlog: None,
+        components: &[],
+    };
+    // Rows that do not read are the settings' own fault, answered with 78
+    // like every other settings error; a row that fails to stand is 1.
+    settings::view::rows(s, settings::view::Place::Host, &named).map_err(Stop::Settings)?;
+    crate::adapter::sync(r, l, s, &named, pin, own_tag, say).map_err(Stop::Failed)
+}
+
+/// systemd's word on each row, after it has read the units. A row that
+/// fails is said and does not stop the others; the run then stops with the
+/// failures, so it exits 1 with the other rows left standing.
+fn adapter_speak<R: Runner>(
+    r: &R,
+    l: &Layout,
+    out: &mut crate::adapter::Sync,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    crate::adapter::sync_start(r, out, say);
+    let stale = crate::adapter::hosts_stale(l);
+    if stale.exists() {
+        std::fs::remove_file(&stale)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    }
+    for f in &out.failures {
+        say(f);
+    }
+    if !out.failures.is_empty() {
+        return Err(Stop::Failed(out.failures.join("\n")));
+    }
+    Ok(())
+}
+
+/// One `daemon-reload`, the words systemd reads the units with.
+fn reload(r: &impl Runner, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
+    let words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
+    run_steps(
+        r,
+        &[Step::new(
+            "systemd: read the units",
+            words[0],
+            strs(&words[1..]),
+        )],
+        say,
+    )
+    .map_err(Stop::Failed)
+}
+
 /// `init --units-only`: the units written from this program and the current
 /// settings, read by systemd only when one changed. After every pull, so a
 /// change to `[millwright] factories` reaches its unit's credential lines.
@@ -86,7 +175,12 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// written from them could drop millwright's lines it still needs. So does
 /// a release whose program list cannot be read, the list the removal of a
 /// left-behind program is decided from. True when a unit changed.
-pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
+pub fn units_only<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    own_tag: Option<&str>,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
     let a = provision::layout::load(l)
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
@@ -94,23 +188,18 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
     let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
-    let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
+    let mut changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
-    front(r, l, say);
     take_away_left_behind(l, &listed, say);
+    let pin = stand_tehas(r, l, own_tag, say)?;
+    // The adapter's units stand with the rest: the plan first, systemd's
+    // word only after it has read the units, once for both parts.
+    let mut hosts = adapter_plan(r, l, &loaded.settings, &a.settings_url, &pin, own_tag, say)?;
+    changed |= hosts.changed;
     if changed {
-        let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
-        run_steps(
-            r,
-            &[Step::new(
-                "systemd: read the units",
-                reload[0],
-                strs(&reload[1..]),
-            )],
-            say,
-        )
-        .map_err(Stop::Failed)?;
+        reload(r, say)?;
     }
+    adapter_speak(r, l, &mut hosts, say)?;
     Ok(changed)
 }
 
@@ -118,15 +207,20 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
 /// release's host programs, leaves out ([`release::left_behind`]), taken
 /// away with the copy an upgrade kept of it as `.prev`. Every upgrade runs
 /// `--units-only` from the program it puts in place, so this is where the
-/// host stops holding them. Each one taken away is said; one that cannot be
+/// host stops holding them. While an upgrade is under way the `.prev` stays:
+/// its check comes after this, and a rollback that misses one `.prev` stops
+/// there, before the skills (#2868). The run after the next pull of the
+/// settings takes it away. Each one taken away is said; one that cannot be
 /// is said and stops nothing.
 pub fn take_away_left_behind(l: &Layout, listed: &[&str], say: &mut impl FnMut(&str)) {
+    let under_way = super::upgrade::under_way(l);
     for p in release::left_behind(listed) {
-        for name in [p.to_owned(), format!("{p}.prev")] {
+        let prev = (!under_way).then(|| format!("{p}.prev"));
+        for name in std::iter::once(p.to_owned()).chain(prev) {
             let at = l.bin().join(&name);
             match std::fs::remove_file(&at) {
                 Ok(()) => say(&format!(
-                    "{}: taken away, since this release does not carry {p}",
+                    "{}: taken away, since a host of this release does not run {p}",
                     at.display()
                 )),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -149,21 +243,10 @@ fn part_link(l: &Layout, say: &mut impl FnMut(&str)) {
     }
 }
 
-/// `tehas` on the host, the front of the tehas release industry pins, for
-/// `tehas industry`. One that cannot be put in place is said and stops
-/// nothing, as the link is.
-fn front<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) {
-    let done = front::pinned().and_then(|pin| front::install(r, l, &pin, std::env::consts::ARCH));
-    match done {
-        Ok(Some(m)) => say(&m),
-        Ok(None) => {}
-        Err(e) => say(&e),
-    }
-}
-
 pub fn run<R: HostRunner, P: Prompt>(
     r: &R,
     l: &Layout,
+    own_tag: Option<&str>,
     preseed: Option<Answers>,
     p: &mut P,
     say: &mut impl FnMut(&str),
@@ -184,8 +267,11 @@ pub fn run<R: HostRunner, P: Prompt>(
     let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
     changed |= machine::write_units(l, &dir, None).map_err(Stop::Failed)?;
     part_link(l, say);
-    front(r, l, say);
     machine::run(r, &machine::steps(l, &report, changed), say).map_err(Stop::Failed)?;
+    // Once the accounts are made, since the child host runs as industry's
+    // own, and before the settings, since the run may end there waiting for
+    // a person: the command is on the host then too.
+    let pin = stand_tehas(r, l, own_tag, say)?;
 
     let needs = settings_phase::run(r, l, &a, &facts, p, say).map_err(Stop::Settings)?;
     if needs.deploy_key.is_some() {
@@ -223,6 +309,13 @@ pub fn run<R: HostRunner, P: Prompt>(
         );
     }
 
+    // The adapter hosts stand before the check opens their sockets.
+    let mut hosts = adapter_plan(r, l, s, &a.settings_url, &pin, own_tag, say)?;
+    if hosts.changed {
+        reload(r, say)?;
+    }
+    adapter_speak(r, l, &mut hosts, say)?;
+
     let stale = l.gateway_stale();
     let new_keys = stale.exists();
     let loop_stale = l.loop_stale();
@@ -255,7 +348,7 @@ pub fn run<R: HostRunner, P: Prompt>(
         } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
             let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
-                &format!("restart {u} for its new keys"),
+                &format!("restart {u} for its new keys or program"),
                 again[0],
                 strs(&again[1..]),
             ));

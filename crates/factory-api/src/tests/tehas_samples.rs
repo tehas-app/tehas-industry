@@ -153,7 +153,7 @@ fn the_history_sample_parses() {
     assert_eq!(work.outcome.as_deref(), Some("failed"));
     assert_eq!(
         work.pr.as_deref(),
-        Some("https://github.com/acme/widget/pull/9")
+        Some("https://fake.test/acme/widget/c/9")
     );
     assert_eq!(work.step.as_deref(), Some("develop"));
     assert_eq!((work.step_number, work.step_total), (Some(7), Some(9)));

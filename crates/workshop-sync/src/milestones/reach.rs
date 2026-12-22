@@ -1,14 +1,14 @@
 //! The milestones' reads and writes of GitHub, on tehas's ports (I4 slice
 //! 19): what 1.x's `Forge` did over its own client, each call one pass of
-//! `ports::blocking` under `WORKSHOP_MILESTONES`, its handles made in it
+//! the seam's `blocking` under `WORKSHOP_MILESTONES`, its handles made in it
 //! and dropped with it, so no task shares one and none is called on a
 //! runtime thread. The decisions stay pure in `queue::milestone` and
 //! `queue::release`; what comes back here is the milestones' own shapes,
-//! and a failure is said in our words (`github::outcome_says`), never
+//! and a failure is said in our words (`open_work::outcome_says`), never
 //! GitHub's.
 //!
 //! - The milestones are the tickets port's targets (`Tickets::targets`),
-//!   each one's number read by the adapter (`ports::milestone_of`); one
+//!   each one's number read by the adapter (`milestone_of`); one
 //!   that names no number fails the read. The tags are `CodeHost::tags`.
 //!   Neither is ever read short: past the bound the read fails.
 //! - The tickets closed since a time are `Board::closed_work`; those of a
@@ -23,9 +23,10 @@
 //!   branch that holds one commit of that title over the default branch's
 //!   history is taken over whoever wrote it, once no open pull request
 //!   uses it. Its state is `CodeHost::changes` of its number alone (the
-//!   digest, never its files, reviews or comments), its checks
-//!   `CodeHost::checks`; it is merged with `merge(head, MergeHow::Merge)`,
-//!   closed with `close_change`, and its merge commit tagged with `tag`.
+//!   digest, never its files, reviews or comments), with the default branch
+//!   beside it (`CodeHost::facts`), its checks `CodeHost::checks`; it is
+//!   merged with `merge(head, MergeHow::Merge)`, closed with
+//!   `close_change`, and its merge commit tagged with `tag`.
 //!
 //! Who writes: the factory's account (`Actor::Ours(Scope::Full)`) through
 //! the factory's queue site for the pass, and a person
@@ -37,17 +38,21 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use github_client::ports::{self, WORKSHOP_MILESTONES};
+use port_site::{
+    callers::WORKSHOP_MILESTONES,
+    pass::{Handles, blocking},
+    targets::milestone_of,
+};
 use queue::milestone::Closed;
 use tehas_ports::{
     Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
     ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
     Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum,
-    TagName, Takeover, TargetEdit, TicketKey, TicketState, Window, WorkItem,
+    TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window, WorkItem,
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
-use crate::github::{self, QueueSite, outcome_says};
+use crate::open_work::{self, QueueSite, outcome_says};
 
 /// Who the reads are made as: the factory's account, whole, as 1.x's
 /// installation token read.
@@ -105,7 +110,7 @@ impl Failed {
     pub(super) fn clause(&self) -> String {
         self.outcome.as_ref().map_or_else(
             || self.said.clone(),
-            |o| github::outcome_clause(o, github::Speaker::Operator),
+            |o| open_work::outcome_clause(o, open_work::Speaker::Operator),
         )
     }
 }
@@ -132,7 +137,8 @@ impl By {
         match (self, &o) {
             (By::Person(_), Outcome::SignedOut) => Failed {
                 said: format!(
-                    "{what}: GitHub no longer takes the sign-in of the person who pressed"
+                    "{what}: {} no longer takes the sign-in of the person who pressed",
+                    port_site::entry::label()
                 ),
                 outcome: Some(o),
             },
@@ -190,9 +196,9 @@ impl Reach {
     async fn read<T, F>(&self, what: &str, pass: F) -> Result<T, Failed>
     where
         T: Send + 'static,
-        F: FnOnce(&ports::Handles) -> Got<T> + Send + 'static,
+        F: FnOnce(&Handles) -> Got<T> + Send + 'static,
     {
-        ports::blocking(&self.reads(), WORKSHOP_MILESTONES, pass)
+        blocking(&self.reads(), WORKSHOP_MILESTONES, pass)
             .await
             .map_err(|o| Failed::of(what, o))
     }
@@ -209,7 +215,7 @@ impl Reach {
             .into_items()
             .into_iter()
             .map(|t| {
-                let number = ports::milestone_of(&t.id).ok_or_else(|| {
+                let number = milestone_of(&t.id).ok_or_else(|| {
                     Failed::of(
                         "the milestones' read",
                         Outcome::Unread(tehas_ports::Unread::Malformed),
@@ -242,13 +248,13 @@ impl Reach {
     }
 
     /// The open epics, through the queue site as the sync reads them
-    /// (`github::open_work`): a read at most `max_age` seconds old, 0 for
+    /// (`open_work::open_work`): a read at most `max_age` seconds old, 0 for
     /// one made now, which a press acts on.
     pub(super) async fn epics(&self, max_age: i64) -> Result<Vec<Epic>, Failed> {
-        let (work, _) = github::open_work(&self.queue, max_age)
+        let (work, _) = open_work::open_work(&self.queue, max_age)
             .await
             .map_err(|o| Failed::of("the epics' read", o))?;
-        github::epics_of(&work).map_err(Failed::said)
+        open_work::epics_of(&work).map_err(Failed::said)
     }
 
     /// The tickets closed since `since`, seconds since the epoch, as the
@@ -277,7 +283,7 @@ impl Reach {
                 title: item.ticket.digest.title.clone(),
                 issue_type: kind,
                 completed: done(&item),
-                is_epic: github::is_epic(&item),
+                is_epic: open_work::is_epic(&item),
                 in_milestone: item.ticket.digest.target.is_some(),
                 closed_at: closed_at.secs(),
             });
@@ -288,7 +294,7 @@ impl Reach {
     /// Every ticket of milestone `m`, read with `ask`: each must read.
     async fn of_milestone(&self, m: u64, ask: BoardAsk) -> Result<Vec<WorkItem>, Failed> {
         let what = "the milestone's tickets' read";
-        let target = ports::target_of(m);
+        let target = TargetId::new(m.to_string());
         let got = self
             .read(what, move |h| {
                 h.board(&READER)?
@@ -349,10 +355,10 @@ impl Reach {
     async fn write<T, F>(&self, by: &By, what: &str, pass: F) -> Result<T, Failed>
     where
         T: Send + 'static,
-        F: FnOnce(&ports::Handles, &Actor) -> Got<T> + Send + 'static,
+        F: FnOnce(&Handles, &Actor) -> Got<T> + Send + 'static,
     {
         let (site, actor) = self.writes(by)?;
-        ports::blocking(&site, WORKSHOP_MILESTONES, move |h| pass(h, &actor))
+        blocking(&site, WORKSHOP_MILESTONES, move |h| pass(h, &actor))
             .await
             .map_err(|o| by.failed(what, o))
     }
@@ -379,7 +385,8 @@ impl Reach {
         if let Some(t) = title {
             let edit = TargetEdit::Retitle(t.to_owned());
             self.write(by, &what, move |h, a| {
-                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+                h.ticket_writes(a)?
+                    .edit_target(&TargetId::new(m.to_string()), &edit)
             })
             .await?;
         }
@@ -395,7 +402,8 @@ impl Reach {
                 ""
             };
             self.write(by, &format!("{what}{done}"), move |h, a| {
-                h.ticket_writes(a)?.edit_target(&ports::target_of(m), &edit)
+                h.ticket_writes(a)?
+                    .edit_target(&TargetId::new(m.to_string()), &edit)
             })
             .await?;
         }
@@ -408,7 +416,7 @@ impl Reach {
         let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
         self.write(by, &what, move |h, a| {
             h.ticket_writes(a)?
-                .set_target(&key, Some(&ports::target_of(m)))
+                .set_target(&key, Some(&TargetId::new(m.to_string())))
         })
         .await
     }
@@ -471,7 +479,7 @@ impl Reach {
         let p = proposal(base, bump)?;
         let files = Files::of(&bump.files);
         let (site, actor) = self.writes(by)?;
-        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+        let got = blocking(&site, WORKSHOP_MILESTONES, move |h| {
             let mut w = h.code_host_writes(&actor)?;
             Ok(w.propose(&p, &files))
         })
@@ -496,9 +504,11 @@ impl Reach {
             numbers: vec![n],
             ..ChangeFilter::default()
         };
-        let got = self
+        let (got, default) = self
             .read(&what, move |h| {
-                h.code_host(&READER)?.changes(&filter, one_change())
+                let mut c = h.code_host(&READER)?;
+                let got = c.changes(&filter, one_change())?;
+                Ok((got, c.facts()?.default_branch))
             })
             .await?;
         let d = got
@@ -521,6 +531,9 @@ impl Reach {
             merged,
             merge_sha: commit,
             merged_by: by,
+            branch: d.head.as_str().to_owned(),
+            from_fork: d.from_fork,
+            into_default: d.base == default,
             head: d.head_commit.as_str().to_owned(),
             merge: d.merge_state,
             url: Some(d.link.as_str().to_owned()),
@@ -555,7 +568,7 @@ impl Reach {
         let n = ChangeNo::new(no).ok_or_else(|| Failed::of(what, Outcome::NotFound))?;
         let at = CommitId::new(head).map_err(|_| Failed::of(what, Outcome::NotFound))?;
         let (site, actor) = self.writes(by)?;
-        let got = ports::blocking(&site, WORKSHOP_MILESTONES, move |h| {
+        let got = blocking(&site, WORKSHOP_MILESTONES, move |h| {
             Ok(h.code_host_writes(&actor)?.merge(n, &at, MergeHow::Merge))
         })
         .await
@@ -593,6 +606,13 @@ pub(super) struct BumpState {
     /// holds none.
     pub(super) merge_sha: Option<String>,
     pub(super) merged_by: Option<String>,
+    /// The branch it merges from, by its name alone: one of a fork may have
+    /// the same.
+    pub(super) branch: String,
+    /// Its branch is in another repository.
+    pub(super) from_fork: bool,
+    /// It merges into the default branch.
+    pub(super) into_default: bool,
     /// The head commit, which a merge names so a branch moved since is not
     /// merged.
     pub(super) head: String,
@@ -758,7 +778,8 @@ fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkI
             Ok(item) => out.push(item),
             Err(Outcome::NotFound) => {}
             Err(o) => {
-                let n = github::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
+                let n =
+                    open_work::number_of(&key).map_or_else(String::new, |n| format!(" of #{n}"));
                 return Err(Failed::of(&format!("{what}{n}"), o));
             }
         }
@@ -767,7 +788,7 @@ fn every(what: &str, items: Vec<(TicketKey, Got<WorkItem>)>) -> Result<Vec<WorkI
 }
 
 fn number_of(item: &WorkItem) -> Option<u64> {
-    github::number_of(&item.ticket.digest.key)
+    open_work::number_of(&item.ticket.digest.key)
 }
 
 fn ticket_key(n: u64) -> Option<TicketKey> {

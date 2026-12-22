@@ -22,6 +22,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
+/// The annex voucher digests a package with it and the annex view compares
+/// digests with it, so the shape of a hash on the wire is written once.
+pub fn sha256sum_of(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The annexes industry knows: every `[annex.<name>]` must name one of
 /// these, and every `[workshop] annexes` entry must be registered under
 /// one. Fail closed: a name outside this list is refused, not guessed. The
@@ -347,7 +358,7 @@ const RETIRED_SINCE: &str = "2.1";
 /// back in 2.1's names. Each sentence of [retired] ends with it, as 2.0's
 /// `industry upgrade` relays them from 2.1's check; the docs test holds
 /// the heading to the guide.
-pub(crate) const GUIDE_FROM_2_0: &str = "Obeya from 2.0";
+const GUIDE_FROM_2_0: &str = "Obeya from 2.0";
 
 /// The sentences for 2.0's names of Obeya's settings that `text` still
 /// holds, one per name: `[obeya]` (its `.limits` and `.release` are
@@ -369,7 +380,8 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     if top_level && top.contains_key(NAME) {
         out.push(format!(
             "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {}; \
-             a host on 2.0 takes Obeya out before the upgrade {guide}",
+             a host on 2.0 takes Obeya out before the upgrade, and where people use \
+             Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later {guide}",
             section(NAME, None)
         ));
     }
@@ -405,6 +417,25 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// [key_env]'s variable, rides with it and opens only this annex's
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
+
+/// The header a relayed call carries the framed version in, a word with
+/// two readings. From the page to the workshop's relay route it is the
+/// view site's own version, the `/_v/<version>/` the view was loaded from,
+/// the first 16 hex digits of the plugin's package digest, which no annex
+/// knows. From the relay to the annex it is the release tag that version
+/// maps to, the tag the settings pin the annex at, such as `v2.0.0`: the
+/// relay checks the digest against the view site and sends the tag in its
+/// place. An annex that does not serve that release answers with
+/// [RELAY_HEADER] `reload`.
+pub const FRAMED_HEADER: &str = "x-industry-framed";
+
+/// The header that says the word a relayed call ends with. An annex's
+/// answer carries it as `reload` when the annex does not serve the framed
+/// version, whatever the status; the relay then ends the call `reload`,
+/// and the view's element offers the person a reload. The workshop's relay
+/// route says its own outcomes to the page in it too: `refused`, `down`,
+/// `reload` or `failed`. Any other word of an annex's is not passed on.
+pub const RELAY_HEADER: &str = "x-industry-relay";
 
 /// The header each answer of the workshop's annex door carries, refusals
 /// too: the served APIs and their versions, `obeya=2.0,view-list=2.0,...`
@@ -519,7 +550,9 @@ mod tests {
             [
                 format!(
                     "industry.toml: [{NAME}] is not read since 2.1: write it as \
-                     [annex.{NAME}]; a host on 2.0 takes Obeya out before the upgrade \
+                     [annex.{NAME}]; a host on 2.0 takes Obeya out before the upgrade, \
+                     and where people use Obeya takes the guide's steps 1 to 5 in one go, \
+                     pinning Obeya v2.0.0 or later \
                      (deploy/README.md, \"Obeya from 2.0\")"
                 ),
                 format!(

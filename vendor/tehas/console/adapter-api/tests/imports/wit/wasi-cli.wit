@@ -1,0 +1,8 @@
+// The shape of wasi:cli's name, as small as the check of
+// `tests/laws/imports.rs` needs.
+
+package wasi:cli@0.2.4;
+
+interface stdout {
+  ask: func(n: u32) -> u32;
+}

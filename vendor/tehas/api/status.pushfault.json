@@ -5,7 +5,7 @@
   "stale": false,
   "state": "fail",
   "reasons": [
-    "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The App's install needs Contents write on the product repository."
+    "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The install of the adapter's app needs Contents write on the product repository."
   ],
   "paused": {
     "local": false,

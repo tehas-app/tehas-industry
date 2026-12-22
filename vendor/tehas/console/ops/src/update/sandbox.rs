@@ -1,11 +1,12 @@
 //! Whether install.sh owes the sandbox build, asked once before any copy is made.
 //!
 //!   console update sandbox <host versions.env> <checkout versions.env> \
-//!     <instance sandbox.Dockerfile> <recorded sha256 file>
+//!     <instance sandbox.Dockerfile> <recorded sha256 file> \
+//!     <installed kit.json> <offered kit.json>
 //!
-//! One line of three digits, each 0 or 1: the pins the image reads moved, the
-//! instance's sandbox file changed since the last install, the instance's
-//! sandbox file cannot be read. Exit 0, or 64 on a usage error.
+//! One line of three digits, each 0 or 1: the pins the image reads or its kit
+//! moved, the instance's sandbox file changed since the last install, that
+//! file cannot be read. Exit 0, or 64 on a usage error.
 //!
 //! The host's copy of versions.env is read before the copies begin, so the
 //! record and the next: lines come from one reading of the file the host held:
@@ -36,7 +37,6 @@ const IMAGE_PINS: &[&str] = &[
     "CTX7_",
     "PARALLEL_CLI_",
     "NODE_",
-    "GH_",
     "BUN_",
     "VIPUNE_",
     "OO_",
@@ -91,6 +91,12 @@ fn dockerfile(file: &Path, recorded: &Path) -> (bool, bool) {
     (hash != seen.trim_end_matches('\n'), false)
 }
 
+/// Whether the kit the image carries moved between the installed kit.json and
+/// this run's: a move owes the build as a moved pin does, absences not.
+fn kit_owed(installed: Option<&[u8]>, offered: Option<&[u8]>) -> bool {
+    installed != offered
+}
+
 fn digit(b: bool) -> char {
     if b {
         '1'
@@ -100,14 +106,17 @@ fn digit(b: bool) -> char {
 }
 
 pub fn verb(given: &[String]) -> u8 {
-    let [host, checkout, file, recorded] = given else {
-        tell("console update sandbox: usage: <host versions.env> <checkout versions.env> <sandbox.Dockerfile> <recorded sha256>");
+    let [host, checkout, file, recorded, kit_installed, kit_offered] = given else {
+        tell("console update sandbox: usage: <host versions.env> <checkout versions.env> <sandbox.Dockerfile> <recorded sha256> <installed kit.json> <offered kit.json>");
         return 64;
     };
     let host = Path::new(host);
     let host = host.is_file().then(|| fs::read(host).unwrap_or_default());
     let checkout = fs::read(checkout).ok();
-    let versions = versions_owed(host.as_deref(), checkout.as_deref());
+    let installed = fs::read(kit_installed).ok();
+    let offered = fs::read(kit_offered).ok();
+    let versions = versions_owed(host.as_deref(), checkout.as_deref())
+        || kit_owed(installed.as_deref(), offered.as_deref());
     let (changed, unread) = dockerfile(Path::new(file), Path::new(recorded));
     say(&format!(
         "{} {} {}",
@@ -222,7 +231,6 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     fn the_base_image_pins_are_read_by_the_image() {
         for (from, to) in [
             ("NODE_SHA256=aa", "NODE_SHA256=ab"),
-            ("GH_VERSION=2.1.0", "GH_VERSION=2.2.0"),
             ("BUN_VERSION=1.4.4", "BUN_VERSION=1.4.5"),
             ("RUSTUP_SHA256=aa", "RUSTUP_SHA256=ab"),
             ("PI_LOCK_SHA256=aa", "PI_LOCK_SHA256=ab"),
@@ -236,9 +244,33 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     }
 
     #[test]
+    fn pins_the_image_never_used_are_not_read() {
+        let unused = "GH_VERSION=2.107.0\nGH_SHA256=aa\n";
+        let with = CHECKOUT.replace("# pins\n", &format!("# pins\n{unused}"));
+        assert!(!owed(Some(&with), CHECKOUT), "the pins left");
+        assert!(!owed(Some(CHECKOUT), &with), "the pins came");
+        let moved = with.replace("GH_VERSION=2.107.0", "GH_VERSION=2.108.0");
+        assert!(!owed(Some(&with), &moved), "a pin moved");
+        // An image pin still owes the build beside them.
+        let host = with.replace("PLAYWRIGHT_VERSION=1.55.2", "PLAYWRIGHT_VERSION=1.55.3");
+        assert!(owed(Some(&host), CHECKOUT));
+    }
+
+    #[test]
     fn a_line_that_only_contains_a_prefix_is_not_read() {
         let host = format!("{CHECKOUT}#SHELLCHECK_VERSION=0.10.0\nXJQ_VERSION=1\n");
         assert!(!owed(Some(&host), CHECKOUT));
+    }
+
+    #[test]
+    fn a_moved_kit_owes_the_build_as_a_moved_pin_does() {
+        let kit = br#"{"kit":1,"env_prefixes":["FORGE_"]}"#;
+        let moved = br#"{"kit":1,"env_prefixes":["GLAB_"]}"#;
+        assert!(!kit_owed(Some(kit), Some(kit)));
+        assert!(kit_owed(Some(kit), Some(moved)));
+        assert!(kit_owed(Some(kit), None), "the kit leaves");
+        assert!(kit_owed(None, Some(kit)), "the kit arrives");
+        assert!(!kit_owed(None, None), "no kit on either side");
     }
 
     fn sha(text: &str) -> String {
@@ -286,8 +318,12 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     }
 
     #[test]
-    fn the_verb_takes_four_paths() {
+    fn the_verb_takes_six_paths() {
         assert_eq!(verb(&[]), 64);
         assert_eq!(verb(&["a".to_string()]), 64);
+        assert_eq!(verb(&[(); 5].map(|_| "a".to_string())), 64);
+        // Six paths of nothing owed: no versions moved, no file changed, two
+        // kits absent.
+        assert_eq!(verb(&[(); 6].map(|_| "a".to_string())), 0);
     }
 }

@@ -11,11 +11,11 @@ use std::sync::Arc;
 use chrono::DateTime;
 use tehas_ports::{
     Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
-    Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
+    Filter, Mark, Mergeable, NotMergeable, PortName, Site, State, TicketState, Window, WorkItem,
 };
 pub use wire::refreshes::{Ask, AskOutcome};
 
-use crate::pulls::{ago, iso};
+use crate::pulls::{ago, iso, open_on_cut};
 use crate::site::{self, OPERATOR, Said};
 
 /// The mark a handoff puts on an issue beside the stop.
@@ -429,7 +429,7 @@ pub async fn read(
                 // Said, never skipped silently: its touches all count.
                 Err(tehas_ports::Outcome::NotFound) => {
                     eprintln!(
-                        "industry-millwright: --ignore {l}: GitHub has no such account; its touches count"
+                        "industry-millwright: --ignore {l}: no account has that login; its touches count"
                     );
                 }
                 Err(o) => {
@@ -438,7 +438,7 @@ pub async fn read(
                 }
             }
         }
-        (got.map(|()| found), who.take_reports())
+        (got.map(|()| found), site::taken(PortName::Identity, &mut *who))
     })
     .await
     .map_err(|o| site::failed("the ignored logins", &o))?;
@@ -448,7 +448,7 @@ pub async fn read(
             Err(o) => return (Err(o), Vec::new()),
         };
         let got = board.open_work(&issues_ask(), bound(LIST_MAX));
-        (got, board.take_reports())
+        (got, site::taken(PortName::Board, &mut *board))
     })
     .await
     .map_err(|o| site::failed("the stopped and questioned issues", &o))?;
@@ -473,12 +473,19 @@ pub async fn read(
             siblings: Some(bound(SIBLINGS_MAX)),
             activity: Some(last(EVENTS)),
         };
-        let got = board.open_changes(&ask, bound(LIST_MAX));
-        (got, board.take_reports())
+        let (got, mut reports) = open_on_cut(
+            board.as_mut(),
+            h,
+            ask,
+            bound(LIST_MAX),
+            ("the open pull requests", "said stale"),
+        );
+        reports.extend(site::taken(PortName::Board, &mut *board));
+        (Ok(got), reports)
     })
     .await
-    .map_err(|o| site::failed("the open pull requests", &o))?;
-    for p in pulls.into_items() {
+    .map_err(|o| site::failed("the open pull requests", &o))??;
+    for p in pulls.into_iter() {
         if site::same_account(p.change.author.as_ref(), &factory)
             && let Some(it) = pull_item(&p)
         {

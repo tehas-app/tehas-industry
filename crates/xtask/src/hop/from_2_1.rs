@@ -18,7 +18,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use github_client::fake;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
@@ -30,6 +29,7 @@ use sha2::{Digest, Sha256};
 use testing::fake_mcp;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use super::fake_github as fake;
 use super::{copy, read, unpack};
 
 /// The settings of a host on 2.1.
@@ -304,7 +304,7 @@ impl Host {
         let text = format!("{}MW_MCP_URL={mcp}\n", read(&env)?);
         std::fs::write(&env, text).map_err(|e| format!("{}: {e}", env.display()))?;
 
-        let pem = read(&root.join("crates/github-client/tests/fixtures/test-app-key.pem"))?;
+        let pem = read(&root.join("crates/testing/fixtures/test-app-key.pem"))?;
         for (name, value) in [
             (settings::GITHUB_APP_KEY, pem.as_str()),
             (settings::GITHUB_CLIENT_ID, "client-id"),

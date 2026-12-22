@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The industry sweep: which of an industry's factories need a millwright pass
 # now. Reads each factory's status and the memory; makes no model call and
-# changes nothing on GitHub or a factory.
+# changes nothing on the code host or a factory.
 #
 # Usage: industry status [industry]
 #   status      one line per factory of the industry:

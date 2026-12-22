@@ -35,7 +35,7 @@ libexec/check-product
 libexec/clean
 libexec/dev
 libexec/dispatch
-libexec/github-token
+libexec/adapter-token
 libexec/improve
 libexec/plan
 libexec/review
@@ -107,6 +107,14 @@ live/contractors.json
 # The stand-in for vipune in the sandbox image, which sent a cycle's memory
 # calls to the factory while outsource was on.
 sandbox/vipune-shim
+# The gh wrapper of the sandbox image. The kit of the provider plugin brings
+# the gh of a container, with the same rules.
+sandbox/gh-shim
+# The host's gh shim, which put the App's token on every gh of a login shell.
+# 2.2 starts no gh. The gh an older bootstrap.sh put in bin/ stays: a version
+# before 2.2 that the update goes back to runs it through its shim, and nothing
+# else puts it back.
+shim/
 # The two directories of state/ only outsource wrote, and only while a test
 # turned it on: a contractor's job files with the proxy's downloads, and the
 # factory's memory of the cycles, one database a cycle, which went with each

@@ -10,3 +10,6 @@
 .superpowers/
 # Python caches, from running scripts/architecture.py.
 __pycache__/
+
+# The build output the vendored adapter host writes from its build script.
+/vendor/tehas/console/adapter-api/host-wit/

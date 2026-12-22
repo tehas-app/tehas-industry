@@ -7,18 +7,19 @@
 //!
 //! Readers name the items of the crate-private modules at the root, not by
 //! module path. The kept five stay modules because their items share words
-//! (`run`, `Stop`, `Report`, `check`, `read`): the secrets, the GitHub
-//! setup, init, the preflight and the upgrade. Where two private modules
+//! (`run`, `Stop`, `Report`, `check`, `read`): the adapter hosts, the
+//! secrets, init, the preflight and the upgrade. Where two private modules
 //! share a word, the root spelling carries the module's word:
-//! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and
-//! `skill_repos_install_steps`.
+//! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and the
+//! App setup's `adapter_app_setup`, `github_check` and the rest.
 
+pub mod adapter;
 pub mod creds;
-pub mod github_setup;
 pub mod init;
 pub mod preflight;
 pub mod upgrade;
 
+mod adapter_app_setup;
 mod bootstrap;
 mod check;
 mod front;
@@ -32,26 +33,30 @@ mod release;
 mod settings_phase;
 mod skill_repos;
 
+pub use adapter_app_setup::{
+    Clock, Done as GithubDone, On, Options as GithubOptions, RealClock, Report as GithubReport,
+    Stop as GithubStop, check as github_check, check_factory as github_check_factory, code_of,
+    data_link, factory_repos, form_url, manifest, page, repos as github_repos,
+    setup as adapter_app_setup, waiting_for_app_id,
+};
 pub use bootstrap::{
     download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
 };
-pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
-pub use front::{Pin, dir, install, parse, pinned};
+pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
+pub use front::{Pin, dir, install, install_from, parse, pinned, refused};
 pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 pub use ops::Op;
 pub use prompt::{Never, Prompt, Terminal};
-pub use release::{PUBLIC_KEY, host_programs, programs, verify};
+pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
-pub use skill_repos::{
-    Fetched, clashes, fetch, install_steps as skill_repos_install_steps, installed, pending,
-    resolve, skills_dir, skills_in,
-};
+pub use skill_repos::{installed, pending};
 
 use std::io;
 use std::path::Path;
 
 use provision::Output;
 use provision::create::{Runner, System};
+use provision::layout::Layout;
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
 };
@@ -74,6 +79,20 @@ pub trait HostRunner: Runner {
     fn ask_as(&self, user: &str, cmd: &[String]) -> io::Result<Output> {
         let line = provision::host_as_user(user, cmd);
         self.ask(line.program, &line.args)
+    }
+
+    /// The release of the adapter files this host stands, the one this
+    /// program carries. A test gives a pin of bytes it holds: the carried
+    /// one names the real release's.
+    fn adapter_pin(&self) -> Result<adapter::Pin, String> {
+        adapter::parse_pin(adapter::ADAPTER_PIN)
+    }
+
+    /// Put the `tehas` command in place, read through the adapter files
+    /// that stand on `l`. A test gives its own release in place of the
+    /// child host and the network.
+    fn tehas_command(&self, l: &Layout) -> Result<Option<String>, String> {
+        install(l, &pinned()?, std::env::consts::ARCH)
     }
 }
 
@@ -252,7 +271,11 @@ pub fn plugin_list(settings_dir: &Path) -> Result<Vec<String>, String> {
     let at = settings_dir.join(Path::new("industry").with_extension("toml"));
     let table = std::fs::read_to_string(&at)
         .map_err(|e| e.to_string())
-        .and_then(|text| text.parse::<toml::Table>().map_err(|e| e.to_string()))
+        // The parser's error quotes the line it stopped at.
+        .and_then(|text| {
+            text.parse::<toml::Table>()
+                .map_err(|e| redact::mask(&e.to_string()))
+        })
         .map_err(|e| format!("{}: {e}", at.display()))?;
     Ok(table
         .get("plugin")

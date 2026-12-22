@@ -12,21 +12,30 @@ publish.workspace = true
 argv-owners = { path = "../argv-owners" }
 # The GitHub setup keeps an app's key as the base64 of its .pem.
 base64.workspace = true
-github-client = { path = "../github-client" }
 net = { path = "../net" }
 # A factory's machine and the host's layout, the runner, the release names.
 provision = { path = "../provision" }
 # The release tag order, and the login rule the GitHub setup asks.
 queue = { path = "../queue" }
 rpassword.workspace = true
+# The one mask, over a parser's error that quotes a line of the settings.
+redact = { path = "../redact" }
 serde_json.workspace = true
 # The services' containers: init applies the names, the upgrade asks whether
 # the workshop's container is there.
 service-containers = { path = "../service-containers" }
 settings = { path = "../settings" }
 sha2.workspace = true
-# The one HTML escape, for the GitHub setup's page.
+# The one HTML escape, for the GitHub setup's page, and the address a sign-in
+# comes back to, for the app it makes.
 site = { path = "../site" }
+# The one table of the App's permissions, for the manifest of a new one and
+# for its check.
+tehas-adapter-api.workspace = true
+# The code host's site the front's fetch leg reads the release through,
+# as provision carries it for the same reading, and the App setup's
+# credential port with the pages it sends a person to.
+tehas-ports.workspace = true
 toml.workspace = true
 # The parts' view lists' shape, said once in wire: the host reads the
 # workshop's file as these typed entries for `industry status`.
@@ -35,9 +44,15 @@ wire = { path = "../wire" }
 [dev-dependencies]
 # The machine port's fake world.
 provision = { path = "../provision", features = ["fakes"] }
-# tehas's fake site over a World, the code host the tests read from.
-tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
+# The handshake law stands the listener and a row's dial in memory, as the
+# gateway and the row's client do it: rustls with ring, and the PEM types.
+rustls.workspace = true
+rustls-pki-types.workspace = true
+# The front's laws make a release tarball the fake site can serve, with
+# the front member inside it, as the pack writes one.
+flate2.workspace = true
+tar.workspace = true
 
 [lints]
 workspace = true

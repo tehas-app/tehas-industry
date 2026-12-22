@@ -13,6 +13,9 @@ pub const SAID_MAX: usize = 4000;
 pub const OUTPUT_MAX: usize = 2 * 1024 * 1024;
 /// The most characters GitHub takes in an issue's body.
 pub const BODY_MAX: usize = 65_536;
+/// What a filing says on a workshop whose settings set up no Obeya annex,
+/// and so give it no site of [`REPO`]: nothing is filed there.
+pub const NO_OBEYA: &str = "Debug reports cannot be filed on this host: no Obeya is set up here.";
 /// What a filing that cannot be made says.
 pub fn cannot_file() -> String {
     format!("Your account cannot open issues in {REPO}.")

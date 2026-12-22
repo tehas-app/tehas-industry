@@ -12,7 +12,7 @@ use settings::{
 };
 
 const INDUSTRY: &str = r#"
-[github]
+[adapter]
 app_id = 1
 
 [backend]
@@ -346,7 +346,7 @@ fn other_settings_that_name_tehas_s_old_repository_load_with_a_note() {
     let new = settings::RELEASE_REPO_DEFAULT;
     let note = |at: &str, value: &str| {
         format!(
-            "{at} {value:?} names tehas's old repository; it is {new:?} now, and GitHub \
+            "{at} {value:?} names tehas's old repository; it is {new:?} now, and github.com \
              redirects the old name only until it is used again"
         )
     };
@@ -1231,6 +1231,8 @@ fn the_pushed_env_keeps_a_here_document_line_that_looks_like_the_app() {
     assert!(
         with.starts_with(
             "TEHAS_REPO=a/b\ncat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n\
+             # Set by industry: the dashboard listens on every address of the machine.\n\
+             TEHAS_HOST_ADDR=0.0.0.0\n\
              # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n"
         ),
         "{with}"
@@ -1485,7 +1487,13 @@ fn a_factory_must_be_reachable_at_its_name() {
         &repo,
         "TEHAS_DOMAIN is not set; the front proxy serves this factory at \"acme-web.example.org\"",
     );
-    front_refused(&repo, "TEHAS_HOST_ADDR is not set");
+    // No TEHAS_HOST_ADDR is no problem: industry's push writes 0.0.0.0
+    // where the factory's own file sets none (#2941).
+    let problems = match settings::front(repo.path()) {
+        Ok(_) => panic!("TEHAS_DOMAIN is still missing"),
+        Err(p) => p.0.join("\n"),
+    };
+    assert!(!problems.contains("TEHAS_HOST_ADDR"), "{problems}");
 
     repo.write(
         "factories/acme-web/instance.env",
@@ -1770,8 +1778,12 @@ fn malformed_adapter_listener_keys_are_refused() {
             "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen",
         ),
         (
-            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "cert.pem"),
-            "industry.toml: gateway adapter_cert \"cert.pem\" is not an absolute path",
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "../escape.pem"),
+            "industry.toml: gateway adapter_cert \"../escape.pem\" is not an absolute path or a path inside the settings checkout",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "."),
+            "industry.toml: gateway adapter_cert \".\" is not an absolute path or a path inside the settings checkout",
         ),
         (
             ADAPTER_KEYS.replace("/etc/industry/adapter/key.pem", "key.pem"),
@@ -1787,6 +1799,66 @@ fn malformed_adapter_listener_keys_are_refused() {
         with_adapter_keys(&repo, &keys);
         refused(&repo, says);
     }
+}
+
+/// The blocker case (issue #2793): a host whose `[gateway]` names the
+/// listener's certificates by paths inside the settings checkout, the
+/// certificates tracked there, starts its workshop: the workshop reads
+/// the settings from its own clone and resolves each name against that
+/// clone, so nothing is copied into the container by hand and a refresh
+/// of the clone keeps the listener named. The key keeps an absolute host
+/// path, read by the gateway on the host alone, and never enters a clone
+/// or the settings repository.
+#[test]
+fn a_listener_certificate_named_inside_the_checkout_reads_from_the_readers_own_clone() {
+    let pem = |name: &str| std::fs::read_to_string(server_cert(name)).unwrap();
+    let keys = "adapter_listen = \"192.0.2.1:8481\"\n\
+                adapter_name = \"gw.example.org\"\n\
+                adapter_cert = \"adapter/listener.pem\"\n\
+                adapter_cert_next = \"adapter/next.pem\"\n\
+                adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    let fill = |repo: &Repo| {
+        repo.write("adapter/listener.pem", &pem("current"));
+        repo.write("adapter/next.pem", &pem("next"));
+        with_adapter_keys(repo, keys);
+    };
+    // The host's own checkout reads the names beside itself.
+    let host = Repo::new();
+    fill(&host);
+    let g = host.load().unwrap().gateway.unwrap();
+    let host_cert = host.path().join("adapter/listener.pem");
+    let host_next = host.path().join("adapter/next.pem");
+    assert_eq!(g.adapter_cert.as_deref(), Some(host_cert.as_path()));
+    assert_eq!(g.adapter_cert_next.as_deref(), Some(host_next.as_path()));
+    assert_eq!(
+        g.adapter_cert_key.as_deref(),
+        Some(Path::new("/etc/industry/adapter/key.pem")),
+        "the key keeps the host path it was named by"
+    );
+    assert_eq!(
+        g.adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+    // The workshop's own clone holds the same tracked text and reads its
+    // own copies: no host path is named, so the clone stands alone.
+    let clone = Repo::new();
+    fill(&clone);
+    let g = clone.load().unwrap().gateway.unwrap();
+    let clone_cert = clone.path().join("adapter/listener.pem");
+    assert_eq!(
+        g.adapter_cert.as_deref(),
+        Some(clone_cert.as_path()),
+        "each reader resolves the name against its own checkout"
+    );
+    // And a checkout without a tracked certificate is refused, naming the
+    // setting as written: no listener is served from a certificate a
+    // reader cannot see.
+    let bare = Repo::new();
+    with_adapter_keys(&bare, keys);
+    refused(
+        &bare,
+        "industry.toml: gateway adapter_cert \"adapter/listener.pem\": No such file",
+    );
 }
 
 // --- The upstream a factory is given for the adapter listener (#1773) -------
@@ -2670,8 +2742,8 @@ fn the_named_listeners_other_keys_are_refused_at_load() {
         ),
         (
             named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
-                + "adapter_cert_next = \"next.pem\"\n",
-            "industry.toml: gateway adapter_cert_next \"next.pem\" is not an absolute path".to_owned(),
+                + "adapter_cert_next = \"../next.pem\"\n",
+            "industry.toml: gateway adapter_cert_next \"../next.pem\" is not an absolute path or a path inside the settings checkout".to_owned(),
         ),
         (
             named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
@@ -2995,15 +3067,17 @@ fn a_factorys_adapter_origins_load_with_their_credential_flags() {
         s.factories["acme-web"]
             .adapter_origins
             .iter()
+            .flatten()
             .map(|(h, c)| (h.as_str(), *c))
             .collect::<Vec<_>>(),
         [("files.supplier.test", false), ("supplier.test", true)]
     );
-    assert!(
-        s.factories["acme-api"].adapter_origins.is_empty(),
+    assert_eq!(
+        s.factories["acme-api"].adapter_origins,
+        Some(std::collections::BTreeMap::new()),
         "an empty list, which refuses everything"
     );
-    assert!(s.factories["acme-ops"].adapter_origins.is_empty(), "absent");
+    assert_eq!(s.factories["acme-ops"].adapter_origins, None, "absent");
 }
 
 #[test]
@@ -4876,7 +4950,7 @@ fn a_skills_repo_that_is_not_owner_and_name_is_refused() {
         &repo,
         "repo = \"https://github.com/acme/skills\"\nref = \"v1.0.0\"\n",
     );
-    refused(&repo, "repo is not owner/name on GitHub");
+    refused(&repo, "repo is not owner/name");
 }
 
 #[test]
@@ -5378,7 +5452,8 @@ model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 /// The sentence that refuses 2.0's section, naming the guide a host on
 /// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade, and where people use \
+Obeya takes the guide's steps 1 to 5 in one go, pinning Obeya v2.0.0 or later \
 (deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in industry.toml. It names its own
@@ -5662,8 +5737,8 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
 
 /// One state of deploy/README.md, "Obeya from 2.0", as a settings
 /// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
-/// industry.toml's flag, acme-api off by its own), `out` as the
-/// upgrade's carry leaves it, `on-2.1` after the guide's step 2, and
+/// industry.toml's flag, acme-api off by its own), `out` as the guide's
+/// step 1 leaves it, `on-2.1` after the guide's step 2, and
 /// `off` a 2.0 host with Obeya off everywhere and `[obeya]` kept. The
 /// gate's hop step holds the same trees to the released 2.0 program.
 fn hop(state: &str) -> PathBuf {
@@ -5674,10 +5749,10 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one with Obeya off and `[obeya]` kept:
 /// 2.1 refuses both with the sentences that name the guide, so a tree
-/// that still holds 2.0's names is told where to read, before the carry
-/// or after it. The two
-/// files' lines are named in the one run (#2443): acme-api holds its own
-/// 2.0 flag in both states, and its sentence comes beside the others.
+/// that still holds 2.0's names is told where to read whenever 2.1 is
+/// given it. The two files' lines are named in the one run
+/// (#2443): acme-api holds its own 2.0 flag in both states, and its
+/// sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
@@ -5728,10 +5803,10 @@ fn the_refusals_name_a_heading_of_the_deploy_guide() {
     }
 }
 
-/// The form the upgrade carries to, with 2.0's names out: 2.1 loads the
-/// settings as they are, Obeya off, no annex listed for any factory. So
-/// the copy 2.0's program hands over passes the new release's check, and
-/// a rollback to 2.0 reads the carried checkout too.
+/// The form the guide's step 1 leaves, with 2.0's names taken out by
+/// hand: 2.1 loads the settings as they are, Obeya off, no annex listed
+/// for any factory. So the copy 2.0's program hands over passes the new
+/// release's check, and a rollback to 2.0 reads the checkout too.
 #[test]
 fn obeya_taken_out_loads_with_obeya_off() {
     let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
@@ -7194,14 +7269,14 @@ fn a_1_0_engineer_section_is_ignored_with_a_note() {
     }
 }
 
-// --- One GitHub App: `[github]` ----------------------------------------------
+// --- One GitHub App: `[adapter]` ----------------------------------------------
 
 #[test]
 fn github_section_reads_app_id() {
     let repo = Repo::new();
     repo.factory("acme-web");
     let s = repo.load().unwrap();
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
     assert_eq!(settings::GITHUB_APP_KEY, "INDUSTRY_GITHUB_APP_KEY");
     assert_eq!(settings::GITHUB_CLIENT_ID, "INDUSTRY_GITHUB_CLIENT_ID");
     assert_eq!(
@@ -7211,7 +7286,7 @@ fn github_section_reads_app_id() {
     assert!(s.notes.is_empty(), "{:?}", s.notes);
 
     rewrite_industry(&repo, "app_id = 1", "app_id = 0");
-    refused(&repo, "github app_id 0 is not an ID");
+    refused(&repo, "[adapter] app_id 0 is not an ID");
     rewrite_industry(&repo, "app_id = 0", "app_id = 1\nextra = 2");
     refused(&repo, "unknown field");
 }
@@ -7220,25 +7295,25 @@ fn github_section_reads_app_id() {
 fn settings_without_github_load_with_a_note_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
-    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&repo, "[adapter]\napp_id = 1\n", "");
     let s = repo
         .load()
-        .expect("a missing [github] is no load error, as in 1.0");
+        .expect("a missing [adapter] is no load error, as in 1.0");
     assert_eq!(s.github, None);
-    let warn = "industry.toml has no [github]: add [github] app_id in a pull request (industry github setup prints it); until then nothing that acts as the app runs";
+    let warn = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
     assert_eq!(
         s.notes.iter().filter(|n| *n == warn).count(),
         1,
         "{:#?}",
         s.notes
     );
-    // [github] app_id is the one place: the refusal names the setup.
+    // [adapter] app_id is the one place: the refusal names the settings repository.
     let e = settings::app_id(&s).unwrap_err();
-    assert!(e.contains("industry github setup"), "{e}");
+    assert!(e.contains("settings repository"), "{e}");
     assert_eq!(settings::app_id(&Repo::new().load().unwrap()), Ok(1));
     // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
-    rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
+    rewrite_industry(&bare, "[adapter]\napp_id = 1\n", "");
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
@@ -7312,10 +7387,403 @@ fn app_key_reads_the_apps_name_alone() {
         settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
         "new"
     );
+    // A host with neither spelling is a fresh one: the refusal names the
+    // new spelling alone, the one 2.3 keeps reading.
     let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
-        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
         "{e}"
+    );
+}
+
+// --- The carry of old public names (2.2 reads, 2.3 stops) --------------------
+
+/// The settings file's table row of the carry table, `(kind, old, new)`.
+/// The laws of the carry read their names from the table they prove, never
+/// from a copy of them.
+fn carried_table_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .expect("the carry table carries the settings file's table row")
+}
+
+/// The notice line the carry table gives for the settings' table row, with
+/// the load's own prefix: the one line a person sees when a file still uses
+/// the old name.
+fn carry_note(file: &str) -> String {
+    let (kind, old, _) = carried_table_row();
+    format!(
+        "{file}: {}",
+        settings::carry::notice(kind, old).expect("the row has its notice")
+    )
+}
+
+/// One law per row of the carry table, driven by the table itself: each
+/// carried old name answers with its new one, and its notice is the one
+/// line the release that still reads it says. A name the table does not
+/// carry is no old name at all.
+#[test]
+fn every_carried_name_answers_with_its_new_one_and_its_notice() {
+    assert!(!settings::carry::CARRY.is_empty(), "the table carries rows");
+    for (kind, old, new) in settings::carry::CARRY {
+        assert_eq!(settings::carry::current(kind, old), Some(*new), "{old}");
+        let n = settings::carry::notice(kind, old).expect("a carried name has its notice");
+        assert_eq!(
+            n,
+            format!(
+                "{kind} `{old}` is deprecated since {} and is not read from {}: use `{new}`",
+                settings::carry::DEPRECATED_IN,
+                settings::carry::REMOVED_IN
+            ),
+            "{old}"
+        );
+        // The new name is not itself an old name, and other kinds read
+        // nothing from the row.
+        assert_eq!(settings::carry::current(kind, new), None, "{new}");
+        assert!(settings::carry::notice("word", old).is_none(), "{old}");
+    }
+}
+
+/// The settings file's carried table row: an industry.toml that still holds
+/// the table under its old name reads as the same settings under the new
+/// one, byte-equal apart from the one notice line.
+#[test]
+fn a_carried_github_section_reads_as_adapter_and_says_so() {
+    let now = Repo::new();
+    now.factory("acme-web");
+    let now = now.load().unwrap();
+    assert!(now.notes.is_empty(), "{:?}", now.notes);
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    rewrite_industry(
+        &repo,
+        &format!("{new}\napp_id = 1\n"),
+        &format!("{old}\napp_id = 1\n"),
+    );
+    let carried = repo.load().unwrap();
+    // The same input, the same answers: every field of the settings, and
+    // the ID the commands act as.
+    assert_eq!(carried.github, now.github);
+    assert_eq!(settings::app_id(&carried).unwrap(), 1);
+    assert_eq!(
+        carried.notes.len(),
+        now.notes.len() + 1,
+        "{:?}",
+        carried.notes
+    );
+    assert!(
+        carried
+            .notes
+            .iter()
+            .any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        carried.notes
+    );
+    // The table under its new name says nothing: it is not deprecated.
+    let clean = Repo::new();
+    clean.factory("acme-web");
+    assert!(
+        !clean
+            .load()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.contains("deprecated")),
+        "the new name is no notice's subject"
+    );
+}
+
+/// Both tables at once: the load takes the new name's table, the new name
+/// wins, and the old one is still said as deprecated.
+#[test]
+fn both_tables_stand_with_the_new_name_winning_and_the_old_still_said() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.0.join("industry.toml")).unwrap();
+    let (_, old, _) = carried_table_row();
+    repo.write("industry.toml", &format!("{text}\n{old}\napp_id = 2\n"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.github, Some(settings::AdapterApp { app_id: 1 }));
+    assert!(
+        s.notes.iter().any(|n| *n == carry_note("industry.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// A factory's carried table in its `factory.toml`, the same row of the
+/// carry table read at the factory's file.
+#[test]
+fn a_carried_factory_github_section_reads_as_adapter_and_says_so() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, _) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n{old}\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!((app.app_id, app.login().as_str()), (77, "acme-web[bot]"));
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "{:?}",
+        s.notes
+    );
+}
+
+/// Both tables stand in one factory's `factory.toml`, with different IDs:
+/// the new name's table wins and the old one is still said as deprecated,
+/// the way the host's own file is said, as the App's secrets answer their
+/// two spellings.
+#[test]
+fn a_factory_holding_both_tables_reads_the_new_one_and_says_the_old() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let (_, old, new) = carried_table_row();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n{new}\napp_id = 78\nslug = \"acme-web\"\n\n{old}\napp_id = 77\nslug = \"acme-web\"\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    let app = s.factories["acme-web"].app.clone().unwrap();
+    assert_eq!(
+        (app.app_id, app.login().as_str()),
+        (78, "acme-web[bot]"),
+        "the new name wins"
+    );
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| *n == carry_note("factories/acme-web/factory.toml")),
+        "the old table is still said: {:?}",
+        s.notes
+    );
+}
+
+/// The workshop pull's verb row of the carry table, `(kind, old, new)`,
+/// read the way every law of the carry reads its names: from the table it
+/// proves, never from a copy of them.
+fn carried_verb_row() -> (&'static str, &'static str, &'static str) {
+    *settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "state")
+        .expect("the carry table carries the workshop pull's verb row")
+}
+
+/// A unit of an older release still calls the settings pull by its old
+/// verb: the carry answers that verb with the new one, and the notice it
+/// answers with names the old verb, the new one and the release the old
+/// one leaves in. The unit of this release calls the new verb alone: the
+/// service containers' unit laws hold that.
+#[test]
+fn the_old_pull_verb_is_answered_through_the_carry() {
+    let (kind, old, new) = carried_verb_row();
+    assert_eq!(
+        settings::carry::current(kind, old),
+        Some(new),
+        "the old verb answers with the new one"
+    );
+    let n = settings::carry::notice(kind, old).expect("the verb row has its notice");
+    assert!(n.contains(old), "{n}: the notice names the old verb");
+    assert!(n.contains(new), "{n}: and the new one it became");
+    assert!(
+        n.contains(settings::carry::REMOVED_IN),
+        "{n}: and the release it leaves in"
+    );
+}
+
+/// The owner-held App secrets stand in one place: the five pairs, each old
+/// spelling beside its new one. A pair nothing reads today still stands
+/// there, so its reader finds the pair, the notice and the removal date.
+#[test]
+fn the_five_secret_pairs_stand_in_one_place() {
+    assert_eq!(
+        settings::APP_SECRET_PAIRS,
+        [
+            ("INDUSTRY_GITHUB_APP_ID", settings::ADAPTER_APP_ID),
+            (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
+            (
+                "INDUSTRY_GITHUB_APP_INSTALLATION",
+                settings::ADAPTER_APP_INSTALLATION
+            ),
+            (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
+            (
+                settings::GITHUB_CLIENT_SECRET,
+                settings::ADAPTER_CLIENT_SECRET
+            ),
+        ],
+        "every pair old-then-new, in the one table"
+    );
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert!(
+            settings::APP_SECRET_PAIRS.contains(&(old, new)),
+            "{new} answers to {old} in the table"
+        );
+    }
+}
+
+/// The contract's block of the names that leave in 2.3 and the tables of
+/// the code cannot part: every old name the carry and the secret pairs hold
+/// stands in the block with its backticks, and every backticked name of the
+/// block is an old name of the tables, a new name they give, or the ending
+/// the secrets' new names share. The block also says the rule that holds for
+/// every other name.
+#[test]
+fn the_contract_and_the_carry_tables_cannot_part() {
+    let page = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/contract.md"
+    ))
+    .expect("the contract stands in the repository");
+    let block = page
+        .split_once("**What 2.2 renames.**")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("\n## ").map(|(b, _)| b))
+        .expect("the contract holds the block of the names that leave in 2.3");
+    let olds: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, old, _)| *old)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(old, _)| *old))
+        .chain(settings::GONE.iter().map(|(_, old)| *old))
+        .collect();
+    for old in &olds {
+        assert!(
+            block.contains(&format!("`{old}`")),
+            "the block does not name `{old}`"
+        );
+    }
+    let news: Vec<&str> = settings::carry::CARRY
+        .iter()
+        .map(|(_, _, new)| *new)
+        .chain(settings::APP_SECRET_PAIRS.iter().map(|(_, new)| *new))
+        .chain(std::iter::once("INDUSTRY_ADAPTER_"))
+        .collect();
+    let mut rest = block;
+    while let Some(a) = rest.find('`') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find('`') else { break };
+        let name = &after[..b];
+        assert!(
+            olds.contains(&name) || news.contains(&name),
+            "the block names `{name}`, which no table of the code holds"
+        );
+        rest = &after[b + 1..];
+    }
+    assert!(
+        block.contains("within 2.x a name is only added"),
+        "the block keeps the rule for every other name"
+    );
+}
+
+/// The owner-held App secrets: each pair in `APP_SECRET_PAIRS` is read under
+/// both spellings, the new name winning when both are set. A value of spaces
+/// only is unset, as the load has always read it.
+#[test]
+fn app_secrets_read_both_spellings_and_the_new_name_wins() {
+    for which in [
+        settings::AppSecret::Id,
+        settings::AppSecret::Key,
+        settings::AppSecret::Installation,
+        settings::AppSecret::ClientId,
+        settings::AppSecret::ClientSecret,
+    ] {
+        let [new, old] = which.names();
+        assert_ne!(new, old, "a pair holds two spellings");
+        assert_eq!(
+            settings::app_secret("INDUSTRY_GATEWAY_KEY_X=a\n", which),
+            None
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n"), which).as_deref(),
+            Some("old"),
+            "the old spelling still speaks until 2.3"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{new}=new\n"), which).as_deref(),
+            Some("new")
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=old\n{new}=new\n"), which).as_deref(),
+            Some("new"),
+            "the new name wins"
+        );
+        assert_eq!(
+            settings::app_secret(&format!("{old}=  \n{new}= \n"), which),
+            None,
+            "a value of spaces only is unset, both spellings"
+        );
+    }
+    // The key's pair is what `app_key` reads; where the old spelling speaks
+    // it goes on with its notice, and a host with neither is refused under
+    // the new spelling alone, the one 2.3 keeps reading.
+    assert_eq!(
+        settings::app_key("INDUSTRY_GITHUB_APP_KEY=old\nINDUSTRY_ADAPTER_APP_KEY=new\n").unwrap(),
+        "new"
+    );
+    assert_eq!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=only-new\n").unwrap(),
+        "only-new"
+    );
+    assert!(
+        settings::app_key("INDUSTRY_ADAPTER_APP_KEY=  \nINDUSTRY_GITHUB_APP_KEY=old\n").unwrap()
+            == "old",
+        "a new name of spaces only does not hide the old one"
+    );
+    let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_ADAPTER_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+}
+
+/// The same pair read from files: the file of the new name under the folder
+/// wins over the old one's, and a folder with neither is a fresh host's,
+/// refused with the new name alone.
+#[test]
+fn app_secret_files_read_both_spellings_and_the_new_name_wins() {
+    let dir = testing::TestDir::new("settings-app-secret-files");
+    let [new, old] = settings::AppSecret::Key.names();
+    let put = |name: &str, value: &str| {
+        let p = dir.path().join(name);
+        std::fs::write(&p, value).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    };
+    let rm = |name: &str| {
+        let _ = std::fs::remove_file(dir.path().join(name));
+    };
+    rm(new);
+    rm(old);
+    let e = settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap_err();
+    assert!(e.contains(new), "neither file: the new name is said: {e}");
+    put(old, "old\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old",
+        "the file's trailing newline is trimmed, as the load reads it"
+    );
+    put(new, "new\n");
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "new"
+    );
+    rm(new);
+    assert_eq!(
+        settings::app_secret_file(dir.path(), settings::AppSecret::Key).unwrap(),
+        "old"
     );
 }
 
@@ -7328,7 +7796,11 @@ const ENV_NO_MODEL: &str =
 /// A gateway on ROLE_MODELS, `extra` added to industry.toml, and factory
 /// acme-web on industry's models with an instance.env that names no model.
 fn roles_repo(extra: &str) -> Repo {
-    let repo = Repo::new();
+    roles_repo_in(Repo::new(), extra)
+}
+
+/// [`roles_repo`] in `repo`.
+fn roles_repo_in(repo: Repo, extra: &str) -> Repo {
     with_gateway(&repo);
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{extra}"));
@@ -7447,6 +7919,163 @@ fn models_need_a_gateway() {
         &repo,
         "[models] names models of industry's models.json, and there is no [gateway]",
     );
+}
+
+/// A models.json whose line 3 holds `value` where a list of models
+/// stands, so the reader's error quotes it. Each `before` is JSON's own
+/// writing of what stands before the token: nothing, a line end and a
+/// colour code, which the reader's error writes out again.
+fn models_of_the_wrong_shape(value: &str) -> Vec<String> {
+    ["", r"x\n", r"\u001b[31m"]
+        .iter()
+        .map(|before| {
+            format!(
+                "{{\"providers\": {{\n\"fleet\": {{\"baseUrl\": \"http://x/v1\", \"apiKey\": \"$TEHAS_MODEL_KEY_GATEWAY\",\n\"models\": \"{before}{value}\"}}\n}}}}\n"
+            )
+        })
+        .collect()
+}
+
+/// A factory's own models.json that its model lines cannot read is
+/// refused with the reader's error, the token in it hidden and the line's
+/// number still said. The load refuses a token in the file before this
+/// reads it, so here the file changes after the load.
+#[test]
+fn a_factory_models_json_of_the_wrong_shape_gives_no_lines_and_no_secret() {
+    let sample = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::HostToken)
+        .expect("the corpus has a host's token");
+    let mut shown = Vec::new();
+    for text in models_of_the_wrong_shape(&sample.value) {
+        let repo = roles_repo("\n[models]\ndefault = \"coder\"\n");
+        repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+        repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+        );
+        let s = repo.load().unwrap();
+        repo.write("factories/acme-web/models.json", &text);
+        let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+        assert!(
+            e.contains("models.json: ") && e.contains("line 3"),
+            "{text:?}: {e}"
+        );
+        shown.extend(sample.shows_in(&e).then_some(e));
+    }
+    assert!(shown.is_empty(), "the token shows in {shown:#?}");
+}
+
+/// The corpus's secrets that stand in words around them: a name's value,
+/// what follows `Bearer`, a header's value and a link's password, each
+/// also with the digits of its value taken out, and then in lower case,
+/// as letters alone after a name in lower case pass the load's look for a
+/// secret. Each comes with its whole text as JSON writes it inside a
+/// string.
+fn worded_secrets() -> Vec<(redact::Sample, String)> {
+    let worded = redact::secret_samples().into_iter().filter(|s| {
+        matches!(
+            s.shape,
+            redact::Shape::NamedValue
+                | redact::Shape::Bearer
+                | redact::Shape::Authorization
+                | redact::Shape::UrlPassword
+        )
+    });
+    let mut out = Vec::new();
+    for s in worded {
+        let letters: String = s.value.chars().filter(|c| !c.is_ascii_digit()).collect();
+        let lettered = redact::Sample {
+            shape: s.shape,
+            text: s.text.replace(&s.value, &letters),
+            value: letters,
+        };
+        let lowered = redact::Sample {
+            shape: s.shape,
+            text: lettered.text.to_lowercase(),
+            value: lettered.value.to_lowercase(),
+        };
+        for s in [s, lettered, lowered] {
+            let written = serde_json::to_string(&s.text).unwrap();
+            let inside = written[1..written.len() - 1].to_owned();
+            if !out.iter().any(|(_, w)| *w == inside) {
+                out.push((s, inside));
+            }
+        }
+    }
+    out
+}
+
+/// Industry's own models.json, which the gateway reads, of the wrong
+/// shape: the load refuses it with the reader's error, which quotes the
+/// string it stopped at. A secret in it is hidden, and the line's number
+/// is still said.
+#[test]
+fn the_gateways_models_json_of_the_wrong_shape_is_said_without_its_secret() {
+    // Those the load's look passes reach the gateway's reader: a name's
+    // value and a bearer's token among them.
+    let passed: Vec<_> = worded_secrets()
+        .into_iter()
+        .filter(|(s, _)| redact::holds_secret(&s.text).is_none())
+        .collect();
+    for shape in [redact::Shape::NamedValue, redact::Shape::Bearer] {
+        assert!(
+            passed.iter().any(|(s, _)| s.shape == shape),
+            "no {shape:?} passes the load's look"
+        );
+    }
+    let mut shown = Vec::new();
+    for (sample, inside) in passed {
+        for text in models_of_the_wrong_shape(&inside) {
+            let repo = roles_repo("");
+            repo.write("models.json", &text);
+            let problems = repo.load().err().unwrap_or_default();
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p.starts_with("models.json: ") && p.contains("line 3")),
+                "{text:?}: {problems:#?}"
+            );
+            shown.extend(problems.into_iter().filter(|p| sample.shows_in(p)));
+        }
+    }
+    assert!(shown.is_empty(), "a secret shows in {shown:#?}");
+}
+
+/// A reader's error names the file by its whole path, as it stands, even
+/// where a folder's name looks like a secret: only the error is masked.
+#[test]
+fn a_models_json_of_the_wrong_shape_is_named_by_its_whole_path() {
+    let (folder, _) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| {
+            s.shape == redact::Shape::NamedValue && !s.text.contains([' ', '"', '\\', '/'])
+        })
+        .expect("the corpus has a name's value in one word");
+    assert_ne!(redact::mask(&folder.text), folder.text, "it looks secret");
+    let repo = roles_repo_in(
+        Repo(testing::TestDir::new(&folder.text)),
+        "\n[models]\ndefault = \"coder\"\n",
+    );
+    repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+    );
+    let s = repo.load().unwrap();
+    let (sample, inside) = worded_secrets()
+        .into_iter()
+        .find(|(s, _)| s.shape == redact::Shape::Bearer)
+        .expect("the corpus has a bearer's token");
+    let text = models_of_the_wrong_shape(&inside).remove(0);
+    repo.write("factories/acme-web/models.json", &text);
+    let e = s.model_lines(&s.factories["acme-web"]).unwrap_err();
+    let path = repo.path().join("factories/acme-web/models.json");
+    assert!(e.starts_with(&format!("{}: ", path.display())), "{e}");
+    assert!(e.contains("line 3"), "{e}");
+    assert!(!sample.shows_in(&e), "{e}");
 }
 
 #[test]
@@ -7583,7 +8212,7 @@ fn the_workshops_models_need_a_server_too() {
     );
 }
 
-// --- A factory's own app: `[github]` in factory.toml -------------------------
+// --- A factory's own app: `[adapter]` in factory.toml -------------------------
 
 #[test]
 fn a_factory_may_name_an_app_of_its_own() {
@@ -7592,7 +8221,7 @@ fn a_factory_may_name_an_app_of_its_own() {
     assert_eq!(repo.load().unwrap().factories["acme-web"].app, None);
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let app = repo.load().unwrap().factories["acme-web"]
         .app
@@ -7608,15 +8237,18 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
     let github = |lines: &str| {
         repo.write(
             "factories/acme-web/factory.toml",
-            &format!("{FACTORY}\n[github]\n{lines}"),
+            &format!("{FACTORY}\n[adapter]\n{lines}"),
         );
     };
     github("app_id = 0\nslug = \"acme-web\"\n");
-    refused(&repo, "acme-web/factory.toml: github app_id 0 is not an ID");
+    refused(
+        &repo,
+        "acme-web/factory.toml: [adapter] app_id 0 is not an ID",
+    );
     github("app_id = 1\nslug = \"acme-web\"\n");
-    refused(&repo, "github app_id 1 is industry's own app");
+    refused(&repo, "[adapter] app_id 1 is industry's own app");
     github("app_id = 77\nslug = \"acme web\"\n");
-    refused(&repo, "github slug \"acme web\" is not an app's slug");
+    refused(&repo, "[adapter] slug \"acme web\" is not an app's slug");
     github("app_id = 77\n");
     refused(&repo, "slug");
     github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");
@@ -7640,7 +8272,7 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
     repo.factory("acme-web").factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+        &format!("{FACTORY}\n[adapter]\napp_id = 77\nslug = \"acme-web\"\n"),
     );
     let s = repo.load().unwrap();
     assert_eq!(s.bot_of("acme-web", "acme-industry[bot]"), "acme-web[bot]");
@@ -7862,6 +8494,10 @@ fn pushed(
 
 /// The app lines for app 5, and the size's lines for `n` cycles.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n";
+/// The line industry writes for a factory whose own file sets no
+/// TEHAS_HOST_ADDR (#2941).
+const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
+                          TEHAS_HOST_ADDR=0.0.0.0\n";
 fn size_lines(n: u32) -> String {
     format!("# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES={n}\n")
 }
@@ -7872,15 +8508,18 @@ fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
     let text = format!("{ENV}TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n");
     assert_eq!(
         pushed(&text, &[], 5, None, 1),
-        format!("{ENV}{ID_LINES}{}", size_lines(1))
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("", &[], 5, None, 1),
-        format!("{ID_LINES}{}", size_lines(1))
+        format!("{HOST_LINES}{ID_LINES}{}", size_lines(1))
     );
     assert_eq!(
         pushed("TEHAS_REPO=acme/web", &[], 5, None, 3),
-        format!("TEHAS_REPO=acme/web\n{ID_LINES}{}", size_lines(3)),
+        format!(
+            "TEHAS_REPO=acme/web\n{HOST_LINES}{ID_LINES}{}",
+            size_lines(3)
+        ),
         "a last line with no newline gets one"
     );
 }
@@ -7891,7 +8530,7 @@ fn a_factory_with_its_own_app_trusts_industrys_as_its_millwright() {
     assert_eq!(
         pushed(&text, &[], 77, Some("acme-industry[bot]"), 1),
         format!(
-            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+            "{ENV}{HOST_LINES}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
              # Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n{}",
             size_lines(1)
@@ -7912,7 +8551,7 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
         format!(
             "TEHAS_REPO=acme/web\n# Set by industry from [models].\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=coder\nPI_ENSEMBLE_SUBAGENT_PROVIDER=big\n\
-             {ID_LINES}# Set by industry: its millwright, industry's app.\n\
+             {HOST_LINES}{ID_LINES}# Set by industry: its millwright, industry's app.\n\
              TEHAS_MILLWRIGHT_APP=i[bot]\n{}",
             size_lines(2)
         )
@@ -7920,6 +8559,44 @@ fn the_models_block_comes_before_the_app_and_the_size_is_last() {
     // Whatever the factory's copy says, the size's line is the last.
     let sized = pushed(&format!("{ENV}TEHAS_MAX_CYCLES=99\n"), &[], 5, None, 3);
     assert!(sized.ends_with("TEHAS_MAX_CYCLES=3\n"), "{sized}");
+}
+
+/// A factory whose own file sets no TEHAS_HOST_ADDR gets 0.0.0.0, so the
+/// host's front proxy reaches its dashboard; a value of its own goes in
+/// byte for byte, and industry adds no line beside it (#2941). A comment
+/// that names it sets nothing, and a line outside a comment that names it
+/// is the factory's hand, which industry leaves alone.
+#[test]
+fn the_push_writes_the_host_address_only_where_the_factory_sets_none() {
+    let added = pushed(ENV, &[], 5, None, 1);
+    assert_eq!(
+        added,
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
+    assert_eq!(added.matches("TEHAS_HOST_ADDR=").count(), 1, "{added}");
+
+    for own in [
+        "TEHAS_HOST_ADDR=0.0.0.0\n",
+        "TEHAS_HOST_ADDR=203.0.113.3\n",
+        "export TEHAS_HOST_ADDR=\"::\"\n",
+        "TEHAS_HOST_ADDR=\n",
+        "TEHAS_HOST_ADDR='127.0.0.1' # kept on purpose\n",
+        "eval \"TEHAS_HOST_ADDR=192.0.2.1\"\n",
+    ] {
+        let text = format!("{ENV}{own}");
+        let with = pushed(&text, &[], 5, None, 1);
+        assert_eq!(
+            with,
+            format!("{text}{ID_LINES}{}", size_lines(1)),
+            "the factory's own line as it is, and nothing added"
+        );
+    }
+
+    let commented = format!("{ENV}# TEHAS_HOST_ADDR=127.0.0.1\n");
+    assert_eq!(
+        pushed(&commented, &[], 5, None, 1),
+        format!("{commented}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
 }
 
 #[test]
@@ -8019,7 +8696,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
     assert_eq!(settings::view::acting_app_id(&s, &f), Ok(1));
-    f.app = Some(settings::FactoryGithub {
+    f.app = Some(settings::FactoryAdapter {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
@@ -8028,7 +8705,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     s.github = None;
     assert_eq!(
         settings::view::acting_app_id(&s, &f),
-        Err(settings::NO_GITHUB.to_owned())
+        Err(settings::NO_ADAPTER.to_owned())
     );
 }
 

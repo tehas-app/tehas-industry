@@ -60,7 +60,7 @@ the two places. Find the difference; do not guess it.
 
 Before a note says something to a run, check it where the run will see it:
 
-- A branch to continue from must be on GitHub. A fresh start removes a branch
+- A branch to continue from must be pushed. A fresh start removes a branch
   that lives only in the workspace, and the workspace's `tmp/` with it.
 - An expected output must be read in the code, not in an old test's stub.
 - A file, function or line named must exist on the default branch at that line.
@@ -85,6 +85,6 @@ own tracker may be public.
    `security` as a fifth word, which adds that label.
 4. `mw-mem act <issue> file <url>` with the factory issue that showed it.
 
-Never `gh issue create` in a component's repository, and never comment a
+Never `industry-millwright open` in a component's repository, and never comment a
 finding there. A backlog issue cannot block a factory issue: when a finding
 stops the line, say so in the report so a person can move it.

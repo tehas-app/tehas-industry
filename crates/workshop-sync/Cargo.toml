@@ -8,13 +8,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Every program is started by its `program`, without a group of ours.
+bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }
-github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 net = { path = "../net" }
+port-site = { path = "../port-site" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
 rusqlite.workspace = true
@@ -30,8 +32,6 @@ workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
 
 [dev-dependencies]
-# The adapter's fake GitHub, for the tests that mint its tokens.
-github-client = { path = "../github-client", features = ["fake"] }
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

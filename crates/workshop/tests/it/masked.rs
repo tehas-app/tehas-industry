@@ -23,11 +23,7 @@ fn a_filed_report_hides_every_sample() {
         let title = report::title(&r);
         let body = report::body(&r);
         for (part, text) in [("title", &title), ("body", &body)] {
-            assert!(
-                !text.contains(&s.value),
-                "{:?} in the {part}: {text}",
-                s.shape
-            );
+            assert!(!s.shows_in(text), "{:?} in the {part}: {text}", s.shape);
             assert!(text.contains(HIDDEN), "{:?} in the {part}: {text}", s.shape);
         }
     }
@@ -54,7 +50,7 @@ fn a_console_hides_every_sample() {
     for s in secret_samples() {
         let text = format!("step one\n{}\nstep two\n", s.text);
         let shown = workshop::clean(&text);
-        assert!(!shown.contains(&s.value), "{:?}: {shown}", s.shape);
+        assert!(!s.shows_in(&shown), "{:?}: {shown}", s.shape);
         assert!(shown.contains(HIDDEN), "{:?}: {shown}", s.shape);
         assert!(shown.starts_with("step one\n"), "{shown}");
         assert!(shown.ends_with("\nstep two\n"), "{shown}");

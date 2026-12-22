@@ -6,43 +6,41 @@
 //! `shapes.rs`, which owns them; this file keeps only what the gate asks.
 
 use redact::{
-    GITHUB_PREFIXES, HIDDEN, Shape, find, holds_secret, inside_words, mask, secret_samples,
+    HIDDEN, Shape, find, holds_secret, host_prefixes, inside_words, mask, secret_samples,
 };
+
+/// One of the code host's prefixes, for a test that needs no certain one.
+fn host_prefix() -> &'static str {
+    host_prefixes().next().unwrap()
+}
 
 #[test]
 fn a_prefix_inside_a_word_with_twenty_after_it_is_refused() {
     let tail = "abcdefghijklmnopqrst";
-    for p in GITHUB_PREFIXES.iter().take(5) {
-        assert_eq!(
-            holds_secret(&format!("x{p}{tail} y")),
-            Some(Shape::GithubToken),
-            "{p}"
-        );
+    for p in host_prefixes() {
+        for text in [format!("x{p}{tail} y"), format!("x{p}{tail}_x")] {
+            assert_eq!(holds_secret(&text), Some(Shape::HostToken), "{text}");
+        }
     }
-    assert_eq!(
-        holds_secret(&format!("x{}{tail}_x", GITHUB_PREFIXES[5])),
-        Some(Shape::GithubFineGrained)
-    );
     for text in [format!("sk-{tail}"), format!("task-{tail}")] {
         assert_eq!(holds_secret(&text), Some(Shape::ModelKey), "{text}");
     }
     let short = &tail[..19];
-    for text in [
-        format!("x{}{short}", GITHUB_PREFIXES[0]),
-        format!("task-{short}"),
-    ] {
+    for p in host_prefixes() {
+        let text = format!("x{p}{short}");
         assert_eq!(holds_secret(&text), None, "{text}");
     }
+    assert_eq!(holds_secret(&format!("task-{short}")), None);
 }
 
 #[test]
 fn inside_words_gives_the_span_from_the_prefix_to_the_word_s_end() {
     let tail = "abcdefghijklmnopqrst";
-    let p = GITHUB_PREFIXES[0];
+    let p = host_prefix();
     let text = format!("NOTE=abc_{p}{tail}u y");
     let start = text.find(p).unwrap();
     let end = text.find(' ').unwrap();
-    assert_eq!(inside_words(&text), [(Shape::GithubToken, start..end)]);
+    assert_eq!(inside_words(&text), [(Shape::HostToken, start..end)]);
     assert_eq!(&text[start..end], format!("{p}{tail}u"));
     assert_eq!(
         inside_words(&format!("x-sk-{tail}")),
@@ -69,11 +67,16 @@ fn the_gate_refuses_each_sample_joined_to_a_word_where_inside_words_finds_it() {
 fn what_millwright_s_filing_refused_is_refused() {
     // Its tests' cases, so nothing it refused passes now.
     let long = "abcdefghijklmnopqrst";
+    for p in host_prefixes() {
+        for text in [
+            format!("{p}{long}"),
+            format!("x {p}{long}u y"),
+            format!("{p}{long}_x"),
+        ] {
+            assert!(holds_secret(&text).is_some(), "{text}");
+        }
+    }
     for text in [
-        format!("{}{long}", GITHUB_PREFIXES[0]),
-        format!("x {}{long}u y", GITHUB_PREFIXES[1]),
-        format!("{}{long}", GITHUB_PREFIXES[3]),
-        format!("{}{long}_x", GITHUB_PREFIXES[5]),
         format!("sk-{long}"),
         format!("sk-ant-{long}"),
         "-----BEGIN RSA PRIVATE KEY-----".to_owned(),
@@ -89,7 +92,7 @@ fn what_millwright_s_filing_let_through_is_not_refused() {
     // Its tests' negative cases: the gate refuses no more of these than it did.
     let long = "abcdefghijklmnopqrst";
     for text in [
-        format!("{}short", GITHUB_PREFIXES[0]),
+        format!("{}short", host_prefix()),
         format!("ghx_{long}"),
         format!("sk_{long}"),
         "-----BEGIN PUBLIC KEY-----".to_owned(),
@@ -102,10 +105,10 @@ fn what_millwright_s_filing_let_through_is_not_refused() {
 
 #[test]
 fn a_token_as_a_lowercase_name_s_value_is_refused() {
-    let token = format!("{}{}", GITHUB_PREFIXES[0], "x".repeat(20));
+    let token = format!("{}{}", host_prefix(), "x".repeat(20));
     assert_eq!(
         holds_secret(&format!("token: {token}")),
-        Some(Shape::GithubToken)
+        Some(Shape::HostToken)
     );
 }
 
@@ -205,12 +208,12 @@ fn the_ruled_limits_stay_through() {
     }
 }
 
-/// The boundary of a GitHub token: sixteen after the prefix is one,
+/// The boundary of a host token: sixteen after the prefix is one,
 /// fifteen is not, and the bare fifteen-long word is not a token for the
 /// gate either.
 #[test]
-fn each_github_prefix_needs_sixteen_after_it() {
-    for p in redact::GITHUB_PREFIXES {
+fn each_host_prefix_needs_sixteen_after_it() {
+    for p in host_prefixes() {
         let short = format!("made up {p}Ab1Ab1Ab1Ab1Ab1 here");
         assert_eq!(find(&short), [], "{p}");
         assert_eq!(mask(&short), short, "{p}");

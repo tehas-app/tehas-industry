@@ -11,7 +11,9 @@
 //! `GUEST_MARGIN`), where it waited with no bound of its own: those lines
 //! go through `run_env_within` ([`PULL`]). adopt's move of the state, which
 //! had no bound, ends at 7200 s (`INSTALL_BOUND`) through
-//! `run_last_error_within`.
+//! `run_last_error_within`. And the copy of the cycles goes to a folder of
+//! the run's own beside them, and from there into them ([`pull_cycles`]). And
+//! an archive asks the host's Incus client first ([`VERSION`]).
 
 use std::io;
 use std::path::Path;
@@ -21,6 +23,7 @@ use testing::TestDir;
 
 const NOW: u64 = 1_792_800_000;
 const TMP: &str = "/tmp/industry-archive.x";
+const VERSION: &str = "incus --version";
 const ID_U: &str = "incus exec a -- id -u tehas";
 const ID_G: &str = "incus exec a -- id -g tehas";
 /// How a copy's pull is run: within its `timeout` of 4 h, its kill after
@@ -29,12 +32,20 @@ const PULL: &str = "run_env_within 14490s";
 
 /// A command as the factory's user in `cwd`, as create's `user_run` writes it.
 fn user(cwd: &str, cmd: &str) -> String {
+    // A limit in the machine comes first, the user's environment after it.
+    let (limit, cmd) = match cmd.strip_prefix("timeout ") {
+        Some(rest) => {
+            let mut w = rest.splitn(3, ' ');
+            let (kill, secs) = (w.next().unwrap(), w.next().unwrap());
+            (format!("timeout {kill} {secs} "), w.next().unwrap())
+        }
+        None => (String::new(), cmd),
+    };
     format!(
-        "incus exec a --cwd {cwd} --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-         --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-         -- runuser -u tehas -- {cmd}"
+        "incus exec a --cwd {cwd} -- /usr/sbin/runuser -u tehas -- {limit}/usr/bin/env \
+         XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cmd}"
     )
 }
 
@@ -73,9 +84,10 @@ fn copy() -> String {
 }
 
 fn pull_cycles(d: &Path) -> String {
+    let fresh = format!("history/a/.cycles.new.{}/cycles", std::process::id());
     format!(
         "timeout --kill-after=30s 4h incus file pull --recursive a{TMP}/cycles {}",
-        d.join("history/a/cycles").display()
+        d.join(fresh).display()
     )
 }
 
@@ -110,9 +122,10 @@ fn export_answer(next: &str) -> String {
 }
 
 /// A machine whose user is 1001:1002, an export that moved to `1-2-3` and a
-/// tehas with analytics.
+/// tehas with analytics, on a host with Incus 7.7.
 fn machine() -> Rec {
     Rec::default()
+        .with(VERSION, 0, "7.7\n", "")
         .with(ID_U, 0, "1001\n", "")
         .with(ID_G, 0, "1002\n", "")
         .with(&mktemp(), 0, &format!("{TMP}\n"), "")
@@ -144,6 +157,7 @@ fn pulled(d: &Path) {
 
 fn the_run(d: &Path) -> Vec<Asked> {
     by(&[
+        ("ask", VERSION),
         ("ask", ID_U),
         ("ask", ID_G),
         ("ask", &mktemp()),
@@ -212,12 +226,12 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
         assert_eq!(done.unwrap_err(), e);
         assert_eq!(said, [format!("copy the cycles to {to}")]);
         let asked = r.take();
-        assert_eq!(asked[4], (PULL.to_owned(), pull.clone(), None));
+        assert_eq!(asked[5], (PULL.to_owned(), pull.clone(), None));
         assert_eq!(
-            asked[5],
+            asked[6],
             ("run_env_within 1800s".to_owned(), remove(), None)
         );
-        assert_eq!(asked.len(), 6);
+        assert_eq!(asked.len(), 7);
         assert!(!provision::cursor_path(d.path(), "a").exists());
     }
 }
@@ -247,7 +261,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
             )
         );
         assert!(!part(d.path()).exists());
-        assert_eq!(r.take().len(), 9);
+        assert_eq!(r.take().len(), 10);
     }
     let d = fresh();
     let off = machine().with(&copy(), provision::SETTINGS, "", provision::SAYS_OFF);
@@ -265,6 +279,38 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
     let broken = machine().failing(&copy(), io::ErrorKind::BrokenPipe, "incus: broken");
     let (done, _) = run(&broken, d.path());
     assert_eq!(done.unwrap_err(), "copy the analytics: incus: broken");
+}
+
+/// The client's version is the one that counts, and an answer that is no
+/// version or does not come is too old: nothing more is asked.
+#[test]
+fn an_archive_goes_by_the_version_of_the_incus_client() {
+    let d = TestDir::new("parity-archive-version");
+    let says = |text: &str| machine().with(VERSION, 0, text, "");
+    for (r, stands) in [
+        (
+            says("Client version: 7.6\nServer version: 7.8\n"),
+            "Incus is 7.6; ",
+        ),
+        (says("seven\n"), "the version of Incus could not be read; "),
+        (
+            machine().with(VERSION, 1, "", BOOM),
+            "the version of Incus could not be read; ",
+        ),
+        (
+            machine().failing(VERSION, io::ErrorKind::TimedOut, "incus: no answer in 25s"),
+            "the version of Incus could not be read; ",
+        ),
+    ] {
+        let (done, said) = run(&r, d.path());
+        let e = done.unwrap_err();
+        assert!(e.starts_with(stands), "{e}");
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(r.take(), by(&[("ask", VERSION)]));
+    }
+    let r = says("Client version: 7.7\nServer version: 7.6\n");
+    pulled(d.path());
+    run(&r, d.path()).0.unwrap();
 }
 
 /// The questions before the copy failing, in the words of a5044f55.
@@ -345,18 +391,16 @@ fn pipe() -> String {
         "a",
         "--cwd",
         "/home/tehas",
-        "--env",
-        "XDG_RUNTIME_DIR=/run/user/1001",
-        "--env",
-        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
-        "--env",
-        "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "--",
-        "runuser",
+        "/usr/sbin/runuser",
         "-u",
         "tehas",
         "--",
+        "/usr/bin/env",
+        "XDG_RUNTIME_DIR=/run/user/1001",
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
+        "PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "tehas",
         "state",
         "unpack",

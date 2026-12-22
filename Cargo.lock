@@ -255,6 +255,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 name = "bounded"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "testing",
 ]
 
@@ -794,6 +795,7 @@ dependencies = [
 name = "gate-client"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "factory-api",
  "serde",
  "serde_json",
@@ -806,19 +808,22 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "axum",
+ "base64",
  "bytes",
  "chrono",
  "decision",
  "flate2",
- "github-client",
  "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
  "net",
+ "port-site",
  "redact",
+ "ring",
  "rustls",
  "rustls-webpki",
  "serde",
@@ -826,6 +831,8 @@ dependencies = [
  "settings",
  "sha2",
  "site",
+ "tehas-adapter-api",
+ "tehas-ports",
  "testing",
  "tokio",
  "tokio-rustls",
@@ -879,31 +886,6 @@ dependencies = [
  "r-efi 6.0.0",
  "rand_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "github-client"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bytes",
- "comrak",
- "files",
- "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
- "net",
- "queue",
- "redact",
- "ring",
- "serde",
- "serde_json",
- "sha2",
- "tehas-ports",
- "testing",
- "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -1085,12 +1067,12 @@ dependencies = [
  "futures-util",
  "gate-client",
  "gateway",
- "github-client",
  "industry-host",
  "industry-loop",
  "libc",
  "millwright",
  "net",
+ "port-site",
  "provision",
  "queue",
  "redact",
@@ -1113,16 +1095,21 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
- "github-client",
+ "flate2",
  "net",
  "provision",
  "queue",
+ "redact",
  "rpassword",
+ "rustls",
+ "rustls-pki-types",
  "serde_json",
  "service-containers",
  "settings",
  "sha2",
  "site",
+ "tar",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "toml",
@@ -1139,6 +1126,7 @@ dependencies = [
  "factory-api",
  "futures-util",
  "gateway",
+ "port-site",
  "queue",
  "rusqlite",
  "serde",
@@ -1249,6 +1237,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1345,13 +1339,13 @@ dependencies = [
  "bytes",
  "chrono",
  "factory-api",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
  "mcp",
  "model-client",
  "net",
+ "port-site",
  "queue",
  "redact",
  "rusqlite",
@@ -1608,6 +1602,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60f6ce597ecdcc9a098e7fddacb1065093a3d66446fa16c675e7e71d1b5c28e6"
 
 [[package]]
+name = "port-site"
+version = "0.1.0"
+dependencies = [
+ "net",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tehas-adapter-api",
+ "tehas-ports",
+ "tokio",
+ "wire",
+]
+
+[[package]]
 name = "postscript"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1633,8 +1641,8 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "files",
  "flate2",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1642,6 +1650,7 @@ dependencies = [
  "libc",
  "minisign-verify",
  "net",
+ "port-site",
  "provision",
  "queue",
  "redact",
@@ -1651,6 +1660,7 @@ dependencies = [
  "settings",
  "sha2",
  "tar",
+ "tehas-adapter-api",
  "tehas-ports",
  "testing",
  "tokio",
@@ -1807,6 +1817,7 @@ dependencies = [
  "argv-owners",
  "bounded",
  "chrono",
+ "port-site",
  "queue",
  "serde",
  "serde_json",
@@ -1878,6 +1889,19 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "rustls"
@@ -2005,8 +2029,9 @@ dependencies = [
  "argv-owners",
  "base64",
  "blake2",
+ "bounded",
  "flate2",
- "github-client",
+ "port-site",
  "provision",
  "queue",
  "ring",
@@ -2219,9 +2244,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-adapter-api"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tehas-ports",
+]
+
+[[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
 dependencies = [
  "serde",
  "serde_json",
@@ -2229,8 +2265,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-alpha.5"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
 dependencies = [
  "chrono",
  "serde",
@@ -2239,8 +2275,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-alpha.5"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
 dependencies = [
  "askama",
  "chrono",
@@ -2252,8 +2288,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-alpha.5"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.5#26fb154dec72a27c60ac2e26a48fd8137c73cfaa"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
 dependencies = [
  "askama",
  "chrono",
@@ -2832,13 +2868,13 @@ dependencies = [
  "argv-owners",
  "axum",
  "base64",
+ "bounded",
  "bytes",
  "calamine",
  "chrono",
  "factory-api",
  "flate2",
  "gate-client",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2846,16 +2882,20 @@ dependencies = [
  "millwright",
  "model-client",
  "net",
+ "nix",
  "pdf-extract",
+ "port-site",
  "queue",
  "quick-xml",
  "redact",
  "rusqlite",
  "serde",
  "serde_json",
+ "service-containers",
  "settings",
  "sha2",
  "site",
+ "tehas-adapter-api",
  "tehas-interface-model",
  "tehas-interface-pages",
  "tehas-ports",
@@ -2878,6 +2918,7 @@ dependencies = [
  "redact",
  "settings",
  "sha2",
+ "site",
  "tokio",
 ]
 
@@ -2885,17 +2926,20 @@ dependencies = [
 name = "workshop-sessions"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "bytes",
  "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
  "net",
+ "port-site",
  "queue",
  "redact",
  "serde",
  "serde_json",
  "settings",
+ "tehas-ports",
  "testing",
  "tokio",
  "wire",
@@ -2905,13 +2949,14 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
  "gate-client",
- "github-client",
  "mcp",
  "model-client",
  "net",
+ "port-site",
  "queue",
  "redact",
  "rusqlite",
@@ -2933,10 +2978,10 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "argv-owners",
+ "base64",
  "bytes",
  "factory-api",
  "flate2",
- "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",

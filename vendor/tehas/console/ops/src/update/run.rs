@@ -13,7 +13,7 @@
 
 use super::finish::INSTALL_LIMIT;
 use super::lock::Held;
-use super::{code, gate, output, parse, prepare, release, tell, temp_dir, timed, wait};
+use super::{code, gate, output, parse, prepare, release, root, say, tell, temp_dir, timed, wait};
 use super::{host_or_refuse, Mode, Plan, Prepared, Undo, API, NO_LOCK};
 use crate::settings;
 use std::env;
@@ -184,20 +184,28 @@ fn refused(rc: i32, err: &str) -> bool {
 }
 
 /// An install.sh that installed nothing leaves current, and the image tag,
-/// where they were before the switch.
+/// where they were before the switch. A switch that stands says last what root
+/// owes it on the way back: the console that finished the run is the older one
+/// and knows no such step.
 fn put_back(undo: Option<Undo>, rc: i32, refused: bool) {
-    let Some(undo) = undo.filter(|_| rc != 0) else {
+    let Some(undo) = undo else {
         return;
     };
-    if !refused {
+    if rc != 0 && !refused {
         tell(&format!(
             "release: install.sh stopped after it began to install {}, so current stays on it; tehas update finishes it",
             undo.to
         ));
-        return;
     }
-    if let Ok(host) = host_or_refuse() {
-        release::undo(&host, &undo);
+    let Ok(host) = host_or_refuse() else {
+        return;
+    };
+    if refused {
+        return release::undo(&host, &undo);
+    }
+    let tree = host.home.join("versions").join(&undo.to);
+    if let Some(step) = root::way_back(&tree, &undo.to) {
+        say(&step);
     }
 }
 

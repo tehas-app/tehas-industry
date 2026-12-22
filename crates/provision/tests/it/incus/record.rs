@@ -1,5 +1,5 @@
 //! The live recorder of Incus's answers (IND-G1 slice 2). Ignored in the
-//! gate: an operator runs it by hand against a lab host with Incus 7.2 or
+//! gate: an operator runs it by hand against a lab host with Incus 7.7 or
 //! later, reached over ssh, where `sudo incus` works:
 //!
 //! ```text
@@ -19,7 +19,7 @@
 //!    `<that>-gone`), or it is refused before it is sent;
 //! 2. one launch, of alpine from the `images:` remote, and no profile,
 //!    network or storage line;
-//! 3. `incus version` first, and nothing more below 7.2;
+//! 3. `incus version` first, and nothing more below 7.7;
 //! 4. the cleanup runs even on a failure, and fails loudly when anything
 //!    named `industry-record-*` is left;
 //! 5. no admin, daemon, server config or upgrade line;
@@ -47,7 +47,7 @@ const PREFIX: &str = "industry-record-";
 const ALPINE: &str = "images:alpine/3.22";
 /// The list the cleanup reads: every recorder's instance, this run's or not.
 const LEFT: [&str; 6] = ["list", "--format", "csv", "-c", "n", "^industry-record-"];
-const LEAST: (u32, u32) = (7, 2);
+const LEAST: (u32, u32) = (7, 7);
 /// What the samples call the instance, so a replay names it the same way
 /// every time.
 const SCRUBBED_NAME: &str = "industry-record-x";
@@ -191,7 +191,7 @@ fn launch_flags(flags: &[&str]) -> bool {
         })
 }
 
-/// Guard 3: both sides of `incus version` at 7.2 or later.
+/// Guard 3: both sides of `incus version` at 7.7 or later.
 fn version_ok(text: &str) -> Result<(), String> {
     let side = |label: &str| -> Result<(u32, u32), String> {
         let v = text
@@ -907,16 +907,16 @@ mod guards {
 
     /// Guard 3.
     #[test]
-    fn below_7_2_nothing_is_recorded() {
+    fn below_the_least_nothing_is_recorded() {
         let v =
             |c: &str, s: &str| version_ok(&format!("Client version: {c}\nServer version: {s}\n"));
-        assert_eq!(v("7.2", "7.2"), Ok(()));
+        assert_eq!(v("7.7", "7.7"), Ok(()));
         assert_eq!(v("7.10", "8.0"), Ok(()));
-        assert!(v("7.1", "7.2").is_err());
-        assert!(v("7.2", "7.1").is_err());
-        assert!(v("7.2", "6.20").is_err());
-        assert!(v("7.2", "unreachable").is_err());
-        assert!(version_ok("Client version: 7.2\n").is_err(), "no server");
+        assert!(v("7.6", "7.7").is_err());
+        assert!(v("7.7", "7.6").is_err());
+        assert!(v("7.7", "6.20").is_err());
+        assert!(v("7.7", "unreachable").is_err());
+        assert!(version_ok("Client version: 7.7\n").is_err(), "no server");
         assert!(version_ok("sudo: a password is required").is_err());
     }
 

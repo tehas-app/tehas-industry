@@ -29,13 +29,11 @@
 //! not be read is no count, never a count of what was seen; a pull request
 //! past [`FILES_MAX`] files is read as one that may change anything; a merge
 //! state the site has not worked out is neither a conflict nor mergeable.
-//! A credential the site no longer takes (`SignedOut`, a 401) is forgotten
-//! once through the program's `TokenStore`, as 1.x forgot the App's token
-//! on a 401 (a missing installation is the adapter's to forget). A refusal
-//! (`Forbidden`, a 403: a missing permission, a SAML or IP block, one
-//! repository out of reach) says nothing of the token, which is kept, or
-//! every pass would mint anew. Either stops that factory's read there: no
-//! other credential is tried.
+//! A credential the site no longer takes (`SignedOut`, a 401) and a
+//! refusal (`Forbidden`, a 403: a missing permission, a SAML or IP block,
+//! one repository out of reach) each stop that factory's read this turn:
+//! it is said, and the factory is read again at the next. The host keeps
+//! the tokens; the reader has none to forget.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -46,8 +44,8 @@ use decision::Seconds;
 use futures_util::future::BoxFuture;
 use settings::Settings;
 use tehas_ports::{
-    Actor, At, BlueprintNo, Bound, Caller, ChangeAsk, ChangeFilter, ChangeItem, Covers, Depth, Got,
-    Mark, Outcome, Passing, Scope, Site, State, TokenStore, Unread,
+    Actor, At, BlueprintNo, Bound, Caller, ChangeAsk, ChangeFilter, ChangeItem, Depth, Got, Mark,
+    Outcome, Passing, Scope, Site, State, Unread,
 };
 
 /// How often a factory's pull requests are read again. A read costs GitHub
@@ -282,35 +280,26 @@ pub fn due<'a>(
 }
 
 /// How the program runs a pass of synchronous handles off the runtime's
-/// threads, as its adapter wants it run (github-client's `off_runtime`).
+/// threads, as its bridge wants it run (the seam's `off_runtime`).
 /// True when the pass ran to its end.
 pub type Bridge = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> BoxFuture<'static, bool> + Send + Sync>;
 
-/// The site of a factory's repository (`owner/name`) and what the factory's
-/// tokens are kept under in the program's store, or why there is none.
-pub type SiteOf = dyn Fn(&str) -> Result<(Arc<dyn Site>, Covers), String> + Send + Sync;
+/// The site of a factory's repository (`owner/name`), or why there is none.
+pub type SiteOf = dyn Fn(&str) -> Result<Arc<dyn Site>, String> + Send + Sync;
 
-/// What the program gives the [`Reader`]: its sites, its token store, the
-/// caller its reads are metered under, its bridge, and its ledger's lock
-/// wait.
+/// What the program gives the [`Reader`]: its sites, the caller its reads
+/// are metered under, and its bridge. The host keeps the tokens, so a
+/// sign-out leaves the reader nothing to forget.
 pub struct Wiring {
     pub site_of: Box<SiteOf>,
-    pub tokens: Arc<dyn TokenStore>,
     pub caller: Caller,
     pub bridge: Bridge,
-    /// How much longer than the handles' deadline a turn waits on a pass
-    /// before it reads it as timed out: the program's ledger lock wait
-    /// (github-client's `ports::LEDGER_WAIT`), the one wait a handle may
-    /// spend past its deadline, keeping GitHub's health after an answer.
-    /// A pass that overruns it never holds the limits back.
-    pub overrun: Duration,
 }
 
 /// A factory's site, made once and kept for the program's life.
 #[derive(Clone)]
 struct Made {
     site: Arc<dyn Site>,
-    covers: Covers,
 }
 
 /// The factory's own account, asking the code host for the factories' pull
@@ -352,7 +341,7 @@ impl Reader {
         let site_of = &self.wiring.site_of;
         self.made
             .entry(repo.to_owned())
-            .or_insert_with(|| site_of(repo).map(|(site, covers)| Made { site, covers }))
+            .or_insert_with(|| site_of(repo).map(|site| Made { site }))
             .clone()
     }
 
@@ -362,7 +351,7 @@ impl Reader {
     /// ([`Read::ran`]); `refresh` the factories whose refreshes industry
     /// schedules ([`due`]), and `busy` the issues of each whose bodies the
     /// overlap hold reads ([`Read::bodies`]). The sites, with what they
-    /// keep, outlive a failed read; only a refused credential is forgotten.
+    /// keep, outlive a failed read, which is said and read again when due.
     pub async fn read(
         &mut self,
         settings: &Settings,
@@ -402,20 +391,8 @@ impl Reader {
         }
     }
 
-    /// Forgets the factory's kept tokens when `outcome` says the site no
-    /// longer takes its credential, so the next read mints anew. A
-    /// `Forbidden` keeps them: a refusal says nothing of the token.
-    fn forget_if_signed_out(&self, outcome: &Outcome, covers: &Covers) {
-        if *outcome == Outcome::SignedOut {
-            // A token not dropped is refused again at the next read, and
-            // forgotten then.
-            let _dropped = self.wiring.tokens.forget(covers, None);
-        }
-    }
-
     /// Runs `pass` through the program's bridge, waiting at most the turn's
-    /// deadline and the ledger's lock wait. A pass that did not end is a
-    /// timeout that may have sent.
+    /// deadline. A pass that did not end is a timeout that may have sent.
     async fn run<T: Send + 'static>(
         &self,
         pass: impl FnOnce() -> Got<T> + Send + 'static,
@@ -430,7 +407,7 @@ impl Reader {
             why: Passing::Timeout,
             sent: tehas_ports::Sent::Maybe,
         };
-        match tokio::time::timeout(self.deadline() + self.wiring.overrun, ran).await {
+        match tokio::time::timeout(self.deadline(), ran).await {
             Ok(true) => out
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -461,10 +438,7 @@ impl Reader {
                 self.login = Some(login.clone());
                 Ok(login)
             }
-            Err(o) => {
-                self.forget_if_signed_out(&o, &made.covers);
-                Err(format!("who the App is: {}", said(&o, self.deadline())))
-            }
+            Err(o) => Err(format!("who the App is: {}", said(&o, self.deadline()))),
         }
     }
 
@@ -496,17 +470,6 @@ impl Reader {
                     Ok(p) => p,
                     Err(o) => return Err(said(&o, this.deadline())),
                 };
-                // Once per read, whatever it was signed out on.
-                let signed_out = passed
-                    .changes
-                    .as_ref()
-                    .err()
-                    .into_iter()
-                    .chain(passed.bodies.iter().filter_map(|(_, b)| b.as_ref().err()))
-                    .find(|o| **o == Outcome::SignedOut);
-                if let Some(o) = signed_out {
-                    this.forget_if_signed_out(o, &made.covers);
-                }
                 let (items, cut) = passed.changes.map_err(|o| said(&o, this.deadline()))?;
                 let pulls: Vec<Open> = items
                     .iter()
@@ -641,9 +604,7 @@ fn said(o: &Outcome, within: Duration) -> String {
         Outcome::Spent { until, .. } => {
             format!("the code host's budget is spent until {}", until.secs())
         }
-        Outcome::SignedOut => {
-            "the code host no longer takes the factory's credential; it is forgotten".to_owned()
-        }
+        Outcome::SignedOut => "the code host no longer takes the factory's credential".to_owned(),
         Outcome::Forbidden => {
             "the code host refused the read; the factory's credential is kept".to_owned()
         }

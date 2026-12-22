@@ -68,7 +68,7 @@ fn settings() -> Settings {
                 adapter_spki: Vec::new(),
                 adapter_client_cert: None,
                 adapter_client_key: None,
-                adapter_origins: std::collections::BTreeMap::new(),
+                adapter_origins: None,
                 app: None,
             },
         )
@@ -91,7 +91,7 @@ fn settings() -> Settings {
     s.workshop = None;
     s.notes = Vec::new();
     s.refused = Default::default();
-    s.github = Some(settings::Github { app_id: 1 });
+    s.github = Some(settings::AdapterApp { app_id: 1 });
     s.archive = None;
     s.warehouse = None;
     s.disk = Disk::default();

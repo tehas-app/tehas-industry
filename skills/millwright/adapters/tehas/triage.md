@@ -106,5 +106,5 @@ text: the check here is yours.
 
 ## Closing
 
-Auto mode has refused closing issues. Give the owner the `gh issue close`
-lines, each with `--comment` naming the reason or the commit.
+Auto mode has refused closing issues. Give the owner the links and the
+reason for each, naming the reason or the commit.

@@ -1,5 +1,6 @@
 //! Accounts and actors: `Realm`, `Login`, `AccountId`, `Account`, `Actor`,
-//! `Relation`, `Scope`, `Secret`, `Token`, `Keyring`, `DeployCredential`, `TokenStore`,
+//! `Relation`, `Scope`, `Secret`, `Token`, `PersonToken`, `Payer`,
+//! `Keyring`, `DeployCredential`, `TokenStore`,
 //! `TokenLock`, `SiteId`, `GrantId`, `Covers`, `Kept`.
 
 use std::fmt;
@@ -206,12 +207,41 @@ new!(Token {
     until: At
 });
 
+/// A person's token and the account it belongs to, as a caller's lender
+/// gives it for one call. The token is secret material: it prints as the
+/// `Token`'s `Debug` says, never as itself.
+#[derive(Debug, Clone)]
+pub struct PersonToken {
+    /// The person's token, with its end.
+    pub token: Token,
+    /// The account the token is whose: read from the sign-in's answer,
+    /// never typed in by a caller.
+    pub who: AccountId,
+}
+
+new!(PersonToken {
+    token: Token,
+    who: AccountId
+});
+
+/// Who a limit's hold is paid by: the factory, or the one person whose
+/// call took it, so a hold is ever charged to the account that spent it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Payer {
+    /// The factory's own account pays.
+    Factory,
+    /// That person's account pays.
+    Person(AccountId),
+}
+
 /// The caller's store of person and deploy credentials, in memory. The
 /// adapter asks it per handle and keeps the answer no longer than the
 /// handle.
 pub trait Keyring: Send + Sync {
-    /// A person's credential.
-    fn secret(&self, key: &PersonKey) -> Option<Secret>;
+    /// A person's credential, with its end. The caller mints nothing on
+    /// a person's behalf: a token it holds is what it holds, and one
+    /// past its end is none.
+    fn secret(&self, key: &PersonKey) -> Option<Token>;
     /// A deploy credential, and which kind it is.
     fn deploy(&self, key: &PersonKey) -> Option<DeployCredential>;
     /// A token handed in for `Actor::Given`, with its `until`.
@@ -369,6 +399,31 @@ mod tests {
         assert!(!format!("{t:?}").contains("hunter2"));
         assert!(!format!("{:?}", DeployCredential::Token(s.clone())).contains("hunter2"));
         assert_eq!(s.expose(), "hunter2");
+    }
+
+    /// A person's token prints its account and its end, never the
+    /// credential it carries.
+    #[test]
+    fn a_person_token_never_prints_its_secret() {
+        let t = PersonToken::new(
+            Token::new(Secret::new("ghs_not_a_live_token_shape"), At::new(9_000)),
+            AccountId::new("42"),
+        );
+        let printed = format!("{t:?}");
+        assert!(!printed.contains("ghs_not_a_live_token_shape"), "{printed}");
+        assert!(printed.contains("42"), "the account it is whose stands");
+        assert_eq!(t.who, AccountId::new("42"));
+    }
+
+    /// The payer is the factory or one named person: two payers of one
+    /// account are equal, and the factory pays for no account.
+    #[test]
+    fn a_hold_is_paid_by_the_factory_or_by_that_person() {
+        let person = Payer::Person(AccountId::new("7"));
+        assert_eq!(person.clone(), Payer::Person(AccountId::new("7")));
+        assert_ne!(person, Payer::Person(AccountId::new("8")));
+        assert_ne!(person, Payer::Factory);
+        assert_ne!(Payer::Factory, Payer::Person(AccountId::new("7")));
     }
 
     #[test]

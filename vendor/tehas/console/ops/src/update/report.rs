@@ -44,7 +44,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use super::push::{self, Proof};
-use super::{code, output, say, tell};
+use super::{code, output, root, say, tell};
 use tehas_core::home::{Home, Live, State};
 
 const RETIRED: &str = include_str!("retired.list");
@@ -369,11 +369,17 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
     match a.slice.as_deref().map(|s| slice_state(&a.root, s)) {
         Some(Slice::Ok) => lines.push("Slice:        OK".into()),
         Some(Slice::Missing) => {
-            lines.push("Slice:        MISSING (sudo ./bootstrap.sh slice)".into());
+            lines.push(format!(
+                "Slice:        MISSING. Root's step:\n{}",
+                root::slice(&a.root)
+            ));
             found = true;
         }
         Some(Slice::Differs) => {
-            lines.push("Slice:        DIFFERS (sudo ./bootstrap.sh slice)".into());
+            lines.push(format!(
+                "Slice:        DIFFERS. Root's step:\n{}",
+                root::slice(&a.root)
+            ));
             found = true;
         }
         None => lines.push("Slice:        not checked (running inside the tests)".into()),
@@ -443,7 +449,7 @@ pub(crate) fn report(a: &Asked, o: &mut impl Outside) -> (Vec<String>, bool) {
     if let Some((bin, fix)) = a.login.as_ref().filter(|(_, fix)| !fix.is_empty()) {
         lines.push("Login:        NOT CURRENT".into());
         let how = if bin.exists() { "differs" } else { "missing" };
-        lines.push(format!("  {how}: {}   ({fix})", bin.display()));
+        lines.push(format!("  {how}: {}. Root's step:\n{fix}", bin.display()));
         found = true;
     }
     // The app's to fix, not an update's.
@@ -517,9 +523,13 @@ pub(crate) fn notes(a: &Asked, o: &mut impl Outside) -> Vec<String> {
         let at = slice.display();
         match slice_state(&a.root, slice) {
             Slice::Missing => lines.push(format!(
-                "note: {at} is missing (sudo ./bootstrap.sh slice)"
+                "note: {at} is missing. Root's step:\n{}",
+                root::slice(&a.root)
             )),
-            Slice::Differs => lines.push(format!("note: {at} differs from host/slice/tehas.slice in this checkout (sudo ./bootstrap.sh slice)")),
+            Slice::Differs => lines.push(format!(
+                "note: {at} differs from host/slice/tehas.slice in this checkout. Root's step:\n{}",
+                root::slice(&a.root)
+            )),
             Slice::Ok => {}
         }
     }
@@ -632,7 +642,11 @@ mod tests {
         }
         assert!(seen.len() > 60);
         assert_eq!(retired().next(), Some("bin/tehas-console.ts"));
-        assert!(seen.contains("libexec/github-token"));
+        assert!(seen.contains("libexec/adapter-token"));
+        // The shim goes, and the copy an older bootstrap.sh put in bin stays:
+        // a version before 2.2 that the update goes back to runs it.
+        assert!(seen.contains("shim/"), "shim/ is not retired");
+        assert!(!seen.contains("bin/gh"), "bin/gh is retired");
         let home = Home::new("");
         let state = |rest: &str| format!("{}/{rest}", home.state_dir().display());
         // What outsource left: its programs, its files and its directories.
@@ -751,16 +765,21 @@ Tests:        not run (./install.sh --check --tests runs them)"
         a.slice = Some(installed.clone());
         let mut o = Fake::default();
         let (out, found) = said(&a, &mut o);
-        assert!(out.contains("Slice:        MISSING (sudo ./bootstrap.sh slice)") && found);
+        let fix = root::slice(&a.root);
+        assert!(
+            fix.ends_with(" && sudo /opt/tehas/bootstrap.sh slice"),
+            "{fix}"
+        );
+        assert!(out.contains(&format!("Slice:        MISSING. Root's step:\n{fix}\n")) && found);
         let at = installed.display();
         assert_eq!(
             notes(&a, &mut o),
-            [format!("note: {at} is missing (sudo ./bootstrap.sh slice)")]
+            [format!("note: {at} is missing. Root's step:\n{fix}")]
         );
         d.file("etc/tehas.slice", "[Slice]\nMemoryMax=10%\n");
         let (out, found) = said(&a, &mut o);
-        assert!(out.contains("Slice:        DIFFERS (sudo ./bootstrap.sh slice)") && found);
-        assert_eq!(notes(&a, &mut o), [format!("note: {at} differs from host/slice/tehas.slice in this checkout (sudo ./bootstrap.sh slice)")]);
+        assert!(out.contains(&format!("Slice:        DIFFERS. Root's step:\n{fix}\n")) && found);
+        assert_eq!(notes(&a, &mut o), [format!("note: {at} differs from host/slice/tehas.slice in this checkout. Root's step:\n{fix}")]);
         d.file("etc/tehas.slice", "[Slice]\n");
         let (out, found) = said(&a, &mut o);
         assert!(out.contains("Slice:        OK") && !found);
@@ -897,7 +916,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         a.shell_missing = Some("/h/.bashrc".into());
         a.store = "no store".into();
         let login = d.0.join("bin/tehas");
-        a.login = Some((login.clone(), "sudo ./bootstrap.sh dev alice".into()));
+        a.login = Some((login.clone(), "  sudo it".into()));
         d.file("home/state/first-install", "");
         let (out, found) = said(&a, &mut Fake::default());
         let env = a.home.join("env.sh");
@@ -905,7 +924,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             format!("Shell:        MISSING (/h/.bashrc does not source {}; ./install.sh puts the line at its top)", env.display()),
             "First install: NOT DONE (core units; ./install.sh enables them)".into(),
             "Store:        REFUSED (no store; ./install.sh stops before it writes)".into(),
-            format!("Login:        NOT CURRENT\n  missing: {}   (sudo ./bootstrap.sh dev alice)", login.display()),
+            format!("Login:        NOT CURRENT\n  missing: {}. Root's step:\n  sudo it", login.display()),
         ] {
             assert!(out.contains(&line), "{line} not in\n{out}");
         }
@@ -935,7 +954,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             vec!["remote: Write access to repository not granted.".into()],
         ));
         let (out, found) = said(&a, &mut o);
-        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is the GitHub App's, narrowed to acme/widget"), "{out}");
+        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is that of the adapter's app, narrowed to acme/widget"), "{out}");
         assert!(found);
     }
 
@@ -965,7 +984,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             "{out}"
         );
         assert!(
-            !out.contains("The cycle token is the GitHub App's"),
+            !out.contains("The cycle token is that of the adapter's app"),
             "{out}"
         );
         assert!(found);
@@ -977,7 +996,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         };
         let (out, found) = said(&a, &mut o);
         assert!(
-            out.contains("The cycle token is the GitHub App's, narrowed to acme/widget"),
+            out.contains("The cycle token is that of the adapter's app, narrowed to acme/widget"),
             "{out}"
         );
         assert!(!out.contains("minted through the adapter host"), "{out}");

@@ -23,7 +23,7 @@
       "failureCause": "exit-1",
       "provider": false,
       "parked": true,
-      "pr": "https://github.com/acme/widget/pull/9",
+      "pr": "https://fake.test/acme/widget/c/9",
       "change": 9,
       "by": "alice",
       "how": "approved"
@@ -102,7 +102,7 @@
       "label": "tehas:refine",
       "auto": true,
       "filed": [
-        "https://github.com/acme/widget/issues/41"
+        "https://fake.test/acme/widget/t/41"
       ]
     }
   ],

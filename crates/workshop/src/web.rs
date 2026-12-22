@@ -69,7 +69,16 @@ mod annex_view;
 mod ask;
 mod debug_output;
 mod fragments;
+mod lender;
+/// The lender the adapter's hosts ask for a person's token (I-P15b): the
+/// one way in, as the module that owns it stays the workshop's own.
+pub fn people_lender(auth: Arc<Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::Sessions::new(auth)
+}
 mod obeya;
+mod reader;
+mod relay;
+mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -78,12 +87,14 @@ pub use obeya::KEY_ON_WAY;
 pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
-use ticket_port::Pressed;
 mod view_lists;
-/// What the ticket pages ask of the board, the key a person's token is
-/// held under, and what a page says of an outcome: the tests build their
-/// fake sites and their expectations by them.
-pub use ticket_port::{page_ask, person_key, says};
+/// What the ticket pages ask of the board and what a page says of an
+/// outcome: the tests build their fake sites and their expectations by them.
+pub use ticket_port::{page_ask, says};
+
+/// The header a person's frame session rides in: on an annex's calls of
+/// the door, and on the relay's calls of an annex.
+const SESSION_HEADER: &str = "x-industry-session";
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -95,7 +106,7 @@ pub const MESSAGE_MAX: usize = 8 << 10;
 pub const LOG_MAX: usize = 60_000;
 /// Why a signed-in person may not act in a factory's chat, and the fix.
 pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
-     Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
+     Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
 /// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
 pub const MESSAGES_PER_HOUR: usize = 10;
 const MESSAGE_WINDOW: i64 = 3600;
@@ -212,11 +223,35 @@ struct Walk<'a> {
 }
 
 /// The sign-in as the App holds it: the sessions. GitHub's side of a
-/// sign-in goes through the sign-in sites ([`App::sign_in_sites`]), and a
-/// signed-in person's calls through the factories' sites as them (I4
-/// slice 20b).
+/// sign-in goes through the home row's credential host
+/// ([`App::sign_in_via`] and [`App::credential_via`]), and a signed-in
+/// person's presses through the factories' sites as them (I4 slice 20b,
+/// I-P15b).
 pub(crate) struct SignedIn {
     auth: Arc<Auth>,
+}
+
+/// The workshop's side of the sign-in: the client id the authorize link
+/// names. The workshop asks no secret of the sign-in itself and never
+/// holds one: the row's credential host trades the code (I-P15b, #2926).
+pub(crate) struct SignIn {
+    client_id: String,
+}
+
+/// The workshop's way to the credential port of a row: the port a
+/// finished sign-in's code is traded on. `signin/exchange` stands on the
+/// adapter listener alone, behind the client certificate and the rest of
+/// the adapter headers, and the credential port is the road that reaches
+/// it: [`port_site::sites::Sites::credentials`] over the home row's
+/// sockets. Every call is one connection and one instance, bound by the
+/// vendored caller's own deadline (I-P15b, #2926).
+pub trait CredentialOpener: Send + Sync {
+    /// Open the row's credential port. Err, in plain words, fail closed:
+    /// the row or its sockets never stood, or the vetted entry marks no
+    /// origin a credential may ride. Where the industry has no row yet
+    /// for the repository, this refusal is what the person hears, in the
+    /// one plain sentence.
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String>;
 }
 
 impl std::ops::Deref for SignedIn {
@@ -262,25 +297,30 @@ fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Previ
 }
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, the
-/// site of each factory's tickets (tehas's ports), the people signed in to
-/// those sites, the tickets read lately, and the reads on their way, one
-/// lock per ticket so two callers never read it at once.
+/// site of each factory's tickets (tehas's ports), the tickets read lately,
+/// and the reads on their way, one lock per ticket so two callers never
+/// read it at once.
 struct Tickets {
     sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-    /// Where a person's user token is held for their presses; None where
-    /// the sites hold their people themselves (a test's fake).
-    people: Option<github_client::ports::People>,
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
 
-/// The sites people sign in through, by the web origin that starts the
-/// sign-in, and the people they hold, whose user tokens the ticket pages
-/// press with.
-struct SignInSites {
-    sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-    people: github_client::ports::People,
+/// The one plain sentence both sign-in routes answer when no person came
+/// of the trade: a refusal of the port, and an answer without the
+/// account or its id, all say this, in our words. The row's own refusals
+/// never reach the person as themselves (I-P15b, #2926).
+const SIGN_IN_REFUSED: &str = "The sign-in did not finish. Try again.";
+
+/// The callback as the credential port takes one: a link, which is https
+/// alone. Of a workshop on plain http the gateway names GitHub the address
+/// it stands for, which is the one the browser was sent back to.
+fn https_back(callback: &str) -> String {
+    match callback.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => callback.to_owned(),
+    }
 }
 
 /// How old an issue read may be for what it is read for.
@@ -386,6 +426,15 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     auth: OnceLock<SignedIn>,
+    /// The client id the sign-in's link names, once boot read it: what
+    /// the sign-in starts and finishes with (I-P15b).
+    sign_in: OnceLock<SignIn>,
+    /// The opener of the home row's credential port, once boot sets it:
+    /// where a finished sign-in's code is traded, on the row's sockets
+    /// alone (I-P15b, #2926). Without it no sign-in finishes: the road
+    /// that exists is the credential port, and a workshop without one
+    /// sends no code anywhere.
+    credential: OnceLock<Arc<dyn CredentialOpener>>,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
@@ -420,12 +469,11 @@ pub struct App {
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
     view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    /// What the relay of the annexes' framed views keeps: its client and
+    /// each person's frame session for it.
+    relay: relay::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
-    /// The site a person signs in through on each web origin that starts a
-    /// GitHub sign-in (the landing site's and the chat's), each with its
-    /// own callback (I4 slice 20a), and where their user token is held.
-    sign_in_sites: OnceLock<SignInSites>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
@@ -692,10 +740,15 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
 /// as the element takes them, so none can carry a space or a `;` into
 /// the header.
 fn shell_policy(shell: &pages::Shell) -> String {
-    let paths: BTreeSet<String> = shell
-        .entries
-        .iter()
-        .filter_map(|e| e.view.as_ref())
+    framing_policy(shell.entries.iter().filter_map(|e| e.view.as_ref()))
+}
+
+/// [`POLICY`] with a `frame-src` naming the plugin path of each of
+/// `frames`, as [`shell_policy`] says, for a page that frames views
+/// beside its bar's.
+fn framing_policy<'f>(frames: impl IntoIterator<Item = &'f pages::PluginFrame>) -> String {
+    let paths: BTreeSet<String> = frames
+        .into_iter()
         .map(|v| annex_view::scope(&v.origin, &v.version, &v.name))
         .collect();
     if paths.is_empty() {
@@ -908,6 +961,19 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
+/// What a view says before the first read of its milestones.
+fn not_read_yet() -> String {
+    format!("{} has not been read yet", port_site::entry::label())
+}
+
+/// What a move of the queue is told before the queue's first read.
+fn queue_not_read_yet() -> String {
+    format!(
+        "The queue has not been read from {} yet. Try again in a minute.",
+        port_site::entry::label()
+    )
+}
+
 /// A refused answer as an event's data: its status, and its problem's
 /// title under `error`, or what the status says when the answer holds
 /// none.
@@ -1108,6 +1174,9 @@ const P_CHAT_TAIL: &str = "/chat/{name}";
 /// A factory's ticket page inside the shell (#2098, spec 5's table): the
 /// factory's name, then the issue's number.
 const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
+/// A view an annex's embedded plugin opens as a page (#2587, spec 5's
+/// table): the annex, then the view's id.
+const P_VIEW_PAGE: &str = "/v/{part}/{view}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1510,6 +1579,8 @@ fn shell_entries<'a>(
                 origin: p.origin.clone(),
                 version: p.version.clone(),
                 src: src.clone(),
+                annex: p.annex.clone(),
+                view: p.id.clone(),
             };
             // The plugin's name is in the key before the view's id, so two
             // plugins of one annex that name a view alike keep one order
@@ -1599,6 +1670,7 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_CHAT,
             P_CHAT_TAIL,
             P_SHELL_TICKET,
+            P_VIEW_PAGE,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1679,6 +1751,7 @@ fn landing_router() -> Router<Arc<App>> {
         .route(P_RELEASES, get(h_releases_page))
         .route(P_RELEASES_JSON, get(h_releases_json))
         .route(P_SHELL_TICKET, get(h_shell_ticket))
+        .route(P_VIEW_PAGE, get(h_view_page))
         .fallback(|| async { not_found() })
 }
 
@@ -1729,13 +1802,29 @@ fn auth_router() -> Router<Arc<App>> {
 }
 
 /// The door's layer: the gate's own table (`gate_check`), asked before
-/// the sign-in's arms and the dispatcher. It answers headers alone; the
-/// sign-in's arms, the ones that wait on GitHub, live in `auth_router`
-/// and the dispatcher below it (#2090).
+/// the sign-in's arms and the dispatcher. The table answers headers alone;
+/// the sign-in's arms, the ones that wait on GitHub, live in `auth_router`
+/// and the dispatcher below it (#2090). The table passed the request, the
+/// read gate of #2943 is next: the one that asks GitHub whether a factory's
+/// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
     match app.gate_check(&req) {
         Some(r) => r,
-        None => next.run(req).await,
+        // The millwright's own queue read keeps its door: a program with
+        // no session, which the gate's table already exempted (#2943).
+        None if app.millwright_queue(&req) => next.run(req).await,
+        None => {
+            // The read gate is asked before the tables: the gate's future
+            // waits on GitHub, so the parts it reads are handed over
+            // owned, the body's handle staying with the door (#2943).
+            let headers = req.headers().clone();
+            let path = req.uri().path().to_owned();
+            let method = req.method().clone();
+            match app.page_gate(headers, path, method).await {
+                Some(r) => r,
+                None => next.run(req).await,
+            }
+        }
     }
 }
 
@@ -2078,6 +2167,16 @@ async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
     )
 }
 
+/// A view an annex's embedded plugin opens as a page (#2587). The handler
+/// reads the raw path again, as the factory's page does.
+async fn h_view_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(b) = landing_binds(req.uri().path(), P_VIEW_PAGE) else {
+        return not_found();
+    };
+    let query = req.uri().query().unwrap_or("");
+    app.view_page(b[0], b[1], query, app.login(&req).as_deref())
+}
+
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
 /// available until #2103's view replaces it.
 async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -2131,8 +2230,10 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     app.milestones_json(name)
 }
 
-/// A factory's releases page, which stands outside the sign-in, as the
-/// gate says (#2090).
+/// A factory's releases page, which follows its repository: public for a
+/// public one, its readers only for a private one, the owner's ruling on
+/// tehas-app/tehas-industry#2943; the read gate of #2943 answers it before
+/// this arm (#2090).
 async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
@@ -2140,7 +2241,8 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
     app.releases_page(name)
 }
 
-/// A factory's releases as JSON, exempt as its page is (#2090).
+/// A factory's releases as JSON, which follows its repository as its page
+/// does (#2090, the owner's ruling on tehas-app/tehas-industry#2943).
 async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
         return not_found();
@@ -2189,6 +2291,8 @@ impl App {
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
             auth: OnceLock::new(),
+            sign_in: OnceLock::new(),
+            credential: OnceLock::new(),
             obeya: OnceLock::new(),
             annex_keys: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
@@ -2200,8 +2304,8 @@ impl App {
             view_lists: view_lists::Kept::default(),
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
+            relay: relay::Kept::default(),
             tickets: OnceLock::new(),
-            sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             images: OnceLock::new(),
@@ -2229,17 +2333,14 @@ impl App {
     }
 
     /// The factories whose ticket pages this serves, each one's site to read
-    /// and write its tickets through (factories without one serve no ticket
-    /// page), and where people's tokens are held for those sites.
+    /// its tickets through (factories without one serve no ticket page).
     pub fn keep_tickets(
         &self,
         setups: Vec<TicketSetup>,
         sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-        people: Option<github_client::ports::People>,
     ) {
         let _ = self.tickets.set(Tickets {
             sites,
-            people,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
             reading: Mutex::new(BTreeMap::new()),
@@ -2461,7 +2562,7 @@ impl App {
                     .as_ref()?
                     .iter()
                     .rev()
-                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::pr_of_url))
+                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::change_of_link))
             });
         let closed_by = ticket_chat::closed_by(issue);
         let milestone = ticket_chat::milestone(issue);
@@ -2564,20 +2665,11 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// Where people's user tokens are held for the ticket pages' sites.
-    fn people(&self) -> Option<&github_client::ports::People> {
-        self.tickets.get().and_then(|t| t.people.as_ref())
-    }
-
-    /// The key `person`'s user token is held under for a press through
-    /// the ticket pages' sites, held there now, as a ticket's press holds
-    /// it (`send_press`).
+    /// The key of `person`'s session, which their presses name: the
+    /// workshop's lender knows them by it and lends its token for the
+    /// pass alone.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
-        let key = ticket_port::person_key(&person.login);
-        if let Some(people) = self.tickets.get().and_then(|t| t.people.as_ref()) {
-            people.hold(&key, &person.login, person.token());
-        }
-        key
+        tehas_ports::PersonKey::new(person.key().to_owned())
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -2627,16 +2719,12 @@ impl App {
         };
         match lock(&m.read).get(name) {
             Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": milestones::public(v) })),
-            _ => json_answer(
-                StatusCode::OK,
-                &json!({ "error": "GitHub has not been read yet" }),
-            ),
+            _ => json_answer(StatusCode::OK, &json!({ "error": not_read_yet() })),
         }
     }
 
     /// From now on a person files Obeya's debug output in `report::REPO`
-    /// through `site`, as themselves, with the people of the ticket pages'
-    /// sites (`keep_tickets`).
+    /// through `site`, as themselves, with the token of their session.
     pub fn keep_report_site(&self, site: Arc<dyn tehas_ports::Site>) {
         let _ = self.report_site.set(site);
     }
@@ -2644,17 +2732,6 @@ impl App {
     /// From now on nothing is served without a GitHub sign-in.
     pub fn sign_in_with(&self, auth: Arc<Auth>) {
         let _ = self.auth.set(SignedIn { auth });
-    }
-
-    /// From now on a person signs in on each web origin of `sites` through
-    /// its site, and their user token is held in `people` (I4 slice 20a). An
-    /// origin with none answers its sign-in with 503.
-    pub fn sign_in_sites(
-        &self,
-        sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
-        people: github_client::ports::People,
-    ) {
-        let _ = self.sign_in_sites.set(SignInSites { sites, people });
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -2706,10 +2783,8 @@ impl App {
         };
         let factories = self.board.tabs.keys().map(String::as_str);
         let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
-        pages::Shell::bar(
-            login,
-            shell_entries(path, login, prefix, factories, &offers, &kept, &plugins),
-        )
+        let entries = shell_entries(path, login, prefix, factories, &offers, &kept, &plugins);
+        pages::Shell::bar(login, self.page_links(entries, &plugins, path, prefix))
     }
 
     /// Where factory `f` offers `offer`'s page, as the host bridge offers
@@ -2761,57 +2836,57 @@ impl App {
         annex_view::answer(views, annex, &annex_view::Ask::of(req), &ancestors)
     }
 
-    /// The site a person signs in through on `origin`, and the people it
-    /// holds.
-    fn sign_in_site(
-        &self,
-        origin: &str,
-    ) -> Result<(Arc<dyn tehas_ports::Site>, &github_client::ports::People), String> {
-        let s = self
-            .sign_in_sites
-            .get()
-            .ok_or_else(|| "no one signs in here".to_owned())?;
-        let site = s
-            .sites
-            .get(origin)
-            .cloned()
-            .ok_or_else(|| format!("no one signs in on {origin}"))?;
-        Ok((site, &s.people))
+    /// From now on a person signs in with GitHub through the home row's
+    /// credential host: `client_id` is the one the authorize link names.
+    /// The workshop asks no secret of the sign-in itself and never holds
+    /// one (I-P15b, #2926).
+    pub fn sign_in_via(&self, client_id: String) {
+        let _ = self.sign_in.set(SignIn { client_id });
     }
 
-    /// GitHub's sign-in for someone on `here`, back to `back`: the link is
-    /// the identity port's, for `here`'s callback, made in a pass of its
-    /// sign-in site (no request).
+    /// From now on a finished sign-in's code is traded on the credential
+    /// port `opener` opens: the home row's, over its sockets. Without
+    /// this the sign-in never finishes, fail closed (I-P15b, #2926).
+    pub fn credential_via(&self, opener: Arc<dyn CredentialOpener>) {
+        let _ = self.credential.set(opener);
+    }
+
+    /// GitHub's sign-in for someone on `here`, back to `back`: the state
+    /// and the nonce ride the browser that began the flow and are used
+    /// once, as in 2.1, and the link is the vetted entry's, made with
+    /// the client id. The workshop sends nothing of its own and asks no
+    /// secret (I-P15b).
     async fn start_sign_in(
         &self,
         auth: &Arc<Auth>,
         here: &str,
         back: &str,
     ) -> Result<auth::Started, String> {
-        let (site, _) = self.sign_in_site(here)?;
-        let (auth, here, back, at) = (Arc::clone(auth), here.to_owned(), back.to_owned(), now());
-        let started = github_client::ports::blocking(
-            &site,
-            github_client::ports::WORKSHOP_SIGN_IN,
-            move |h| {
-                let id = h.identity(&tehas_ports::Actor::Anonymous)?;
-                Ok(auth.start(&here, &back, at, |state| {
-                    id.sign_in_link(&tehas_ports::SignInState::new(state))
-                        .map(|l| l.as_str().to_owned())
-                        .map_err(|o| {
-                            format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o))
-                        })
-                }))
-            },
+        let Some(s) = self.sign_in.get() else {
+            return Err("no one signs in here".to_owned());
+        };
+        let entry = port_site::entry::adapter(
+            port_site::entry::SHIPPED_LIST,
+            port_site::entry::SHIPPED_PIN,
+            port_site::entry::SHIPPED_WORLD,
         )
-        .await;
-        started.map_err(|o| format!("GitHub's sign-in cannot start here: {}", sign_in_said(&o)))?
+        .map_err(|why| format!("the sign-in cannot start here: {why}"))?;
+        let (auth, client_id, flow_site) = (Arc::clone(auth), s.client_id.clone(), here.to_owned());
+        auth.start(here, back, now(), move |state| {
+            let back = auth::callback(&flow_site);
+            tehas_ports::reach::pages::sign_in(&entry.reach, &client_id, &back, state)
+                .map_err(|why| format!("the sign-in cannot start here: {why}"))
+        })
     }
 
     /// GitHub's answer on `here`: the state checked by the sign-in, then
-    /// the code traded for the person through the identity port, their
-    /// session opened, and their user token held under their key for the
-    /// ticket pages' presses. Returns the session id and the path back.
+    /// the code traded once on the home row's credential port for the
+    /// person, their session opened, and their token kept in the memory
+    /// of this process alone. Returns the session id and the path back.
+    /// A refusal of the port, and an answer without the account or its
+    /// id, all answer the one plain sentence; the opener's own refusals,
+    /// the row's and the entry's, keep plain words and name no unit
+    /// (I-P15b, #2926).
     async fn finish_sign_in(
         &self,
         auth: &Arc<Auth>,
@@ -2821,24 +2896,42 @@ impl App {
         cookie: Option<&str>,
     ) -> Result<(String, String), String> {
         let finished = auth.finish(here, code, state, cookie, now())?;
-        let (site, people) = self.sign_in_site(here)?;
-        let code = tehas_ports::SignInCode::new(finished.code);
-        let got = github_client::ports::blocking(
-            &site,
-            github_client::ports::WORKSHOP_SIGN_IN,
-            move |h| h.identity(&tehas_ports::Actor::Anonymous)?.signed_in(&code),
-        )
-        .await;
-        let (account, secret) = got.map_err(|o| match o {
-            tehas_ports::Outcome::Refused(_) => "GitHub refused the sign-in".to_owned(),
-            other => format!("GitHub's sign-in did not finish: {}", sign_in_said(&other)),
-        })?;
-        let login = account.login.as_str().to_owned();
+        let Some(opener) = self.credential.get().cloned() else {
+            return Err(SIGN_IN_REFUSED.to_owned());
+        };
+        let back = https_back(&auth::callback(here));
+        // One connection, one instance of the port, the vendored caller's
+        // own deadline on the call: the trade waits on the row's host, not
+        // on this handler's task.
+        let traded = tokio::task::spawn_blocking(move || {
+            let mut port = opener.open().map_err(|why| {
+                eprintln!("industry-workshop: the sign-in's row: {why}");
+                SIGN_IN_REFUSED.to_owned()
+            })?;
+            let link = tehas_ports::WebLink::new(back).map_err(|_| SIGN_IN_REFUSED.to_owned())?;
+            port.signed_in(&tehas_ports::SignInCode::new(finished.code), &link)
+                .map_err(|why| {
+                    eprintln!("industry-workshop: the sign-in's row: {}", why.line());
+                    SIGN_IN_REFUSED.to_owned()
+                })
+        })
+        .await
+        .map_err(|_| SIGN_IN_REFUSED.to_owned())??;
+        let login = traded.account.login.as_str().to_owned();
         if !queue::login::is_login(&login) {
-            return Err("GitHub's answer of who signed in has no login".to_owned());
+            return Err("the sign-in's answer of who signed in has no login".to_owned());
         }
-        people.hold(&ticket_port::person_key(&login), &login, secret.expose());
-        let person = auth::Person::new(login, secret.expose().to_owned());
+        // The account the person carries, as the lender lends it, and the
+        // token with its true end: nothing of them is kept or said beyond
+        // the ride into the session.
+        let account = traded
+            .account
+            .id
+            .map(|id| id.as_str().to_owned())
+            .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
+        let token = traded.token.secret.expose().to_owned();
+        let ends = traded.token.until.secs();
+        let person = auth::Person::signed_in(login, account, token, ends);
         let id = auth.open_session(person, now())?;
         Ok((id, finished.path))
     }
@@ -2922,7 +3015,7 @@ impl App {
         };
         let session = req
             .headers()
-            .get("x-industry-session")
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         // The route asks the annex's grants next (epic #2155 item 5,
@@ -2973,7 +3066,6 @@ impl App {
                 let repos = lock(&self.board.known).repos.clone();
                 let env = ticket_acts::Env {
                     kept: &self.obeya_kept,
-                    people: self.people(),
                     store: &self.store,
                     repos: &repos,
                     sites: self.tickets.get().map(|t| &t.sites),
@@ -3009,6 +3101,35 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
+    /// Whether this request is the millwright's own queue read from the
+    /// loopback: the door exempts it from the sign-in, a program with a
+    /// mover's word and no GitHub sign-in, and the door's layer exempts
+    /// it from the read gate too, as the mover holds no session (#2943).
+    fn millwright_queue(&self, req: &AxumRequest) -> bool {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if self.site_of(host) != Some(Site::Chat)
+            || !matches!(
+                site::segments(req.uri().path()).as_slice(),
+                ["api", _, "queue"]
+            )
+        {
+            return false;
+        }
+        req.extensions()
+            .get::<Peer>()
+            .copied()
+            .is_some_and(|Peer(peer)| {
+                matches!(
+                    mover_of(req.headers().get("x-viewer"), peer.ip()),
+                    Ok(Who::Millwright)
+                )
+            })
+    }
+
     /// The gate as the door's layer: the response when the request has no
     /// live session and nothing exempts it, None when it may reach the
     /// tables. The sign-in's own arms ride `auth_router`, whose fallback
@@ -3038,8 +3159,10 @@ impl App {
             return None;
         }
         let parts = site::segments(path);
-        // Obeya's service holds its own gate.
-        if site == Site::Industry && obeya_door(path) {
+        // Obeya's service holds its own gate, and so does the relay of the
+        // annexes' framed views, which answers a call with no session in
+        // its own words.
+        if site == Site::Industry && (obeya_door(path) || relay_route(path)) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -3056,17 +3179,10 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request.
-        if site == Site::Chat && matches!(parts.as_slice(), ["api", _, "queue"]) {
-            let peer = req.extensions().get::<Peer>().copied();
-            if peer.is_some_and(|Peer(peer)| {
-                matches!(
-                    mover_of(req.headers().get("x-viewer"), peer.ip()),
-                    Ok(Who::Millwright)
-                )
-            }) {
-                return None;
-            }
+        // accept loop puts the door's own address on the request. The
+        // door's layer keeps the same word for the read gate (#2943).
+        if self.millwright_queue(req) {
+            return None;
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
@@ -3080,17 +3196,15 @@ impl App {
         {
             return None;
         }
-        // The read-only Releases view is for anyone who can see the
-        // factory's dashboard, which has no sign-in: release names, counts
-        // and issue titles, and no press or login (owner's call, spec
-        // 2026-11-12-release-target.md).
-        if site == Site::Industry
-            && *method == Method::GET
-            && matches!(
-                parts.as_slice(),
-                ["factory", _, "releases"] | ["factory", _, "releases.json"]
-            )
-        {
+        // A page or a file of a factory whose repository this workshop
+        // knows follows that repository (#2943): the door's layer asks the
+        // read gate for it, signed-in or not, in place of the tail. The
+        // releases view and its JSON follow their repository too, by the
+        // owner's ruling on the ticket's open question: they no longer
+        // stand outside the sign-in. A factory the workshop does not know
+        // keeps the tail below, as it always did: the rule never opens a
+        // door the sign-in kept shut.
+        if reader::answers_get(self, &site, &parts, method) {
             return None;
         }
         // The sign-in's routes: `auth_router` answers the registered arms,
@@ -3657,6 +3771,10 @@ impl App {
             if site == Site::Industry && obeya_door(&path) {
                 return says_served_apis(refused);
             }
+            // Under the relay it ends the view's call as refused.
+            if site == Site::Industry && relay_route(&path) {
+                return relay::refused_path();
+            }
             return refused;
         }
         let query = req.uri().query().unwrap_or("").to_owned();
@@ -3706,6 +3824,16 @@ impl App {
                     self.press_milestone(&name, req).await
                 }
                 ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                // The relay of the annexes' framed views: a read, a
+                // stream, or a write that names its method (spec 7.4).
+                ["relay", annex, p @ ..] if get => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
+                ["relay", annex, p @ ..] if post => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
                 // The shell's ticket page reads and presses through the
                 // same answers as the chat site's, under the same path
                 // (#2098).
@@ -4465,7 +4593,6 @@ impl App {
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: walk.kept,
-            people: self.people(),
             store: &self.store,
             repos: &repos,
             sites: self.tickets.get().map(|t| &t.sites),
@@ -4858,7 +4985,10 @@ impl App {
                 Value::String(_) => {
                     return Err(refuse(
                         StatusCode::BAD_REQUEST,
-                        "That is too long for one comment on GitHub.",
+                        &format!(
+                            "That is too long for one comment on {}.",
+                            port_site::entry::label()
+                        ),
                     ));
                 }
                 _ => return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press")),
@@ -5334,6 +5464,8 @@ impl App {
     /// whole press in the chats and as pending, as every press; a press
     /// GitHub took part of as a cut (`ticket_chat::Cut`), which the next
     /// press of the same action finishes. `base` is the cut this finishes.
+    /// A token that ends in the middle of a press answers the one plain
+    /// sentence, with the session ended beside it.
     #[allow(clippy::too_many_arguments)]
     async fn send_press(
         &self,
@@ -5349,10 +5481,7 @@ impl App {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
         let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
-        let key = ticket_port::person_key(login);
-        if let Some(people) = &t.people {
-            people.hold(&key, login, person.token());
-        }
+        let key = self.hold_person(person);
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
             eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
@@ -5376,33 +5505,35 @@ impl App {
             }
         };
         let url = match ticket_port::press(&site, key, n, step.clone()).await {
-            Pressed::Done(link) => link.unwrap_or_default(),
-            Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
-            Pressed::Unsure(o) => {
+            ticket_port::Pressed::Done(link) => link.unwrap_or_default(),
+            ticket_port::Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
+            ticket_port::Pressed::Unsure(o) => {
                 keep(ticket_chat::Cut::of(action, &step, &[], None, started));
                 t.read.forget(&(f.to_owned(), n));
                 return Err(failed(
                     &o,
                     format!(
-                        "{} GitHub did not say whether the note was posted. Press it again: \
+                        "{} {} did not say whether the note was posted. Press it again: \
                          it is finished, and the note is not posted twice.",
-                        ticket_port::says(&o)
+                        ticket_port::says(&o),
+                        port_site::entry::label()
                     ),
                 ));
             }
-            Pressed::Cut {
+            ticket_port::Pressed::Cut {
                 link,
                 posted,
                 done,
                 why,
             } => {
                 keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
-                self.keep_cut(t, f, n, login, action, link.as_deref(), logs);
+                self.keep_cut(t, (f, n), login, action, link.as_deref(), logs);
                 return Err(failed(
                     &why,
                     format!(
-                        "GitHub took part of the press and stopped: {} Press it again to \
+                        "{} took part of the press and stopped: {} Press it again to \
                          finish it: the note is not posted twice.",
+                        port_site::entry::label(),
                         ticket_port::says(&why)
                     ),
                 ));
@@ -5426,12 +5557,10 @@ impl App {
     /// A press cut after its note: the note is kept in the chats as
     /// written, logged at `url`, with nothing pending, and every page reads
     /// the ticket afresh.
-    #[allow(clippy::too_many_arguments)]
     fn keep_cut(
         &self,
         t: &Tickets,
-        f: &str,
-        n: u64,
+        (f, n): (&str, u64),
         login: &str,
         action: &queue::ticket::Action,
         url: Option<&str>,
@@ -5508,10 +5637,7 @@ impl App {
         {
             let _moves = tab.moves.lock().await;
             let Some(view) = lock(&tab.synced).view.clone() else {
-                return Err(refuse(
-                    StatusCode::CONFLICT,
-                    "The queue has not been read from GitHub yet. Try again in a minute.",
-                ));
+                return Err(refuse(StatusCode::CONFLICT, &queue_not_read_yet()));
             };
             let pin = if view.epics.contains_key(&n) {
                 queue::Pin::Epic(n)
@@ -5751,10 +5877,7 @@ impl App {
         match lock(&m.read).get(name) {
             Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": v })),
             Some(Err(why)) => json_answer(StatusCode::OK, &json!({ "error": why })),
-            None => json_answer(
-                StatusCode::OK,
-                &json!({ "error": "GitHub has not been read yet" }),
-            ),
+            None => json_answer(StatusCode::OK, &json!({ "error": not_read_yet() })),
         }
     }
 
@@ -5797,7 +5920,10 @@ impl App {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
         let Some(sites) = m.sites.get(name) else {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "GitHub is not set up here");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("{} is not set up here", port_site::entry::label()),
+            );
         };
         let key = self.hold_person(&person);
         let done =
@@ -6350,10 +6476,7 @@ impl App {
         let note = {
             let _moves = tab.moves.lock().await;
             let Some(view) = lock(&tab.synced).view.clone() else {
-                return error(
-                    StatusCode::CONFLICT,
-                    "The queue has not been read from GitHub yet. Try again in a minute.",
-                );
+                return error(StatusCode::CONFLICT, &queue_not_read_yet());
             };
             let order = match self.store.order(f) {
                 Ok(o) => queue::reconcile(&o, &view),
@@ -6680,28 +6803,20 @@ fn obeya_door(path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Whether `path` is under the relay of the annexes' framed views,
+/// `/relay/` (docs/specs/2026-12-01-ui-layer.md, section 7.4).
+fn relay_route(path: &str) -> bool {
+    path.strip_prefix('/')
+        .and_then(|p| p.strip_prefix(relay::SEGMENT))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Whether `path`, as it came, has no `.` or `..` segment and no encoded
 /// `/`, `.` or `%`, in either case.
 pub fn plain_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !["%2f", "%2e", "%25"].iter().any(|e| lower.contains(e))
         && !path.split('/').any(|seg| seg == "." || seg == "..")
-}
-
-/// What a sign-in says of an outcome of tehas's identity port, in our
-/// words: a page or a log line never shows the port's own value.
-fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
-    use tehas_ports::Outcome;
-    match o {
-        Outcome::Refused(_) => "GitHub refused it",
-        Outcome::Forbidden => "GitHub does not allow it",
-        Outcome::NotFound => "GitHub does not know this sign-in",
-        Outcome::SignedOut => "GitHub no longer takes the credential",
-        Outcome::Spent { .. } => "GitHub's budget for it is spent for now; try again later",
-        Outcome::Unavailable { .. } => "GitHub could not be reached; try again in a minute",
-        Outcome::Conflict(_) => "it changed meanwhile; try again",
-        Outcome::Unread(_) => "GitHub's answer could not be read",
-    }
 }
 
 #[cfg(test)]
@@ -7564,10 +7679,24 @@ mod tests {
         let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
         let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
         assert!(manifest.lines().any(|l| l == line), "{line}");
-        assert_eq!(
-            include_str!("../../../vendor/tehas/PIN").trim(),
-            "v2.1.0-beta.6"
-        );
+        // The PIN names where the files came from, in the form the pull
+        // wrote: a commit of the factory, or the tag of a release, bare or
+        // behind a `tag ` word. A release is the one the adapter's own pin
+        // names, for the two move together.
+        let pin = include_str!("../../../vendor/tehas/PIN").trim();
+        if let Some(sha) = pin.strip_prefix("commit ") {
+            assert!(
+                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "a commit PIN names a factory commit: {pin}"
+            );
+        } else {
+            let adapter = include_str!("../../../vendor/tehas-adapter.pin");
+            assert_eq!(
+                adapter.lines().find_map(|l| l.strip_prefix("tag ")),
+                Some(pin.strip_prefix("tag ").unwrap_or(pin)),
+                "the files and the adapter come from one release"
+            );
+        }
         let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
         for limit in [
             "export const SANDBOX = \"allow-scripts\";",
@@ -7639,6 +7768,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "room".to_owned(),
                     }),
                 }
             })
@@ -7662,6 +7793,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "main".to_owned(),
                     }),
                 }
             })
@@ -7889,6 +8022,7 @@ mod tests {
             order,
             origin: "http://plant-a-view.tehas".to_owned(),
             version: V.to_owned(),
+            page: true,
         }
     }
 
@@ -7924,6 +8058,8 @@ mod tests {
                 src:
                     "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
                         .to_owned(),
+                annex: "plant-a".to_owned(),
+                view: "room".to_owned(),
             })
         );
         // The vouched view sits between the factories' 400 and the room's 500.
@@ -7985,10 +8121,14 @@ mod tests {
     fn the_shell_bar_draws_the_element_with_its_script_and_no_driver() {
         let page = pages::room(Some(&framing(&["http://obeya-view.tehas"])));
         assert!(
-            page.contains(
+            page.contains(&format!(
                 "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
-            ),
+                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" \
+                 data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+                 aria-label=\"Room\"></tehas-plugin-view>",
+                pages::VIEW_THEME,
+                pages::VIEW_LOCALE
+            )),
             "{page}"
         );
         let script = format!(
@@ -7999,5 +8139,41 @@ mod tests {
         assert!(!page.contains("driver"), "{page}");
         let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
         assert!(!plain.contains("plugin-view"), "{plain}");
+    }
+
+    /// The bar tells each framed view the annex its relay names, its view,
+    /// the theme and the locale, and no factory, as the bar is no
+    /// factory's; it loads the relay with the element, and hands the
+    /// element nothing of the person (#2586, #2587).
+    #[test]
+    fn the_shell_bar_tells_each_framed_view_its_context_and_gives_it_the_relay() {
+        let plugins = [vouched_view("room", 450)];
+        let entries = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let page = pages::room(Some(&pages::Shell::bar(Some("jules"), entries)));
+        let element = format!(
+            "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
+             src=\"http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html\" \
+             data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+             aria-label=\"Room\"></tehas-plugin-view>",
+            pages::VIEW_THEME,
+            pages::VIEW_LOCALE
+        );
+        assert!(page.contains(&element), "{page}");
+        let relay = format!(
+            "<script type=\"module\" src=\"{}\"></script>",
+            crate::ui::assets::SHELL_RELAY_WIRE_JS
+        );
+        assert_eq!(page.matches(&relay).count(), 1, "{page}");
+        assert!(!page.contains(" part="), "{page}");
+        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
+        assert!(
+            !plain.contains(crate::ui::assets::SHELL_RELAY_WIRE_JS),
+            "{plain}"
+        );
+        // The theme is the one the pages load, by its file's name.
+        assert_eq!(
+            format!("theme-{}.css", pages::VIEW_THEME),
+            site::theme::THEME_NAME
+        );
     }
 }

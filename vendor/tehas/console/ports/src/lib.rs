@@ -1,6 +1,7 @@
 //! The ports of tehas, in tehas's own words: tickets, blueprints and the
-//! code host, identity and the joined reads, the types they share, and the
-//! ledger and health that report a supplier's failures once.
+//! code host, identity and the joined reads, the credential port, the
+//! types they share, and the ledger and health that report a supplier's
+//! failures once.
 //!
 //! A `Site` is `Send + Sync`, takes `&self` and makes the handles of one
 //! realm of one project. A handle is made per pass, takes `&mut self`, owns
@@ -52,17 +53,21 @@ mod board;
 mod body;
 mod bound;
 mod code_host;
+mod credential;
 pub mod events;
 pub mod fake;
 mod health;
 mod identity;
 mod ids;
+pub mod json;
 pub mod laws;
 mod ledger;
 mod links;
 mod mark;
 mod marker;
+mod named;
 mod outcome;
+pub mod reach;
 mod remote;
 mod report;
 mod site;
@@ -76,6 +81,7 @@ pub use board::*;
 pub use body::*;
 pub use bound::*;
 pub use code_host::*;
+pub use credential::*;
 pub use health::*;
 pub use identity::*;
 pub use ids::*;
@@ -83,7 +89,9 @@ pub use ledger::*;
 pub use links::*;
 pub use mark::*;
 pub use marker::*;
+pub use named::*;
 pub use outcome::*;
+pub use reach::*;
 pub use remote::*;
 pub use report::*;
 pub use site::*;

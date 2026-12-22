@@ -17,15 +17,13 @@ mod units;
 /// system units: their modules are this one's own, and the items their
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
-/// The seeded fixture key, for the fetch's check under the `fakes` feature:
-/// crate-private, so no test builds a release through it directly.
-#[cfg(feature = "fakes")]
-pub(crate) use release::tehas_fixture_key;
 pub use release::{
-    ROOT, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, annex_files, annex_requires,
-    annex_tarball, arch, checked_tehas_tarball, download, files, is_key, latest, named_sum,
-    read_latest, sum_matches, tarball, tehas_front, tehas_member, tehas_tarball, url,
-    verify_industry, verify_signed,
+    EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
+    ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,
+    annex_requires, annex_tarball, arch, checked_tehas_tarball, download, files, is_key,
+    judge_unpacked, latest, named_sum, read_latest, release_is_new, sum_matches, tarball,
+    tehas_front, tehas_member, tehas_tarball, top_folder, url, verify_industry, verify_signed,
+    walk_release,
 };
 /// The signed fixture releases of [`release`], for the tests of this crate
 /// and of the crates that take the `fakes` feature: the other crates build
@@ -33,10 +31,13 @@ pub use release::{
 #[cfg(feature = "fakes")]
 pub use release::{
     signed_tehas_release, signed_tehas_release_of_key, signed_tehas_release_under_comment,
-    signed_tehas_release_with_sum,
+    signed_tehas_release_with_sum, tehas_fixture_key,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
-pub use units::{ENABLE, units};
+pub use units::{
+    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, adapter_dropin,
+    adapter_unit, adapter_unit_name, units,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -161,7 +162,8 @@ impl Layout {
         self.at("etc/industry/init.toml")
     }
 
-    /// There while the secrets hold what the running gateway has not read.
+    /// There while the secrets hold what the running gateway has not read,
+    /// or `deploy/install` put a newer program in its place.
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }

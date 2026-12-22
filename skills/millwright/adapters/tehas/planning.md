@@ -77,7 +77,8 @@ A person's `tehas:refine` runs the same planning session with the refine
 brief (README, "A person's refine"). A turn of it that fails is read as a
 `tehas:plan` turn above: exit 40 (`gate-unavailable`) is the planner's,
 `draft-invalid` is the body's, and an exit 2 with neither is read from
-the bot's last comments (tehas#1318 diagnoses those). The millwright does not apply `tehas:refine`
+the bot's last comments, `industry-millwright issue <n> --comments`
+(tehas#1318 diagnoses those). The millwright does not apply `tehas:refine`
 again itself: outside an epic made ready its label starts nothing. Write
 what failed and the one step that moves it, then ask the owner in the chat
 with the issue's link: reply to rerun the turn, apply `tehas:refine` again
@@ -92,7 +93,8 @@ the planner calls it a duplicate of itself. Label it `tehas:ready` instead.
 ## Telling the two parked cases apart
 
 An issue can sit under `tehas:question` with no draft in two different ways, and
-they take opposite fixes. Read the session's comments before touching the body.
+they take opposite fixes. Read the session's comments
+(`industry-millwright issue <n> --comments`) before touching the body.
 
 A turn that **exited 2** drafted nothing: the body gave the planner nothing to
 ground. The usual cause is the section rule above, and the usual fix is to rename

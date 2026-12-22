@@ -153,7 +153,11 @@ fn steps_for_in(sources: &[String], get: &dyn Fn(&str) -> String) -> Vec<String>
     } else if !servers.is_empty() {
         steps.push(format!("units {}", servers.join(" ")));
     }
-    if any(&|s| s.starts_with("sandbox/") || s == "versions.env") {
+    // The kit goes into the image as a context of its own: whatever moved in
+    // it, copied or swept, owes the build as a moved pin does.
+    if any(&|s| {
+        s.starts_with("sandbox/") || s == "versions.env" || s.starts_with("libexec/adapter/kit")
+    }) {
         steps.push("sandbox".to_string());
     }
     if any(&|s| s.starts_with("edge/docs.")) {
@@ -299,6 +303,22 @@ pub(crate) fn write_record(home: &Path, lines: &[String]) -> Result<(), ()> {
         return Err(());
     }
     Ok(())
+}
+
+/// Take the lines `gone` picks off the record: their step ran, so tehas
+/// update must not run it again. The other lines stay as they were.
+pub(crate) fn take_off(home: &Path, gone: impl Fn(&str) -> bool) -> Result<(), ()> {
+    let lines = read_record(home)?;
+    let rest: Vec<String> = lines.iter().filter(|l| !gone(l)).cloned().collect();
+    if rest.len() == lines.len() {
+        return Ok(());
+    }
+    write_record(home, &rest)
+}
+
+/// Whether this line is a step of the id.
+pub(crate) fn is_id(line: &str, id: &str) -> bool {
+    line_id(line) == id
 }
 
 fn is_units(line: &str) -> bool {
@@ -485,6 +505,20 @@ mod tests {
     }
 
     #[test]
+    fn a_kit_file_moved_asks_for_the_sandbox_build() {
+        assert_eq!(asked(&["libexec/adapter/kit/kit.json"]), ["sandbox"]);
+        assert_eq!(
+            asked(&[
+                "libexec/adapter/kit/kit.json",
+                "libexec/adapter/kit/bin/forge",
+            ]),
+            ["sandbox"]
+        );
+        // A name beside the folder asks for nothing.
+        assert!(asked(&["libexec/adapter/adapter.wasm"]).is_empty());
+    }
+
+    #[test]
     fn a_change_to_one_server_asks_for_that_server_only() {
         assert_eq!(asked(&["edge/docs.Caddyfile"]), ["docs --force-recreate"]);
         assert_eq!(
@@ -504,6 +538,22 @@ mod tests {
         // The host panel's publisher and its loops left core in 2.0, and its
         // unit is retired.
         assert!(asked(&["libexec/top-publish", "libexec/with-settings"]).is_empty());
+    }
+
+    #[test]
+    fn the_pins_of_the_image_ask_for_the_build_and_the_labels_table_for_the_labels() {
+        assert_eq!(asked(&["versions.env"]), ["sandbox"]);
+        // The table of the labels is the one thing whose own change owes
+        // them: a release that adds one ends with it on GitHub.
+        assert_eq!(asked(&["labels.tsv"]), ["labels"]);
+        assert_eq!(asked(&["labels.tsv", "libexec/dispatch"]), ["labels"]);
+    }
+
+    #[test]
+    fn the_units_step_names_both_preview_timers() {
+        for unit in ["tehas-preview.timer", "tehas-preview-sweep.timer"] {
+            assert!(UNITS.contains(&unit), "{unit}");
+        }
     }
 
     #[test]
@@ -596,6 +646,22 @@ mod tests {
                 "docs --force-recreate"
             ])
         );
+        // The same from the changed sources of two installs.
+        let d = dir("record-sources");
+        for sources in [
+            ["edge/docs.Caddyfile", "libexec/tehas-mcp"],
+            ["sandbox/Dockerfile", "edge/docs.compose.yaml"],
+        ] {
+            record_lines(&d.0, &asked(&sources)).unwrap();
+        }
+        assert_eq!(
+            read_record(&d.0).unwrap(),
+            lines(&[
+                "units tehas-mcp.service",
+                "sandbox",
+                "docs --force-recreate"
+            ])
+        );
     }
 
     #[test]
@@ -660,6 +726,23 @@ mod tests {
             read_record(&d.0).unwrap(),
             lines(&["sandbox", "renew-dashboard --now"])
         );
+    }
+
+    #[test]
+    fn taking_a_step_off_leaves_the_others_and_the_last_takes_the_record() {
+        let d = dir("take-off");
+        record_lines(
+            &d.0,
+            &lines(&["units tehas-dispatch.timer", "sandbox", "labels"]),
+        )
+        .unwrap();
+        take_off(&d.0, |l| is_id(l, "labels")).unwrap();
+        assert_eq!(
+            read_record(&d.0).unwrap(),
+            lines(&["units tehas-dispatch.timer", "sandbox"])
+        );
+        take_off(&d.0, |_| true).unwrap();
+        assert!(!record_file(&d.0).exists());
     }
 
     #[test]

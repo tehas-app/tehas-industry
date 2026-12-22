@@ -393,6 +393,16 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
             vec!["cat", "/var/lib/industry-workshop/liveness/acme-web.json"],
         ]
     );
+    // The check asks what systemd says of each unit, never who runs it: the
+    // workshop's unit starts as root and becomes the workshop's user itself,
+    // naming no User=, and this check reads it exactly as one that systemd
+    // starts as a user.
+    for asked in fake.asked.lock().unwrap().iter() {
+        assert!(
+            !asked.iter().any(|w| w.contains("User")),
+            "the check asked who runs a unit: {asked:?}"
+        );
+    }
 }
 
 #[tokio::test]
