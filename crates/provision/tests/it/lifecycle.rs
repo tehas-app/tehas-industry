@@ -1148,6 +1148,7 @@ async fn a_stop_marks_the_drains_note_stopped_and_a_start_unmarks_it() {
         .await
         .unwrap();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
     let later = Hold {
         since: "2026-11-01T11:00:00Z".to_owned(),
         ..asked(None)
@@ -1253,6 +1254,7 @@ fn start_starts_a_stopped_machine_only() {
 async fn stop_stops_a_drained_machine() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer("tehas@a drain --json", &[drain_answer(&[])]);
     stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
     assert!(f.did(&Call::Stop(a())));
@@ -1266,6 +1268,7 @@ async fn stop_reads_a_status_that_exits_3() {
         "tehas@a status --json",
         &[out(3, &String::from_utf8(drained.stdout).unwrap(), "")],
     );
+    f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer("tehas@a drain --json", &[drain_answer(&[])]);
     stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
     assert!(f.did(&Call::Stop(a())));
@@ -1280,6 +1283,12 @@ async fn stop_refuses_a_factory_that_is_not_drained() {
             json!({"state": "ok", "cycles": 0, "plan": false, "until": "2026-10-17T14:05:00Z"}),
         )],
     );
+    f.answer(
+        "tehas@a limit --json",
+        &[limit_shown(
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false,"until":"2026-10-17T14:05:00Z"}"#,
+        )],
+    );
     let e = stop(&f, &f, "a", asked(None), &mut quiet())
         .await
         .unwrap_err();
@@ -1292,11 +1301,63 @@ async fn stop_refuses_a_factory_that_is_not_drained() {
 async fn stop_refuses_while_a_cycle_runs() {
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer("tehas@a drain --json", &[drain_answer(&[12])]);
     let e = stop(&f, &f, "a", asked(None), &mut quiet())
         .await
         .unwrap_err();
     assert!(e.contains("#12"), "{e}");
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+}
+
+/// The status is the last poll's, so it can predate a drain placed a
+/// moment ago. The stop judges the drain by the limit the factory holds
+/// now and the cycles it runs now, never by that poll: a drain that the
+/// status does not show yet passes, and the stop still refuses when no
+/// drain is held or a cycle runs.
+#[tokio::test]
+async fn stop_judges_the_drain_by_the_limit_now_not_the_last_poll() {
+    let before = || status(json!({"state": "none"}));
+
+    // Drained a moment ago: the poll has not seen it, the limit has.
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[before()]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    stop(&f, &f, "a", asked(None), &mut quiet()).await.unwrap();
+    assert!(f.did(&Call::Stop(a())));
+
+    // No drain held, now or at the poll: refused, and no drain placed.
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[before()]);
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert_eq!(e, "not drained: run industry factory drain a first");
+    assert!(!f.ran("tehas@a drain"), "stop does not start a drain");
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+
+    // Undrained since the poll that showed the drain: refused too.
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert_eq!(e, "not drained: run industry factory drain a first");
+    assert!(!f.ran("tehas@a drain"), "stop does not start a drain");
+    assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+
+    // Drained a moment ago with a cycle still running: refused.
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[before()]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.answer("tehas@a drain --json", &[drain_answer(&[12])]);
+    let e = stop(&f, &f, "a", asked(None), &mut quiet())
+        .await
+        .unwrap_err();
+    assert_eq!(e, "cycles still run: #12");
     assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
 }
 
@@ -1327,6 +1388,7 @@ async fn stop_fails_when_the_machines_cannot_be_reached() {
     // Reached for the state, not for the stop itself.
     let f = Fake::default();
     f.answer("tehas@a status --json", &[status(drained_limit())]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer("tehas@a drain --json", &[drain_answer(&[])]);
     f.port().fail(
         Op::Stop,
