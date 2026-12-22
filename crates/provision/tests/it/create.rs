@@ -238,7 +238,7 @@ impl Default for Fake {
         });
         // The factory's `tehas labels` pins every label, the ready one
         // among them, unless a test says otherwise.
-        common::factory_labels(&port, 0, "", Some(common::whole_pins()));
+        common::factory_labels(&port, 0, "");
         Fake {
             answers: RefCell::default(),
             calls: RefCell::default(),
@@ -11353,9 +11353,9 @@ fn the_factory_user() -> Who {
 
 /// The labels industry made on the upstream's path are pinned by the
 /// factory's own `tehas labels`, run as its user through its `env.sh`
-/// once `tehas setup` has set the instance up, and the create then reads
-/// the pins back: without the ready label's pin the factory's credit judge
-/// refuses every person's ready label and starts no work.
+/// once `tehas setup` has set the instance up: without the ready label's
+/// pin the factory's credit judge refuses every person's ready label and
+/// starts no work.
 #[test]
 fn an_upstream_create_pins_the_labels_as_the_factory_user_after_the_setup() {
     let d = Dirs::new();
@@ -11375,11 +11375,9 @@ fn an_upstream_create_pins_the_labels_as_the_factory_user_after_the_setup() {
         "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
     )
     .expect("tehas labels ran through the factory's env.sh");
-    let read =
-        holding(&calls, "cat -- \"$TEHAS_HOME/state/labels\"").expect("the pins were read back");
     assert!(
-        site < setup && setup < labels && labels < read,
-        "made, set up, pinned, read: {calls:#?}"
+        site < setup && setup < labels,
+        "made, set up, pinned: {calls:#?}"
     );
 }
 
@@ -11397,34 +11395,29 @@ fn an_upstream_create_from_a_checkout_pins_the_labels_after_the_install() {
     assert!(install < labels, "after the install: {calls:#?}");
 }
 
-/// A `tehas labels` that fails (78 when its tickets handle cannot open),
-/// pins that cannot be read, or pins with no ready label stop the create
-/// with what to run: it never ends as if the factory could start work.
+/// A `tehas labels` that fails (78 when its tickets handle cannot open, 1
+/// when a label is left unpinned) stops the create with what to run: it
+/// never ends as if the factory could start work.
 #[test]
 fn a_create_whose_labels_are_not_pinned_stops_with_the_command_to_run() {
-    let no_ready = format!("{}\tLA_2\n", queue::ticket::PLAN).into_bytes();
-    for (exit, said, pins, why) in [
+    for (exit, said, why) in [
         (
             78,
             "console labels: no tickets handle",
-            None,
             "exit 78: console labels: no tickets handle",
         ),
         (
             1,
             "tehas labels: not pinned",
-            Some(common::whole_pins()),
             "exit 1: tehas labels: not pinned",
         ),
-        (0, "", None, "its pins cannot be read"),
-        (0, "", Some(no_ready), "holds no pin of"),
     ] {
         let d = Dirs::new();
         let s = beside(&d, named_listener());
         let fake = fresh_release_machine();
         publish_signed(&fake, &s.factories["acme-web"].tag.clone());
         *fake.words.borrow_mut() = Some(upstream_open());
-        common::factory_labels(&fake.port, exit, said, pins);
+        common::factory_labels(&fake.port, exit, said);
         let e = run_create(&fake, &d, &s).expect_err("the create stops");
         assert!(e.contains(why), "the why: {e}");
         assert!(e.contains(queue::ticket::READY), "{e}");

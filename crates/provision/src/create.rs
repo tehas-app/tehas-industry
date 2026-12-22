@@ -5695,15 +5695,16 @@ const LABELS_BOUND: Duration = Duration::from_secs(10 * 60);
 
 /// Pin the factory's labels once industry has made them on the adapter
 /// upstream's path: `tehas labels` as the factory's user, with its `env.sh`
-/// and so the instance as tehas's own commands get them, then a read of
-/// the pins it wrote ([`factory_api::factory::LABEL_PINS`] under its
-/// `TEHAS_HOME`). On that path the factory's own install and update leave
-/// the labels, and so their pins, to industry; with no pin of the ready
-/// label the factory's credit judge refuses every application of it and
-/// starts no work. A `tehas labels` that does not exit 0 (78 when its
-/// tickets handle cannot open or its pins cannot be read), or pins that do
-/// not name the ready label, stop the command with what to run: it never
-/// ends as if the factory could start work. Every release that takes the
+/// and so the instance as tehas's own commands get them. On that path the
+/// factory's own install and update leave the labels, and so their pins,
+/// to industry; with no pin of the ready label the factory's credit judge
+/// refuses every application of it and starts no work. Its exit 0 means
+/// every granting label is pinned (the factory saves each pin before it
+/// returns), so industry reads none of its files (AGENTS.md rule 1). A
+/// `tehas labels` that does not exit 0 (78 when its tickets handle cannot
+/// open or its pins cannot be read, 1 otherwise), or does not end within
+/// [`LABELS_BOUND`], stops the command with what to run: it never ends as
+/// if the factory could start work. Every release that takes the
 /// upstream pins in `tehas labels` (from v2.1.0-beta.3, [`takes_upstream`]),
 /// so it runs wherever industry made the labels. `verb` is the command a
 /// person runs again: `create` or `upgrade`.
@@ -5714,14 +5715,14 @@ pub(crate) fn pin_labels<R: Runner>(
     verb: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    use factory_api::factory::{LABEL_PINS, labels_args, pins_label};
+    use factory_api::factory::labels_args;
     use queue::ticket::READY;
     let (name, user) = (m.name, m.user);
     let home = m.home();
     let stop = |why: String| {
         format!(
             "{name}: its labels are made, but {why}: its credit judge refuses every {READY} \
-             until {LABEL_PINS} under its TEHAS_HOME pins it, so no work starts and the {verb} \
+             until state/labels under its TEHAS_HOME pins it, so no work starts and the {verb} \
              did not finish. Run `tehas labels` as {user} on the machine of {name} and see that \
              it exits 0, or run `industry factory {verb} {name}` again"
         )
@@ -5741,21 +5742,7 @@ pub(crate) fn pin_labels<R: Runner>(
             ran.failure()
         )));
     }
-    let script = crate::incus::factory::tehas_home_file_script(&home, LABEL_PINS);
-    let read = m.user_run(ids, &home, &["bash", "-c", &script])?;
-    let pins = m
-        .ask_in(runner, "read the label pins", &read)
-        .map_err(|e| {
-            stop(format!(
-                "`tehas labels` exited 0 and its pins cannot be read ({e})"
-            ))
-        })?;
-    if !pins_label(&pins, READY) {
-        return Err(stop(format!(
-            "`tehas labels` exited 0 and {LABEL_PINS} holds no pin of {READY}"
-        )));
-    }
-    say(&format!("the labels are pinned: {LABEL_PINS} pins {READY}"));
+    say("the labels are pinned: `tehas labels` exited 0");
     Ok(())
 }
 

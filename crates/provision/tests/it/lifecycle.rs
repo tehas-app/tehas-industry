@@ -437,7 +437,7 @@ impl Default for Port {
         );
         // The factory's `tehas labels` pins every label, the ready one
         // among them, unless a test says otherwise.
-        common::factory_labels(&m, 0, "", Some(common::whole_pins()));
+        common::factory_labels(&m, 0, "");
         Port(m)
     }
 }
@@ -9014,9 +9014,8 @@ fn the_factory_user() -> Who {
 }
 
 /// The labels the upgrade made on the upstream's path are pinned by the
-/// factory's own `tehas labels`, as its user through its `env.sh`, and
-/// read back before the undrain: a cycle after it counts a person's
-/// ready label.
+/// factory's own `tehas labels`, as its user through its `env.sh`, before
+/// the undrain: a cycle after it counts a person's ready label.
 #[tokio::test]
 async fn an_upstream_upgrade_pins_the_labels_as_the_factory_user_before_the_undrain() {
     let mut d = Dirs::release("v2.31.0");
@@ -9033,29 +9032,24 @@ async fn an_upstream_upgrade_pins_the_labels_as_the_factory_user_before_the_undr
         &[
             "github site acme/a as app 1",
             "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
-            "cat -- \"$TEHAS_HOME/state/labels\"",
             "tehas@a limit clear",
         ],
     );
 }
 
-/// A `tehas labels` that fails, or pins with no ready label, stop the
-/// upgrade with what to run, the factory left drained and the undrain
-/// named, as the other failures after the drain do.
+/// A `tehas labels` that fails stops the upgrade with what to run, the
+/// factory left drained and the undrain named, as the other failures after
+/// the drain do.
 #[tokio::test]
 async fn an_upgrade_whose_labels_are_not_pinned_stays_drained_and_names_what_to_run() {
-    let no_ready = format!("{}\tLA_2\n", queue::ticket::PLAN).into_bytes();
-    for (exit, pins, why) in [
-        (78, None, "exit 78"),
-        (0, Some(no_ready), "holds no pin of"),
-    ] {
+    for (exit, why) in [(78, "exit 78"), (1, "exit 1")] {
         let mut d = Dirs::release("v2.31.0");
         beside_a_listener(&mut d, Some("gw.example.org"));
         let f = upgradable("v2.30.0", "v2.31.0");
         *f.words.lock().unwrap() = Some(upstream_open());
         publish(&f, "v2.31.0");
         runs_on(&f, &upstream_block());
-        common::factory_labels(f.port(), exit, "", pins);
+        common::factory_labels(f.port(), exit, "");
         let (r, _) = run_upgrade(&f, &d).await;
         let (code, e) = outcome(r);
         assert_eq!(code, 1, "{e}");

@@ -123,7 +123,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 67] = [
+pub const NOT_PUBLIC: [(&str, Why); 65] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -182,12 +182,10 @@ pub const NOT_PUBLIC: [(&str, Why); 67] = [
     ("factory-api method OrderSet::args", Why::Internal),
     ("factory-api fn factory::update_args", Why::Internal),
     ("factory-api fn factory::update_pending_args", Why::Internal),
-    // The pins of a factory's labels: the builder of `tehas labels` and
-    // the reader of the file it writes, which only provision's create and
-    // upgrade use, after the labels are made on the upstream's path.
+    // The pins of a factory's labels: the builder of `tehas labels`, which
+    // only provision's create and upgrade use, after the labels are made on
+    // the upstream's path.
     ("factory-api fn factory::labels_args", Why::Internal),
-    ("factory-api const factory::LABEL_PINS", Why::Internal),
-    ("factory-api fn factory::pins_label", Why::Internal),
     ("factory-api fn factory::state_pack_args", Why::Internal),
     ("factory-api fn factory::state_unpack_args", Why::Internal),
     ("factory-api fn disk_cycles_args", Why::Internal),
