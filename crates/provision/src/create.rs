@@ -5413,7 +5413,13 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, None, say)
+            apply(runner, &m, ids, &src, None, say)?;
+            if !upgrade && client.on() {
+                // After the install, which set the instance up: the labels
+                // made above are pinned only by the factory's own command.
+                pin_labels(runner, &m, ids, "create", say)?;
+            }
+            Ok(())
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given. The release's console checks each
@@ -5660,6 +5666,12 @@ pub fn install<R: Runner>(
                 mcp,
             };
             apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)?;
+            if !upgrade && client.on() {
+                // After `tehas setup`, which set the instance up: the
+                // labels made above are pinned only by the factory's own
+                // command.
+                pin_labels(runner, &m, ids, "create", say).map_err(after_root)?;
+            }
             // Once, after the setup of its own create, the factory is
             // asked whether its record holds the project's id, the
             // answer it gives ending the command with the line naming
@@ -5675,6 +5687,63 @@ pub fn install<R: Runner>(
             Ok(())
         }
     }
+}
+
+/// How long `tehas labels` may take: a read of the repository's labels, a
+/// write for each one it lacks and a second read.
+const LABELS_BOUND: Duration = Duration::from_secs(10 * 60);
+
+/// Pin the factory's labels once industry has made them on the adapter
+/// upstream's path: `tehas labels` as the factory's user, with its `env.sh`
+/// and so the instance as tehas's own commands get them. On that path the
+/// factory's own install and update leave the labels, and so their pins,
+/// to industry; with no pin of the ready label the factory's credit judge
+/// refuses every application of it and starts no work. Its exit 0 means
+/// every granting label is pinned (the factory saves each pin before it
+/// returns), so industry reads none of its files (AGENTS.md rule 1). A
+/// `tehas labels` that does not exit 0 (78 when its tickets handle cannot
+/// open or its pins cannot be read, 1 otherwise), or does not end within
+/// [`LABELS_BOUND`], stops the command with what to run: it never ends as
+/// if the factory could start work. Every release that takes the
+/// upstream pins in `tehas labels` (from v2.1.0-beta.3, [`takes_upstream`]),
+/// so it runs wherever industry made the labels. `verb` is the command a
+/// person runs again: `create` or `upgrade`.
+pub(crate) fn pin_labels<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    verb: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use factory_api::factory::labels_args;
+    use queue::ticket::READY;
+    let (name, user) = (m.name, m.user);
+    let home = m.home();
+    let stop = |why: String| {
+        format!(
+            "{name}: its labels are made, but {why}: its credit judge refuses every {READY} \
+             until the factory pins it, so no work starts and the {verb} \
+             did not finish. Run `tehas labels` as {user} on the machine of {name} and see that \
+             it exits 0, or run `industry factory {verb} {name}` again"
+        )
+    };
+    say("pin the labels (tehas labels)");
+    let script = crate::incus::factory::installed_tehas_script(&home, &labels_args().join(" "));
+    let run = ended_at(
+        m.user_run(ids, &home, &["bash", "-c", &script])?,
+        LABELS_BOUND,
+    );
+    let ran = m
+        .exec(runner, &run)
+        .map_err(|e| stop(format!("`tehas labels` could not run ({e})")))?;
+    if !ran.ended.ok() {
+        return Err(stop(format!(
+            "`tehas labels` did not pin them ({})",
+            ran.failure()
+        )));
+    }
+    say("the labels are pinned: `tehas labels` exited 0");
+    Ok(())
 }
 
 /// Write `bytes` to a new file at `path` only its owner can read. An error
@@ -6792,6 +6861,35 @@ mod tests {
             "proof: the fetch read {repo} at {} as a stranger, checked it whole and \
              unpacked its installer",
             pin.tag
+        );
+    }
+
+    /// A run as the factory's user: root starts runuser by its whole path,
+    /// and the user's tool folders reach the command only after the
+    /// switch, never the `PATH` root's own program is found on.
+    #[test]
+    fn a_factory_users_run_starts_its_root_program_by_whole_path() {
+        use crate::incus::argv::{Project, exec, tests::assert_root_starts_by_whole_path};
+        let m = super::Machine {
+            name: "a",
+            user: "tehas",
+            image: "images:debian/13",
+            cpus: 1,
+            memory_gib: 1,
+        };
+        let ids = crate::machines::Ids {
+            uid: 1001,
+            gid: 1001,
+        };
+        let run = m
+            .user_run(ids, "/home/tehas", &["tehas", "status"])
+            .unwrap();
+        let argv = exec(&Project::default(), "a", &run).unwrap().argv();
+        assert_root_starts_by_whole_path(&argv, "/home/tehas");
+        assert!(
+            argv.iter()
+                .any(|w| w.starts_with("PATH=/home/tehas/tehas/bin:")),
+            "the user's tools reach the command: {argv:?}"
         );
     }
 }

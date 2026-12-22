@@ -236,6 +236,9 @@ impl Default for Fake {
                 Who::Root => None,
             }
         });
+        // The factory's `tehas labels` pins every label, the ready one
+        // among them, unless a test says otherwise.
+        common::factory_labels(&port, 0, "");
         Fake {
             answers: RefCell::default(),
             calls: RefCell::default(),
@@ -2145,7 +2148,9 @@ fn a_tree_of_a_user_has_the_modes_of_the_host() {
     // Who runs it in the machine is cut out: the rest runs here.
     let script = line.last().unwrap();
     let (feed, into) = script.split_once(" | ").unwrap();
-    let (_, take) = into.split_once("'runuser' '-u' 'tehas' '--' ").unwrap();
+    let (_, take) = into
+        .split_once("'/usr/sbin/runuser' '-u' 'tehas' '--' ")
+        .unwrap();
     let here = format!("{feed} | {take}");
     let ended = Command::new("bash")
         .args(["-c", "umask 077; eval \"$1\"", "x", &here])
@@ -9741,7 +9746,7 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
       die "could not take the fetch-only timer of the instance $id out"
   fi
   if [ "$plug_no_ad" = 1 ]; then
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
@@ -9869,11 +9874,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "79585b452d48f9a1643673ad3d658c222897e3b41851e306f7bf6ddbba023d6a",
+        "00f1a041dfdc5945006911ce77564f75fd031f42e4e4845963d229be3c1c6f31",
     ),
     (
         "host/versions.env",
-        "1ebfd27aca7ca979d87756c8f65124a69d2100c9a9c2ab9e0fe1b950b59a6599",
+        "2b3adacc6831b9c03a28d0f01400d9504e05bcfbdb6382440b8da2bbcf5ef60e",
     ),
 ];
 
@@ -11157,6 +11162,10 @@ fn a_direct_create_asks_nothing_of_the_labels() {
     run_create(&fake, &d, &d.release()).expect("the create reaches its end");
     assert!(fake.labels.asks().is_empty(), "{:#?}", fake.labels.asks());
     assert!(
+        common::labels_runs(&fake.port).is_empty(),
+        "the factory pins its own labels on the direct path"
+    );
+    assert!(
         !fake
             .calls()
             .iter()
@@ -11334,6 +11343,97 @@ fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
         site < push && site < root,
         "the labels come before the install: {calls:#?}"
     );
+}
+
+/// The factory's user, as the create's runs as that user name it.
+fn the_factory_user() -> Who {
+    Who::User {
+        name: tehas(),
+        session: Some(USER_IDS.uid),
+    }
+}
+
+/// The labels industry made on the upstream's path are pinned by the
+/// factory's own `tehas labels`, run as its user through its `env.sh`
+/// once `tehas setup` has set the instance up: without the ready label's
+/// pin the factory's credit judge refuses every person's ready label and
+/// starts no work.
+#[test]
+fn an_upstream_create_pins_the_labels_as_the_factory_user_after_the_setup() {
+    let d = Dirs::new();
+    let (fake, r) = upstream_create(&d);
+    r.expect("the create reaches its end");
+    assert_eq!(
+        common::labels_runs(&fake.port),
+        [the_factory_user()],
+        "once, as the factory's user"
+    );
+    let calls = fake.calls();
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let setup = holding(&calls, "/bin/tehas setup ").expect("setup ran");
+    let labels = holding(
+        &calls,
+        "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
+    )
+    .expect("tehas labels ran through the factory's env.sh");
+    assert!(
+        site < setup && setup < labels,
+        "made, set up, pinned: {calls:#?}"
+    );
+}
+
+/// From a checkout the pins come after the install, which sets the
+/// instance up there, as the factory's user too.
+#[test]
+fn an_upstream_create_from_a_checkout_pins_the_labels_after_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    assert_eq!(common::labels_runs(&fake.port), [the_factory_user()]);
+    let calls = fake.calls();
+    let install = holding(&calls, "./install.sh --check").expect("the install ran");
+    let labels = holding(&calls, "/tehas/bin/tehas labels").expect("tehas labels ran");
+    assert!(install < labels, "after the install: {calls:#?}");
+}
+
+/// A `tehas labels` that fails (78 when its tickets handle cannot open, 1
+/// when a label is left unpinned) stops the create with what to run: it
+/// never ends as if the factory could start work.
+#[test]
+fn a_create_whose_labels_are_not_pinned_stops_with_the_command_to_run() {
+    for (exit, said, why) in [
+        (
+            78,
+            "console labels: no tickets handle",
+            "exit 78: console labels: no tickets handle",
+        ),
+        (
+            1,
+            "tehas labels: not pinned",
+            "exit 1: tehas labels: not pinned",
+        ),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = fresh_release_machine();
+        publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+        *fake.words.borrow_mut() = Some(upstream_open());
+        common::factory_labels(&fake.port, exit, said);
+        let e = run_create(&fake, &d, &s).expect_err("the create stops");
+        assert!(e.contains(why), "the why: {e}");
+        assert!(e.contains(queue::ticket::READY), "{e}");
+        assert!(e.contains("no work starts"), "{e}");
+        assert!(
+            e.contains("Run `tehas labels` as tehas on the machine of acme-web"),
+            "the command to run: {e}"
+        );
+        assert!(
+            e.contains("`industry factory create acme-web` again"),
+            "{e}"
+        );
+        assert_eq!(common::labels_runs(&fake.port), [the_factory_user()]);
+    }
 }
 
 /// Each of the road's two calls, refused, stops the create before a

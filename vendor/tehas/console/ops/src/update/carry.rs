@@ -549,8 +549,8 @@ mod tests {
     use super::{judge, pause_door, remove_old_token_dirs, setting_line, TOKEN_DIRS};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use tehas_core::adapter_fails;
     use tehas_core::carry;
-    use tehas_core::github_fails;
     use tehas_core::home::{Home, State};
     use tehas_core::settings::load::{load, Host, Sourced, Vars};
 
@@ -683,7 +683,7 @@ mod tests {
         let at = 1_700_000_000_i64;
         let line = "1700000000\tfail\n";
         std::fs::write(state.join("github-failures"), line).unwrap();
-        let writes = Home::new(home).state(State::GithubWrites);
+        let writes = Home::new(home).state(State::AdapterWrites);
         std::fs::write(state.join("github-writes.log"), "one write\n").unwrap();
         for row in carry::rows() {
             if TOKEN_DIRS.contains(&row.new) {
@@ -704,8 +704,8 @@ mod tests {
         std::fs::create_dir_all(&old_release).unwrap();
         std::fs::write(old_release.join("token"), "ghs_a_token").unwrap();
         // The failures file answers old; a write goes only to the new file.
-        assert_eq!(github_fails::recent(home, at + 1).count, 1);
-        github_fails::note_label(home, at + 2, "fail");
+        assert_eq!(adapter_fails::recent(home, at + 1).count, 1);
+        adapter_fails::note_label(home, at + 2, "fail");
         assert!(state.join("adapter-failures").exists());
         let old_fails = state.join("github-failures");
         assert_eq!(std::fs::read_to_string(&old_fails).unwrap(), line);

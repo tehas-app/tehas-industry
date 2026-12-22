@@ -575,7 +575,10 @@ fn gate(asked: &Asked) -> u8 {
         0 if asked.mode == Mode::Check => NO_LOCK,
         // The ids before anything moves: a login that changed hands stops
         // the update, and --accept-id is the person's word that it did not.
-        0 if asked.mode == Mode::Update => the_ids_and_the_pin(&asked.accept),
+        0 if asked.mode == Mode::Update => match the_ids_and_the_pin(&asked.accept) {
+            0 => crate::ids::give_the_bot_its_identity_here(),
+            rc => rc,
+        },
         rc => rc,
     }
 }

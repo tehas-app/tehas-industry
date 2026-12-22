@@ -188,7 +188,7 @@
    "--cwd",
    "/",
    "--",
-   "runuser",
+   "/usr/sbin/runuser",
    "-u",
    "tehas",
    "--",

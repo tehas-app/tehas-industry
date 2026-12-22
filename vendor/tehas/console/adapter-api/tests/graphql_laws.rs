@@ -2004,6 +2004,77 @@ fn the_adapter_gives_a_list_only_of_its_declared_type() {
     );
 }
 
+/// The gate of a search whose page size the port call fills as `first`,
+/// begun, and what it answered the adapter's request.
+fn search_paged(first: &str) -> (Gate<FakeWire, FakeKeys>, Result<Answer, Error>) {
+    let r = route(
+        op("SearchIssues", Kind::Query, SEARCH),
+        false,
+        vec![
+            (
+                s("q"),
+                Var::Argument(Type::Text(256), Some(s("repo:acme/widgets is:issue"))),
+            ),
+            arg("first", Type::Number, first),
+        ],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let got = g.request(post(&named("SearchIssues")));
+    (g, got)
+}
+
+/// A page the port call asks past the site's limit is refused before
+/// its first byte, and the words name the limit and the size asked.
+#[test]
+fn a_page_the_call_asks_past_the_limit_is_refused_before_it_is_sent() {
+    let (g, got) = search_paged("101");
+    assert_eq!(refused(got), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+    let words = g.page_refused().expect("the refusal has its words");
+    assert!(
+        words.contains("at most 100") && words.contains("asked 101"),
+        "{words}"
+    );
+}
+
+/// A page of the limit itself goes out, asked as it was given.
+#[test]
+fn a_page_of_the_limit_goes_out_as_asked() {
+    let (g, got) = search_paged("100");
+    got.unwrap();
+    assert_eq!(sent(&g, 0, "/variables/first"), "100");
+    assert_eq!(g.page_refused(), None);
+}
+
+/// The notes of a page are the adapter's to give, never the port call's:
+/// past the limit they are refused before the first byte, with the words,
+/// and the limit itself goes out as asked.
+#[test]
+fn a_page_of_notes_the_adapter_asks_past_the_limit_is_refused() {
+    let text = "query N($notes: Int) { n(last: $notes) { id } }";
+    let r = route(
+        op("N", Kind::Query, text),
+        false,
+        vec![(s("notes"), Var::Adapter(Type::Number))],
+    );
+    let mut g = gate();
+    g.begin(call(vec![r], 0), soon(), None).unwrap();
+    let give = |n: u64| {
+        post(&serde_json::json!({"operation": "N", "variables": {"notes": n}}).to_string())
+    };
+    assert_eq!(refused(g.request(give(101))), Rule::Body);
+    nothing_sent(&g, Rule::Body);
+    let words = g.page_refused().expect("the refusal has its words");
+    assert!(
+        words.contains("at most 100") && words.contains("asked 101"),
+        "{words}"
+    );
+    g.request(give(100)).unwrap();
+    assert_eq!(sent(&g, 0, "/variables/notes"), "100");
+    assert_eq!(g.page_refused(), None);
+}
+
 /// The reach's locator words hold beside the host's own: a port
 /// argument's variable named beside one of them never begins, where the
 /// same name without the reach's word does.

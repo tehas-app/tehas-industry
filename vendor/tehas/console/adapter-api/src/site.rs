@@ -1048,16 +1048,18 @@ impl p::Site for AdapterSite {
     }
 
     fn until(&self, until: p::At) -> Arc<dyn p::Site> {
-        // A view of a view keeps the earlier of the two deadlines.
-        let until = match self.view.until {
-            Some(prev) if prev.secs() <= until.secs() => prev,
-            _ => until,
+        // A view of a view keeps the earlier of the two deadlines, and the
+        // names the first asked.
+        let (until, names) = match self.view.until {
+            Some(prev) if prev.secs() <= until.secs() => (prev, self.view.names.kept()),
+            Some(_) => (until, self.view.names.kept()),
+            None => (until, Names::default()),
         };
         Arc::new(AdapterSite {
             view: Arc::new(SiteView {
                 inner: self.view.inner.clone(),
                 until: Some(until),
-                names: Names::default(),
+                names,
             }),
         })
     }

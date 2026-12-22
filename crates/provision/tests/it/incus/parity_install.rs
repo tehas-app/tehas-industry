@@ -37,12 +37,20 @@ const CONFIG: &str = "/home/tehas/.config/tehas";
 
 /// A command as the factory's user in `cwd`, as create's `as_user` wrote it.
 fn user(cwd: &str, cmd: &str) -> String {
+    // A limit in the machine comes first, the user's environment after it.
+    let (limit, cmd) = match cmd.strip_prefix("timeout ") {
+        Some(rest) => {
+            let mut w = rest.splitn(3, ' ');
+            let (kill, secs) = (w.next().unwrap(), w.next().unwrap());
+            (format!("timeout {kill} {secs} "), w.next().unwrap())
+        }
+        None => (String::new(), cmd),
+    };
     format!(
-        "incus exec a --cwd {cwd} --env XDG_RUNTIME_DIR=/run/user/1001 \
-         --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-         --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
-         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-         -- runuser -u tehas -- {cmd}"
+        "incus exec a --cwd {cwd} -- /usr/sbin/runuser -u tehas -- {limit}/usr/bin/env \
+         XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+         PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+         /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cmd}"
     )
 }
 
@@ -58,7 +66,7 @@ fn quoted(line: &str) -> String {
 fn pushed(from: &str, to: &str) -> String {
     format!(
         "bash -c exec incus {} '{}' {} < '{from}'",
-        quoted("exec a --cwd / -- runuser -u tehas -- sh -c"),
+        quoted("exec a --cwd / -- /usr/sbin/runuser -u tehas -- sh -c"),
         provision::PUT_AS_USER_SH,
         quoted(&format!("put {to} 0600"))
     )
@@ -69,7 +77,7 @@ fn pushed_tree(to: &str) -> String {
     format!(
         "bash -c set -o pipefail; tar -cf - -C '/tmp/x' -- 'platform' | incus {}",
         quoted(&format!(
-            "exec a --cwd / -- runuser -u tehas -- tar -xpf - -C {to}"
+            "exec a --cwd / -- /usr/sbin/runuser -u tehas -- tar -xpf - -C {to}"
         ))
     )
 }
@@ -934,14 +942,15 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
         HOME,
         "/home/tehas/tehas/current/libexec/console settings rules --json",
     );
-    let valid = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/user/1001 \
-                 --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
-                 --env PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
+    let valid = "incus exec a --cwd /home/tehas -- /usr/sbin/runuser -u tehas -- /usr/bin/env \
+                 XDG_RUNTIME_DIR=/run/user/1001 \
+                 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+                 PATH=/home/tehas/tehas/bin:/home/tehas/.local/bin:/home/tehas/.cargo/bin:\
                  /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                 --env TEHAS_HOME=/home/tehas/tehas \
-                 --env TEHAS_INSTANCE_DIR=/home/tehas/.config/tehas/instance \
-                 --env TEHAS_WORK_REPO=/home/tehas/tehas/repos/web \
-                 -- runuser -u tehas -- /home/tehas/tehas/current/libexec/console settings valid";
+                 TEHAS_HOME=/home/tehas/tehas \
+                 TEHAS_INSTANCE_DIR=/home/tehas/.config/tehas/instance \
+                 TEHAS_WORK_REPO=/home/tehas/tehas/repos/web \
+                 /home/tehas/tehas/current/libexec/console settings valid";
     let pushed = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n";
     let check = |r: &Rec| {
         let mut said = Vec::new();
@@ -1001,10 +1010,10 @@ fn the_settings_check_reads_the_pushed_copy_as_the_shell_does() {
         &format!("{CURRENT}/libexec/console settings rules --json"),
     );
     let valid = user(HOME, &format!("{CURRENT}/libexec/console settings valid")).replace(
-        " -- runuser",
+        &format!(" {CURRENT}/"),
         &format!(
-            " --env TEHAS_HOME={HOME}/tehas --env TEHAS_INSTANCE_DIR={CONFIG}/instance \
-             --env TEHAS_WORK_REPO={HOME}/tehas/repos/web -- runuser"
+            " TEHAS_HOME={HOME}/tehas TEHAS_INSTANCE_DIR={CONFIG}/instance \
+             TEHAS_WORK_REPO={HOME}/tehas/repos/web {CURRENT}/"
         ),
     );
     let pushed = "TEHAS_REPO=acme/web\ncat >/dev/null <<EOF\nTEHAS_CONTROL_ISSUE=1\nEOF\n";

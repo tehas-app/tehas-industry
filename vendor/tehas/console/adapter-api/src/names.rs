@@ -13,8 +13,11 @@
 //! that gives one call a time makes a view for it, opens its handles there
 //! and makes the call, and each of those questions carries the addresses.
 //! Asking at each of them spent the time of the call on the resolver. The
-//! next view asks anew, so a name that moved is seen by the next call. It
-//! is never older than [`KEPT`], and no other site, lender or view sees it.
+//! next view asks anew, so a name that moved is seen by the next call. A
+//! view made of a view with a deadline takes the answer with it: a caller
+//! asks the names on a view of the host's own bound, and the time it gives
+//! the call on the view made of it is not spent on the resolver. An answer
+//! is never older than [`KEPT`], and no other site or lender sees it.
 
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
@@ -83,12 +86,20 @@ pub(crate) enum For {
 pub(crate) struct Names(Mutex<Option<Round>>);
 
 /// One asking of the names: when it began, and what answered since.
+#[derive(Clone)]
 struct Round {
     began: Instant,
     got: Resolved,
 }
 
 impl Names {
+    /// The answer of this view for a view made of it, while it serves.
+    pub(crate) fn kept(&self) -> Names {
+        let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let round = held.as_ref().filter(|r| r.began.elapsed() < KEPT).cloned();
+        Names(Mutex::new(round))
+    }
+
     /// The addresses for one question of the view, asked of `keys` where
     /// the view has none yet. A name without an answer is never kept as
     /// answered: the next call asks for it again, and for it alone. The

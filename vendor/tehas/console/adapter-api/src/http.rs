@@ -115,6 +115,22 @@ pub struct Gate<W, K> {
     records: Vec<Record>,
     /// The requests of the pass answered without being sent.
     unsent: u32,
+    /// The page size the last request asked past [`PAGE_MOST`], when the
+    /// gate refused it for that.
+    paged: Option<u64>,
+}
+
+/// The most items a graphql read may ask a page. GitHub gives at most 100
+/// and refuses the whole query of one that asks more (an answer of 200
+/// whose errors say `EXCESSIVE_PAGINATION`), so the gate refuses it first.
+pub const PAGE_MOST: u64 = 100;
+
+/// The variables of a graphql read that size its pages.
+const PAGE_SIZES: [&str; 2] = ["first", "notes"];
+
+/// The words of a read refused for asking `asked` items a page.
+pub fn page_words(asked: u64) -> String {
+    format!("the site gives at most {PAGE_MOST} items a page; the read asked {asked}")
 }
 
 /// The port call in flight, and what it has spent.
@@ -443,13 +459,48 @@ impl<K: Keys> std::io::Write for HeldBack<'_, K> {
 /// argument not of its type; or for a search string (the reach's search
 /// rule `search`) that is not one of its `one_repository` of
 /// `repository`, or with no repository. `Route` for a name no route of
-/// `routes` sends.
+/// `routes` sends. A page asked past [`PAGE_MOST`], whoever filled it,
+/// is `Body` too, with the size it asked.
 fn operation_body<'a>(
+    routes: impl Iterator<Item = &'a Route>,
+    body: Option<&[u8]>,
+    repository: Option<&str>,
+    reach: Option<&Reach>,
+) -> Result<(&'a Route, Vec<u8>), Unfit> {
+    let (r, sent, asked) =
+        operation_request(routes, body, repository, reach).map_err(Unfit::Rule)?;
+    if let Some(asked) = asked.filter(|n| *n > PAGE_MOST) {
+        return Err(Unfit::Page(asked));
+    }
+    Ok((r, sent))
+}
+
+/// Why the gate refuses a graphql body: a rule, or the page size it
+/// asked past [`PAGE_MOST`], which the adapter is told as `Body`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unfit {
+    Rule(Rule),
+    Page(u64),
+}
+
+impl Unfit {
+    fn rule(self) -> Rule {
+        match self {
+            Unfit::Rule(r) => r,
+            Unfit::Page(_) => Rule::Body,
+        }
+    }
+}
+
+/// The graphql route of `routes` a request's `body` names, the body the
+/// host sends for it, and the largest page size it asks, as
+/// [`operation_body`] reads them.
+fn operation_request<'a>(
     mut routes: impl Iterator<Item = &'a Route>,
     body: Option<&[u8]>,
     repository: Option<&str>,
     reach: Option<&Reach>,
-) -> Result<(&'a Route, Vec<u8>), Rule> {
+) -> Result<(&'a Route, Vec<u8>, Option<u64>), Rule> {
     use serde_json::Value;
     let Some(Value::Object(mut top)) = body.and_then(|b| serde_json::from_slice(b).ok()) else {
         return Err(Rule::Body);
@@ -546,6 +597,10 @@ fn operation_body<'a>(
         };
         vars.insert(k.clone(), value);
     }
+    let asked = PAGE_SIZES
+        .iter()
+        .filter_map(|k| vars.get(*k).and_then(Value::as_u64))
+        .max();
     let search = reach.and_then(|r| r.search.as_ref());
     for k in searches {
         match (vars.get(k), repository) {
@@ -560,7 +615,7 @@ fn operation_body<'a>(
         "variables": vars,
     });
     serde_json::to_vec(&sent)
-        .map(|b| (r, b))
+        .map(|b| (r, b, asked))
         .map_err(|_| Rule::Body)
 }
 
@@ -575,7 +630,7 @@ pub(crate) fn fuzz_operation_body<'a>(
     repository: Option<&str>,
     reach: Option<&Reach>,
 ) -> Result<(&'a Route, Vec<u8>), Rule> {
-    operation_body(routes, body, repository, reach)
+    operation_body(routes, body, repository, reach).map_err(Unfit::rule)
 }
 
 #[cfg(any(feature = "fuzzing", test))]
@@ -914,7 +969,14 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             call: None,
             records: Vec::new(),
             unsent: 0,
+            paged: None,
         }
+    }
+
+    /// The words of the last request, where the gate refused it for
+    /// asking more than [`PAGE_MOST`] items a page.
+    pub fn page_refused(&self) -> Option<String> {
+        self.paged.map(page_words)
     }
 
     /// The gate's set of formed ids: the one the process shares by
@@ -1136,7 +1198,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     }
 
     /// `req` held to the grant and the call in flight, and built.
-    fn check(&self, req: &Outbound) -> Result<Built, Error> {
+    fn check(&mut self, req: &Outbound) -> Result<Built, Error> {
         let refused = |r| Err(Error::Refused(r));
         let Some(f) = &self.call else {
             return refused(Rule::NoCall);
@@ -1184,7 +1246,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 let repository = self.repository.as_deref();
                 match operation_body(routes, req.body.as_deref(), repository, self.grant.reach()) {
                     Ok((route, body)) => (route, Some(body)),
-                    Err(rule) => return refused(rule),
+                    Err(unfit) => {
+                        if let Unfit::Page(asked) = unfit {
+                            self.paged = Some(asked);
+                        }
+                        return refused(unfit.rule());
+                    }
                 }
             }
         };
@@ -2511,6 +2578,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
     /// `Host::request`, with the sink's stream when there is one.
     fn request_to(&mut self, req: Outbound, sink: Option<&mut Sink<'_>>) -> Result<Answer, Error> {
         let started = Instant::now();
+        self.paged = None;
         match self.check(&req) {
             Ok(b) => self.send(&req, b, started, sink),
             Err(e) => {
@@ -2749,7 +2817,8 @@ mod tests {
                     repository,
                     Some(&reach()),
                 )
-                .map(|_| ()),
+                .map(|_| ())
+                .map_err(Unfit::rule),
                 Err(Rule::Body),
                 "{text:?}"
             );

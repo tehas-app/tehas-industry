@@ -435,6 +435,9 @@ impl Default for Port {
                 _ => None,
             },
         );
+        // The factory's `tehas labels` pins every label, the ready one
+        // among them, unless a test says otherwise.
+        common::factory_labels(&m, 0, "");
         Port(m)
     }
 }
@@ -7295,7 +7298,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "carry.rs",
-        "48c90a79f9b750ad3da559f8f06677ba59d82831e33899156d2d2807e870c37a",
+        "0da47524395d720e21b07ad4046e4debd0a1b1f84f798675c24d4841efe52184",
     ),
     (
         "checkout.rs",
@@ -7315,7 +7318,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "finish.rs",
-        "280a9ba76832ca6104fe6fa077f6edd016167c2fa35f2738e7a79065415fdff4",
+        "ed0374d21ba0b607e4ee1937ef9f53436292787828c6bac38a2d6cadf3951fec",
     ),
     (
         "host.rs",
@@ -7339,7 +7342,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "0814da42b3d5daceffa28be6fe77ec3060842645475efb43c1ab1074655774c0",
+        "b577192a61f2248be5bc747a4d8e384ecb9cb27865708777f3fffe9f6fb084c2",
     ),
     (
         "pages.rs",
@@ -7355,7 +7358,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "0e60841c9ef116c257492d5d8310c0498d0d448d878ac1a9dfdd1dac395e49a8",
+        "bb959e8cfb4c973707a9aac3dc9b93fe72edd41dec3bd4af28fd660cc0fc5ae7",
     ),
     (
         "rehearsal.rs",
@@ -7363,15 +7366,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "a9c041ac9ffba03872cde3b57935eadcd0a36bbe5e064daa047b10556979ef71",
+        "b4c4bef5b7f2c3df4212c2cb86f2f3341b89d44331463a4ef4d26508d9b12bba",
     ),
     (
         "report.rs",
-        "97cd6fc53cf2bb5ca8f8b4eb10c9a6ddcffefba373ef516de41ac72afda8b653",
+        "4b076d1b08e5c266706cadb4a2889ed923f6ba11c71ca33d06b242126ce7ac19",
     ),
     (
         "retired.list",
-        "e7251681004955cebd7aebda4b59761a745153d04614e2288a0e494fd9fc5c6d",
+        "ac2135dd8ce1807b3727dbe6616bd51be14ada8eb6acb7b4e1a7e29d95b2ab4b",
     ),
     (
         "root.rs",
@@ -7383,7 +7386,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sandbox.rs",
-        "db6afac21f39aaeb98d5c96e982216eb37f63492a259313304aa159c8b1b038b",
+        "6887a99aac19ac0241610d2587bb0736cd63c810f3549f69905adcd5bb27d2ea",
     ),
     (
         "sources.rs",
@@ -7407,7 +7410,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "way.rs",
-        "4e54168e96b2b547c1b065864dbefe6e67fc147f06486a5c90e66da12ed9baa1",
+        "121814b85c4ff78ae82841d7ca286c2999a419f2104fd822760064d99d9dca7c",
     ),
 ];
 
@@ -9002,6 +9005,74 @@ async fn an_upstream_upgrade_makes_the_labels_after_the_install_and_before_the_u
     );
 }
 
+/// The factory's user, as the upgrade's runs as that user name it.
+fn the_factory_user() -> Who {
+    Who::User {
+        name: UserName::new("tehas").unwrap(),
+        session: Some(1001),
+    }
+}
+
+/// The labels the upgrade made on the upstream's path are pinned by the
+/// factory's own `tehas labels`, as its user through its `env.sh`, before
+/// the undrain: a cycle after it counts a person's ready label.
+#[tokio::test]
+async fn an_upstream_upgrade_pins_the_labels_as_the_factory_user_before_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    assert_eq!(common::labels_runs(f.port()), [the_factory_user()]);
+    in_order(
+        &f.calls(),
+        &[
+            "github site acme/a as app 1",
+            "/home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas labels",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// A `tehas labels` that fails stops the upgrade with what to run, the
+/// factory left drained and the undrain named, as the other failures after
+/// the drain do.
+#[tokio::test]
+async fn an_upgrade_whose_labels_are_not_pinned_stays_drained_and_names_what_to_run() {
+    for (exit, why) in [(78, "exit 78"), (1, "exit 1")] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(upstream_open());
+        publish(&f, "v2.31.0");
+        runs_on(&f, &upstream_block());
+        common::factory_labels(f.port(), exit, "");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.contains(why), "the why: {e}");
+        assert!(e.contains(queue::ticket::READY), "{e}");
+        assert!(e.contains("no work starts"), "{e}");
+        assert!(
+            e.contains("Run `tehas labels` as tehas on the machine of a"),
+            "the command to run: {e}"
+        );
+        assert!(e.contains("`industry factory upgrade a` again"), "{e}");
+        assert!(
+            e.contains("industry factory undrain a"),
+            "the undrain is named: {e}"
+        );
+        assert!(
+            !f.calls().iter().any(|c| c.contains("tehas@a limit clear")),
+            "never undrained: {:#?}",
+            f.calls()
+        );
+    }
+}
+
 /// When the port's write refuses, the upgrade stops with the named cause
 /// (the labels, the repository and the port's own why), the factory
 /// drained: as the other failures after the drain do, it names the
@@ -9181,6 +9252,10 @@ async fn a_direct_upgrade_asks_nothing_of_the_labels() {
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap_or_else(|e| panic!("a direct upgrade stands: {e:?}\nsaid: {said:#?}"));
     assert!(f.labels.asks().is_empty(), "{:#?}", f.labels.asks());
+    assert!(
+        common::labels_runs(f.port()).is_empty(),
+        "the factory pins its own labels on the direct path"
+    );
     assert!(
         !f.calls().iter().any(|c| c.contains("github site acme/a")),
         "{:#?}",

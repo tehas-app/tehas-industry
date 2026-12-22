@@ -739,6 +739,15 @@ pub fn update_pending_args() -> Vec<String> {
     words(&["update", "--pending"])
 }
 
+/// The arguments after `tehas` for `tehas labels`: make the labels the
+/// factory's table names that its repository lacks, then pin each granting
+/// label to its id. It exits 0 only when every granting label is pinned
+/// (it saves each pin before it returns), 78 when its pins cannot be read
+/// or the tickets handle cannot open, and 1 otherwise.
+pub fn labels_args() -> Vec<String> {
+    words(&["labels"])
+}
+
 /// The arguments after `tehas` for `tehas limit --json`.
 pub(crate) fn limit_args() -> Vec<String> {
     words(&["limit", "--json"])

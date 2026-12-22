@@ -913,3 +913,41 @@ fn signer(proof: &provision::releases::Proof) -> String {
     let claims: serde_json::Value = serde_json::from_slice(&claims).unwrap();
     claims["iss"].as_str().unwrap().to_owned()
 }
+
+/// The factory's `tehas labels` on `port`, as its user runs it through
+/// its `env.sh`: it exits `exit` saying `said`, and exit 0 means every
+/// granting label is pinned. Given last, it answers before every guest
+/// given before it.
+pub fn factory_labels(port: &provision::FakeMachines, exit: i32, said: &str) {
+    let said = said.to_owned();
+    port.guest(move |_, run, _, _| {
+        let [flag, script] = run.cmd.args() else {
+            return None;
+        };
+        if run.cmd.program() != "bash" || flag != "-c" {
+            return None;
+        }
+        script
+            .ends_with("/tehas/bin/tehas labels")
+            .then(|| provision::Ran {
+                ended: provision::Ended::Exit(exit),
+                stdout: Vec::new(),
+                said: said.clone(),
+            })
+    });
+}
+
+/// The runs of `tehas labels` the port was asked, each with who ran it.
+pub fn labels_runs(port: &provision::FakeMachines) -> Vec<provision::Who> {
+    port.calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            provision::Call::Exec(_, run, _)
+                if words(&run).ends_with("/tehas/bin/tehas labels") =>
+            {
+                Some(run.who)
+            }
+            _ => None,
+        })
+        .collect()
+}

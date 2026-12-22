@@ -207,12 +207,12 @@ fn fix(repo: &str, upstream: bool) -> Vec<String> {
         // upstream's own, installed where the upstream mints.
         return vec![
             format!("  The cycle token is minted through the adapter host, narrowed to {repo} with Contents and Pull requests write and Issues read."),
-            format!("  The upstream mints it from its own GitHub App, installed where the upstream mints: install that app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
-            "  With an upstream named the cycle token is minted through the adapter host: tehasbot adapter-token --cycle answers it or says the cause, and --check asks the App alone and has no route through an upstream; then run tehas update --check again.".to_string(),
+            format!("  The upstream mints it from its own app, installed where the upstream mints: install that app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
+            "  With an upstream named the cycle token is minted through the adapter host: tehasbot adapter-token --cycle answers it or says the cause, and --check asks the adapter's app alone and has no route through an upstream; then run tehas update --check again.".to_string(),
         ];
     }
     vec![
-        format!("  The cycle token is the GitHub App's, narrowed to {repo} with Contents and Pull requests write and Issues read."),
+        format!("  The cycle token is that of the adapter's app, narrowed to {repo} with Contents and Pull requests write and Issues read."),
         format!("  Install the app on {repo} with those permissions, under the account that owns {repo}, and accept the permissions it asks for; a ruleset must let it push tehas/ branches."),
         "  tehasbot adapter-token --cycle --check says what the token reaches; then run tehas update --check again.".to_string(),
     ]
@@ -456,14 +456,14 @@ mod tests {
             (
                 1,
                 "",
-                "tehas: GitHub's answer for the app's token held no token and expiry\n",
+                "tehas: the code host's answer for the app's token held no token and expiry\n",
             ),
         ]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
         assert_eq!(
             got,
             Proof::NoToken(vec![
-                "tehas: GitHub's answer for the app's token held no token and expiry".into()
+                "tehas: the code host's answer for the app's token held no token and expiry".into()
             ])
         );
         assert_eq!(sh.asked.len(), 2);
@@ -471,7 +471,8 @@ mod tests {
             lines(&got, "a/b", false)[..2],
             [
                 "Cycle token:  CANNOT PUSH (the app made no cycle token)".to_string(),
-                "    tehas: GitHub's answer for the app's token held no token and expiry".into()
+                "    tehas: the code host's answer for the app's token held no token and expiry"
+                    .into()
             ]
         );
         // A token program that exits 0 with nothing is no token either.
@@ -592,7 +593,7 @@ mod tests {
         // own, and the install line names the App that stands at the
         // upstream, installed where the upstream mints.
         assert!(
-            up.iter().all(|l| !l.contains("GitHub App's")),
+            up.iter().all(|l| !l.contains("that of the adapter's app")),
             "the upstream words call the token the App's: {up:?}"
         );
         assert!(

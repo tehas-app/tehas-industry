@@ -48,7 +48,7 @@ fn a_secret_reaches_no_line() {
         "--cwd",
         "/",
         "--",
-        "runuser",
+        "/usr/sbin/runuser",
         "-u",
         "tehas",
         "--",

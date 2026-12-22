@@ -639,7 +639,7 @@ fn a_factory_s_line_is_fleet_s_of_before() {
             "--cwd",
             "/home/tehas",
             "--",
-            "runuser",
+            "/usr/sbin/runuser",
             "-u",
             "tehas",
             "--",

@@ -51,8 +51,9 @@ serde_json = "1"
 # tehas-app/tehas-factory#5615): no longer the component half alone.
 sha2 = "0.10"
 # The caller's connect with a bound (src/caller.rs): std has none for a unix
-# socket.
-rustix = { version = "1", default-features = false, features = ["net", "std"] }
+# socket. The record of served calls opens with no link followed
+# (src/record.rs): std names no O_NOFOLLOW.
+rustix = { version = "1", default-features = false, features = ["fs", "net", "std"] }
 # The URL of each request `http.request` sends, built from its origin and
 # parsed again before it goes (src/http.rs). The component half alone.
 url = { version = "2", optional = true }

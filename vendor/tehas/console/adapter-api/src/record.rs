@@ -31,12 +31,15 @@ fn plain(word: &str) -> bool {
     !word.is_empty() && word.len() <= 48 && word.bytes().all(ok)
 }
 
-/// The record's file, opened to append, the host's own alone.
+/// The record's file, opened to append, the host's own alone. A
+/// symbolic link at its name is refused, never followed: the record is
+/// written where the word names it and nowhere else.
 fn open(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)
 }
 
@@ -116,5 +119,36 @@ impl Live {
         if let Err(why) = wrote {
             eprintln!("live-calls: the record could not be written: {why}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A symbolic link at the record's name is refused, on the road a
+    /// held record opens by and on the road a line opens by: the file
+    /// it points at is never written.
+    #[test]
+    fn a_record_named_by_a_link_is_refused() {
+        let dir = std::env::temp_dir().join(format!("rec-link-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        let target = dir.join("elsewhere");
+        fs::write(&target, "").expect("the target");
+        let link = dir.join("calls.tsv");
+        std::os::unix::fs::symlink(&target, &link).expect("the link");
+        let refused = open(&link).expect_err("a link is refused");
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(rustix::io::Errno::LOOP.raw_os_error())
+        );
+        Live {
+            path: link.clone(),
+            held: None,
+        }
+        .line(1, ["code-host", "recent-releases", "console", "ok"], 1);
+        assert_eq!(fs::read_to_string(&target).expect("the target"), "");
+        assert!(fs::symlink_metadata(&link).expect("the link").is_symlink());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
