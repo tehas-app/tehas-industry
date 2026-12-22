@@ -5722,7 +5722,7 @@ pub(crate) fn pin_labels<R: Runner>(
     let stop = |why: String| {
         format!(
             "{name}: its labels are made, but {why}: its credit judge refuses every {READY} \
-             until state/labels under its TEHAS_HOME pins it, so no work starts and the {verb} \
+             until the factory pins it, so no work starts and the {verb} \
              did not finish. Run `tehas labels` as {user} on the machine of {name} and see that \
              it exits 0, or run `industry factory {verb} {name}` again"
         )
