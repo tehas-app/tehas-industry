@@ -643,6 +643,10 @@ mod tests {
         assert!(seen.len() > 60);
         assert_eq!(retired().next(), Some("bin/tehas-console.ts"));
         assert!(seen.contains("libexec/adapter-token"));
+        // The shim goes, and the copy an older bootstrap.sh put in bin stays:
+        // a version before 2.2 that the update goes back to runs it.
+        assert!(seen.contains("shim/"), "shim/ is not retired");
+        assert!(!seen.contains("bin/gh"), "bin/gh is retired");
         let home = Home::new("");
         let state = |rest: &str| format!("{}/{rest}", home.state_dir().display());
         // What outsource left: its programs, its files and its directories.
@@ -950,7 +954,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             vec!["remote: Write access to repository not granted.".into()],
         ));
         let (out, found) = said(&a, &mut o);
-        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is the GitHub App's, narrowed to acme/widget"), "{out}");
+        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is that of the adapter's app, narrowed to acme/widget"), "{out}");
         assert!(found);
     }
 
@@ -980,7 +984,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             "{out}"
         );
         assert!(
-            !out.contains("The cycle token is the GitHub App's"),
+            !out.contains("The cycle token is that of the adapter's app"),
             "{out}"
         );
         assert!(found);
@@ -992,7 +996,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         };
         let (out, found) = said(&a, &mut o);
         assert!(
-            out.contains("The cycle token is the GitHub App's, narrowed to acme/widget"),
+            out.contains("The cycle token is that of the adapter's app, narrowed to acme/widget"),
             "{out}"
         );
         assert!(!out.contains("minted through the adapter host"), "{out}");

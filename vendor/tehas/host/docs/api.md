@@ -82,7 +82,7 @@ listed here when a release has it.
    With `--only`, an issue the program leaves out waits. The order stays on
    disk through restarts until it is set again or cleared; give `--for` only
    when an order should lapse if the program stops setting it.
-   To say which issue starts at all, with no label of a GitHub account,
+   To say which issue starts at all, with no label of an account,
    approve it with [`tehas start N`](#tehas-start).
 5. Before an upgrade or a move, [`tehas drain --wait`](#tehas-drain), then
    `tehas limit clear` once it is done.
@@ -245,7 +245,7 @@ tehas status --json
 | `reasons` | Why the state is not `pass`, for a person; empty on `pass` |
 | `paused.local` | The pause flag `tehas pause` writes on this host is set |
 | `paused.label` | Always `false` from 2.0 on. Kept for the 2.x promise and removed in 3.0: read `paused.local` |
-| `readOnly` | `true` on a read-only instance (`TEHAS_READ_ONLY=on`), which writes nothing to GitHub (see [read-only](/operating#read-only)). Left out on any other instance, and by a release before the setting |
+| `readOnly` | `true` on a read-only instance (`TEHAS_READ_ONLY=on`), which writes nothing to the code host (see [read-only](/operating#read-only)). Left out on any other instance, and by a release before the setting |
 | `starts` | What the starts of a read-only instance left, from `live/status.json` as the queue's own file last wrote it: each row gives its `issue`, `how` (how the start was asked for, in the words of its record: `cycle`, `refresh`, `plan` or `refine`), `at` (when the start was made) and `workspace` (the workspace the cycle got, by name), and under `change` the pull request its cycle would have opened: `title`, `branch` and `body` (at most four thousand characters). There when the instance is read-only, as is `readOnly`, and the queue's own file holds its starts; a row is left out when it has no number or no how |
 | `testFeatures` | There while `TEHAS_TEST_FEATURES` is set where health runs or the build is a lab build, as on a lab host (see [proving a building feature on a lab host](/tools-update#proving-a-building-feature-on-a-lab-host)). Left out on any other host, and by a release before it |
 | `testFeatures.read` | `true` when this build reads the variable, which only a lab build does; `false` on a release, where it does nothing |
@@ -260,8 +260,8 @@ tehas status --json
 | `running` | The running cycles: `issue`, `title` (the issue's title, as the queue's own file `live/status.json` last wrote it in the first of its lists that names the issue, running, queued, stopped, awaiting, completed, then planned; left out when none names it or the file is not there, cannot be read, or is not valid JSON), `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
 | `last` | The factory's last start, its ending once the cycle ended, in a running cycle's row shape: the same fields as one of the `running` rows. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number is not a whole number of at least 1 |
 | `planning` | The planning turns in flight: `issue`, `turn` (the session's turn that runs, from 1) and `since` (when it started; left out for a turn started before this was kept). A session whose last turn ended in error and waits for a person is not in flight and is not here; the text summary has a line for it |
-| `demand.waiting` | Open issues that would start if there were room: `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
-| `demand.oldestWait` | Seconds since the oldest of them was labelled or asked for; left out when none waits |
+| `demand.waiting` | Open issues that would start if there were room, approved the way a start reads it: `tehas start` on the host, an approval comment where `TEHAS_COMMENT_APPROVAL` is on, `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, or a `tehas:blocked` applied last by an account in `TEHAS_ALLOWED_LABELERS` whose blockers are all closed, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
+| `demand.oldestWait` | Seconds since the oldest of them was approved or asked for; left out when none waits |
 | `demand.labelAlone` | The issues `tehas:blocked` holds by the label alone, by number, at most 50: the label counts, and no comment of an allowed labeller or the millwright names their blockers, so they never start until one does or a person takes the label off. A marker in the issue's body is not read. Left out when there are none |
 | `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request. Left out when nothing holds them or there are none |
 | `demand` | `null` when no poll counted it in the last ten minutes, or the last poll could not read the queue |
@@ -275,25 +275,25 @@ tehas status --json
 | `held.clear` | What a person does to release it, such as editing the body or replying `retry` to the park comment |
 | `queued` | The issues queued for a cycle, from `live/status.json` as the queue's own file last wrote it: what the dashboard shows as its In line. Left out when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled. A row is left out when it cannot be shown or followed |
 | `queued.number` | The issue number |
-| `queued.title` | The issue's title, as GitHub holds it |
-| `queued.url` | Where the issue is on GitHub |
+| `queued.title` | The issue's title, as the code host holds it |
+| `queued.url` | Where the issue is on the code host |
 | `queued.updatedAt` | When it last moved there |
 | `awaiting` | The issues waiting for their merge, the same fields: the dashboard's Waiting for your review |
 | `awaiting.number` | The issue number |
-| `awaiting.title` | The issue's title, as GitHub holds it |
-| `awaiting.url` | Where the issue is on GitHub |
+| `awaiting.title` | The issue's title, as the code host holds it |
+| `awaiting.url` | Where the issue is on the code host |
 | `awaiting.updatedAt` | When it last moved there |
 | `stopped` | The open issues waiting for a person, the same fields: the dashboard's Stopped |
 | `stopped.number` | The issue number |
-| `stopped.title` | The issue's title, as GitHub holds it |
-| `stopped.url` | Where the issue is on GitHub |
+| `stopped.title` | The issue's title, as the code host holds it |
+| `stopped.url` | Where the issue is on the code host |
 | `stopped.updatedAt` | When it last moved there |
 | `completed` | The issues this factory closed, the same fields beside `closedAt`: the dashboard's Completed |
 | `completed.number` | The issue number |
-| `completed.title` | The issue's title, as GitHub holds it |
-| `completed.url` | Where the issue is on GitHub |
+| `completed.title` | The issue's title, as the code host holds it |
+| `completed.url` | Where the issue is on the code host |
 | `completed.updatedAt` | When it last moved there |
-| `completed.closedAt` | When GitHub closed it |
+| `completed.closedAt` | When the code host closed it |
 | `links` | Where the queries behind the four lists and all issues of the repository live on the site, beside them: the site's own answers for its pages; the object carries the pages the site answered; one it did not answer stands null in the file and is left out of this answer alone, hiding none of the others, and the object is left out when the queue's own file gives the links incompletely |
 | `links.queued` | The site's page for the queued issues |
 | `links.awaiting` | The site's page for the issues waiting for their merge |
@@ -341,8 +341,9 @@ old before `stale` is true. A program that acts on a free slot or an idle
 issue reads `age` first.
 
 `demand.waiting` is not the exact count of what would start: the poll still
-checks, at a start, that the text is unchanged since the label and that no
-open pull request closes the issue.
+checks, at a start, that the text is unchanged since a label or a comment
+approved it, that no blocked-by link and no open pull request holds the
+issue, and its size and image.
 
 The source holds a JSON Schema of this object, `api/status.schema.json`, and
 samples made by the code that prints it, `api/status.busy.json`,
@@ -568,7 +569,7 @@ logged that no code names, with its line in `text`.
 | `refresh-lane` | Waits for the refresh lane, or its pull request carries `tehas:refreshing` |
 | `control-issue` | Not given from 2.0; reserved, removed from the manual in 3.0 |
 | `closed`, `not-issue` | Is closed, or is a pull request |
-| `unreadable` | Something the rule needs could not be read this poll, or GitHub has not said it yet |
+| `unreadable` | Something the rule needs could not be read this poll, or the adapter has not said it yet |
 | `no-approval` | Is open and nobody made it ready (an end of a chain in [`tehas blockers`](#tehas-blockers)) |
 | `update-pending` | Was chosen, but an update still owes the sandbox image: it starts once `tehas update --pending` has ended well |
 | `other` | Any other hold the poll logged |
@@ -607,7 +608,7 @@ thing: free the issue at its end and the chain starts.
 | `edges` | Each hold the poll read |
 | `edges.issue` | The issue that is held |
 | `edges.kind` | `marker`: the newest `<!-- tehas:blocked by=N -->` comment of an allowed account or the millwright on the issue, edited by nobody else, names `on`, which is not closed. `link`: blocked-by links of the issue are open. An open list, as the codes are |
-| `edges.on` | The issue a marker names. A link has none: GitHub's answer the poll reads counts the links and names no issue |
+| `edges.on` | The issue a marker names. A link has none: the adapter's answer the poll reads counts the links and names no issue |
 | `edges.by` | Who wrote the marker comment |
 | `edges.open` | How many blocked-by links of the issue are open |
 | `cycles` | Each cycle among the marker edges, its issues lowest first. None of them starts until one of the comments changes |
@@ -646,7 +647,7 @@ tehas preview [--json]
 The previews of the open pull requests and of the default branch, as the
 preview supervisor last wrote them to `live/previews.json`: what state each
 is in, which commit it was built from and why, and the figures of the disk
-at that moment. It reads the one file and asks nothing of GitHub or Docker,
+at that moment. It reads the one file and asks nothing of the adapter or Docker,
 and it writes nothing. See [`tehasbot preview`](/tools-clean#tehasbot-preview)
 for the supervisor that writes the list.
 
@@ -672,8 +673,8 @@ for the supervisor that writes the list.
 | `previews.state` | An open list: `building`, `serving`, `build-failed`, `no-recipe`, `no-space`, `over-limit`. Accept a state you do not know |
 | `previews.reason` | Why it is where it is, for a person. Do not parse it |
 | `previews.time` | When this state began |
-| `previews.title` | The pull request's title as GitHub gave it, printed as read; null when the state has none |
-| `previews.url` | The pull request's address as GitHub gave it, printed as read; null when the state has none |
+| `previews.title` | The pull request's title as the adapter gave it, printed as read; null when the state has none |
+| `previews.url` | The pull request's address as the adapter gave it, printed as read; null when the state has none |
 | `previews.address` | Where it serves, while it serves; null otherwise |
 
 The command reads a file of the home and loads no settings, so it has no
@@ -695,7 +696,7 @@ tehas start <issue> --clear [--json]
 
 Approves an open issue for a start, from the host, in place of a
 `tehas:ready` label from an allowed account. It runs as the factory's user and
-needs no GitHub login of its own: the approval is a row of the state store of
+needs no login of its own: the approval is a row of the state store of
 its own kind, `host`. It reads the issue on the tickets port, the way the
 poll's reads ask, to refuse a number that is no open issue, and to bind the
 title and text the approval covers. The read goes to the operator site of
@@ -711,7 +712,7 @@ where the adapter host is installed and on for the instance's home, the
 half the poll's callers gate on too. `libexec/tehas-adapter` is in every
 release install and is no evidence of an adapter host on its own: the drop
 in is the witness. Where the read has no site, the command
-names that, records nothing and ends 1; it never asks GitHub another way.
+names that, records nothing and ends 1; it never asks the code host another way.
 The cure is a run of `bootstrap.sh plugins` by root, which stands up the
 adapter host and writes the callers' drop ins; the first run names the
 repository with `--repo`, and a factory behind an upstream gives the options
@@ -724,7 +725,7 @@ closes it, a park on the same text and the start order, which sorts it with
 the ready issues. A title or text changed since the approval starts nothing,
 and the poll log says to run `tehas start` again. Running it again replaces
 the approval that waits; any start of the issue uses it up. A start that
-gives up before its cycle runs, on a GitHub error or a busy store, leaves the
+gives up before its cycle runs, on an error of the adapter or a busy store, leaves the
 approval on record, and the next poll tries again. When the cycle's unit does
 not come up, the approval is taken off and the issue's comment says to run
 `tehas start N` again.
@@ -757,10 +758,10 @@ next poll ends the record as `lost`, with its line in
 [`tehas history`](#tehas-history). The
 millwright may ask for its finish as for one a person's label started.
 
-Exit 0 recorded, taken back or nothing to take back; 1 GitHub did not answer,
-or the store refused; 3 GitHub has no open issue of that number (none, a pull
-request or a closed issue); 64 on a bad argument, which writes nothing; 78
-without an instance.
+Exit 0 recorded, taken back or nothing to take back; 1 the adapter did not
+answer, or the store refused; 3 the code host has no open issue of that number
+(none, a pull request or a closed issue); 64 on a bad argument, which writes
+nothing; 78 without an instance.
 
 ## tehas answer
 
@@ -935,7 +936,7 @@ Asks for a poll now and returns at once, for a program that knows the
 repository changed: a webhook receiver, a scheduler, a script. It does what
 [`tehas dispatch --soon`](/tools-dispatch#tehas-dispatch) does: it writes
 `state/dispatch.again`, and `tehas-dispatch.path` starts the poll as its unit,
-as the factory's user. It makes no call to GitHub and does not wait for the
+as the factory's user. It makes no call to the adapter and does not wait for the
 poll. A factory whose `tehas api` lists the feature `wake` has it.
 
 - **A poll is running**: the ask waits, and one more poll starts when that one
@@ -1011,14 +1012,14 @@ tehas epics [--json]
 ```
 
 Prints the repository's open epics: the open issues that hold sub-issues,
-GitHub's own links, the same ones the dispatcher reads. Text mode gives one
+the code host's own links, the same ones the dispatcher reads. Text mode gives one
 line per epic, newest first, and one line for the unlinked issues when there
 are any; with no epics and no unlinked issues it prints nothing. `--json`
 prints the document above instead. The sample is what the command prints for
 the page its test stubs, its own urls. The same read and the same builder
 also write `live/epics.json` for the dashboard's epics panel
 ([Files under live/](#files-under-live)), so the terminal and the panel say
-the same thing. The command makes no write to GitHub.
+the same thing. The command makes no write to the code host.
 
 - **A sub-issue of another repository**: it counts in `total` and shows up in
   `more`, but is never named, so a sub-issue elsewhere, perhaps in a private
@@ -1032,23 +1033,23 @@ the same thing. The command makes no write to GitHub.
 
 | Field | Meaning |
 | --- | --- |
-| `generatedAt` | When the command read GitHub, UTC |
+| `generatedAt` | When the command asked the adapter, UTC |
 | `repo` | The repository, `owner/name`, as `TEHAS_REPO` gives it |
 | `epics` | The open issues that hold sub-issues, newest first |
 | `epics.number` | The issue's number |
 | `epics.title` | The issue's title, at most 300 characters |
-| `epics.url` | The issue's address on GitHub |
-| `epics.total` | All of the epic's sub-issues, GitHub's count |
+| `epics.url` | The issue's address on the code host |
+| `epics.total` | All of the epic's sub-issues, the adapter's count |
 | `epics.completed` | Of those, the ones closed |
 | `epics.more` | Sub-issues of the count that are not in `subIssues`: they are elsewhere, perhaps private, and are named by no field |
 | `epics.subIssues` | The epic's sub-issues of this repository, in the order the epic gives them |
 | `epics.subIssues.number` | The sub-issue's number |
 | `epics.subIssues.title` | The sub-issue's title, at most 300 characters |
-| `epics.subIssues.url` | The sub-issue's address on GitHub |
+| `epics.subIssues.url` | The sub-issue's address on the code host |
 | `epics.subIssues.state` | `open` or `closed` |
 | `unlinked` | The open issues labelled `epic` with no sub-issues, newest first |
 
-Exit 0 the epics are printed; 1 GitHub gave no whole answer; 64 an argument
+Exit 0 the epics are printed; 1 the adapter gave no whole answer; 64 an argument
 other than `--json`, which prints nothing, or a repository setting that is
 not `owner/name`; 78 without a repository setting.
 
@@ -1151,7 +1152,7 @@ without an instance. `tehas api` lists the feature `freeze`.
 
 then the label `tehas:finish`, from the same account within ten minutes.
 
-The one ask a caller with no SSH makes of the factory through GitHub alone: the
+The one ask a caller with no SSH makes of the factory through the code host alone: the
 factory opens the draft pull request of a stopped cycle from what its kept
 workspace holds, with [`tehas-cycle
 finish`](/tools-tehasbot#the-pull-request-of-a-stopped-cycle). A factory whose `tehas
@@ -1461,7 +1462,7 @@ here starts them. Stop and start a factory with the steps of
 needs room for the whole of it in the source's temporary directory, which
 under `ssh` is `~/tehas/tmp` when `.bashrc` is read and `/tmp` when it is not.
 
-Neither makes a call to GitHub, Docker or the network. Exit 0 when done; 1 on a
+Neither makes a call to the adapter, Docker or the network. Exit 0 when done; 1 on a
 refusal or a failure, said on standard error; 64 on a bad argument; 78 without
 an instance, a release or a state store that can be used.
 
@@ -1493,7 +1494,7 @@ store's own answer to `store check`, whole and in its order:
 
 Without `--json` it prints the same as `schema`, `integrity` and one `rows`
 line per table, for a person. It reads only and refuses nothing, so it can be
-called on a running factory; the counts are of that moment. No call to GitHub,
+called on a running factory; the counts are of that moment. No call to the adapter,
 Docker or the network. Exit 0 when the store checks; 1, with nothing on
 standard output and the store's words on standard error, when its integrity
 check fails or it did not answer in time; 64 on a bad argument; 78 without an
@@ -1536,7 +1537,7 @@ Exit 0 when the copy is made; 1, with the reason in one line on standard
 error and nothing written, when `<file>` is there, its directory is not, it
 is under `live/`, which the docs server serves, or the store did not answer in
 time; 64 on a bad argument; 78 without an instance or a state store that can
-be used. No call to GitHub, Docker or the network. `tehas api` lists the
+be used. No call to the adapter, Docker or the network. `tehas api` lists the
 feature `state-copy`.
 
 ## tehas state load
@@ -1591,7 +1592,7 @@ of the drain stays: `tehas limit clear` starts the factory again.
 Exit 0 when the copy is loaded; 1, with the reason in one line on standard
 error, when it is refused or the store did not answer in time; 64 on a bad
 argument; 78 without an instance or a state store that can be used. No call to
-GitHub, Docker or the network. `tehas api` lists the feature `state-load`.
+the adapter, Docker or the network. `tehas api` lists the feature `state-load`.
 
 ## tehas analytics copy
 
@@ -1846,7 +1847,7 @@ kept line is masked as a log is (`DB_PASSWORD=***`), with the same mask
 function the MCP's `factory_console` uses, and the last 200 non-empty lines
 are kept. The MCP's server gives that mask its own key context, and the
 console program masks the file's bytes as it writes them. It writes
-nothing, calls no GitHub, no model and no Docker, and loads no instance
+nothing, calls no adapter, no model and no Docker, and loads no instance
 settings. Without `--json` the lines print one per line.
 
 The dashboard follows a console from its start; a program follows it with
@@ -1969,7 +1970,7 @@ a cycle it ended as lost. A writer that finds the line already written
 raises nothing. The dispatcher raises `question.asked` for each question
 it records: a planning turn's, a question asked again in 2.0's words and a
 park's question a start puts back. A question asked again is a new
-question number, so one comment on GitHub can come with two
+question number, so one comment on the issue can come with two
 `question.asked`. tehas raises each end and each question at most once.
 A writer whose answer from the state store was lost, a write that
 committed but whose answer was not read and was tried again, raises
@@ -2197,7 +2198,7 @@ Schema, `api/host-bridge.schema.json`, a sample with every field,
 | `bridge` | The contract's version, `1`. Any other value: the answer is ignored whole |
 | `host` | One line, at most 40 characters. Shown nowhere |
 | `time` | RFC 3339. An answer more than 5 minutes old, or as far ahead of the server's clock, is ignored whole |
-| `ticketLink` | Optional. Where a ticket of the factory's repository links, with `{n}` for its number once. Starts with `/host/`, at most 200 characters. Absent: tickets link to GitHub |
+| `ticketLink` | Optional. Where a ticket of the factory's repository links, with `{n}` for its number once. Starts with `/host/`, at most 200 characters. Absent: tickets link to the code host |
 | `ticketNotes` | Optional, at most 200. A short note on a ticket, wherever the dashboard draws that ticket |
 | `ticketNotes.issue` | 1 to 999999999. At most 3 notes per ticket; the rest are dropped |
 | `ticketNotes.text` | One line, 1 to 60 characters. Control characters become spaces |
@@ -2223,7 +2224,7 @@ Schema, `api/host-bridge.schema.json`, a sample with every field,
 How the dashboard draws it:
 
 - `ticketLink`: every link to an issue of the factory's repository goes there
-  instead, in the same tab. Pull requests keep linking to GitHub.
+  instead, in the same tab. Pull requests keep linking to the code host.
 - `ticketNotes`: a small chip beside the ticket's number or title in every
   view that draws the ticket from the live queue, linked when it has a link.
 - `menu`: an item each in the menu of the front page, before the plugins

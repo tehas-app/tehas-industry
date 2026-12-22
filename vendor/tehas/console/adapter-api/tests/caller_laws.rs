@@ -2631,6 +2631,75 @@ fn one_call_and_its_handles_ask_each_name_once() {
     }
 }
 
+/// A view made of a view with a deadline takes the names the first asked:
+/// a caller asks them on a view of the host's own bound, and the time of
+/// the view made of it, its open and its call, is spent on no resolver.
+/// A view made of the site itself asks anew.
+#[test]
+fn a_view_of_a_view_with_a_deadline_takes_its_names() {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let count = asked.clone();
+    let resolve = move |name: &str| {
+        count.lock().expect("one lock").push(name.to_string());
+        vec![std::net::IpAddr::from([192, 0, 2, 1])]
+    };
+    let names = ["api.example", "files.example"];
+    let keys = direct::over(
+        names.iter().map(|name| name.to_string()).collect(),
+        None,
+        Arc::new(resolve),
+    );
+    let (dir, listener) = listening("names-kept", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || {
+        let site = AdapterSite::connect_lending(&site_dir, Socket::Cycle, Ok(None), keys)
+            .expect("the site connects");
+        let by = full();
+        let first = site.until(in_a_minute());
+        let warm = first.tickets(&by, LINKS).expect("a handle");
+        let view = first.until(in_a_minute());
+        let mut board = view.board(&by, LINKS).expect("a handle");
+        let _ = board.as_blockers(&[std::num::NonZeroU64::new(3).unwrap()]);
+        let again = site.until(in_a_minute());
+        let other = again.tickets(&by, LINKS).expect("a handle");
+        (warm, board, other)
+    });
+    let mut host = Host::accept(&listener);
+    let realms = host.recv();
+    host.end_ok(
+        realms.call,
+        Item::List(vec![Item::Text("issues".to_string())]),
+    );
+    let mut frames = Vec::new();
+    for (number, method) in [(0, "open"), (1, "open"), (-1, "as-blockers"), (2, "open")] {
+        let f = host.recv();
+        assert_eq!(f.body.text("method"), Some(method));
+        match number {
+            -1 => host.end_ok(f.call, Item::List(Vec::new())),
+            n => host.end_ok(f.call, Item::Int(n)),
+        }
+        frames.push(f);
+    }
+    let _held = site.join().expect("the calls return");
+    let list = || Item::List(vec![Item::Text("192.0.2.1".to_string())]);
+    let want = Item::Map(names.iter().map(|n| (n.to_string(), list())).collect());
+    for f in &frames {
+        assert_eq!(f.body.get("resolved"), Some(want.clone()));
+    }
+    let mut asked = asked.lock().expect("one lock").clone();
+    asked.sort();
+    let mut twice: Vec<String> = [names, names]
+        .concat()
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    twice.sort();
+    assert_eq!(
+        asked, twice,
+        "once for the first view and its view, once for the other"
+    );
+}
+
 /// The five sockets, in the order the host binds them.
 const EVERY_SOCKET: [Socket; 5] = [
     Socket::Dispatch,

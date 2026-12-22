@@ -277,3 +277,46 @@ fn the_child_is_started_with_the_four_names_alone() {
     );
     drop(child);
 }
+
+/// What passes the starter's cleared environment into the child is this
+/// list and nothing else: the four names a program of the host reads,
+/// and the live run's word naming the record of served calls. The
+/// caller holds all five and one name more; the stub writes the names
+/// its own process was started with.
+#[test]
+fn what_passes_into_the_child_is_the_list_alone() {
+    let dir = temp();
+    let work = dir.join("work");
+    let program = stub(
+        &dir,
+        &format!(
+            "mkdir -p '{w}/a/b'\ntr '\\0' '\\n' </proc/$$/environ | sed 's/=.*//' | sort >'{w}/names'\necho \"ready {w}\"\ncat >/dev/null || true\n",
+            w = work.display()
+        ),
+    );
+    if std::env::var_os("TMPDIR").is_none() {
+        std::env::set_var("TMPDIR", std::env::temp_dir());
+    }
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        std::env::set_var("XDG_RUNTIME_DIR", &*dir);
+    }
+    std::env::set_var("TEHAS_LIVE_CALLS", dir.join("calls.tsv"));
+    std::env::set_var("TEHAS_LAW_NOT_PASSED", "1");
+    let child =
+        Child::start(&program, Socket::Console, &repo("a/b"), None).expect("the child said ready");
+    std::env::remove_var("TEHAS_LAW_NOT_PASSED");
+    std::env::remove_var("TEHAS_LIVE_CALLS");
+    let names = fs::read_to_string(work.join("names")).expect("the stub wrote its names");
+    let names: Vec<&str> = names.lines().collect();
+    assert_eq!(
+        names,
+        [
+            "HOME",
+            "PATH",
+            "TEHAS_LIVE_CALLS",
+            "TMPDIR",
+            "XDG_RUNTIME_DIR"
+        ]
+    );
+    drop(child);
+}

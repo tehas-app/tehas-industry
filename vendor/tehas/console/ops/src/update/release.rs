@@ -479,7 +479,7 @@ fn not_public_words(repo: &str) -> String {
 /// without the settings.
 fn not_public_words_for(repo: &str, upstream: bool, failed: Option<&str>) -> String {
     let common = "the version installed and the settings stand as they were; nothing was changed";
-    let found = format!("release: there is no release to read from {repo}: the name is wrong, or the repository is private, and GitHub answers the same for both");
+    let found = format!("release: there is no release to read from {repo}: the name is wrong, or the repository is private, and github.com answers the same for both");
     let away = "take TEHAS_RELEASE_REPO out of instance.env and update from tehas's own releases";
     match (upstream, failed) {
         (true, _) => format!(

@@ -48,6 +48,17 @@ pub const AGENT_NAME: &str = "agent.sock";
 /// server's answers then carry no links, as they do with no adapter host.
 pub const MCP_DIR: &str = "mcp";
 
+/// The mode of the server's socket in [`MCP_DIR`]. Two accounts dial it:
+/// the server's start, as the login user, who holds the instance's
+/// group, the socket's group; and the server's container, as the login
+/// user's uid and gid with no group beside them, so as other. Both need
+/// the write bit. The host's peer check closes every account but the
+/// login user and root before it reads a frame.
+const MCP_MODE: u32 = 0o666;
+
+/// The mode of the agent's socket: the agent's uid dials it as other.
+const AGENT_MODE: u32 = 0o606;
+
 /// The scope words the agent's socket knows, and no others. A frame on
 /// the agent's socket that carries a word outside this list is refused
 /// before any credential of it is read: the host holds the scope, never
@@ -484,7 +495,9 @@ pub fn bind(dir: &Path) -> io::Result<Listeners> {
     // and never in a folder that happens to stand beside it.
     if dir.file_name().is_some_and(|name| name == "sock") {
         if let Some(run) = dir.parent().filter(|run| !run.as_os_str().is_empty()) {
-            if let Some(listener) = bind_sole(&run.join(MCP_DIR), Socket::Mcp.name(), false)? {
+            if let Some(listener) =
+                bind_sole(&run.join(MCP_DIR), Socket::Mcp.name(), false, MCP_MODE)?
+            {
                 bound.bound.push((Socket::Mcp, listener));
             }
         }
@@ -539,7 +552,7 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
 /// when the unit first names the agent ([`bind_sole`]). The host's peer
 /// check admits the agent's uid and root alone on it.
 pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    bind_sole(dir, AGENT_NAME, true)
+    bind_sole(dir, AGENT_NAME, true, AGENT_MODE)
         .map(|bound| bound.expect("the folder was made above when it was absent"))
 }
 
@@ -551,15 +564,17 @@ pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
 /// on their way to a path they already know, and list nothing in it.
 /// With `make` off, a folder that is not there gives `None` and no
 /// socket is bound: such a folder is the instance's bootstrap's to make
-/// ([`MCP_DIR`]). The file is made 0606: it stands reachable, and the
-/// host's peer check admits its caller's accounts alone, so a connection
-/// of any other account is closed before it reads a frame. As [`bind`],
+/// ([`MCP_DIR`]). The file is made `mode`, [`MCP_MODE`] or
+/// [`AGENT_MODE`], reachable by its callers, and the host's peer check
+/// admits their accounts alone, so a connection of any other account is
+/// closed before it reads a frame. As [`bind`],
 /// the file is bound in a stage of the host's own and moved into place,
 /// a stale file is unlinked and a live host's is refused.
 fn bind_sole(
     dir: &Path,
     name: &str,
     make: bool,
+    mode: u32,
 ) -> io::Result<Option<std::os::unix::net::UnixListener>> {
     let refuse = |why: &str| {
         Err(io::Error::new(
@@ -611,7 +626,7 @@ fn bind_sole(
     }
     let staged = stage.join("a");
     let listener = std::os::unix::net::UnixListener::bind(&staged)?;
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o606))?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(mode))?;
     std::fs::rename(&staged, &path)?;
     let _ = std::fs::remove_dir_all(&stage);
     Ok(Some(listener))
@@ -697,8 +712,8 @@ mod tests {
         );
         assert_eq!(
             std::fs::symlink_metadata(&file).expect("the socket").mode() & 0o777,
-            0o606,
-            "the agent's road"
+            0o666,
+            "the login user by its group, the server's container as other"
         );
         drop(bound);
         std::fs::remove_dir_all(run).ok();
@@ -750,6 +765,7 @@ mod tests {
             &dir.parent().unwrap().join(MCP_DIR),
             Socket::Mcp.name(),
             false,
+            MCP_MODE,
         );
         let why = match again {
             Err(why) => why,
@@ -758,6 +774,64 @@ mod tests {
         assert_eq!(why.kind(), io::ErrorKind::AlreadyExists);
         drop(bound);
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    /// Whether the kernel lets `uid` holding `gids` connect to a socket
+    /// file of `mode` owned by `owner` and `group`: a connect needs the
+    /// write bit of the one class the caller falls in, the owner's, else
+    /// the group's, else the others'. Root passes on its capability.
+    fn connects(mode: u32, owner: u32, group: u32, uid: u32, gids: &[u32]) -> bool {
+        let bits = if uid == 0 {
+            return true;
+        } else if uid == owner {
+            mode >> 6
+        } else if gids.contains(&group) {
+            mode >> 3
+        } else {
+            mode
+        };
+        bits & 0o2 != 0
+    }
+
+    /// The server's check of its own socket runs as the login user, who
+    /// holds the instance's group, the socket's group: the mode lets it
+    /// in. The server's container runs as the login user's uid and gid
+    /// with no group beside them, so the others' bits must let it in too.
+    /// The host's own user stays the owner. Any other account the mode
+    /// lets reach the file is closed by the host's peer check before it
+    /// reads a frame (`root_is_admitted_and_no_other_uid` in the
+    /// adapter's `peer.rs`).
+    #[test]
+    fn the_login_user_in_the_sockets_group_and_the_container_connect() {
+        let dir = sockets("group", true);
+        let run = dir.parent().unwrap();
+        let bound = bind(&dir).expect("the host binds");
+        let file = std::fs::symlink_metadata(run.join(MCP_DIR).join(Socket::Mcp.name()))
+            .expect("the socket");
+        let (mode, owner, group) = (file.mode() & 0o777, file.uid(), file.gid());
+        let (login, own_group) = (owner + 1, group + 1);
+        assert!(
+            connects(mode, owner, group, login, &[own_group, group]),
+            "the login user, a member of the socket's group, is let in"
+        );
+        assert!(
+            connects(mode, owner, group, login, &[own_group]),
+            "the container's process, with no group beside its own, is let in"
+        );
+        assert!(
+            connects(mode, owner, group, owner, &[group]),
+            "the host's own user"
+        );
+        assert!(
+            !connects(0o606, owner, group, login, &[own_group, group]),
+            "the mode that left the group out shut the login user out"
+        );
+        assert!(
+            !connects(0o660, owner, group, login, &[own_group]),
+            "the group's mode alone would shut the container out"
+        );
+        drop(bound);
+        std::fs::remove_dir_all(run).ok();
     }
 
     #[test]

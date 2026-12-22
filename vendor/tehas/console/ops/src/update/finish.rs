@@ -190,7 +190,7 @@ const PLUGINS_RUN: &str =
 fn plugins_later(home: &Path, step: &str) -> Option<String> {
     missing_files(home).map(|missing| {
         format!(
-            "later: {PLUGINS_RUN}, and {missing}; until that run goes, no call of the factory reaches GitHub and the factory starts nothing. Root's step:\n{step}"
+            "later: {PLUGINS_RUN}, and {missing}; until that run goes, no call of the factory reaches the adapter and the factory starts nothing. Root's step:\n{step}"
         )
     })
 }

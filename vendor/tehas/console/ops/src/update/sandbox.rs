@@ -37,7 +37,6 @@ const IMAGE_PINS: &[&str] = &[
     "CTX7_",
     "PARALLEL_CLI_",
     "NODE_",
-    "GH_",
     "BUN_",
     "VIPUNE_",
     "OO_",
@@ -232,7 +231,6 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
     fn the_base_image_pins_are_read_by_the_image() {
         for (from, to) in [
             ("NODE_SHA256=aa", "NODE_SHA256=ab"),
-            ("GH_VERSION=2.1.0", "GH_VERSION=2.2.0"),
             ("BUN_VERSION=1.4.4", "BUN_VERSION=1.4.5"),
             ("RUSTUP_SHA256=aa", "RUSTUP_SHA256=ab"),
             ("PI_LOCK_SHA256=aa", "PI_LOCK_SHA256=ab"),
@@ -243,6 +241,19 @@ VIPUNE_VERSION=0.20.2\nVIPUNE_MODEL_REVISION=r1\nVIPUNE_MODEL_SHA256_ONNX=cc\n";
             let host = format!("{CHECKOUT}{to}\n");
             assert!(owed(Some(&host), &checkout), "{from}");
         }
+    }
+
+    #[test]
+    fn pins_the_image_never_used_are_not_read() {
+        let unused = "GH_VERSION=2.107.0\nGH_SHA256=aa\n";
+        let with = CHECKOUT.replace("# pins\n", &format!("# pins\n{unused}"));
+        assert!(!owed(Some(&with), CHECKOUT), "the pins left");
+        assert!(!owed(Some(CHECKOUT), &with), "the pins came");
+        let moved = with.replace("GH_VERSION=2.107.0", "GH_VERSION=2.108.0");
+        assert!(!owed(Some(&with), &moved), "a pin moved");
+        // An image pin still owes the build beside them.
+        let host = with.replace("PLAYWRIGHT_VERSION=1.55.2", "PLAYWRIGHT_VERSION=1.55.3");
+        assert!(owed(Some(&host), CHECKOUT));
     }
 
     #[test]

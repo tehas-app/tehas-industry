@@ -29,7 +29,7 @@ v2.2.0-beta.1 to beta.7 below give the rest of 2.2.
 
 - The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.0-rc.1 release.
 - `sudo industry factory stop <project>` right after `sudo industry factory drain <project>` no longer refuses with `not drained` until the factory's next poll: it reads the limit the factory holds now (tehas-app/tehas-industry#3174)
-- A factory that industry makes or upgrades on the adapter upstream's path (its factory.toml names adapter_client_cert and adapter_client_key) now pins its labels, so a person's `tehas:ready` starts work: `sudo industry factory create <project>` and `sudo industry factory upgrade <project>` run the factory's `tehas labels` as its user once they have made the labels, and stop, saying what to run, when the labels are not pinned. (tehas-app/tehas-industry#3185, tehas-app/tehas-factory#5715)
+- A factory that industry makes or upgrades on the adapter upstream's path (its factory.toml names adapter_client_cert and adapter_client_key) now pins its labels, so a person's `tehas:ready` starts work: `sudo industry factory create <project>` and `sudo industry factory upgrade <project>` run the factory's `tehas labels` as its user once they have made the labels, and stop, saying what to run, when the labels are not pinned (tehas-app/tehas-industry#3185, tehas-app/tehas-factory#5715)
 
 ### Known issues
 
@@ -46,7 +46,6 @@ v2.2.0-beta.1 to beta.7 below give the rest of 2.2.
 - An industry whose `industry.toml` names a `[[skills]]` repository cannot install or upgrade those skills on 2.2: the code host's adapter asks for the repository's source archive in a form GitHub refuses, and the command says `the source of <repository> at <commit>: the answer does not read`. `sudo industry upgrade` then stops and leaves the host on the release it runs. Keep such a host on 2.1, or take the `[[skills]]` entries out of `industry.toml` first; when a release pins the adapter plugin with the cure, put them back and run `sudo industry upgrade --version <the tag the host runs>`. It is fixed in the adapter plugin, not yet released (tehas-app/tehas-plugin-github#336)
 - The way back to 2.1 is refused while `industry.toml` or a `factory.toml` names the app under `[adapter]`, which 2.1 does not read: it says that v2.1.9 refuses the settings, and nothing is changed. Before you go back, rename `[adapter]` to `[github]` in `industry.toml` and in every `factory.toml`, merge, and wait for the settings pull (`systemctl status industry-pull.service`) (tehas-app/tehas-industry#3180)
 - A factory whose `sudo industry factory create <project>` stopped during the install (no tehas in the factory's home yet) can be neither stopped nor destroyed by industry. Stop its machine with `sudo incus stop --force <project>`, then run `sudo industry factory destroy <project> --delete-disk`, and create it again (tehas-app/tehas-industry#3179)
-- On a factory that industry manages, approve work with the `tehas:ready` label: a press in the workshop does this. An issue approved by a comment, or by `tehas start` on the factory's host, starts no cycle until the factory's v2.2.0-rc.2, as the factory does not count it as waiting and industry gives such a factory no cycle (tehas-app/tehas-factory#5713)
 
 ### Adopter action
 

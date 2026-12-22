@@ -72,7 +72,7 @@
 #
 # Supported: Ubuntu 26.04 on x86_64. It stops elsewhere.
 #
-# What `user` owns and will replace: Node, gh and Bun from release archives;
+# What `user` owns and will replace: Node and Bun from release archives;
 # Pi, ctx7 and parallel-cli from the npm trees pinned in host/npm; Rust, vipune
 # and oo; codebase-memory-mcp; the pi-rukas clone, moved to the commit
 # PI_RUKAS_FOLLOW names (the newest tag of the line in versions.env by default)
@@ -1481,7 +1481,7 @@ plugin_apply() { # <user>
       die "could not take the fetch-only timer of the instance $id out"
   fi
   if [ "$plug_no_ad" = 1 ]; then
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
@@ -1551,7 +1551,6 @@ home_paths() {
 version_of() { "$@" 2>/dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true; }
 
 found_node() { version_of node --version; }
-found_gh() { version_of gh --version; }
 found_jq() { version_of jq --version; }
 found_tsc() { version_of tsc --version; }
 found_bun() { version_of bun --version; }
@@ -1629,7 +1628,6 @@ do_check() {
     line "$name" "$("$found")" "$want"
   done <<EOF
 node found_node $NODE_VERSION
-gh found_gh $GH_VERSION
 jq found_jq $JQ_VERSION
 tsc found_tsc $TSC_VERSION
 bun found_bun $BUN_VERSION
@@ -1714,11 +1712,6 @@ install_node() {
   rm -rf "$TEHAS_HOME/tools/node"
   mkdir -p "$TEHAS_HOME/tools/node"
   tar -xJf "$dl/node.tar.xz" -C "$TEHAS_HOME/tools/node" --strip-components=1
-}
-install_gh() {
-  fetch "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256" "$dl/gh.tar.gz"
-  tar -xzf "$dl/gh.tar.gz" -C "$dl"
-  install -m 755 "$dl/gh_${GH_VERSION}_linux_amd64/bin/gh" "$TEHAS_HOME/bin/gh"
 }
 # The system's jq stays for bootstrap.sh itself. No installed tehas command runs
 # jq: this pinned one is for the gate and the shell tests on a host that works on
@@ -1962,7 +1955,6 @@ do_user() {
   check_pins
   mkdir -p "$TEHAS_HOME/bin" "$TEHAS_HOME/tools" "$TEHAS_HOME/repos" "$dl" "$HOME/.local/bin"
   step node found_node "$NODE_VERSION" install_node
-  step gh found_gh "$GH_VERSION" install_gh
   step jq found_jq "$JQ_VERSION" install_jq
   step tsc found_tsc "$TSC_VERSION" install_tsc
   step bun found_bun "$BUN_VERSION" install_bun
