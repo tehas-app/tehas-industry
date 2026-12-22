@@ -414,8 +414,8 @@ fn new_table_held(
         .ok_or("the settings carry no name of the app's table")?;
     let key = new.trim_matches(&['[', ']'][..]);
     let industry = Path::new("industry").with_extension("toml");
-    let files = std::iter::once(industry.display().to_string())
-        .chain(factories.iter().map(String::as_str).map(settings::factory_file));
+    let mut files = vec![industry.display().to_string()];
+    files.extend(factories.iter().map(String::as_str).map(settings::factory_file));
     let mut held = Vec::new();
     for file in files {
         let table = std::fs::read_to_string(root.join(&file))
@@ -507,13 +507,13 @@ pub fn run<R: HostRunner>(
     // (tehas-app/tehas-industry#3180).
     let names_since = version(NEW_SECRET_NAMES)?;
     if older && running >= names_since && to < names_since {
-        let (old, new, held) =
-            new_table_held(&pending.copy.0, pending.rewrite.factories()).map_err(|e| {
-                format!(
-                    "the settings in {}: {e}; nothing was changed",
-                    dir.display()
-                )
-            })?;
+        let found = new_table_held(&pending.copy.0, pending.rewrite.factories());
+        let (old, new, held) = found.map_err(|e| {
+            format!(
+                "the settings in {}: {e}; nothing was changed",
+                dir.display()
+            )
+        })?;
         if !held.is_empty() {
             return Err(format!(
                 "{tag} does not read the settings in {}: the app's table is {new} in {}, and \
