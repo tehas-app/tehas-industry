@@ -1764,19 +1764,23 @@ enum Drained {
 /// answers with its own words for a machine that never came up ([`never_ran`])
 /// is not refused: it has no cycles to wait for.
 async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String> {
-    let not = || format!("not drained: run industry factory drain {name} first");
-    let s = match Factory::new(backend, name).status_read().await {
+    match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never),
         Err(f) => return Err(f.to_string()),
-        Ok(s) => s,
-    };
-    if !s.limit.lasts() || s.limit.cycles != Some(0) {
-        return Err(not());
+        Ok(_) => {}
     }
-    // The status is the last poll's. tehas drain reads the cycles now, and
-    // with the drain already held it changes nothing. Its own failure is
-    // never the never-ran shape: the status read above is the one command
-    // that answers it.
+    // The status's limit is the last poll's, older than a drain placed a
+    // moment ago: `tehas limit` reads the one held now. tehas drain cannot
+    // say it, as it places the drain it reports. Past the status read, no
+    // failure of either is the never-ran shape.
+    let held = limit(backend, name).await?;
+    if !held.lasts() || held.cycles != Some(0) {
+        return Err(format!(
+            "not drained: run industry factory drain {name} first"
+        ));
+    }
+    // With the drain held, tehas drain changes nothing and reads the
+    // cycles now.
     let d = match Factory::new(backend, name).drain_read().await {
         Err(f) => return Err(f.to_string()),
         Ok(d) => d,
