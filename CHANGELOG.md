@@ -29,7 +29,7 @@ v2.2.0-beta.1 to beta.7 below give the rest of 2.2.
 
 - The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.0-rc.1 release.
 - `sudo industry factory stop <project>` right after `sudo industry factory drain <project>` no longer refuses with `not drained` until the factory's next poll: it reads the limit the factory holds now (tehas-app/tehas-industry#3174)
-- A factory that industry makes or upgrades now pins its labels, so a person's `tehas:ready` starts work: `sudo industry factory create <project>` and `sudo industry factory upgrade <project>` run the factory's `tehas labels` as its user once they have made the labels, and stop, saying what to run, when the labels are not pinned (tehas-app/tehas-industry#<n>)
+- A factory that industry makes or upgrades now pins its labels, so a person's `tehas:ready` starts work: `sudo industry factory create <project>` and `sudo industry factory upgrade <project>` run the factory's `tehas labels` as its user once they have made the labels, and stop, saying what to run, when the labels are not pinned (tehas-app/tehas-industry#3185, tehas-app/tehas-factory#5715)
 
 ### Known issues
 
