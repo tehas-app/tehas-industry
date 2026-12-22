@@ -387,7 +387,9 @@ pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, copy, files_now, is_instance, rewrite, unused_secrets};
+pub use rewrite::{
+    Change, Rewrite, copy, files_now, is_instance, old_table_refusal, rewrite, unused_secrets,
+};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};

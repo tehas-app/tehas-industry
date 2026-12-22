@@ -322,8 +322,9 @@ fn a_key_is_read(tokens: &str) -> Result<(), String> {
 }
 
 /// The first release that reads the adapter's app's secrets under their
-/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]). Every
-/// release before it reads the old `INDUSTRY_GITHUB_*` names alone.
+/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]), and the
+/// app's table of the settings as `[adapter]`. Every release before it
+/// reads the old `INDUSTRY_GITHUB_*` names and `[github]` alone.
 const NEW_SECRET_NAMES: &str = "v2.2.0-alpha.9";
 
 /// On the way back to `tag`, a release before [`NEW_SECRET_NAMES`]: each
@@ -459,6 +460,28 @@ pub fn run<R: HostRunner>(
         return Err(format!(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
+    }
+    // The way back from a release that reads the app's table under its new
+    // name to one that reads the old name alone: that release's check would
+    // refuse the settings after the download, in its own words. Each file
+    // is named here first, before anything is fetched or changed
+    // (tehas-app/tehas-industry#3180).
+    let names_since = version(NEW_SECRET_NAMES)?;
+    if older && running >= names_since && to < names_since {
+        let refused = settings::old_table_refusal(&pending.copy.0).map_err(|e| {
+            format!(
+                "the settings in {}: {e}; nothing was changed",
+                dir.display()
+            )
+        })?;
+        if let Some(words) = refused {
+            return Err(format!(
+                "{tag} does not read the settings in {}: {words}; merge that, wait for the \
+                 settings pull (systemctl status industry-pull.service), then run the upgrade \
+                 again; nothing was changed",
+                dir.display()
+            ));
+        }
     }
     let arch = provision::layout::arch(&output(
         r,

@@ -304,6 +304,48 @@ fn table_names() -> (&'static str, &'static str) {
         .map_or(("[github]", "[adapter]"), |(_, old, new)| (old, new))
 }
 
+/// Why a release that reads the App's table under its old name alone, every
+/// release before 2.2, refuses the settings at `root`: the files that hold
+/// the table under its new name, which its check does not know, by their
+/// path in the settings repository, industry.toml first and then each
+/// factory's `factory.toml` (tehas-app/tehas-industry#3180). The words name
+/// both names and the rename. None when no file holds it. A file that does
+/// not read or parse stops it with its name.
+pub fn old_table_refusal(root: &Path) -> Result<Option<String>, String> {
+    let (old_table, new_table) = table_names();
+    let key = table_key(new_table);
+    let mut held = Vec::new();
+    let mut ask = |file: String, path: &Path| -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{file}: {e}"))?;
+        let doc = text
+            .parse::<DocumentMut>()
+            .map_err(|e| crate::parse_error(&file, e))?;
+        if doc.get(key).is_some() {
+            held.push(file);
+        }
+        Ok(())
+    };
+    ask("industry.toml".to_owned(), &root.join("industry.toml"))?;
+    let (dirs, problems) = crate::factory_dirs(root);
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    for (name, dir) in dirs {
+        let path = dir.join("factory.toml");
+        if path.is_file() {
+            ask(crate::factory_file(&name), &path)?;
+        }
+    }
+    if held.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "the app's table is {new_table} in {}, and it reads {old_table} alone: \
+         rename {new_table} to {old_table} in each, which this release reads as well",
+        held.join(", ")
+    )))
+}
+
 /// A carried table name as the TOML file writes it, without its brackets:
 /// `[adapter]` is the table `adapter`.
 fn table_key(name: &str) -> &str {
