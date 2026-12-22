@@ -1899,8 +1899,25 @@ async fn move_at<R: Runner, B: Backend>(
             return Err(format!("{line}{stays}"));
         }
     }
-    if !no_drain {
-        install(
+    // The timers and paths, which the install no longer starts, through
+    // the factory's own `systemctl --user` as its user.
+    let start = |say: &mut dyn FnMut(&str)| -> Result<(), String> {
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m)?,
+        };
+        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
+            say(l)
+        })
+    };
+    // The factory stays drained: its timers start all the same, and one
+    // that does not is added to the words.
+    let drained = |e: String, say: &mut dyn FnMut(&str)| match start(say) {
+        Ok(()) => e,
+        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
+    };
+    if !no_drain
+        && let Err(e) = install(
             runner,
             settings,
             repo,
@@ -1932,7 +1949,10 @@ async fn move_at<R: Runner, B: Backend>(
             pre.map(|p| &p.apps).or(own),
             say,
         )
-        .map_err(|e| format!("{e}{stays}"))?;
+    {
+        // A failed install leaves the factory drained under the mark, and
+        // its timers and paths are started all the same, once.
+        return Err(drained(format!("{e}{stays}"), &mut *say));
     }
     // After the install the factory's timers and paths are this run's to
     // start: on the way to the undrain only after it, and on every other
@@ -1986,23 +2006,6 @@ async fn move_at<R: Runner, B: Backend>(
         say(&format!("at {to}"));
         return Ok(());
     }
-    // The timers and paths, as the install started them before, through
-    // the factory's own `systemctl --user` as its user.
-    let start = |say: &mut dyn FnMut(&str)| -> Result<(), String> {
-        let ids = match pre.and_then(|p| p.ids) {
-            Some(ids) => ids,
-            None => ids(runner, &m)?,
-        };
-        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
-            say(l)
-        })
-    };
-    // The factory stays drained: its timers start all the same, and one
-    // that does not is added to the words.
-    let drained = |e: String, say: &mut dyn FnMut(&str)| match start(say) {
-        Ok(()) => e,
-        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
-    };
     if let Err(e) = ready {
         return Err(drained(e, &mut *say));
     }

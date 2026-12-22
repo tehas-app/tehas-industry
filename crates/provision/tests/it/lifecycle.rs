@@ -3186,6 +3186,49 @@ async fn a_failed_install_leaves_the_factory_drained() {
     );
 }
 
+/// An upgrade's install that fails at `failed`, a step after where the
+/// install once started the timers and paths: the run exits 1, the drain
+/// and its mark are kept, no limit is cleared, and the timers and paths
+/// start exactly once, after the failed step.
+async fn a_failed_install_step_starts_the_timers_once(failed: &[&str]) {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    user_exits(&f, failed, &[1]);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("stays drained"), "{e}");
+    let calls = f.calls();
+    assert!(f.ran("tehas@a drain --wait"), "{calls:#?}");
+    assert!(!f.ran("tehas@a limit clear"), "{calls:#?}");
+    assert!(f.did(&Call::SetNote(name(), Note::Drain, "upgrade".to_owned())));
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
+    let step = failed.join(" ");
+    let last_failed = *at_each(&calls, &step).last().expect("the failed step ran");
+    let starts = at_each(&calls, "list-unit-files");
+    assert_eq!(starts.len(), 1, "{calls:#?}");
+    assert!(starts[0] > last_failed, "{calls:#?}");
+}
+
+#[tokio::test]
+async fn a_failed_install_check_starts_the_timers_and_keeps_the_drain() {
+    a_failed_install_step_starts_the_timers_once(&["./install.sh", "--check"]).await;
+}
+
+#[tokio::test]
+async fn a_failed_mcp_restart_in_the_install_starts_the_timers_and_keeps_the_drain() {
+    a_failed_install_step_starts_the_timers_once(&[
+        "sh",
+        "-c",
+        "systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
+         exec systemctl --user try-restart tehas-mcp.service",
+    ])
+    .await;
+}
+
 #[tokio::test]
 async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
     let d = Dirs::new("v2.31.0");
