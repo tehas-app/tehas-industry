@@ -1504,7 +1504,14 @@ fn an_unset_asks_the_workshop_only_for_its_sign_in() {
 
     let r = Fake::default();
     *r.stored.borrow_mut() = "INDUSTRY_ADAPTER_APP_KEY=made-up\nB=2\n".to_owned();
-    unset(&r, &host(), None, &["INDUSTRY_ADAPTER_APP_KEY"], &mut |_| {}).unwrap();
+    unset(
+        &r,
+        &host(),
+        None,
+        &["INDUSTRY_ADAPTER_APP_KEY"],
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(r.port.calls(), [Call::State(workshop())]);
 }
 
@@ -1529,8 +1536,9 @@ fn a_copy_that_cannot_be_taken_away_is_an_error() {
     )
     .unwrap_err();
     assert!(
-        e.contains("the workshop's container may still hold its copy of INDUSTRY_ADAPTER_CLIENT_ID")
-            && e.contains("cannot reach the machine host")
+        e.contains(
+            "the workshop's container may still hold its copy of INDUSTRY_ADAPTER_CLIENT_ID"
+        ) && e.contains("cannot reach the machine host")
             && !e.contains("made-up"),
         "{e}"
     );

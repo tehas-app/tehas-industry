@@ -1954,9 +1954,8 @@ pub fn forget_sign_in<R: Runner>(
             "restart the workshop, so it holds no sign-in that was taken out",
             &systemd_argv("try-restart", &[], "industry-workshop.service"),
         )?;
-        run_steps(r, &[again], say).map_err(|e| {
-            format!("the workshop may still sign in with what was taken out: {e}")
-        })?;
+        run_steps(r, &[again], say)
+            .map_err(|e| format!("the workshop may still sign in with what was taken out: {e}"))?;
     }
     say("sudo industry workshop create gives the workshop what the secrets hold now");
     Ok(())
