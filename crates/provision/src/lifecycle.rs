@@ -770,10 +770,14 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// adapter upstream the push must write and cannot
 /// ([`create::upstream_push`]). The install stops on the second too,
 /// before anything is asked or touched, but as a failure, exit 1: this
-/// check makes it the 78 of a setting. Everything else that stops the
-/// create is [`Stop::Failed`].
-pub fn create_factory<R: Runner>(
+/// check makes it the 78 of a setting. A create that will restart the
+/// manager of the factory's user under a factory that is not drained stops
+/// next, before the machine is touched ([`restart_takes_a_drain`]).
+/// Everything else that stops the create is [`Stop::Failed`].
+#[allow(clippy::too_many_arguments)]
+pub async fn create_factory<R: Runner, B: Backend>(
     runner: &R,
+    backend: &B,
     settings: &settings::Settings,
     repo: &Path,
     secrets: &Path,
@@ -784,9 +788,47 @@ pub fn create_factory<R: Runner>(
     if let Some(f) = settings.factories.get(name) {
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+        restart_takes_a_drain(runner, backend, settings, name)
+            .await
+            .map_err(Stop::Failed)?;
     }
     create::create(runner, settings, repo, secrets, name, industry_version, say)
         .map_err(Stop::Failed)
+}
+
+/// A create restarts the systemd manager of the factory's user after the
+/// release's plugins part where the manager lacks the group of the
+/// factory's instance (#2682), and the restart ends every cycle of the
+/// manager. The install asks which cycles run just before, but a cycle can
+/// start between that question and the restart, so the create of a factory
+/// at work stops here, before it touches the machine, unless the factory
+/// is drained and no cycle runs, as the stop asks ([`drained`]): a drain
+/// starts no cycle until it is undrained (tehas-app/tehas-industry#3147).
+/// A machine that is not running, one with no instance yet, and a create
+/// that will restart nothing ([`create::restart_ahead`]) are not asked
+/// about a drain.
+async fn restart_takes_a_drain<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<(), String> {
+    if machine(runner, name)? != Machine::Running {
+        return Ok(());
+    }
+    let Some(unit) = create::restart_ahead(runner, settings, name)? else {
+        return Ok(());
+    };
+    match drained(backend, name).await {
+        Ok(Drained::Ran | Drained::Never) => Ok(()),
+        Err(e) => Err(format!(
+            "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
+             which ends every cycle it runs, and the factory is not drained ({e}); nothing was \
+             changed. Drain it first (sudo industry factory drain {name}), which waits for its \
+             cycles, then create it (sudo industry factory create {name}) and undrain it \
+             (sudo industry factory undrain {name})"
+        )),
+    }
 }
 
 /// What the upgrade read before its bump: the Apps the factory's files

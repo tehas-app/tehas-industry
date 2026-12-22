@@ -1442,6 +1442,7 @@ async fn factory(
             // A setting to fix is refused before the machine is touched.
             lifecycle::create_factory(
                 &runner,
+                &backend,
                 s,
                 repo,
                 secrets,
@@ -1449,6 +1450,7 @@ async fn factory(
                 industry::version(),
                 &mut say,
             )
+            .await
             .map(|()| {
                 say("installed; install.sh --check passed");
             })

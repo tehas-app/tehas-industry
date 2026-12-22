@@ -8494,6 +8494,41 @@ async fn an_upgrade_leaves_a_manager_without_a_main_pid_alone() {
     }
 }
 
+/// `industry factory upgrade --no-drain` follows the create's rule for
+/// the manager's restart (tehas-app/tehas-industry#3147): it never
+/// restarts the manager of a factory it has not drained. With the word
+/// closed it runs `tehas update` alone, so not even a manager that lacks
+/// the group of the instance it runs beside a cycle is asked about or
+/// restarted; with the vendored kit's words, which open it, it is refused
+/// with 64 before anything is asked.
+#[tokio::test]
+async fn a_no_drain_upgrade_never_restarts_the_manager() {
+    for words in [closed_words(), factory_api::kit_words()] {
+        let mut d = Dirs::release("v2.31.0");
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(words.clone());
+        manager_at(&f, "Name: systemd\nGroups:\t1001\n");
+        let (r, _) = run_upgrade_with(&f, &d, true).await;
+        let (code, e) = outcome(r);
+        let open = words.contains(&factory_api::ADAPTER_UPSTREAM);
+        assert_eq!(code, if open { 64 } else { 0 }, "{e}");
+        let calls = f.calls();
+        for part in [
+            "systemctl show -p MainPID",
+            "systemctl --user list-units",
+            "systemctl restart user@",
+            "bootstrap.sh plugins",
+        ] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{part} in {calls:#?}"
+            );
+        }
+        assert!(!f.ran("tehas@a drain"), "no drain is placed");
+    }
+}
+
 // --- The road's gate before the bump: the three calls (I-P18b) -----------
 
 /// The kit words with the login's word open beside the upstream's.
