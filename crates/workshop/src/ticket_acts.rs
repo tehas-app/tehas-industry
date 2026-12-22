@@ -866,11 +866,12 @@ fn filed(number: u64, url: &str) -> Reply {
     ok(json!({ "number": number, "url": url }))
 }
 
-/// The issue a press that never answered did make: the newest of the
-/// person's since `since` with this title and this first line, if GitHub
-/// lists one. The reading is the App's, once `standing` has said the
-/// person may read the repository: the host refuses a person's own
-/// filings to that person.
+/// The issue a press that never answered did make: the newest of the person's
+/// since `since` with this title and this first line that no draft has
+/// recorded as its own, if GitHub lists one. Every filing's first line is the
+/// same, so another draft's issue of the title would match. The reading is the
+/// App's, once `standing` has said the person may read the repository: the
+/// host refuses a person's own filings to that person.
 async fn found(
     env: &Env<'_>,
     factory: &str,
@@ -893,6 +894,10 @@ async fn found(
     .await
     .map_err(|o| refused(&o, "look for the issue"))?;
     let first = body.lines().next().unwrap_or("");
+    let others = env
+        .store
+        .filed_numbers(factory)
+        .map_err(|e| fail(500, &e))?;
     Ok(filed
         .into_items()
         .into_iter()
@@ -903,6 +908,7 @@ async fn found(
                 f.link.as_str().to_owned(),
             ))
         })
+        .filter(|(n, _)| !others.contains(n))
         .max_by_key(|(n, _)| *n))
 }
 
