@@ -19,7 +19,7 @@ crates/industry-loop	31	tehas-app/tehas-industry#2937	Doc comments and tests say
 crates/mcp	1	tehas-app/tehas-industry#2937	One doc comment says a factory is stopped from GitHub's labels.
 crates/millwright	446	tehas-app/tehas-industry#2934	Millwright still names its forge handle and stop kind gh, its release and audit code and tests record calls through gh, and doc comments say what GitHub answers.
 crates/port-site	10	tehas-app/tehas-industry#2937	The port reads github.com as an entry's host, its comments state GitHub's own facts such as no milestone 0, and tests use bot logins of the form slug[bot].
-crates/provision	262	tehas-app/tehas-industry#2932	Provisioning gives a factory the adapter's GitHub App and its key and reads releases from GitHub, and its tests feed 2.1's GH_TOKEN env lines, github.com settings URLs and app pages.
+crates/provision	261	tehas-app/tehas-industry#2932	Provisioning gives a factory the adapter's GitHub App and its key and reads releases from GitHub, and its tests feed 2.1's GH_TOKEN env lines, github.com settings URLs and app pages.
 crates/queue	83	tehas-app/tehas-industry#2937	Doc comments say the queue reads labels and changes as GitHub keeps them, and tests use bot logins of the form slug[bot].
 crates/redact	35	tehas-app/tehas-industry#2937	The redactor finds GitHub token shapes such as ghs_ and ghp_ and GITHUB_TOKEN lines, and its corpus and tests hold samples of them.
 crates/remanufacture	27	tehas-app/tehas-industry#2937	The read tests feed github.com remote URLs in their many shapes to the remote parser.

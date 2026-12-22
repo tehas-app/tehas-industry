@@ -14,7 +14,7 @@
   "crates/mcp": 1,
   "crates/millwright": 446,
   "crates/port-site": 10,
-  "crates/provision": 262,
+  "crates/provision": 261,
   "crates/queue": 83,
   "crates/redact": 35,
   "crates/remanufacture": 27,
@@ -46,9 +46,9 @@
   "gh_ident": 268,
   "graphql": 635,
   "host": 909,
-  "name": 3749,
+  "name": 3748,
   "path": 2,
   "token": 263,
-  "total": 5063
+  "total": 5062
  }
 }
