@@ -7353,6 +7353,14 @@ impl Answers {
                 &drain.to_string(),
             )
     }
+
+    /// A factory that holds a limit until cleared which is not industry's
+    /// drain, cycles 0 all the same: `limit` is its `tehas limit --json`.
+    /// Its `tehas drain` would answer, as tehas places a drain over any
+    /// limit, so a create that asked it would replace the limit.
+    fn held(limit: &str) -> Answers {
+        Answers::drained(&[]).says("limit --json", 0, limit)
+    }
 }
 
 impl provision::Backend for Answers {
@@ -7436,6 +7444,54 @@ async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_befor
             assert!(
                 !calls.iter().any(|c| c.contains(part)),
                 "{part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A factory held until cleared by a limit that is not industry's drain, a
+/// person's with cycles 0 or one in a state industry does not know, is
+/// never drained by the create: `tehas drain` would replace that limit. The
+/// create stops before it touches the machine, as `industry factory drain`
+/// refuses it, names the limit, and asks nothing that writes to the
+/// factory, whether a cycle runs or not.
+#[tokio::test]
+async fn a_create_never_drains_over_a_limit_that_is_not_industrys_drain() {
+    for (limit, says) in [
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":true,"reason":"maintenance by ops"}"#,
+            "maintenance by ops",
+        ),
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false}"#,
+            "no reason",
+        ),
+        (
+            r#"{"api":1,"state":"frozen","cycles":0,"reason":"draining"}"#,
+            "does not know",
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let factory = Answers::held(limit);
+        let e = command_create(&fake, &factory, &d, &s).await.unwrap_err();
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(
+            factory.asked(),
+            ["status --json", "limit --json"],
+            "{says}: the limit is read, and nothing writes to it"
+        );
+        for part in [says, MANAGER, "acme-web: ", "nothing was changed"] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert!(fake.pushed().is_empty(), "{says}: {:?}", fake.pushed());
+        let calls = fake.calls();
+        for part in ["port push", "/install --version", "systemctl restart"] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{says}: {part} in {calls:#?}"
             );
         }
     }

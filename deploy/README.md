@@ -1245,8 +1245,10 @@ will need it, on a machine whose instance is there, stops before it touches
 the machine unless the factory is drained and no cycle runs, and says to
 drain it with `sudo industry factory drain <project>`, which waits for its
 cycles, create it, then undrain it with `sudo industry factory undrain
-<project>`. A create that restarts nothing, and a machine with no instance
-yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
+<project>`. A factory held by a limit a person set until cleared, or by
+one in a state industry does not know, is never drained by the create: it
+stops as `factory drain` does, and the limit stays. A create that restarts
+nothing, and a machine with no instance yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
 step, and so restarts no manager. An upgrade from a release
 runs in this order:
 

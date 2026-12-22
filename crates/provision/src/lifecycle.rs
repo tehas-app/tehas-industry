@@ -821,7 +821,14 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
     };
     match drained(backend, name).await {
         Ok(Drained::Ran | Drained::Never) => Ok(()),
-        Err(e) => Err(format!(
+        Err(NotDrained::Held(e)) => Err(format!(
+            "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
+             which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
+             changed. Once that limit is cleared, drain the factory (sudo industry factory \
+             drain {name}), which waits for its cycles, then create it (sudo industry factory \
+             create {name}) and undrain it (sudo industry factory undrain {name})"
+        )),
+        Err(NotDrained::Not(e)) => Err(format!(
             "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
              which ends every cycle it runs, and the factory is not drained ({e}); nothing was \
              changed. Drain it first (sudo industry factory drain {name}), which waits for its \
@@ -1832,33 +1839,63 @@ enum Drained {
     Never,
 }
 
+/// Why [`drained`] refused.
+enum NotDrained {
+    /// A limit industry never replaces with a drain, a person's or one in
+    /// a state it does not know, in the words `drain` refuses it with:
+    /// nothing asked the factory to change it.
+    Held(String),
+    /// No drain held, a cycle that still runs, or a read that failed.
+    Not(String),
+}
+
+impl NotDrained {
+    fn line(self) -> String {
+        match self {
+            NotDrained::Held(e) | NotDrained::Not(e) => e,
+        }
+    }
+}
+
 /// Fail unless the factory holds a drain and no cycle runs. A factory that
 /// answers with its own words for a machine that never came up ([`never_ran`])
-/// is not refused: it has no cycles to wait for.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String> {
+/// is not refused: it has no cycles to wait for. The cycles are read with
+/// `tehas drain`, which places the drain it reports, so it is asked only of
+/// a factory that holds industry's own drain already ([`held_by`]): a
+/// person's lasting limit, cycles 0 or not, and one in a state industry
+/// does not know are refused as `drain` refuses them, and never replaced.
+async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrained> {
     match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never),
-        Err(f) => return Err(f.to_string()),
+        Err(f) => return Err(NotDrained::Not(f.to_string())),
         Ok(_) => {}
     }
     // The status's limit is the last poll's, older than a drain placed a
     // moment ago: `tehas limit` reads the one held now. tehas drain cannot
     // say it, as it places the drain it reports. Past the status read, no
     // failure of either is the never-ran shape.
-    let held = limit(backend, name).await?;
-    if !held.lasts() || held.cycles != Some(0) {
-        return Err(format!(
-            "not drained: run industry factory drain {name} first"
-        ));
+    let now = limit(backend, name).await.map_err(NotDrained::Not)?;
+    match held_by(&now) {
+        Held::Person(reason) => return Err(NotDrained::Held(person(&reason))),
+        Held::Unknown => return Err(NotDrained::Held(UNKNOWN_LIMIT.to_owned())),
+        Held::Drain if now.cycles == Some(0) => {}
+        Held::No | Held::Drain => {
+            return Err(NotDrained::Not(format!(
+                "not drained: run industry factory drain {name} first"
+            )));
+        }
     }
     // With the drain held, tehas drain changes nothing and reads the
     // cycles now.
     let d = match Factory::new(backend, name).drain_read().await {
-        Err(f) => return Err(f.to_string()),
+        Err(f) => return Err(NotDrained::Not(f.to_string())),
         Ok(d) => d,
     };
     if !d.drained {
-        return Err(format!("cycles still run: {}", issues(&d.running)));
+        return Err(NotDrained::Not(format!(
+            "cycles still run: {}",
+            issues(&d.running)
+        )));
     }
     Ok(Drained::Ran)
 }
@@ -1922,7 +1959,7 @@ pub async fn stop<R: Runner, B: Backend>(
             return Ok(());
         }
         Machine::Stopped => say("already stopped"),
-        Machine::Running => match drained(backend, name).await? {
+        Machine::Running => match drained(backend, name).await.map_err(NotDrained::line)? {
             Drained::Ran => {
                 change(runner, name, |m, t| m.stop(t))?;
                 say("stopped");

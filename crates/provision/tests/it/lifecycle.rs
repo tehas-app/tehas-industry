@@ -1313,6 +1313,35 @@ async fn stop_refuses_while_a_cycle_runs() {
     assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
 }
 
+/// A person's limit until cleared with cycles 0, and a limit in a state
+/// industry does not know, are not industry's drain: the stop refuses them
+/// as the drain does, and never asks `tehas drain`, which would replace
+/// them with a drain.
+#[tokio::test]
+async fn stop_never_drains_over_a_limit_that_is_not_industrys_drain() {
+    for (limit, says) in [
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":true,"reason":"maintenance by ops"}"#,
+            "maintenance by ops",
+        ),
+        (
+            r#"{"api":1,"state":"frozen","cycles":0,"reason":"draining"}"#,
+            "does not know",
+        ),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a status --json", &[status(drained_limit())]);
+        f.answer("tehas@a limit --json", &[limit_shown(limit)]);
+        f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+        let e = stop(&f, &f, "a", asked(None), &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains(says), "{says} in {e}");
+        assert!(!f.ran("tehas@a drain"), "{says}: no drain over it");
+        assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+    }
+}
+
 /// The status is the last poll's, so it can predate a drain placed a
 /// moment ago. The stop judges the drain by the limit the factory holds
 /// now and the cycles it runs now, never by that poll: a drain that the
