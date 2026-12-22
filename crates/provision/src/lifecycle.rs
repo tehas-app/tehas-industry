@@ -393,8 +393,93 @@ fn minutes(d: Duration) -> String {
     format!("{}m", d.as_secs() / 60)
 }
 
+/// How long an undrain waits for the factory's status to stop showing a
+/// hold that `tehas limit` no longer shows: two of the dispatcher's polls,
+/// which come every two minutes (tehas's `host/docs/api.md`).
+const STATUS_FOR: Duration = Duration::from_secs(4 * 60);
+
+/// How often the undrain reads the status while it waits.
+const STATUS_EVERY: Duration = Duration::from_secs(15);
+
+/// The way out an undrain names when the factory's status still holds it.
+const CLEAR_BY_HAND: &str =
+    "run `tehas limit clear` as the factory's user, then read `tehas status` on the factory";
+
+/// Wait, for at most [`STATUS_FOR`], until the factory's status shows no
+/// hold until cleared, once `tehas limit` says none. The loop goes by the
+/// status, so a factory whose status still holds it gets no limit however
+/// its limit reads (tehas-app/tehas-industry#3197). The status's limit
+/// carries no reason, so whose hold it is comes from `tehas limit`, read
+/// again just before the one more `tehas limit clear` a holding status
+/// gets: only while that read shows no hold or a drain. A person's hold,
+/// or a limit in a state industry does not know, is never cleared. A
+/// status that does not read, or is stale, is waited out the same way and
+/// fails closed. Says whether the clear ran again.
+async fn status_free<B: Backend>(
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, String> {
+    let began = tokio::time::Instant::now();
+    let mut cleared = false;
+    loop {
+        let why = match Factory::new(backend, name).status_read().await {
+            Err(e) => format!("its status does not read ({e})"),
+            Ok(s) => {
+                let known = industry_loop::control::limit_known(&s.limit);
+                let holds = !known || s.limit.lasts();
+                if !s.stale && !holds && s.limit.state != LimitState::Unreadable {
+                    return Ok(cleared);
+                }
+                if holds && !cleared {
+                    // The clear replaces whatever the factory holds now,
+                    // so the limit is read first.
+                    match held_by(&limit(backend, name).await?) {
+                        Held::No | Held::Drain => {}
+                        Held::Person(reason) => {
+                            return Err(format!(
+                                "its status still holds it until cleared, and its limit is now one a person set ({reason:?}), so nothing is cleared; read `tehas limit` and `tehas status` on the factory"
+                            ));
+                        }
+                        Held::Unknown => {
+                            return Err(
+                                "its status still holds it until cleared, and its limit is now in a state industry does not know, so nothing is cleared; read `tehas limit` and `tehas status` on the factory".to_owned(),
+                            );
+                        }
+                    }
+                    Factory::new(backend, name)
+                        .limit_clear_ok()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    cleared = true;
+                    say(
+                        "the factory's status still held it until cleared: tehas limit clear ran again",
+                    );
+                }
+                match (holds, s.stale) {
+                    (true, true) => "its status is stale and still holds it until cleared",
+                    (true, false) => "its status still holds it until cleared",
+                    (false, true) => "its status is stale",
+                    (false, false) => "its status cannot read its limit",
+                }
+                .to_owned()
+            }
+        };
+        let waited = tokio::time::Instant::now() - began;
+        if waited >= STATUS_FOR {
+            return Err(format!(
+                "tehas limit shows no drain, but {why} after {}, and the loop goes by the status: {CLEAR_BY_HAND}",
+                minutes(waited)
+            ));
+        }
+        tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
 /// Clear a drain, so the loop sets the factory's limits again. A limit
 /// set until cleared for another reason is a person's, and is left alone.
+/// The factory is undrained only once its status agrees: see
+/// [`status_free`].
 pub async fn undrain<B: Backend>(
     backend: &B,
     name: &str,
@@ -403,10 +488,17 @@ pub async fn undrain<B: Backend>(
     let before = limit(backend, name).await?;
     match held_by(&before) {
         Held::No => {
-            say(&format!(
-                "not drained, nothing to clear; its limit: {}",
-                told(&before)
-            ));
+            if status_free(backend, name, say).await? {
+                say(&format!(
+                    "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: {}",
+                    told(&before)
+                ));
+            } else {
+                say(&format!(
+                    "not drained, nothing to clear; its limit: {}",
+                    told(&before)
+                ));
+            }
             Ok(())
         }
         Held::Person(reason) => Err(format!(
@@ -428,6 +520,7 @@ pub async fn undrain<B: Backend>(
                 .map_err(|e| format!("tehas limit clear ran, but the limit after it: {e}"))?;
             match held_by(&after) {
                 Held::No if after.state != LimitState::Unreadable => {
+                    status_free(backend, name, say).await?;
                     say(&format!(
                         "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
                         told(&after)

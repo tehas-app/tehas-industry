@@ -166,6 +166,11 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
+            // A status no test names is fresh and holds nothing until
+            // cleared, as a factory's that runs.
+            if line.ends_with(" status --json") {
+                return out(0, STATUS, "");
+            }
             let answer = out(0, "", "");
             Self::clear(&mut answers, &line, &answer, self.clear_keeps);
             return answer;
@@ -972,14 +977,173 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
         [
             "tehas@a limit --json",
             "tehas@a limit clear",
-            "tehas@a limit --json"
+            "tehas@a limit --json",
+            "tehas@a status --json"
         ],
-        "the limit is read again after the clear"
+        "the limit is read again after the clear, and then the status"
     );
     assert_eq!(
         said,
         ["undrained: the drain is cleared and the loop sets its limits again; its limit: none"]
     );
+}
+
+/// A drain as the factory's status shows it, held until cleared: the
+/// status's limit carries no reason.
+fn draining() -> Value {
+    drained_limit()
+}
+
+/// The status of a factory whose last poll is older than ten minutes.
+fn stale(limit: Value) -> Output {
+    let mut v: Value = serde_json::from_str(STATUS).unwrap();
+    v["limit"] = limit;
+    v["stale"] = json!(true);
+    out(3, &v.to_string(), "")
+}
+
+/// The limit a status shows when nothing holds the factory.
+fn no_status_limit() -> Value {
+    json!({"state": "none"})
+}
+
+/// The unchanged path: `tehas limit` says none and the status agrees, and
+/// the undrain says what it said before, after one read of the status
+/// (tehas-app/tehas-industry#3197).
+#[tokio::test]
+async fn an_undrain_whose_status_agrees_reads_it_once_and_says_what_it_did() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a status --json", &[status(no_status_limit())]);
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(f.calls(), ["tehas@a limit --json", "tehas@a status --json"]);
+    assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
+}
+
+/// The way back of tehas-app/tehas-industry#3197: `tehas limit` says none
+/// while the status still shows the drain. The undrain clears again, waits
+/// for the status, and only then says the factory is undrained.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_clears_again_when_the_limit_says_none_and_the_status_still_drains() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer(
+        "tehas@a status --json",
+        &[status(draining()), status(no_status_limit())],
+    );
+    let mut said = Vec::new();
+    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls(),
+        [
+            "tehas@a limit --json",
+            "tehas@a status --json",
+            "tehas@a limit --json",
+            "tehas@a limit clear",
+            "tehas@a status --json",
+        ]
+    );
+    assert_eq!(
+        said,
+        [
+            "the factory's status still held it until cleared: tehas limit clear ran again",
+            "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: none",
+        ]
+    );
+}
+
+/// The clear takes by `tehas limit`, but the status keeps the drain past
+/// the bound: the undrain fails, names the clear to run by hand, and never
+/// says the factory is undrained. A stale status is waited out the same
+/// way.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_whose_status_still_holds_past_the_bound_fails() {
+    for held in [status(draining()), stale(draining())] {
+        let f = Fake::default();
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.answer("tehas@a status --json", std::slice::from_ref(&held));
+        let began = tokio::time::Instant::now();
+        let mut said = Vec::new();
+        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+            .await
+            .unwrap_err();
+        assert!(tokio::time::Instant::now() - began >= Duration::from_secs(4 * 60));
+        assert!(e.contains("still holds it until cleared after 4m"), "{e}");
+        assert!(
+            e.contains("run `tehas limit clear` as the factory's user"),
+            "{e}"
+        );
+        assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
+        let clears = f
+            .calls()
+            .iter()
+            .filter(|c| *c == "tehas@a limit clear")
+            .count();
+        assert_eq!(clears, 2, "the clear, and once more: {:#?}", f.calls());
+    }
+}
+
+/// A status that does not read, or is stale with nothing held, is no word
+/// that the factory is free: the undrain fails closed, and clears nothing
+/// it was not asked to.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_whose_status_does_not_read_or_is_stale_fails_closed() {
+    for (answer, words) in [
+        (
+            out(1, "", "tehas: no health file"),
+            "its status does not read",
+        ),
+        (stale(no_status_limit()), "its status is stale"),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a limit --json", &[no_limit()]);
+        f.answer("tehas@a status --json", &[answer]);
+        let mut said = Vec::new();
+        let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+            .await
+            .unwrap_err();
+        assert!(e.contains(words), "{e}");
+        assert!(
+            e.contains("run `tehas limit clear` as the factory's user"),
+            "{e}"
+        );
+        assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+        assert!(said.is_empty(), "{said:?}");
+    }
+}
+
+/// A person's hold is kept: one `tehas limit` shows, whatever the status
+/// says, and one the limit read just before the clear again shows. The
+/// status's limit names no reason, so only `tehas limit` says whose a
+/// hold is.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_keeps_a_persons_hold_while_the_status_holds() {
+    // The limit is a person's, and the status holds.
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[a_persons_limit()]);
+    f.answer("tehas@a status --json", &[status(draining())]);
+    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    assert!(e.contains("a person set it"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+
+    // The limit said none, the status holds, and the limit read before
+    // the clear again is now a person's.
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit(), a_persons_limit()]);
+    f.answer("tehas@a status --json", &[status(draining())]);
+    let mut said = Vec::new();
+    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap_err();
+    assert!(e.contains("one a person set (\"quiet weekend\")"), "{e}");
+    assert!(e.contains("nothing is cleared"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[tokio::test]
@@ -3698,7 +3862,19 @@ async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
     let f = upgradable("v2.30.0", "v2.31.0");
     let (r, _) = run_tag(&f, &d, "v2.31.0").await;
     r.unwrap();
-    assert!(!f.ran("tehas@a status --json"));
+    // The one status read is the undrain's, after its clear, which checks
+    // that the status no longer holds the factory.
+    let calls = f.calls();
+    let undrain = calls
+        .iter()
+        .position(|c| c == "tehas@a limit clear")
+        .unwrap();
+    assert!(
+        !calls[..undrain]
+            .iter()
+            .any(|c| c.starts_with("tehas@a status --json")),
+        "{calls:#?}"
+    );
     assert!(!f.ran("curl"));
 }
 
