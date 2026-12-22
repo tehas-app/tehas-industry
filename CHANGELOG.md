@@ -55,7 +55,7 @@ v2.2.0-rc.1 and the sections below it give the rest of 2.2.
 
 ### Adopter action
 
-A host on v2.2.0-rc.1 upgrades and moves its factories as Upgrading says, and does tehas's Adopter action of v2.2.0-rc.2 for each factory. A host whose `industry.toml` names a `[[skills]]` repository and that stayed on 2.1 for it may take this release; one that took the `[[skills]]` entries out puts them back and runs `sudo industry upgrade --version v2.2.0-rc.2`.
+A host on v2.2.0-rc.1 upgrades and moves its factories as Upgrading says, and reads tehas's notes of v2.2.0-rc.2 before it moves a factory: `sudo industry factory upgrade <project>` drains the factory, updates it, runs `tehas update --pending` and undrains it, so run none of tehas's own steps by hand. A host whose `industry.toml` names a `[[skills]]` repository and that stayed on 2.1 for it may take this release; one that took the `[[skills]]` entries out upgrades first, then puts them back, merges, and once the settings are pulled runs `sudo industry upgrade --version v2.2.0-rc.2` again, which puts v2.2.0-rc.2 in place again with the skills.
 
 For a host that comes from 2.1, in this order. A host on v2.2.0-beta.7, v2.2.0-beta.6 or v2.2.0-beta.5 upgrades and moves its factories as Upgrading says:
 
