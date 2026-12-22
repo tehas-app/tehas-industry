@@ -7298,7 +7298,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "carry.rs",
-        "48c90a79f9b750ad3da559f8f06677ba59d82831e33899156d2d2807e870c37a",
+        "0da47524395d720e21b07ad4046e4debd0a1b1f84f798675c24d4841efe52184",
     ),
     (
         "checkout.rs",
@@ -7318,7 +7318,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "finish.rs",
-        "280a9ba76832ca6104fe6fa077f6edd016167c2fa35f2738e7a79065415fdff4",
+        "ed0374d21ba0b607e4ee1937ef9f53436292787828c6bac38a2d6cadf3951fec",
     ),
     (
         "host.rs",
@@ -7342,7 +7342,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "0814da42b3d5daceffa28be6fe77ec3060842645475efb43c1ab1074655774c0",
+        "b577192a61f2248be5bc747a4d8e384ecb9cb27865708777f3fffe9f6fb084c2",
     ),
     (
         "pages.rs",
@@ -7358,7 +7358,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "0e60841c9ef116c257492d5d8310c0498d0d448d878ac1a9dfdd1dac395e49a8",
+        "bb959e8cfb4c973707a9aac3dc9b93fe72edd41dec3bd4af28fd660cc0fc5ae7",
     ),
     (
         "rehearsal.rs",
@@ -7366,15 +7366,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "a9c041ac9ffba03872cde3b57935eadcd0a36bbe5e064daa047b10556979ef71",
+        "b4c4bef5b7f2c3df4212c2cb86f2f3341b89d44331463a4ef4d26508d9b12bba",
     ),
     (
         "report.rs",
-        "97cd6fc53cf2bb5ca8f8b4eb10c9a6ddcffefba373ef516de41ac72afda8b653",
+        "4b076d1b08e5c266706cadb4a2889ed923f6ba11c71ca33d06b242126ce7ac19",
     ),
     (
         "retired.list",
-        "e7251681004955cebd7aebda4b59761a745153d04614e2288a0e494fd9fc5c6d",
+        "ac2135dd8ce1807b3727dbe6616bd51be14ada8eb6acb7b4e1a7e29d95b2ab4b",
     ),
     (
         "root.rs",
@@ -7386,7 +7386,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sandbox.rs",
-        "db6afac21f39aaeb98d5c96e982216eb37f63492a259313304aa159c8b1b038b",
+        "6887a99aac19ac0241610d2587bb0736cd63c810f3549f69905adcd5bb27d2ea",
     ),
     (
         "sources.rs",
@@ -7410,7 +7410,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "way.rs",
-        "4e54168e96b2b547c1b065864dbefe6e67fc147f06486a5c90e66da12ed9baa1",
+        "121814b85c4ff78ae82841d7ca286c2999a419f2104fd822760064d99d9dca7c",
     ),
 ];
 

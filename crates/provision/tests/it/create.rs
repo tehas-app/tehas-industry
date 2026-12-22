@@ -9746,7 +9746,7 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
       die "could not take the fetch-only timer of the instance $id out"
   fi
   if [ "$plug_no_ad" = 1 ]; then
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
     plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
@@ -9874,11 +9874,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "79585b452d48f9a1643673ad3d658c222897e3b41851e306f7bf6ddbba023d6a",
+        "00f1a041dfdc5945006911ce77564f75fd031f42e4e4845963d229be3c1c6f31",
     ),
     (
         "host/versions.env",
-        "1ebfd27aca7ca979d87756c8f65124a69d2100c9a9c2ab9e0fe1b950b59a6599",
+        "2b3adacc6831b9c03a28d0f01400d9504e05bcfbdb6382440b8da2bbcf5ef60e",
     ),
 ];
 
