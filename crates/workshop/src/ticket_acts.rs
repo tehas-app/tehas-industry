@@ -819,9 +819,15 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     .await;
     let posted = match made {
         Ok(p) => p,
-        // GitHub may have made the issue: the row stays pending and a
-        // retry looks first.
-        Err(o @ Outcome::Unavailable { sent, .. }) if sent != Sent::No => {
+        // GitHub may have made the issue, where no answer came and where one
+        // came that does not read: the row stays pending and a retry looks
+        // first.
+        Err(
+            o @ (Outcome::Unavailable {
+                sent: Sent::Maybe, ..
+            }
+            | Outcome::Unread(_)),
+        ) => {
             return refused(&o, "open the issue");
         }
         // GitHub made nothing.
