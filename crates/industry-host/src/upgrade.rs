@@ -415,7 +415,12 @@ fn new_table_held(
     let key = new.trim_matches(&['[', ']'][..]);
     let industry = Path::new("industry").with_extension("toml");
     let mut files = vec![industry.display().to_string()];
-    files.extend(factories.iter().map(String::as_str).map(settings::factory_file));
+    files.extend(
+        factories
+            .iter()
+            .map(String::as_str)
+            .map(settings::factory_file),
+    );
     let mut held = Vec::new();
     for file in files {
         let table = std::fs::read_to_string(root.join(&file))
