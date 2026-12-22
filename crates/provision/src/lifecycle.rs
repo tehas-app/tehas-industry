@@ -384,24 +384,24 @@ pub async fn drain_held<R: Runner, B: Backend>(
     done
 }
 
-/// A person's undrain: `undrain`, and once the drain is gone the hold note
-/// goes with it.
+/// A person's undrain: `undrain`, and the hold note goes as soon as the
+/// clear of the drain is confirmed, before the wait for a poll, so an
+/// undrain whose wait fails leaves no note of a drain that is gone.
 pub async fn undrain_held<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    undrain(backend, name, say).await?;
-    match hold::read(runner, name) {
-        Ok(None) => Ok(()),
+    undrain_then(backend, name, say, || match hold::read(runner, name) {
+        Ok(None) => Ok(None),
         // A note that does not read is no use to anyone either.
         Ok(Some(_)) | Err(_) => {
-            hold::clear(runner, name).map_err(|e| format!("undrained, but {e}"))?;
-            say("the hold note is cleared");
-            Ok(())
+            hold::clear(runner, name).map_err(|e| format!("the drain is gone, but {e}"))?;
+            Ok(Some("the hold note is cleared"))
         }
-    }
+    })
+    .await
 }
 
 /// `industry factory undrain`, from the command line or the gate: the
@@ -639,12 +639,37 @@ pub async fn undrain<B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    undrain_then(backend, name, say, || Ok(None)).await
+}
+
+/// [`undrain`], running `then` once `tehas limit` confirms the clear (or
+/// that no drain stood), before the poll is asked or waited for: what goes
+/// with the drain goes even when no poll shows the factory free in time.
+/// The line `then` gives is said last, after the undrain's own.
+async fn undrain_then<B: Backend>(
+    backend: &B,
+    name: &str,
+    say: &mut impl FnMut(&str),
+    then: impl FnOnce() -> Result<Option<&'static str>, String>,
+) -> Result<(), String> {
     let cleared = clear_drain(backend, name).await?;
+    let last = then();
     match &cleared {
         Cleared::Nothing { .. } => wake(backend, name, say).await,
-        Cleared::Drain { at, .. } => settle(backend, name, *at, say).await?,
+        Cleared::Drain { at, .. } => {
+            if let Err(e) = settle(backend, name, *at, say).await {
+                return Err(match last {
+                    Err(also) => format!("{e}; {also}"),
+                    Ok(_) => e,
+                });
+            }
+        }
     }
+    let last = last?;
     say(&cleared.said());
+    if let Some(line) = last {
+        say(line);
+    }
     Ok(())
 }
 

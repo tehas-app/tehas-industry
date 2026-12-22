@@ -1374,6 +1374,28 @@ async fn an_undrain_that_fails_keeps_the_note() {
     assert!(f.held("a").is_some());
 }
 
+/// The hold note goes once the clear of the drain is confirmed, before the
+/// wait for a poll: an undrain whose wait runs out, or whose status does
+/// not read, fails naming the timer and still leaves no note behind of a
+/// drain that is gone.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_whose_wait_fails_still_clears_the_note() {
+    for status in [status(draining()), out(1, "", "tehas: no health file")] {
+        let f = Fake::default();
+        f.answer("tehas@a limit --json", &[no_limit()]);
+        f.answer("tehas@a drain", &[drain_answer(&[])]);
+        drain_held(&f, &f, "a", &asked(Some("move")), DRAIN_FOR, &mut quiet())
+            .await
+            .unwrap();
+        assert!(f.held("a").is_some());
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.answer("tehas@a status --json", &[status]);
+        let e = undrain_held(&f, &f, "a", &mut quiet()).await.unwrap_err();
+        names_the_timer(&e);
+        assert_eq!(f.held("a"), None, "the note went with the drain: {e}");
+    }
+}
+
 // --- A person's undrain and the upgrade's mark ---------------------------------
 
 /// `industry factory undrain` on a factory an upgrade left drained takes
