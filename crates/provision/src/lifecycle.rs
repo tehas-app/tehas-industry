@@ -7,6 +7,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use chrono::{DateTime, SubsecRound, Utc};
+
 use factory_api::factory::ReadFailure;
 use factory_api::{Limit, LimitState};
 
@@ -405,96 +407,148 @@ fn minutes(d: Duration) -> String {
     format!("{}m", d.as_secs() / 60)
 }
 
-/// How long an undrain waits for the factory's status to stop showing a
-/// hold that `tehas limit` no longer shows: two of the dispatcher's polls,
-/// which come every two minutes (tehas's `host/docs/api.md`).
+/// How long an undrain waits for a poll to show the factory free once its
+/// drain is cleared: two of the dispatcher's polls, which come every two
+/// minutes (tehas's `host/docs/api.md`).
 const STATUS_FOR: Duration = Duration::from_secs(4 * 60);
 
 /// How often the undrain reads the status while it waits.
 const STATUS_EVERY: Duration = Duration::from_secs(15);
 
-/// The way out an undrain names when the factory's status still holds it.
-const CLEAR_BY_HAND: &str =
-    "run `tehas limit clear` as the factory's user, then read `tehas status` on the factory";
+/// What an undrain names when no poll shows the factory free: the dispatch
+/// timer that runs the polls, and the ask for one.
+fn no_poll() -> String {
+    format!(
+        "check, as the factory's user, that its dispatch timer runs (`systemctl --user is-active {}`), then ask a poll with `tehas wake` and read `tehas status`",
+        create::DISPATCH_TIMER
+    )
+}
 
-/// Wait, for at most [`STATUS_FOR`], until the factory's status shows no
-/// hold until cleared, once `tehas limit` says none. The loop goes by the
-/// status, so a factory whose status still holds it gets no limit however
-/// its limit reads (tehas-app/tehas-industry#3197). The status's limit
-/// carries no reason, so whose hold it is comes from `tehas limit`, read
-/// again just before the one more `tehas limit clear` a holding status
-/// gets: only while that read shows no hold or a drain. A person's hold,
-/// or a limit in a state industry does not know, is never cleared. A
-/// status that does not read, or is stale, is waited out the same way and
-/// fails closed. Says whether the clear ran again.
-async fn status_free<B: Backend>(
+/// Why `limit` still holds the factory, or None when it holds nothing.
+fn holds(limit: &Limit) -> Option<String> {
+    match held_by(limit) {
+        Held::No if limit.state != LimitState::Unreadable => None,
+        Held::No => Some("the factory cannot read its limit".to_owned()),
+        Held::Drain => Some("a drain stands again".to_owned()),
+        Held::Person(reason) => Some(format!(
+            "a limit a person set stands until cleared ({reason:?})"
+        )),
+        Held::Unknown => Some("its limit is in a state industry does not know".to_owned()),
+    }
+}
+
+/// Ask the factory for a poll, best-effort: an ask that fails is said, and
+/// the status read after it decides.
+async fn wake<B: Backend>(backend: &B, name: &str, say: &mut impl FnMut(&str)) {
+    if let Err(e) = Factory::new(backend, name).wake().await {
+        say(&format!("the factory was not asked for a poll: {e}"));
+    }
+}
+
+/// Once `tehas limit` holds nothing at `at`: ask the factory for a poll,
+/// check that `tehas limit`, which the dispatcher obeys, still holds
+/// nothing, then wait, for at most [`STATUS_FOR`] and reading every
+/// [`STATUS_EVERY`], for a status written at or after `at` that shows no
+/// limit. The loop goes by the status, so a factory whose status still
+/// shows the drain gets no limit however its limit reads
+/// (tehas-app/tehas-industry#3197). Nothing is cleared here: a drain or a
+/// person's hold placed meanwhile is kept, and said. With no such status
+/// in time it fails, naming the dispatch timer and the poll to ask.
+async fn settle<B: Backend>(
     backend: &B,
     name: &str,
+    at: DateTime<Utc>,
     say: &mut impl FnMut(&str),
-) -> Result<bool, String> {
+) -> Result<(), String> {
+    wake(backend, name, say).await;
+    let now = limit(backend, name).await.map_err(|e| {
+        format!(
+            "`tehas limit` does not read after the clear ({e}); {}",
+            no_poll()
+        )
+    })?;
+    if let Some(why) = holds(&now) {
+        return Err(format!(
+            "after the clear {why}: it is kept and nothing is cleared; read `tehas limit` on the factory"
+        ));
+    }
     let began = tokio::time::Instant::now();
-    let mut cleared = false;
     loop {
         let why = match Factory::new(backend, name).status_read().await {
             Err(e) => format!("its status does not read ({e})"),
+            Ok(s) if s.time() < at || s.stale => {
+                "no poll has written its status since the clear".to_owned()
+            }
             Ok(s) => {
-                let known = industry_loop::control::limit_known(&s.limit);
-                let holds = !known || s.limit.lasts();
-                if !s.stale && !holds && s.limit.state != LimitState::Unreadable {
-                    return Ok(cleared);
+                let held = !industry_loop::control::limit_known(&s.limit)
+                    || s.limit.lasts()
+                    || s.limit.state == LimitState::Unreadable;
+                if !held {
+                    return Ok(());
                 }
-                if holds && !cleared {
-                    // The clear replaces whatever the factory holds now,
-                    // so the limit is read first.
-                    match held_by(&limit(backend, name).await?) {
-                        Held::No | Held::Drain => {}
-                        Held::Person(reason) => {
-                            return Err(format!(
-                                "its status still holds it until cleared, and its limit is now one a person set ({reason:?}), so nothing is cleared; read `tehas limit` and `tehas status` on the factory"
-                            ));
-                        }
-                        Held::Unknown => {
-                            return Err(
-                                "its status still holds it until cleared, and its limit is now in a state industry does not know, so nothing is cleared; read `tehas limit` and `tehas status` on the factory".to_owned(),
-                            );
-                        }
-                    }
-                    Factory::new(backend, name)
-                        .limit_clear_ok()
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    cleared = true;
-                    say(
-                        "the factory's status still held it until cleared: tehas limit clear ran again",
-                    );
+                // A poll since the clear still shows a hold: one placed
+                // meanwhile is kept, never cleared.
+                let now = limit(backend, name).await.map_err(|e| {
+                    format!(
+                        "`tehas limit` does not read while the undrain waits ({e}); {}",
+                        no_poll()
+                    )
+                })?;
+                if let Some(why) = holds(&now) {
+                    return Err(format!(
+                        "while the undrain waited {why}: it is kept and nothing is cleared; read `tehas limit` on the factory"
+                    ));
                 }
-                match (holds, s.stale) {
-                    (true, true) => "its status is stale and still holds it until cleared",
-                    (true, false) => "its status still holds it until cleared",
-                    (false, true) => "its status is stale",
-                    (false, false) => "its status cannot read its limit",
-                }
-                .to_owned()
+                "its status still holds it".to_owned()
             }
         };
         let waited = tokio::time::Instant::now() - began;
         if waited >= STATUS_FOR {
             return Err(format!(
-                "tehas limit shows no drain, but {why} after {}, and the loop goes by the status: {CLEAR_BY_HAND}",
-                minutes(waited)
+                "`tehas limit` shows no hold, but {why} after {}, and the loop goes by the status, so the undrain is not confirmed: {}",
+                minutes(waited),
+                no_poll()
             ));
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }
 }
 
-/// What [`clear_drain`] found and did.
+/// What [`clear_drain`] found and did, with when `tehas limit` was read
+/// holding nothing: a status written since is a poll's after it.
 enum Cleared {
     /// No drain stood: the limit as `tehas limit` showed it.
-    Nothing(Limit),
+    Nothing { before: Limit, at: DateTime<Utc> },
     /// The drain is cleared: the limit `tehas limit` shows after the clear,
     /// which holds nothing.
-    Drain(Limit),
+    Drain { after: Limit, at: DateTime<Utc> },
+}
+
+impl Cleared {
+    fn at(&self) -> DateTime<Utc> {
+        match self {
+            Cleared::Nothing { at, .. } | Cleared::Drain { at, .. } => *at,
+        }
+    }
+
+    /// The line an undrain ends with.
+    fn said(&self) -> String {
+        match self {
+            Cleared::Nothing { before, .. } => {
+                format!("not drained, nothing to clear; its limit: {}", told(before))
+            }
+            Cleared::Drain { after, .. } => format!(
+                "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
+                told(after)
+            ),
+        }
+    }
+}
+
+/// The time now, to the whole second a status's time is written in: a
+/// status written in the same second still counts as since.
+fn this_second() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(0)
 }
 
 /// Clear a drain, and read the limit again to confirm it. A limit set until
@@ -502,9 +556,10 @@ enum Cleared {
 /// says the drain was not cleared, or that the clear is not confirmed: the
 /// drain may still stand.
 async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, String> {
+    let at = this_second();
     let before = limit(backend, name).await?;
     match held_by(&before) {
-        Held::No => Ok(Cleared::Nothing(before)),
+        Held::No => Ok(Cleared::Nothing { before, at }),
         Held::Person(reason) => Err(format!(
             "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
         )),
@@ -512,6 +567,7 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
             "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
         ),
         Held::Drain => {
+            let at = this_second();
             Factory::new(backend, name)
                 .limit_clear_ok()
                 .await
@@ -523,7 +579,9 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
                 .await
                 .map_err(|e| format!("tehas limit clear ran, but the limit after it: {e}"))?;
             match held_by(&after) {
-                Held::No if after.state != LimitState::Unreadable => Ok(Cleared::Drain(after)),
+                Held::No if after.state != LimitState::Unreadable => {
+                    Ok(Cleared::Drain { after, at })
+                }
                 Held::No => Err(
                     "tehas limit clear ran, but the factory cannot read its limit now, so the clear is not confirmed".to_owned(),
                 ),
@@ -541,50 +599,23 @@ async fn clear_drain<B: Backend>(backend: &B, name: &str) -> Result<Cleared, Str
     }
 }
 
-/// The rest of an undrain once [`clear_drain`] has done its part: the
-/// factory is undrained only once its status agrees, see [`status_free`].
-async fn undrained<B: Backend>(
-    backend: &B,
-    name: &str,
-    cleared: Cleared,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    match cleared {
-        Cleared::Nothing(before) => {
-            if status_free(backend, name, say).await? {
-                say(&format!(
-                    "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: {}",
-                    told(&before)
-                ));
-            } else {
-                say(&format!(
-                    "not drained, nothing to clear; its limit: {}",
-                    told(&before)
-                ));
-            }
-        }
-        Cleared::Drain(after) => {
-            status_free(backend, name, say).await?;
-            say(&format!(
-                "undrained: the drain is cleared and the loop sets its limits again; its limit: {}",
-                told(&after)
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Clear a drain, so the loop sets the factory's limits again. A limit
 /// set until cleared for another reason is a person's, and is left alone.
-/// The factory is undrained only once its status agrees: see
-/// [`status_free`].
+/// A drain cleared is undrained only once a poll since shows the factory
+/// free ([`settle`]). A factory that was not drained is asked for a poll,
+/// best-effort, and nothing is waited for.
 pub async fn undrain<B: Backend>(
     backend: &B,
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let cleared = clear_drain(backend, name).await?;
-    undrained(backend, name, cleared, say).await
+    match &cleared {
+        Cleared::Nothing { .. } => wake(backend, name, say).await,
+        Cleared::Drain { at, .. } => settle(backend, name, *at, say).await?,
+    }
+    say(&cleared.said());
+    Ok(())
 }
 
 /// The words of the undrain at the end of an upgrade that failed before
@@ -1903,48 +1934,80 @@ async fn move_at<R: Runner, B: Backend>(
         )
         .map_err(|e| format!("{e}{stays}"))?;
     }
-    if !no_drain
-        && create::upstream_push(settings, f, &runner.kit_words(), to)
-            .map_err(|e| format!("{e}{stays}"))?
-            .is_some()
-    {
-        // On the adapter upstream's path the factory is given no App key,
-        // so its cycles could not make the labels they read: industry's
-        // own agent makes or puts them back here, after the install that
-        // follows `tehas update` and before the undrain, so no cycle
-        // reads a label that is not there. `prepare` puts back only what
-        // differs, so a resumed upgrade asks them with nothing to send.
-        // The repository the settings loaded and checked with every other
-        // value, not a second, lenient read of the file.
-        crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
-        // Pinned by the factory's own command, as its user, before the
-        // undrain: a cycle after it counts a person's ready label.
-        let ids = match pre.and_then(|p| p.ids) {
-            Some(ids) => ids,
-            None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
-        };
-        create::pin_labels(runner, &m, ids, "upgrade", say).map_err(|e| format!("{e}{stays}"))?;
-    }
-    let now = installed_tag(backend, name).await?;
-    if now.as_deref() != Some(to) {
-        return Err(format!(
-            "tehas reports {}, not {to}{stays}",
-            now.as_deref().unwrap_or("no tag"),
-        ));
-    }
-    if let settings::Source::Checkout { .. } = source {
-        let staged = staging(user);
-        if let Some(why) = clear_staging(runner, name, &m.home())? {
-            say(&format!(
-                "the old checkout in {staged} was not removed: {why}"
+    // After the install the factory's timers and paths are this run's to
+    // start: on the way to the undrain only after it, and on every other
+    // way out, where the factory stays drained, before the run ends.
+    let ready = async {
+        if !no_drain
+            && create::upstream_push(settings, f, &runner.kit_words(), to)
+                .map_err(|e| format!("{e}{stays}"))?
+                .is_some()
+        {
+            // On the adapter upstream's path the factory is given no App
+            // key, so its cycles could not make the labels they read:
+            // industry's own agent makes or puts them back here, after the
+            // install that follows `tehas update` and before the undrain,
+            // so no cycle reads a label that is not there. `prepare` puts
+            // back only what differs, so a resumed upgrade asks them with
+            // nothing to send. The repository the settings loaded and
+            // checked with every other value, not a second, lenient read
+            // of the file.
+            crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+            // Pinned by the factory's own command, as its user, before the
+            // undrain: a cycle after it counts a person's ready label.
+            let ids = match pre.and_then(|p| p.ids) {
+                Some(ids) => ids,
+                None => ids(runner, &m).map_err(|e| format!("{e}{stays}"))?,
+            };
+            create::pin_labels(runner, &m, ids, "upgrade", say)
+                .map_err(|e| format!("{e}{stays}"))?;
+        }
+        let now = installed_tag(backend, name).await?;
+        if now.as_deref() != Some(to) {
+            return Err(format!(
+                "tehas reports {}, not {to}{stays}",
+                now.as_deref().unwrap_or("no tag"),
             ));
         }
+        if let settings::Source::Checkout { .. } = source {
+            let staged = staging(user);
+            if let Some(why) = clear_staging(runner, name, &m.home())? {
+                say(&format!(
+                    "the old checkout in {staged} was not removed: {why}"
+                ));
+            }
+        }
+        Ok::<(), String>(())
     }
+    .await;
     if no_drain {
+        // No install ran, so no timer is this run's to start.
+        ready?;
         say(&format!("at {to}"));
         return Ok(());
     }
+    // The timers and paths, as the install started them before, through
+    // the factory's own `systemctl --user` as its user.
+    let start = |say: &mut dyn FnMut(&str)| -> Result<(), String> {
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m)?,
+        };
+        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
+            say(l)
+        })
+    };
+    // The factory stays drained: its timers start all the same, and one
+    // that does not is added to the words.
+    let drained = |e: String, say: &mut dyn FnMut(&str)| match start(say) {
+        Ok(()) => e,
+        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
+    };
+    if let Err(e) = ready {
+        return Err(drained(e, &mut *say));
+    }
     if persons {
+        start(&mut *say).map_err(|e| format!("{e}{stays}"))?;
         say(&format!(
             "at {to}; it was drained before, so it stays drained"
         ));
@@ -1954,19 +2017,37 @@ async fn move_at<R: Runner, B: Backend>(
     // The mark goes before the undrain: a factory undrained under the mark
     // would never be given a limit again. A mark that cannot be cleared
     // keeps the drain.
-    set_upgrade_mark(runner, name, false).map_err(|e| {
-        format!(
-            "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
-        )
-    })?;
+    if let Err(e) = set_upgrade_mark(runner, name, false) {
+        return Err(drained(
+            format!(
+                "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
+            ),
+            &mut *say,
+        ));
+    }
     // An undrain that fails while the drain may still stand puts the mark
     // back. Once the clear is confirmed the drain is gone, so a failure
     // after it leaves the mark off.
     let cleared = match clear_drain(backend, name).await {
         Ok(cleared) => cleared,
-        Err(e) => return Err(mark_again(runner, backend, name, e, say).await),
+        Err(e) => {
+            let e = mark_again(runner, backend, name, e, say).await;
+            return Err(drained(e, &mut *say));
+        }
     };
-    undrained(backend, name, cleared, say).await
+    // The undrain comes before the timers and paths start, so the first
+    // poll after them finds no drain (tehas-app/tehas-industry#3197). Then
+    // a poll is asked, and the factory is undrained once a status written
+    // since shows it free.
+    start(&mut *say).map_err(|e| {
+        format!(
+            "{e}; the drain is cleared, but the factory's timers and paths did not all start, so the undrain is not confirmed: {}",
+            no_poll()
+        )
+    })?;
+    settle(backend, name, cleared.at(), say).await?;
+    say(&cleared.said());
+    Ok(())
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s

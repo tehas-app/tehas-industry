@@ -166,10 +166,11 @@ impl Fake {
             .filter(|(k, _)| line.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
         else {
-            // A status no test names is fresh and holds nothing until
-            // cleared, as a factory's that runs.
+            // A status no test names is fresh, written by a poll after
+            // any clear, and holds nothing until cleared, as a factory's
+            // that runs.
             if line.ends_with(" status --json") {
-                return out(0, STATUS, "");
+                return out(0, &polled(serde_json::from_str(STATUS).unwrap()), "");
             }
             let answer = out(0, "", "");
             Self::clear(&mut answers, &line, &answer, self.clear_keeps);
@@ -558,10 +559,18 @@ fn drain_answer(running: &[u64]) -> Output {
     out(if running.is_empty() { 0 } else { 3 }, &v.to_string(), "")
 }
 
+/// The status `v` as a poll after the undrain's clear writes it: its
+/// `time` is later than any clear a law makes.
+fn polled(mut v: Value) -> String {
+    let later = chrono::Utc::now() + chrono::Duration::hours(1);
+    v["time"] = json!(later.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    v.to_string()
+}
+
 fn status(limit: Value) -> Output {
     let mut v: Value = serde_json::from_str(STATUS).unwrap();
     v["limit"] = limit;
-    out(0, &v.to_string(), "")
+    out(0, &polled(v), "")
 }
 
 fn drained_limit() -> Value {
@@ -978,9 +987,11 @@ async fn undrain_says_the_limit_it_left_and_the_one_it_cleared() {
             "tehas@a limit --json",
             "tehas@a limit clear",
             "tehas@a limit --json",
+            "tehas@a wake",
+            "tehas@a limit --json",
             "tehas@a status --json"
         ],
-        "the limit is read again after the clear, and then the status"
+        "the limit is read again after the clear, a poll asked, and then the status"
     );
     assert_eq!(
         said,
@@ -1002,37 +1013,72 @@ fn stale(limit: Value) -> Output {
     out(3, &v.to_string(), "")
 }
 
+/// A status a poll wrote before the clear: fresh to the loop, but no word
+/// of what the factory holds since.
+fn before_the_clear(limit: Value) -> Output {
+    let mut v: Value = serde_json::from_str(STATUS).unwrap();
+    v["limit"] = limit;
+    v["time"] = json!("2026-01-01T00:00:00Z");
+    out(0, &v.to_string(), "")
+}
+
 /// The limit a status shows when nothing holds the factory.
 fn no_status_limit() -> Value {
     json!({"state": "none"})
 }
 
-/// The unchanged path: `tehas limit` says none and the status agrees, and
-/// the undrain says what it said before, after one read of the status
-/// (tehas-app/tehas-industry#3197).
-#[tokio::test]
-async fn an_undrain_whose_status_agrees_reads_it_once_and_says_what_it_did() {
-    let f = Fake::default();
-    f.answer("tehas@a limit --json", &[no_limit()]);
-    f.answer("tehas@a status --json", &[status(no_status_limit())]);
-    let mut said = Vec::new();
-    undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
-        .await
-        .unwrap();
-    assert_eq!(f.calls(), ["tehas@a limit --json", "tehas@a status --json"]);
-    assert_eq!(said, ["not drained, nothing to clear; its limit: none"]);
+/// The dispatch timer and the poll an undrain names when no poll shows the
+/// factory free.
+fn names_the_timer(e: &str) {
+    assert!(e.contains("tehas-dispatch.timer"), "{e}");
+    assert!(e.contains("tehas wake"), "{e}");
 }
 
-/// The way back of tehas-app/tehas-industry#3197: `tehas limit` says none
-/// while the status still shows the drain. The undrain clears again, waits
-/// for the status, and only then says the factory is undrained.
+/// A factory that was not drained: the undrain asks it for a poll, waits
+/// for none, and says what it said before, whatever its status says
+/// (tehas-app/tehas-industry#3197). A wake that fails is said and is no
+/// failure, so an undrain of a factory that is down exits as before.
 #[tokio::test(start_paused = true)]
-async fn an_undrain_clears_again_when_the_limit_says_none_and_the_status_still_drains() {
+async fn an_undrain_of_a_factory_not_drained_asks_a_wake_and_exits_as_before() {
+    for (wake, status) in [
+        (out(0, "", ""), status(no_status_limit())),
+        (
+            out(1, "", "tehas: down"),
+            out(1, "", "tehas: no health file"),
+        ),
+        (out(0, "", ""), stale(draining())),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a limit --json", &[no_limit()]);
+        f.answer("tehas@a wake", &[wake]);
+        f.answer("tehas@a status --json", &[status]);
+        let mut said = Vec::new();
+        undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(f.calls(), ["tehas@a limit --json", "tehas@a wake"]);
+        assert_eq!(
+            said.last().map(String::as_str),
+            Some("not drained, nothing to clear; its limit: none"),
+            "{said:?}"
+        );
+        assert!(!f.ran("tehas@a limit clear"));
+    }
+}
+
+/// The clear, then a poll asked and `tehas limit` checked, then a status
+/// written after the clear that shows no limit ends the undrain. A status
+/// written before the clear is no word, even with no limit in it.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_ends_on_a_status_newer_than_its_clear_that_shows_no_limit() {
     let f = Fake::default();
-    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer(
         "tehas@a status --json",
-        &[status(draining()), status(no_status_limit())],
+        &[
+            before_the_clear(no_status_limit()),
+            status(no_status_limit()),
+        ],
     );
     let mut said = Vec::new();
     undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
@@ -1042,108 +1088,130 @@ async fn an_undrain_clears_again_when_the_limit_says_none_and_the_status_still_d
         f.calls(),
         [
             "tehas@a limit --json",
-            "tehas@a status --json",
-            "tehas@a limit --json",
             "tehas@a limit clear",
+            "tehas@a limit --json",
+            "tehas@a wake",
+            "tehas@a limit --json",
+            "tehas@a status --json",
             "tehas@a status --json",
         ]
     );
     assert_eq!(
         said,
-        [
-            "the factory's status still held it until cleared: tehas limit clear ran again",
-            "undrained: the drain its status showed is cleared and the loop sets its limits again; its limit: none",
-        ]
+        ["undrained: the drain is cleared and the loop sets its limits again; its limit: none"]
     );
 }
 
-/// The clear takes by `tehas limit`, but the status keeps the drain past
-/// the bound: the undrain fails, names the clear to run by hand, and never
-/// says the factory is undrained. A stale status is waited out the same
-/// way.
+/// No status newer than the clear shows the factory free within two of the
+/// dispatcher's polls: the undrain fails, names the dispatch timer and the
+/// poll to ask, clears nothing again, and never says the factory is
+/// undrained. A status that holds, is stale, was written before the clear
+/// or does not read is waited out the same way.
 #[tokio::test(start_paused = true)]
-async fn an_undrain_whose_status_still_holds_past_the_bound_fails() {
-    for held in [status(draining()), stale(draining())] {
+async fn an_undrain_with_no_poll_after_its_clear_fails_naming_the_timer() {
+    for (status, words) in [
+        (status(draining()), "its status still holds it"),
+        (
+            stale(draining()),
+            "no poll has written its status since the clear",
+        ),
+        (
+            before_the_clear(no_status_limit()),
+            "no poll has written its status since the clear",
+        ),
+        (
+            out(1, "", "tehas: no health file"),
+            "its status does not read",
+        ),
+    ] {
         let f = Fake::default();
         f.answer("tehas@a limit --json", &[a_drain()]);
-        f.answer("tehas@a status --json", std::slice::from_ref(&held));
+        f.answer("tehas@a status --json", &[status]);
         let began = tokio::time::Instant::now();
         let mut said = Vec::new();
         let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
         assert!(tokio::time::Instant::now() - began >= Duration::from_secs(4 * 60));
-        assert!(e.contains("still holds it until cleared after 4m"), "{e}");
-        assert!(
-            e.contains("run `tehas limit clear` as the factory's user"),
-            "{e}"
-        );
+        assert!(e.contains(words), "{e}");
+        assert!(e.contains("after 4m"), "{e}");
+        names_the_timer(&e);
+        assert!(f.ran("tehas@a wake"), "{:#?}", f.calls());
         assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
         let clears = f
             .calls()
             .iter()
             .filter(|c| *c == "tehas@a limit clear")
             .count();
-        assert_eq!(clears, 2, "the clear, and once more: {:#?}", f.calls());
+        assert_eq!(clears, 1, "{:#?}", f.calls());
+        let reads = f
+            .calls()
+            .iter()
+            .filter(|c| *c == "tehas@a status --json")
+            .count();
+        assert!(reads <= 17, "at most every 15 s: {reads}");
     }
 }
 
-/// A status that does not read, or is stale with nothing held, is no word
-/// that the factory is free: the undrain fails closed, and clears nothing
-/// it was not asked to.
+/// A drain or a person's hold placed while the undrain waits is kept:
+/// nothing clears it, and the undrain fails saying it stands. One that
+/// `tehas limit` already shows just after the clear is kept the same way.
 #[tokio::test(start_paused = true)]
-async fn an_undrain_whose_status_does_not_read_or_is_stale_fails_closed() {
-    for (answer, words) in [
-        (
-            out(1, "", "tehas: no health file"),
-            "its status does not read",
-        ),
-        (stale(no_status_limit()), "its status is stale"),
-    ] {
-        let f = Fake::default();
-        f.answer("tehas@a limit --json", &[no_limit()]);
-        f.answer("tehas@a status --json", &[answer]);
+async fn a_hold_placed_while_the_undrain_waits_is_kept() {
+    for placed in [a_drain(), a_persons_limit()] {
+        // Placed during the wait: a poll after the clear shows it.
+        let f = Fake {
+            clear_keeps: true,
+            ..Fake::default()
+        };
+        f.answer(
+            "tehas@a limit --json",
+            &[a_drain(), no_limit(), no_limit(), placed.clone()],
+        );
+        f.answer(
+            "tehas@a status --json",
+            &[before_the_clear(draining()), status(draining())],
+        );
         let mut said = Vec::new();
         let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
             .await
             .unwrap_err();
-        assert!(e.contains(words), "{e}");
-        assert!(
-            e.contains("run `tehas limit clear` as the factory's user"),
-            "{e}"
-        );
-        assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
-        assert!(said.is_empty(), "{said:?}");
+        assert!(e.contains("nothing is cleared"), "{e}");
+        assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
+        let clears = f
+            .calls()
+            .iter()
+            .filter(|c| *c == "tehas@a limit clear")
+            .count();
+        assert_eq!(clears, 1, "{:#?}", f.calls());
+
+        // Placed between the clear's own check and the poll asked.
+        let f = Fake {
+            clear_keeps: true,
+            ..Fake::default()
+        };
+        f.answer("tehas@a limit --json", &[a_drain(), no_limit(), placed]);
+        let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+        assert!(e.contains("nothing is cleared"), "{e}");
+        assert!(!f.ran("tehas@a status --json"), "{:#?}", f.calls());
+        let clears = f
+            .calls()
+            .iter()
+            .filter(|c| *c == "tehas@a limit clear")
+            .count();
+        assert_eq!(clears, 1, "{:#?}", f.calls());
     }
 }
 
-/// A person's hold is kept: one `tehas limit` shows, whatever the status
-/// says, and one the limit read just before the clear again shows. The
-/// status's limit names no reason, so only `tehas limit` says whose a
-/// hold is.
-#[tokio::test(start_paused = true)]
+/// A person's hold is never cleared, whatever the status says.
+#[tokio::test]
 async fn an_undrain_keeps_a_persons_hold_while_the_status_holds() {
-    // The limit is a person's, and the status holds.
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     f.answer("tehas@a status --json", &[status(draining())]);
     let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
     assert!(e.contains("a person set it"), "{e}");
     assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
-
-    // The limit said none, the status holds, and the limit read before
-    // the clear again is now a person's.
-    let f = Fake::default();
-    f.answer("tehas@a limit --json", &[no_limit(), a_persons_limit()]);
-    f.answer("tehas@a status --json", &[status(draining())]);
-    let mut said = Vec::new();
-    let e = undrain(&f, "a", &mut |l: &str| said.push(l.to_owned()))
-        .await
-        .unwrap_err();
-    assert!(e.contains("one a person set (\"quiet weekend\")"), "{e}");
-    assert!(e.contains("nothing is cleared"), "{e}");
-    assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
-    assert!(said.is_empty(), "{said:?}");
 }
 
 #[tokio::test]
@@ -2153,7 +2221,7 @@ fn versions(release: &str, latest: &str, behind: Option<bool>) -> Output {
         "platform": {"release": release, "latest": latest, "behind": behind},
         "rukas": {}
     });
-    out(0, &v.to_string(), "")
+    out(0, &polled(v), "")
 }
 
 /// The industry version every upgrade here is given: no crate's, so a read
@@ -2509,11 +2577,14 @@ async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
         .iter()
         .filter(|c| c.op() == Op::Exec)
         .count();
+    // The last run on the machine before the undrain: the two after it
+    // start the timers and paths and ask after the dispatch timer, once
+    // the drain is cleared.
     let d = Dirs::new("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     f.port().fail(
         Op::Exec,
-        Times::After(runs - 1),
+        Times::Nth(runs - 3),
         Fault::Unreachable(Said::new("cannot reach the machine host")),
     );
     let (r, said) = run_upgrade(&f, &d).await;
@@ -2532,6 +2603,8 @@ async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
             "port exec a as Root",
             "port clear note a Drain",
             "tehas@a limit clear",
+            "list-unit-files",
+            "systemctl --user is-active --quiet tehas-dispatch.timer",
         ],
     );
 }
@@ -2555,6 +2628,8 @@ async fn a_factory_drained_before_stays_drained() {
     r.unwrap();
     assert!(!f.ran("tehas@a limit clear"));
     assert!(said.iter().any(|l| l.contains("stays drained")), "{said:?}");
+    // Drained, its timers and paths still start, once, after the install.
+    assert_eq!(at_each(&f.calls(), "list-unit-files").len(), 1);
 }
 
 #[tokio::test]
@@ -2872,6 +2947,120 @@ async fn an_upgrade_whose_clear_took_but_whose_status_lags_leaves_no_mark() {
     assert_eq!(upgrade_marked(&f, "a"), Ok(false));
 }
 
+/// Where each call that holds `part` stands among `calls`.
+fn at_each(calls: &[String], part: &str) -> Vec<usize> {
+    calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains(part))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The end of an upgrade undrains before the factory's timers and paths
+/// start, then checks the dispatch timer, asks a poll, checks `tehas
+/// limit` and waits for a status newer than the clear
+/// (tehas-app/tehas-industry#3197). The timers start once, after the
+/// undrain; the install before it starts none.
+#[tokio::test]
+async fn an_upgrade_undrains_before_its_timers_start_and_asks_a_poll() {
+    for d in [Dirs::release("v2.30.0"), Dirs::new("v2.30.0")] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+        r.unwrap();
+        let calls = f.calls();
+        assert_eq!(at_each(&calls, "list-unit-files").len(), 1, "{calls:#?}");
+        in_order(
+            &calls,
+            &[
+                "install.sh --check",
+                "port clear note a Drain",
+                "tehas@a limit clear",
+                "tehas@a limit --json",
+                "list-unit-files",
+                "systemctl --user is-active --quiet tehas-dispatch.timer",
+                "tehas@a wake",
+                "tehas@a limit --json",
+                "tehas@a status --json",
+            ],
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains("systemctl --user start tehas-dispatch.timer")),
+            "an active timer is left as it is: {calls:#?}"
+        );
+        in_order(
+            &said,
+            &[
+                "at v2.31.0",
+                "start the enabled timers and paths",
+                "start the dispatch timer where it is not active: already done",
+                "undrained: the drain is cleared and the loop sets its limits again; its limit: none",
+            ],
+        );
+    }
+}
+
+/// A dispatch timer that is not active once the timers and paths started
+/// is started, as the factory's user, before the poll is asked.
+#[tokio::test]
+async fn an_upgrade_starts_a_dispatch_timer_that_is_not_active() {
+    let d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    user_exits(
+        &f,
+        &[
+            "systemctl",
+            "--user",
+            "is-active",
+            "--quiet",
+            "tehas-dispatch.timer",
+        ],
+        &[3],
+    );
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    r.unwrap();
+    let calls = f.calls();
+    let start = at_each(&calls, "systemctl --user start tehas-dispatch.timer");
+    assert_eq!(start.len(), 1, "{calls:#?}");
+    assert!(
+        calls[start[0]].contains("as User"),
+        "as the factory's user: {}",
+        calls[start[0]]
+    );
+    in_order(
+        &calls,
+        &[
+            "tehas@a limit clear",
+            "list-unit-files",
+            "systemctl --user start tehas-dispatch.timer",
+            "tehas@a wake",
+            "tehas@a status --json",
+        ],
+    );
+}
+
+/// No status newer than the upgrade's clear within two polls: the upgrade
+/// fails, names the dispatch timer and the poll to ask, and never says the
+/// factory is undrained. The clear took, so the mark stays off.
+#[tokio::test(start_paused = true)]
+async fn an_upgrade_with_no_poll_after_its_undrain_fails_naming_the_timer() {
+    let d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer(
+        "tehas@a status --json",
+        &[before_the_clear(no_status_limit())],
+    );
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    names_the_timer(&e);
+    assert!(!said.iter().any(|l| l.contains("undrained")), "{said:?}");
+    assert!(f.ran("tehas@a wake"), "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+}
+
 /// Issue 1507: an upgrade that stopped after the move leaves the factory at
 /// its tag with the upgrade's drain on. The retry installs again and only
 /// then undrains; it does not say "already at".
@@ -3006,6 +3195,9 @@ async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
     assert_eq!(code, 1, "{e}");
     assert!(e.contains("reports v2.30.0, not v2.31.0"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
+    // The factory stays drained, and its timers and paths start all the
+    // same, as the install started them before.
+    assert_eq!(at_each(&f.calls(), "list-unit-files").len(), 1);
 }
 
 // --- Upgrade from a release ---------------------------------------------------
@@ -4007,21 +4199,24 @@ async fn upgrade_that_cannot_find_the_newest_release_stops_before_the_machine() 
 async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
     let d = Dirs::release("v2.30.0");
     let f = upgradable("v2.30.0", "v2.31.0");
-    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
-    r.unwrap();
-    // The one status read is the undrain's, after its clear, which checks
-    // that the status no longer holds the factory.
-    let calls = f.calls();
-    let undrain = calls
-        .iter()
-        .position(|c| c == "tehas@a limit clear")
-        .unwrap();
-    assert!(
-        !calls[..undrain]
-            .iter()
-            .any(|c| c.starts_with("tehas@a status --json")),
-        "{calls:#?}"
+    // The factory would name a newer release, were it asked.
+    f.answer(
+        "tehas@a status --json",
+        &[versions("v2.30.0", "v2.99.0", Some(true))],
     );
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    r.unwrap();
+    // The one status read is the undrain's wait for a poll, after its
+    // clear and the poll it asked: nothing before it asks the factory
+    // which release is newest, and nothing goes by its answer.
+    let calls = f.calls();
+    let reads = at_each(&calls, "tehas@a status --json");
+    assert_eq!(reads.len(), 1, "{calls:#?}");
+    let wake = calls.iter().position(|c| c == "tehas@a wake").unwrap();
+    assert!(wake < reads[0], "{calls:#?}");
+    assert!(!calls.iter().any(|c| c.contains("v2.99.0")), "{calls:#?}");
+    assert!(!said.iter().any(|l| l.contains("v2.99.0")), "{said:?}");
+    assert_eq!(d.factory(), factory_toml("v2.31.0"));
     assert!(!f.ran("curl"));
 }
 
