@@ -53,6 +53,7 @@ use tehas_ports::{
 
 use crate::caller::ANSWER_WAIT;
 use crate::frame::{self, Body, Calls, Connection as Direction, Frame, Item, Kind};
+use crate::room;
 use crate::typed::{decode, encode};
 use crate::words::{Cause, Keys, Stamp};
 
@@ -437,7 +438,11 @@ impl Line {
             body,
         };
         self.out.take(&frame, &mut self.calls).ok()?;
-        self.stream.write_all(&frame::encode(&frame)).ok()
+        let bytes = frame::encode(&frame);
+        // The bytes alone are held while the caller reads them.
+        drop(frame);
+        room::built();
+        self.stream.write_all(&bytes).ok()
     }
 
     /// The bytes of a stream as `chunk` frames, each within the profile's

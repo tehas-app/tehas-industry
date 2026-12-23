@@ -2853,6 +2853,8 @@ fn a_drop_on_the_lending_site_carries_nothing_but_its_name() {
 /// port, its method and its handle alone. The request id is fixed
 /// out by taking it away (`unrequested`): it is fresh by its own law,
 /// and nothing else moves.
+/// On the three sockets that give a long `end` each call but a drop also
+/// names the most it takes, last of its entries.
 /// A frame that grew an empty `resolved` or `scope` entry, a
 /// request id or a token on a drop, or any other byte, is red here.
 #[test]
@@ -2885,21 +2887,29 @@ fn the_direct_frames_are_these_fixed_bytes() {
         Socket::Mcp,
     ] {
         let frames = stamped_frames_on(socket, None);
+        let named = |call: Item| match (call, socket) {
+            (call, Socket::Mcp) => call,
+            (Item::Map(mut entries), _) => {
+                entries.push(("most".to_string(), Item::Int(16 << 20)));
+                Item::Map(entries)
+            }
+            (other, _) => other,
+        };
         assert_eq!(
             unrequested(&frames[0]),
-            preflight(),
+            named(preflight()),
             "{socket:?}: the preflight"
         );
         for open in &frames[1..3] {
             assert_eq!(
                 unrequested(open),
-                want_open("tickets"),
+                named(want_open("tickets")),
                 "{socket:?}: the open"
             );
         }
         assert_eq!(
             unrequested(&frames[3]),
-            meter(),
+            named(meter()),
             "{socket:?}: the site question"
         );
         assert_eq!(

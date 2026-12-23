@@ -4,9 +4,9 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.2.2-rc.1 (2026-12-23)
+## v2.2.2-rc.2 (2026-12-24)
 
-The first candidate of 2.2.2, for test hosts. It finishes upgrades that were stopped half way, takes one layout for a factory's client files, and keeps the settings pull going after an upgrade of a factory. It pairs with tehas v2.2.2-rc.1.
+The second candidate of 2.2.2, for test hosts. New since the first: a comment, an answer or a hold on the ticket page that the browser sends twice is made once, and it pairs with a tehas that reads the open issues of larger projects. It finishes upgrades that were stopped half way, takes one layout for a factory's client files, and keeps the settings pull going after an upgrade of a factory. It pairs with tehas v2.2.2-rc.2.
 
 ### Changes
 
@@ -22,6 +22,7 @@ The first candidate of 2.2.2, for test hosts. It finishes upgrades that were sto
 - `sudo industry factory create` and `upgrade` now refuse a factory whose `factory.toml` names `adapter_client_cert` or `adapter_client_key` when its tehas tag is a 2.1 release. They stop with 78 before they touch anything, and say what to do. No 2.1 release of tehas runs behind the gateway in the container that industry makes: before, `create` failed after some minutes and left a half-made machine. The guide and the contract now name tehas v2.2.0 as the first release that does (tehas-app/tehas-industry#3264).
 - The tag that `sudo industry factory upgrade <project> --tag <tag>` writes into the host's settings checkout no longer stops the settings pull once the same change is merged. The pull passes over a file on the host that is the same as the merged one, compared by content, and says which. Any other local change still stops it and is left as it is. A host whose pull is stopped by this already is cleared at the first pull after it moves to this release, as long as the merged `factory.toml` is still the same as the one on the host. When another change was merged to that file since, the pull still stops, and the guide says how to clear it, under "A settings merge has not arrived" (tehas-app/tehas-industry#3273)
 - `sudo industry factory upgrade` says that `factory.toml` is not committed only when it wrote the tag, and says that nothing is left to do on the host after the merge (tehas-app/tehas-industry#3273)
+- A browser may send a press again by itself when its connection breaks before the answer is back. On the ticket page, one press on "Add to logbook", on an answer to a question, on "Hold" or on "To the top" could then be done twice, as seen in a test with a connection cut on purpose. Now the presses on one ticket are made one after the other, also those of two people, and a press that comes again right behind the same one is not made when that one ended well: the page shows what it did. When the press before it takes longer than four minutes, the page asks you to load it again and look. A message to the chat can still be there twice. So can the comment that a ticket was moved to the top, when the press comes again after the first has ended; the ticket itself is moved all the same.
 
 ### Known issues
 
@@ -43,14 +44,14 @@ The first candidate of 2.2.2, for test hosts. It finishes upgrades that were sto
 - `sudo industry factory upgrade` does not move a running factory that holds the app's key over to the gateway; it stops before it changes anything and says to take the two client settings out (tehas-app/tehas-industry#2907)
 - Industry does not push a factory's new client certificate by itself. Follow the steps in the guide before you drop the old pin (tehas-app/tehas-industry#2662)
 - These calls that industry makes are served by the GitHub plugin v2.0.2 and not yet seen to work in a recorded run against GitHub: `ticket-writes.wait-on` and `ticket-writes.stop-waiting`, which write the "blocked by" link (tehas-app/tehas-plugin-github#137); `code-host.archive`, which fetches a `[[skills]]` repository (tehas-app/tehas-plugin-github#336); and the issues' route of `edit-change` and `close-change` on a row of the workshop. One more, `tickets.filed-by`, is made from the workshop's chat, which no recorded run has driven.
-- A factory runs tehas v2.2.2-rc.1, whose notes list its own known issues and name those of the GitHub plugin v2.0.2. Read them before you move a factory.
+- A factory runs tehas v2.2.2-rc.2, whose notes list its own known issues and name those of the GitHub plugin v2.0.2. Read them before you move a factory.
 - Where a factory on tehas v2.2.0 or later still names `adapter_spki` in its `factory.toml` after `adapter_client_cert` and `adapter_client_key` were taken out, every settings pull fails with `a pin stands in one place`, and so does `sudo industry upgrade`. New projects then get no connection to the code host. The notes of v2.2.0 name only the first two settings. First move `client.pem` and `client.key` out of `/etc/industry/upstream/<project>/` to a safe place, since industry can delete what is left there, the key too, and nothing brings it back. Then take out all three settings in one commit. The other steps are in the guide, "Taking a factory off the gateway" (tehas-app/tehas-industry#3271)
 - The guide's steps to change a client key left out a restart, and without it the gateway refuses the factory's new key: it reads `adapter_spki` only when it starts. Run `sudo systemctl restart industry-gateway` after the settings pull that brings the new pin and before the factory gets the new key, and once more after the pull that takes the old pin out (tehas-app/tehas-industry#3272)
 - A factory whose settings are merged before its gateway key is set keeps the whole gateway from starting at its next restart, for every factory. Set `INDUSTRY_GATEWAY_KEY_<PROJECT>`, a random value of 32 characters or more, with `sudo industry secrets set` before you merge the settings of a new factory. Where the gateway is down already, `systemctl status industry-gateway` names the missing key: set it, then run `sudo systemctl restart industry-gateway` (tehas-app/tehas-industry#3318)
 
 ### Adopter action
 
-Upgrade a test host only: this is a candidate, and `latest` never points at one, so name the version. These versions belong together: industry v2.2.2-rc.1, tehas v2.2.2-rc.1 and the GitHub plugin v2.0.2, which comes with tehas.
+Upgrade a test host only: this is a candidate, and `latest` never points at one, so name the version. These versions belong together: industry v2.2.2-rc.2, tehas v2.2.2-rc.2 and the GitHub plugin v2.0.2, which comes with tehas.
 
 Before you begin: a `factory.toml` that names `adapter_spki` without `adapter_client_cert` stops the upgrade of industry. Follow "Taking a factory off the gateway" in `deploy/README.md` first (tehas-app/tehas-industry#3271).
 
@@ -59,19 +60,19 @@ From v2.2.1, the host's administrator does this, in this order:
 1. Upgrade industry first:
 
    ```
-   sudo industry upgrade --version v2.2.2-rc.1
+   sudo industry upgrade --version v2.2.2-rc.2
    sudo industry doctor
    ```
 
-   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.2-rc.1`, and the doctor ends with `all is well`.
-2. Read the notes of tehas v2.2.2-rc.1 before you move a factory. Run none of the update steps in them by hand, root's step among them: step 3 does them.
-3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand. Set `tag = "v2.2.2-rc.1"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Then run:
+   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.2-rc.2`, and the doctor ends with `all is well`.
+2. Read the notes of tehas v2.2.2-rc.2 before you move a factory. Run none of the update steps in them by hand, root's step among them: step 3 does them.
+3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand. Set `tag = "v2.2.2-rc.2"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Then run:
 
    ```
    sudo industry factory upgrade <project>
    ```
 
-   It drains the factory, updates and installs it, and undrains it. A drain of your own stays yours: clear it with `sudo industry factory undrain <project>` when you are done. Where the command stops, cure the cause and run the same command again, with `--tag v2.2.2-rc.1` where you gave it: it finishes what the first run did not.
+   It drains the factory, updates and installs it, and undrains it. A drain of your own stays yours: clear it with `sudo industry factory undrain <project>` when you are done. Where the command stops, cure the cause and run the same command again, with `--tag v2.2.2-rc.2` where you gave it: it finishes what the first run did not.
 
 - For each factory whose `factory.toml` names `adapter_client_cert`, give the two files to the user `industry`, once, unless you have done so already. This is for folders that always belonged to root; for any other, see "The adapter upstream's client files" in `deploy/README.md`:
 
@@ -85,7 +86,9 @@ From v2.2.1, the host's administrator does this, in this order:
 
 The way back to v2.2.1, by the host's administrator: the factories first, then industry. For each factory, set `tag = "v2.2.1"` in its `factory.toml`, merge, wait for the settings pull, end your development sessions on it, and run `sudo industry factory upgrade <project>`. Then run `sudo industry upgrade --version v2.2.1 --force`: industry refuses an older version without `--force`.
 
-From v2.2.0 or from 2.1: follow the Adopter action of v2.2.1 in this changelog, with v2.2.2-rc.1 in place of v2.2.1 for industry and for tehas. The way back to 2.1 is the one given there, with the lines on it under Known issues above.
+From v2.2.2-rc.1: the same steps, with the tag v2.2.2-rc.2 for each factory. The client files keep the owner you gave them then.
+
+From v2.2.0 or from 2.1: follow the Adopter action of v2.2.1 in this changelog, with v2.2.2-rc.2 in place of v2.2.1 for industry and for tehas. The way back to 2.1 is the one given there, with the lines on it under Known issues above.
 
 ## v2.2.1 (2026-12-23)
 
