@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -286,6 +286,17 @@ const FLOOR_WAIT: Duration = Duration::from_secs(5);
 /// How long a page waits for a question the last sync had not seen, read
 /// after the other slow reads rather than beside them.
 const QUESTION_LATE_WAIT: Duration = Duration::from_secs(2);
+/// How long a press on a ticket page waits for the one before it on the same
+/// ticket: one pass to read the ticket and one to write to it, 120 seconds
+/// each at the most (`PASS` in port-site's sites.rs). A press may take longer,
+/// as a close that looks up the ticket it repeats; the one behind it is then
+/// told so and not made.
+const TURN_WAIT: Duration = Duration::from_secs(240);
+/// What a press is told that waited so long. It was not made, but a browser
+/// sends a press again by itself when its connection breaks, and then the one
+/// before it is the same press.
+pub const TURN_TAKEN: &str = "An earlier press on this ticket is still under way. Load the page \
+     again and look before you press again.";
 /// How many of a ticket read's freshness periods it may be old and still
 /// draw a first view.
 const FIRST_VIEW_PERIODS: i64 = 4;
@@ -301,12 +312,13 @@ fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Previ
 /// The ticket pages of the factories of `[workshop]`: what each needs, the
 /// site of each factory's tickets (tehas's ports), the tickets read lately,
 /// and the reads on their way, one lock per ticket so two callers never
-/// read it at once.
+/// read it at once. So has each ticket with presses on their way one for them.
 struct Tickets {
     sites: BTreeMap<String, Arc<dyn tehas_ports::Site>>,
     setups: BTreeMap<String, TicketSetup>,
     read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
+    pressing: Mutex<BTreeMap<(String, u64), Weak<Presses>>>,
 }
 
 /// The one plain sentence both sign-in routes answer when no person came
@@ -339,8 +351,24 @@ enum Age {
 
 /// The lock a read of one issue holds while it is on its way.
 type Turn = Arc<tokio::sync::Mutex<()>>;
+/// The lock of the presses on one ticket. It keeps the last of them while it
+/// ended well: who pressed, its body and its answer.
+type Presses = tokio::sync::Mutex<Option<(String, Value, Value)>>;
 
 impl Tickets {
+    /// The lock of the presses on ticket `n` of `f`. It is kept for as long
+    /// as a press holds it or waits for it.
+    fn turn(&self, f: &str, n: u64) -> Arc<Presses> {
+        let mut pressing = lock(&self.pressing);
+        pressing.retain(|_, t| t.strong_count() > 0);
+        let kept = pressing.entry((f.to_owned(), n)).or_default();
+        kept.upgrade().unwrap_or_else(|| {
+            let turn = Arc::default();
+            *kept = Arc::downgrade(&turn);
+            turn
+        })
+    }
+
     /// The site of `f`'s tickets.
     fn site(&self, f: &str) -> Result<Arc<dyn tehas_ports::Site>, String> {
         self.sites
@@ -478,6 +506,8 @@ pub struct App {
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
+    /// [`TURN_WAIT`] in milliseconds, unless a test shortened it.
+    turn_wait: AtomicU64,
     /// The assistant in their chats, once `serve` sets it. Without it the
     /// chats keep messages and answer nothing.
     assistant: OnceLock<Helper>,
@@ -2303,6 +2333,7 @@ impl App {
             relay: relay::Kept::default(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
+            turn_wait: AtomicU64::new(TURN_WAIT.as_millis() as u64),
             assistant: OnceLock::new(),
             images: OnceLock::new(),
             milestones: OnceLock::new(),
@@ -2325,6 +2356,7 @@ impl App {
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
             reading: Mutex::new(BTreeMap::new()),
+            pressing: Mutex::new(BTreeMap::new()),
         });
     }
 
@@ -2332,6 +2364,12 @@ impl App {
     /// again behind the page, in seconds. Tests shorten it.
     pub fn issues_fresh_for(&self, secs: i64) {
         self.issue_fresh.store(secs, Ordering::Relaxed);
+    }
+
+    /// How long a press waits for the one before it on the same ticket, in
+    /// milliseconds. Tests shorten it.
+    pub fn presses_wait_for(&self, millis: u64) {
+        self.turn_wait.store(millis, Ordering::Relaxed);
     }
 
     /// The assistant in the ticket chats: the model, and each factory's
@@ -4061,10 +4099,7 @@ impl App {
         match (method, rest) {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
             (&Method::POST, "say") => self.ticket_say(f, n, req).await,
-            (&Method::POST, "act") => {
-                let (f, n) = (f.to_owned(), n.to_owned());
-                to_its_end(async move { self.ticket_act(&f, &n, req).await }).await
-            }
+            (&Method::POST, "act") => self.ticket_act(f, n, req).await,
             _ => not_found(),
         }
     }
@@ -4901,14 +4936,21 @@ impl App {
     /// pressed, once the server has read the ticket afresh and found the
     /// press may be made. A ticket that is worked on, waits, or changed since
     /// the page was drawn is refused with the page's own words.
-    async fn ticket_act<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    ///
+    /// Presses on one ticket are made one after the other, whoever presses, so
+    /// a press that a browser sent twice finds what the first of them did. One
+    /// that waited right behind an equal press of the same person, which ended
+    /// well, is not made and has that one's answer. One whose connection goes
+    /// away while it waits is not made; one that has its turn runs to its end.
+    async fn ticket_act<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Err(r) = self.ticket_of(f, n) {
-            return *r;
-        }
+        let (t, number) = match self.ticket_of(f, n) {
+            Ok((t, _, number)) => (t, number),
+            Err(r) => return *r,
+        };
         let a = match self.asker(f, &req) {
             Ok(a) => a,
             Err(r) => return *r,
@@ -4923,10 +4965,30 @@ impl App {
         let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a press");
         };
-        match self.act_as(f, n, &a, asked).await {
-            Ok(v) => pressed(v),
-            Err(r) => *r,
+        let wait = Duration::from_millis(self.turn_wait.load(Ordering::Relaxed));
+        let turn = t.turn(f, number).lock_owned();
+        let Ok(mut turn) = tokio::time::timeout(wait, turn).await else {
+            return error(StatusCode::GATEWAY_TIMEOUT, TURN_TAKEN);
+        };
+        // A press is found here by those that waited for it alone: the lock
+        // goes away once no press has it.
+        if let Some(last) = turn.take()
+            && last.0 == a.person.login
+            && last.1 == asked
+        {
+            return pressed(turn.insert(last).2.clone());
         }
+        let (app, f, n) = (Arc::clone(&self), f.to_owned(), n.to_owned());
+        to_its_end(async move {
+            match app.act_as(&f, &n, &a, asked.clone()).await {
+                Ok(v) => {
+                    *turn = Some((a.person.login, asked, v.clone()));
+                    pressed(v)
+                }
+                Err(r) => *r,
+            }
+        })
+        .await
     }
 
     /// [`App::ticket_act`] once the asker and the press are known.
@@ -6861,6 +6923,25 @@ mod tests {
             refusal(r).await,
             json!({ "status": 502, "error": "The server answered 502." })
         );
+    }
+
+    /// The locks of the presses are kept while a press has one, and no
+    /// longer.
+    #[test]
+    fn a_ticket_with_no_press_on_its_way_keeps_no_lock() {
+        let t = Tickets {
+            sites: BTreeMap::new(),
+            setups: BTreeMap::new(),
+            read: Arc::new(IssuesKept::new(1)),
+            reading: Mutex::default(),
+            pressing: Mutex::default(),
+        };
+        let held = t.turn("acme-web", 1);
+        for n in 2..9 {
+            drop(t.turn("acme-web", n));
+        }
+        assert!(Arc::ptr_eq(&held, &t.turn("acme-web", 1)));
+        assert_eq!(lock(&t.pressing).len(), 1);
     }
 
     /// A ticket the page's ask cannot read whole is read again with less,
