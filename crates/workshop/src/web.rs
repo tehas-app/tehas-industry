@@ -4061,7 +4061,10 @@ impl App {
         match (method, rest) {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
             (&Method::POST, "say") => self.ticket_say(f, n, req).await,
-            (&Method::POST, "act") => self.ticket_act(f, n, req).await,
+            (&Method::POST, "act") => {
+                let (f, n) = (f.to_owned(), n.to_owned());
+                to_its_end(async move { self.ticket_act(&f, &n, req).await }).await
+            }
             _ => not_found(),
         }
     }
@@ -5463,7 +5466,20 @@ impl App {
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
-        let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
+        // The cut this finishes was taken before the press (`take_cut`). A
+        // press that applied nothing puts it back, or the next one would
+        // not know the note and post it again.
+        let put_back = || {
+            if let Some(b) = base
+                && let Err(e) = self.store.set_cut(f, n, login, b)
+            {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+            }
+        };
+        let site = t.site(f).map_err(|e| {
+            put_back();
+            refuse(StatusCode::BAD_GATEWAY, &e)
+        })?;
         let key = self.hold_person(person);
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
@@ -5489,7 +5505,10 @@ impl App {
         };
         let url = match ticket_port::press(&site, key, n, step.clone()).await {
             ticket_port::Pressed::Done(link) => link.unwrap_or_default(),
-            ticket_port::Pressed::Failed(o) => return Err(failed(&o, ticket_port::says(&o))),
+            ticket_port::Pressed::Failed(o) => {
+                put_back();
+                return Err(failed(&o, ticket_port::says(&o)));
+            }
             ticket_port::Pressed::Unsure(o) => {
                 keep(ticket_chat::Cut::of(action, &step, &[], None, started));
                 t.read.forget(&(f.to_owned(), n));
@@ -5907,11 +5926,16 @@ impl App {
             );
         };
         let key = self.hold_person(&person);
-        let done =
-            milestones::press(sites, setup, &self.store, &person.login, key, &what, now()).await;
-        if let Some(w) = m.wake.get(name) {
-            w.notify_one();
-        }
+        let (sites, setup, store) = (sites.clone(), setup.clone(), Arc::clone(&self.store));
+        let (login, wake) = (person.login.clone(), m.wake.get(name).cloned());
+        let done = to_its_end(async move {
+            let done = milestones::press(&sites, &setup, &store, &login, key, &what, now()).await;
+            if let Some(w) = wake {
+                w.notify_one();
+            }
+            done
+        })
+        .await;
         match done {
             Ok(p) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": p.said })),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
@@ -6773,6 +6797,21 @@ fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
             .insert(settings::view::annex::APIS_HEADER, v);
     }
     answer
+}
+
+/// `work` run to its end, also when the connection that asks for it goes
+/// away meanwhile. The server drops a request whose client is gone, and a
+/// press dropped halfway may have written to the code host and recorded
+/// nothing: a release press its pull request (#3244), a comment its address
+/// (#3246). A panic in `work` goes on in the caller.
+async fn to_its_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    match tokio::spawn(work).await {
+        Ok(done) => done,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Nothing here aborts it, so the runtime is shutting down, and the
+        // caller with it.
+        Err(_) => std::future::pending().await,
+    }
 }
 
 /// Whether `path` is under the door of the annex the module names,

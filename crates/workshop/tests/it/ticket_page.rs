@@ -4309,6 +4309,28 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
 
+/// A cut press whose end is refused again stays cut: the press after it
+/// still knows the note, and posts no second one (#3246).
+#[tokio::test]
+async fn a_cut_press_refused_again_is_still_finished_with_one_note() {
+    let s = server().await;
+    let hold = json!({"kind": "hold", "reason": "not yet"});
+    for press in ["the first press", "the press that would finish it"] {
+        let (status, why) = s.act(&s.reader, MANAGED, 398, hold.clone()).await;
+        assert_eq!(status, 502, "{press}: {why}");
+        assert!(
+            s.store.cut(MANAGED, 398, "reader").unwrap().is_some(),
+            "{press} leaves what is left to finish"
+        );
+    }
+    reader_may_write(&s);
+    let (status, why) = s.act(&s.reader, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{why}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "one note: {writes:?}");
+    assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
+}
+
 /// A close cut after its note is finished the same way: no second note,
 /// and the ticket closes.
 #[tokio::test]
