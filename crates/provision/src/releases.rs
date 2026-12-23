@@ -1535,14 +1535,10 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
     let url = format!("{origin}/{}.git", repo.as_str());
     let q = Question::new(what.clone(), &url, name.as_str(), &[]);
     let bound = crate::create::ASK_BOUND;
-    q.told(r.ask_git(
-        argv_owners::GIT_PROGRAM,
-        &q.args,
-        &git_env(),
-        TOLD_MAX,
-        bound,
-    ))?
-    .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+    let (program, args) = q.held(bound);
+    let out = r.ask_git(program, &args, &git_env(), TOLD_MAX, ends_itself(bound));
+    q.told(out, bound)?
+        .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
 }
 
 /// For each repository of `asked`, the commit its tag names, told as
@@ -1567,22 +1563,20 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
             Ok(q)
         })
         .collect();
-    let argvs: Vec<Vec<String>> = questions.iter().flatten().map(|q| q.args.clone()).collect();
+    let argvs: Vec<Vec<String>> = questions
+        .iter()
+        .flatten()
+        .map(|q| q.held(bound).1)
+        .collect();
     let mut told = r
-        .ask_gits(
-            argv_owners::GIT_PROGRAM,
-            &argvs,
-            &git_env(),
-            TOLD_MAX,
-            bound,
-        )
+        .ask_gits("sh", &argvs, &git_env(), TOLD_MAX, ends_itself(bound))
         .into_iter();
     questions
         .into_iter()
         .map(|q| {
             let q = q?;
             let none = || Err(std::io::Error::other("it was not asked"));
-            q.told(told.next().unwrap_or_else(none))
+            q.told(told.next().unwrap_or_else(none), bound)
         })
         .collect()
 }
@@ -1591,10 +1585,117 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
 /// follow. What a server wrote stands under `remote: ` and may say anything,
 /// so none of it counts.
 fn is_redirect(line: &str) -> bool {
-    line.starts_with("fatal: unable to access '")
+    line.starts_with(UNREACHED)
         && ["301", "302", "303", "307", "308"]
             .iter()
             .any(|code| line.ends_with(&format!(" returned error: {code}")))
+}
+
+/// The most a git that asks a stranger may write to one file, in the 512
+/// bytes a shell counts by: 256 MB.
+pub(crate) const FILE_BLOCKS: &str = "524288";
+/// The most memory it may take, in kB: 1 GB. A server chooses what git reads.
+const MEMORY: &str = "1048576";
+
+/// The program and the arguments that run the git command `line` within
+/// `bound`, [`FILE_BLOCKS`] and [`MEMORY`]. `timeout` ends git and what git
+/// started, also at a terminal, where the bound of [`Runner::ask_git`] ends
+/// one process alone; so that one has to be the one of [`ends_itself`]. It
+/// has a process group of its own, so an interrupt at the terminal ends
+/// industry and leaves git to its bound.
+pub(crate) fn held(line: &[&str], bound: Duration) -> (&'static str, Vec<String>) {
+    let mut args = [
+        "-c",
+        r#"ulimit -f "$1" && ulimit -v "$2" && shift 2 && exec timeout --kill-after=2s "$@""#,
+        "sh",
+        FILE_BLOCKS,
+        MEMORY,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(format!("{}s", bound.as_secs()));
+    args.extend(argv_owners::git_argv(line).iter().map(|w| (*w).to_owned()));
+    ("sh", args)
+}
+
+/// The bound that ends `timeout` itself, when it did not end by `bound`.
+pub(crate) fn ends_itself(bound: Duration) -> Duration {
+    bound + Duration::from_secs(5)
+}
+
+/// How the lines begin that hold nothing a server wrote: git's, with the
+/// address as it was asked and what this machine found, and those of the
+/// shell and of `timeout`, when git did not start.
+const GITS_OWN: [&str; 8] = [
+    "sh: ",
+    "timeout: ",
+    "fatal: could not read Username for '",
+    "fatal: could not read Password for '",
+    "fatal: Authentication failed for '",
+    "fatal: repository '",
+    "fatal: transport '",
+    "fatal: Out of memory",
+];
+
+/// The line of git's on an address it did not reach. What follows the address
+/// are curl's words, and some of them copy a header of the server's.
+const UNREACHED: &str = "fatal: unable to access '";
+/// How those of curl's begin that copy none.
+const CURLS_OWN: [&str; 16] = [
+    "The requested URL returned error: ",
+    "Could not resolve host: ",
+    "Failed to connect to ",
+    "Connection timed out",
+    "Operation timed out",
+    "Connection refused",
+    "SSL certificate problem: ",
+    "SSL: no alternative certificate subject name matches ",
+    "server certificate verification failed",
+    "SSL certificate verification failed",
+    "Problem with the SSL CA cert",
+    "Could not resolve proxy: ",
+    "CONNECT tunnel failed, response ",
+    "Proxy CONNECT aborted",
+    "Recv failure: ",
+    "Resolving timed out",
+];
+
+/// Why a git that [`held`] ran failed. git hands on a server's words in many
+/// lines, not only under `remote: `, and they may read as advice of
+/// industry's: so a line is passed on only when it is one of [`GITS_OWN`], or
+/// [`UNREACHED`] with one of [`CURLS_OWN`].
+pub(crate) fn why(out: &crate::Output, bound: Duration) -> String {
+    if out
+        .status
+        .is_some_and(|s| crate::create::TIMED_OUT.contains(&s))
+    {
+        return format!("no answer in {bound:?}");
+    }
+    let begins = |line: &str, with: &[&str]| with.iter().any(|own| line.starts_with(own));
+    let reached = out
+        .stderr
+        .strip_prefix(UNREACHED)
+        .and_then(|line| line.split_once("': "));
+    let own = begins(&out.stderr, &GITS_OWN)
+        || reached.is_some_and(|(_, words)| begins(words, &CURLS_OWN));
+    if out.stderr.is_empty() || own {
+        return plain(&out.failure());
+    }
+    let ended = out
+        .status
+        .map_or_else(|| "a signal".to_owned(), |s| format!("exit {s}"));
+    format!("git ended with {ended}; its words are not shown, as the server may have written them")
+}
+
+/// `text` as one line of plain characters: none that a terminal acts on,
+/// turns around, hides or shows as another.
+pub(crate) fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c == ' ' || c.is_ascii_graphic() {
+            true => c.to_string(),
+            false => c.escape_unicode().to_string(),
+        })
+        .collect()
 }
 
 /// The question to git of [`stranger_tag`] and [`told_tags`].
@@ -1643,6 +1744,12 @@ impl Question {
         }
     }
 
+    /// What runs it.
+    fn held(&self, bound: Duration) -> (&'static str, Vec<String>) {
+        let line: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        held(&line, bound)
+    }
+
     /// Has git follow no redirect.
     fn stay_at_its_address(&mut self) {
         let config = ["-c", "http.followRedirects=false"].map(str::to_owned);
@@ -1650,7 +1757,11 @@ impl Question {
     }
 
     /// What git's answer says of the tag.
-    fn told(&self, out: std::io::Result<crate::Output>) -> Result<Option<String>, String> {
+    fn told(
+        &self,
+        out: std::io::Result<crate::Output>,
+        bound: Duration,
+    ) -> Result<Option<String>, String> {
         let what = &self.what;
         let out = out.map_err(|e| format!("{what}: git: {e}"))?;
         // Before the exit: a git that tells more is ended at the bound.
@@ -1660,8 +1771,7 @@ impl Question {
             ));
         }
         if !out.ok() {
-            // git passes on what the server wrote, which may be anything.
-            let why = out.failure().replace(char::is_control, "?");
+            let why = why(&out, bound);
             let advice = if is_redirect(&out.stderr) {
                 "; this address leads to another one, which git does not follow: \
                  write the repository's own, which on GitLab ends in .git"
@@ -1680,14 +1790,18 @@ impl Question {
 }
 
 /// What git is given of its surroundings: nothing of the host's.
-fn git_env() -> [(String, String); 5] {
+pub(crate) fn git_env() -> [(String, String); 6] {
     [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_TERMINAL_PROMPT", "0"),
-        ("GIT_ASKPASS", "/bin/false"),
+        // Empty: no program is asked, SSH_ASKPASS's neither, and git's first
+        // line says that it was asked for a name.
+        ("GIT_ASKPASS", ""),
         // Where a .netrc would stand.
         ("HOME", "/nonexistent"),
+        // What git says of a failure is read ([`is_redirect`]).
+        ("LC_ALL", "C"),
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
 }
@@ -2818,7 +2932,15 @@ mod tests {
         let [(program, args, env)] = ran.as_slice() else {
             panic!("git is asked once: {ran:?}");
         };
-        assert_eq!(program, argv_owners::GIT_PROGRAM);
+        // The shell sets the bounds and becomes git, under its time limit.
+        assert_eq!(program, "sh");
+        assert_eq!(
+            args.iter()
+                .filter(|a| *a == argv_owners::GIT_PROGRAM)
+                .count(),
+            1,
+            "{args:?}"
+        );
         let entry = super::vetted_entry().unwrap();
         let url = format!("{}/acme/w.git", entry.git_origin().unwrap().1);
         assert!(
@@ -2844,7 +2966,7 @@ mod tests {
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
             ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_ASKPASS", "/bin/false"),
+            ("GIT_ASKPASS", ""),
             ("HOME", "/nonexistent"),
         ] {
             assert!(
@@ -2899,8 +3021,15 @@ mod tests {
             assert!(e.contains(why), "{said:?}: {e}");
             assert!(e.contains("\"v1.0.0\" of acme/w"), "{e}");
         }
-        let e = strangers_tag(&Git::says(Err((128, "fatal: no answer")))).unwrap_err();
-        assert!(e.contains("fatal: no answer"), "{e}");
+        let e = strangers_tag(&Git::says(Err((
+            128,
+            "fatal: unable to access 'x': Connection refused",
+        ))))
+        .unwrap_err();
+        assert!(
+            e.contains("fatal: unable to access 'x': Connection refused"),
+            "{e}"
+        );
     }
 
     /// A full commit asks nobody, and the lent eye asks the port as before:

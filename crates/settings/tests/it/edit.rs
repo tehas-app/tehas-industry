@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use settings::{FactoryChange, add, plugin_off, pool_set, set};
+use settings::{FactoryChange, add, look, plugin_off, plugin_put, pool_set, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [adapter]
@@ -959,4 +959,182 @@ fn taking_a_factory_app_out_takes_the_carried_github_table_with_it() {
     assert!(!text.contains(new), "{text}");
     assert!(!text.contains(old), "{text}");
     assert!(text.contains("tag = \"v0.8.0\""), "the rest stays: {text}");
+}
+
+// --- plugin enable and update ------------------------------------------------
+
+/// `notes` of [`with_plugins`] as the settings have it.
+fn notes(r: &Repo) -> settings::Plugin {
+    let all = loads(&r.repo()).plugins;
+    all.into_iter().find(|p| p.name == "notes").unwrap()
+}
+
+fn put(r: &Repo, want: &settings::Plugin) -> Result<(), String> {
+    plugin_put(&r.repo(), &look(&r.repo()).unwrap().1, want, || Ok(()))
+}
+
+/// A new version, commit and grants change three values and no comment.
+#[test]
+fn a_plugin_is_updated_in_its_place() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    let c2 = "2".repeat(40);
+    let want = settings::Plugin {
+        version: Some("1.3.0".to_owned()),
+        commit: c2.clone(),
+        grants: Some(String::new()),
+        ..notes(&r)
+    };
+    put(&r, &want).unwrap();
+    assert_eq!(notes(&r), want);
+    let (memo, entry) = was.split_once("name = \"notes\"").unwrap();
+    let entry = entry
+        .replace("1.2.0\"\n", "1.3.0\"\n")
+        .replace(&"1".repeat(40), &c2)
+        .replace("grants = \"view\"", "grants = \"\"");
+    assert_eq!(
+        r.read("repo/industry.toml"),
+        format!("{memo}name = \"notes\"{entry}")
+    );
+}
+
+/// A value that stays keeps the quotes it is written in.
+#[test]
+fn a_plugin_s_value_that_stays_is_left_as_it_is_written() {
+    let r = with_plugins();
+    let was = r
+        .read("repo/industry.toml")
+        .replace("version = \"1.2.0\"", "version = '1.2.0'");
+    assert!(was.contains("'1.2.0'"));
+    r.write("repo/industry.toml", &was);
+    put(&r, &notes(&r)).unwrap();
+    assert_eq!(r.read("repo/industry.toml"), was);
+}
+
+/// An entry nobody had granted gets the keys it lacks.
+#[test]
+fn a_plugin_that_nobody_granted_gets_its_grants_and_factories() {
+    let r = with_plugins();
+    let c = "1".repeat(40);
+    r.write(
+        "repo/industry.toml",
+        &format!(
+            "{INDUSTRY}\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{c}\"\nceiling = \"view menu\"\n"
+        ),
+    );
+    let want = settings::Plugin {
+        version: Some("1.2.0".to_owned()),
+        grants: Some("view".to_owned()),
+        factories: names(&["acme-web"]),
+        ..notes(&r)
+    };
+    put(&r, &want).unwrap();
+    assert_eq!(notes(&r), want);
+}
+
+/// A new one stands behind the others, or is the first, and one that asks
+/// for nothing has an empty ceiling and empty grants.
+#[test]
+fn a_new_plugin_gets_an_entry_of_its_own() {
+    for (first, words) in [(false, "view"), (true, "view"), (true, "")] {
+        let r = with_plugins();
+        if first {
+            r.write("repo/industry.toml", INDUSTRY);
+        }
+        // What a section's last lines say of it stays with it.
+        // The last file has no end to its last line.
+        let end = if words.is_empty() { "" } else { "\n" };
+        let was = r.read("repo/industry.toml") + "\n[disk]\n# a setting left out" + end;
+        r.write("repo/industry.toml", &was);
+        let want = settings::Plugin {
+            name: "clock".to_owned(),
+            repo: "https://example.org/clock".to_owned(),
+            commit: "3".repeat(40),
+            ceiling: words.to_owned(),
+            version: Some("0.1.0".to_owned()),
+            grants: Some(words.to_owned()),
+            factories: names(&["acme-web"]),
+        };
+        put(&r, &want).unwrap();
+        assert_eq!(loads(&r.repo()).plugins.last(), Some(&want));
+        let c = "3".repeat(40);
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            format!(
+                "{}\n\n[[plugin]]\nname = \"clock\"\nrepo = \"https://example.org/clock\"\nceiling = \"{words}\"\nversion = \"0.1.0\"\ncommit = \"{c}\"\ngrants = \"{words}\"\nfactories = [\"acme-web\"]\n",
+                was.trim_end()
+            )
+        );
+    }
+}
+
+/// A factory joins the list the way the list is written, and each comment
+/// stays with what it was behind.
+#[test]
+fn a_factory_joins_the_list_as_it_is_written() {
+    for (from, to) in [
+        ("[]", r#"["acme-web"]"#),
+        (r#"["acme-api"]"#, r#"["acme-api", "acme-web"]"#),
+        (r#"["acme-api",]"#, r#"["acme-api", "acme-web",]"#),
+        (
+            "[\n    \"acme-api\", # why\n    # no more\n]",
+            "[\n    \"acme-api\", # why\n    \"acme-web\",\n    # no more\n]",
+        ),
+        (
+            "[\n  \"acme-api\" # why\n]",
+            "[\n  \"acme-api\", # why\n  \"acme-web\"\n]",
+        ),
+        (
+            "[\n    # none yet\n]",
+            "[\n    \"acme-web\"\n    # none yet\n]",
+        ),
+    ] {
+        let r = with_plugins();
+        let list = |of: &str| format!("factories = {of}\n");
+        let was = r
+            .read("repo/industry.toml")
+            .replace(&list(r#"["acme-api", "acme-web"]"#), &list(from));
+        r.write("repo/industry.toml", &was);
+        let mut want = notes(&r);
+        if !want.factories.contains(&"acme-web".to_owned()) {
+            want.factories.push("acme-web".to_owned());
+        }
+        put(&r, &want).unwrap();
+        assert_eq!(notes(&r), want, "{from}");
+        assert_eq!(
+            r.read("repo/industry.toml"),
+            was.replace(&list(from), &list(to)),
+            "{from}"
+        );
+    }
+}
+
+/// The yes was to what was shown, so a file that changed since is left.
+#[test]
+fn a_plugin_is_not_written_over_a_change_made_meanwhile() {
+    let r = with_plugins();
+    let (_, shown) = look(&r.repo()).unwrap();
+    let theirs = r.read("repo/industry.toml") + "# one more line\n";
+    r.write("repo/industry.toml", &theirs);
+    let want = settings::Plugin {
+        commit: "2".repeat(40),
+        ..notes(&r)
+    };
+    let why = plugin_put(&r.repo(), &shown, &want, || Ok(())).unwrap_err();
+    assert!(why.contains("changed while this command ran"), "{why}");
+    assert_eq!(r.read("repo/industry.toml"), theirs);
+}
+
+/// What the load refuses is put back.
+#[test]
+fn a_plugin_the_load_refuses_leaves_the_file_as_it_was() {
+    let r = with_plugins();
+    let was = r.read("repo/industry.toml");
+    let want = settings::Plugin {
+        grants: Some("view menu".to_owned()),
+        ..notes(&r)
+    };
+    let why = put(&r, &want).unwrap_err();
+    assert!(why.contains("grants asks more than the ceiling"), "{why}");
+    assert_eq!(r.read("repo/industry.toml"), was);
 }

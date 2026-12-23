@@ -1,0 +1,160 @@
+//! What a plugin's own repository says, asked before a person's yes (#3232):
+//! the commit a version's tag is at, and the manifest at a commit. Both are
+//! asked with no account and none of this machine's git settings, at the
+//! address as it is written.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::create::{Runner, Scratch};
+use crate::{Output, releases};
+
+/// The manifest at the root of a plugin's repository, by the factory's name.
+const MANIFEST: &str = "tehas-plugin.json";
+/// The most bytes a manifest may have.
+const MANIFEST_MAX: usize = 65_536;
+/// How long a fetch may take.
+const FETCH_BOUND: Duration = Duration::from_secs(60);
+/// More than an answer about one file has.
+const LINE_MAX: usize = 1024;
+
+/// The commit the tag of `version`, with no `v`, is at in `repo`, None when
+/// it has no such tag. Err: the repository gave no answer.
+pub fn tagged<R: Runner + ?Sized>(
+    r: &R,
+    repo: &str,
+    version: &str,
+) -> Result<Option<String>, String> {
+    let tag = format!("v{version}");
+    releases::told_tags(r, &[(repo, tag.clone())], FETCH_BOUND)
+        .pop()
+        .unwrap_or_else(|| Err(format!("the tag {tag:?} of {repo}: it was not asked")))
+}
+
+/// The bytes of the manifest of `repo` at `commit`. The commit alone is
+/// fetched, to a folder of this run's own that is gone after, and nothing of
+/// it is checked out or run.
+pub fn manifest<R: Runner + ?Sized>(r: &R, repo: &str, commit: &str) -> Result<Vec<u8>, String> {
+    let what = format!("{MANIFEST} of {repo} at {commit}");
+    if !settings::is_commit(commit) {
+        return Err(format!("{what}: that is no full commit"));
+    }
+    let dir = Scratch::new("plugin").map_err(|e| format!("{what}: a folder for it: {e}"))?;
+    let git = Git {
+        r,
+        dir: &dir.0,
+        what: &what,
+    };
+    // No template, so no hook or setting of this machine's comes with it.
+    git.run(&["init", "--quiet", "--bare", "--template="], LINE_MAX)?;
+    git.run(
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--depth=1",
+            "--",
+            repo,
+            commit,
+        ],
+        LINE_MAX,
+    )?;
+    // A tag can name a folder, and a server can say what it likes.
+    if git.run(&["cat-file", "-t", commit], LINE_MAX)? != b"commit\n" {
+        return Err(format!("{what}: that is no commit"));
+    }
+    let listed = git.run(&["ls-tree", "-l", "-z", commit, "--", MANIFEST], LINE_MAX)?;
+    let blob = blob_of(&listed).map_err(|why| format!("{what}: {why}"))?;
+    git.run(&["cat-file", "blob", blob], MANIFEST_MAX)
+}
+
+/// The blob of the one file that `git ls-tree -l -z` listed, when it is a
+/// plain file no longer than a manifest may be.
+fn blob_of(listed: &[u8]) -> Result<&str, String> {
+    let unread = || "git's answer does not read".to_owned();
+    let listed = std::str::from_utf8(listed).map_err(|_| unread())?;
+    if listed.is_empty() {
+        return Err("there is no such file".to_owned());
+    }
+    let (facts, name) = listed
+        .strip_suffix('\0')
+        .and_then(|l| l.split_once('\t'))
+        .ok_or_else(unread)?;
+    let facts: Vec<&str> = facts.split_ascii_whitespace().collect();
+    let [mode, _, blob, size] = facts[..] else {
+        return Err(unread());
+    };
+    if name != MANIFEST || !settings::is_commit(blob) {
+        return Err(unread());
+    }
+    if !matches!(mode, "100644" | "100755") {
+        return Err("it is not a plain file".to_owned());
+    }
+    match size.parse::<usize>() {
+        Ok(size) if size <= MANIFEST_MAX => Ok(blob),
+        Ok(size) => Err(format!(
+            "it has {size} bytes, and a manifest has {MANIFEST_MAX} at the most"
+        )),
+        Err(_) => Err(unread()),
+    }
+}
+
+struct Git<'a, R: ?Sized> {
+    r: &'a R,
+    dir: &'a Path,
+    /// Names what is asked in a failure.
+    what: &'a str,
+}
+
+impl<R: Runner + ?Sized> Git<'_, R> {
+    /// What git prints of `args` in the folder, `cap` bytes at the most. The
+    /// settings are the factory's for a plugin's fetch, and no account.
+    fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, String> {
+        let what = self.what;
+        let dir = self
+            .dir
+            .to_str()
+            .ok_or_else(|| format!("{what}: the folder's name is not text"))?;
+        let mut line = vec!["-C", dir];
+        for config in [
+            "credential.helper=",
+            "protocol.allow=never",
+            "protocol.https.allow=always",
+            "http.followRedirects=false",
+            "core.hooksPath=/dev/null",
+            "fetch.recurseSubmodules=false",
+            // One pack whatever the count, so the bound on a file holds, and
+            // one thread, so the one on memory leaves room.
+            "fetch.unpackLimit=1",
+            "pack.threads=1",
+            "gc.auto=0",
+            "maintenance.auto=false",
+        ] {
+            line.extend(["-c", config]);
+        }
+        line.extend(args);
+        let (program, args) = releases::held(&line, FETCH_BOUND);
+        let bound = releases::ends_itself(FETCH_BOUND);
+        let out = self
+            .r
+            .ask_git(program, &args, &releases::git_env(), cap, bound)
+            .map_err(|e| format!("{what}: git: {e}"))?;
+        answer(what, out, cap)
+    }
+}
+
+fn answer(what: &str, out: Output, cap: usize) -> Result<Vec<u8>, String> {
+    if out.stdout.len() > cap {
+        return Err(format!("{what}: git's answer is longer than {cap} bytes"));
+    }
+    if !out.ok() {
+        let why = releases::why(&out, FETCH_BOUND);
+        return Err(format!("{what}: git could not get it: {why}"));
+    }
+    Ok(out.stdout)
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

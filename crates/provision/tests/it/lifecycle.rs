@@ -5442,7 +5442,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     let down = || out(128, "", "could not resolve host");
 
     let f = open();
-    f.answer("git ", &[at(&"2".repeat(40))]);
+    f.answer("sh -c ulimit ", &[at(&"2".repeat(40))]);
     let (code, e) = outcome(run_upgrade(&f, &d).await.0);
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
@@ -5450,7 +5450,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     assert!(pushed_envs(&f).is_empty());
 
     let f = open();
-    f.answer("git ", &[down()]);
+    f.answer("sh -c ulimit ", &[down()]);
     let (code, e) = outcome(run_upgrade(&f, &d).await.0);
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("never confirmed to this host"), "{e}");
@@ -5460,7 +5460,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     // The same on a factory an upgrade that failed left drained: the
     // refusal has both ways out, as commands to run.
     let f = open();
-    f.answer("git ", &[down()]);
+    f.answer("sh -c ulimit ", &[down()]);
     f.drain_note("upgrade");
     let (code, e) = outcome(run_upgrade(&f, &d).await.0);
     assert_eq!(code, 78, "{e}");
@@ -5476,9 +5476,13 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
 
     // The repository's tag moves right after its one answer.
     let f = open();
-    f.answer("git ", &[at(&commit), at(&"2".repeat(40))]);
+    f.answer("sh -c ulimit ", &[at(&commit), at(&"2".repeat(40))]);
     run_upgrade(&f, &d).await.0.unwrap();
-    let asked = f.calls().iter().filter(|c| c.starts_with("git ")).count();
+    let asked = f
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("sh -c ulimit "))
+        .count();
     assert_eq!(asked, 1);
     let envs = pushed_envs(&f);
     assert_eq!(envs.len(), 2);
@@ -5489,7 +5493,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     // The settings read again after the bump list no plugin any more, which
     // is nothing to refuse.
     let f = open();
-    f.answer("git ", &[at(&commit)]);
+    f.answer("sh -c ulimit ", &[at(&commit)]);
     run_tag(&f, &d, "v2.31.0").await.0.unwrap();
     assert!(f.ran("tehas@a drain"), "{:#?}", f.calls());
 
@@ -5500,7 +5504,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     let was = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, was + &entry("a")).unwrap();
     let f = open();
-    f.answer("git ", &[at(&"2".repeat(40))]);
+    f.answer("sh -c ulimit ", &[at(&"2".repeat(40))]);
     let (done, said) = run_tag(&f, &d, "v2.31.0").await;
     let (code, e) = outcome(done);
     assert_eq!(code, 78, "{e}");

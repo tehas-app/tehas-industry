@@ -49,6 +49,8 @@ sha2.workspace = true
 # The open of a lock already there with no link followed and no wait on
 # a pipe (#2357).
 libc.workspace = true
+# What was typed before a question is no answer to it (#3232).
+nix.workspace = true
 
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.

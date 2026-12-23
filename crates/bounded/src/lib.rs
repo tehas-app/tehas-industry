@@ -11,7 +11,7 @@
 //!   terminal: with one, a group of its own would be a background job,
 //!   stopped at its first read of the terminal and past the reach of the
 //!   Ctrl-C the terminal sends its foreground group, so its bound then ends
-//!   the child alone ([`Kill::Group`]);
+//!   the child alone, or the group it made for itself ([`Kill::Group`]);
 //! - only a child still running at the bound has its group killed: the
 //!   child's pid names the group only until it is reaped, and after that
 //!   it may name another group.
@@ -74,7 +74,8 @@ pub enum Kill {
     /// The child and everything it started, for a script: when there is no
     /// terminal it runs in a process group of its own, and the whole group
     /// is killed at the bound; with a terminal the child stays in the
-    /// caller's group and the bound ends it alone.
+    /// caller's group and the bound ends it alone, unless it made itself
+    /// the leader of a group: that one is ended whole.
     Group,
 }
 
@@ -187,6 +188,8 @@ pub fn run_with_group(
         }
     }
     let group = grouped && kill == Kill::Group;
+    // A child can also have made itself the leader of one, as `timeout` does.
+    let ends_group = |child: &Child| group || kill == Kill::Group && leads_a_group(child);
     if group {
         command.process_group(0);
     }
@@ -226,7 +229,7 @@ pub fn run_with_group(
             // now. What the capped reader kept, one byte past the cap, is
             // what the caller reads as the refusal.
             Ok(None) if past_cap.load(Ordering::Relaxed) => {
-                if group {
+                if ends_group(&child) {
                     end_group(&child);
                 }
                 let _ = child.kill();
@@ -250,7 +253,7 @@ pub fn run_with_group(
                 // leads it: children outliving the child is what the bound
                 // must not leave behind. The readers are given a grace to
                 // end, and what they kept is what the run reports.
-                if group {
+                if ends_group(&child) {
                     end_group(&child);
                 }
                 let _ = child.kill();
@@ -402,6 +405,14 @@ fn write_failed(
 /// key, a passphrase or a password, even with no standard input.
 fn on_a_terminal() -> bool {
     std::fs::File::open("/dev/tty").is_ok()
+}
+
+/// Whether the child, not reaped yet, leads a process group.
+fn leads_a_group(child: &Child) -> bool {
+    i32::try_from(child.id()).is_ok_and(|id| {
+        let id = nix::unistd::Pid::from_raw(id);
+        nix::unistd::getpgid(Some(id)) == Ok(id)
+    })
 }
 
 /// Kills the group the child leads: the child and everything it started.

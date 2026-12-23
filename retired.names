@@ -2030,3 +2030,4 @@ quick-xml	#3129
 # The move of a factory's tag in a settings checkout, which only tests called.
 \bretag\b	#3232
 \bRetag\b	#3232
+\bgroup_mode_ok\b	#3232

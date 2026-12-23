@@ -174,3 +174,30 @@ fn a_child_run_ends_the_child_alone() {
         "the group went down with a child a Kill::Child run does not own",
     );
 }
+
+/// With a terminal the child is given no group. One that made itself the
+/// leader of a group, as `timeout` does, is ended with all it started, at the
+/// bound and past the cap alike: nothing else would end that.
+#[test]
+fn a_child_that_leads_a_group_of_its_own_making_is_ended_with_it() {
+    for (name, talk) in [("bound", ""), ("cap", "head -c 9000 /dev/zero >&2;")] {
+        let d = support::dir(name);
+        let mut c = d.script(
+            "run",
+            &format!("exec setsid sh -c '(sleep 2; touch late) & {talk} sleep 30 & wait'"),
+        );
+        c.current_dir(&d.path);
+        let ran = bounded::run_with_group(
+            "script",
+            &mut c,
+            None,
+            Duration::from_secs(1),
+            Kill::Group,
+            Out::CaptureUpTo(1000),
+            false,
+        );
+        assert_eq!(ran.is_err(), talk.is_empty(), "{name}: {ran:?}");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!d.path.join("late").exists(), "{name}: it went on");
+    }
+}

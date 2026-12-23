@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use settings::secrets::{group_mode_ok, hex, owner_mode_ok, random_id, same, secret};
+use settings::secrets::{hex, owner_mode_ok, random_id, same, secret};
 use testing::TestDir;
 
 #[test]
@@ -70,18 +70,6 @@ fn secret_refuses_special_bits_and_non_regular_files() {
     std::os::unix::net::UnixListener::bind(&sock).unwrap();
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(secret(&sock).unwrap_err().ends_with(": not a regular file"));
-}
-
-#[test]
-fn group_secrets_may_be_roots_and_640() {
-    assert!(group_mode_ok(0o100600, 1000));
-    assert!(group_mode_ok(0o100640, 0));
-    assert!(!group_mode_ok(0o100640, 1000));
-    assert!(!group_mode_ok(0o100644, 0));
-    // The special bits ride in with neither rule.
-    assert!(!group_mode_ok(0o104600, 1000));
-    assert!(!group_mode_ok(0o102640, 0));
-    assert!(!group_mode_ok(0o101600, 1000));
 }
 
 #[test]

@@ -7162,6 +7162,9 @@ fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
     assert!(!env.contains("TEHAS_PLUGIN"), "{env}");
 }
 
+/// How the ask of a plugin's repository starts: git, within its bounds.
+const ASKS_GIT: &str = "ask: sh -c ulimit ";
+
 /// A plugin's version is held to its commit before a create touches or asks
 /// anything (#3232), also where it would tell a person to drain the factory
 /// first: nobody drains one for a create that is refused after.
@@ -7182,7 +7185,7 @@ async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
         open.push(factory_api::PLUGIN_FLEET);
         *fake.words.borrow_mut() = Some(open);
         fake.answer(
-            "ask: git",
+            ASKS_GIT,
             0,
             &format!("{at}\tHEAD\n{at}\trefs/tags/v1.2.0\n"),
         );
@@ -7201,7 +7204,7 @@ async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
     assert!(at_work.pushed().is_empty(), "{:?}", at_work.pushed());
     let calls = at_work.calls();
     assert!(
-        calls[before..].iter().all(|c| c.starts_with("ask: git ")),
+        calls[before..].iter().all(|c| c.starts_with(ASKS_GIT)),
         "{calls:#?}"
     );
     // At the commit it goes on, to the question of the drain.

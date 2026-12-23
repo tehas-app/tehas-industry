@@ -884,6 +884,7 @@ dependencies = [
  "libc",
  "millwright",
  "net",
+ "nix",
  "port-site",
  "provision",
  "queue",
@@ -1392,6 +1393,7 @@ dependencies = [
  "sha2",
  "tar",
  "tehas-adapter-api",
+ "tehas-plugin-manifest",
  "tehas-ports",
  "testing",
  "tokio",
@@ -2070,6 +2072,15 @@ dependencies = [
  "sha2",
  "tokio",
  "unicode-general-category",
+]
+
+[[package]]
+name = "tehas-plugin-manifest"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tehas-ports",
 ]
 
 [[package]]

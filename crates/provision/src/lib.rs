@@ -49,7 +49,10 @@ mod hold;
 mod incus;
 mod journal;
 mod machines;
+mod plugin_at;
+mod plugin_change;
 mod plugin_pins;
+mod plugin_yes;
 
 pub use adapter::{
     ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
@@ -85,6 +88,9 @@ pub use hold::{
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
+pub use plugin_change::{
+    Order as PluginOrder, Stop as PluginStop, What as PluginWhat, change as change_plugin,
+};
 pub use plugin_pins::refused as plugin_versions_refused;
 
 pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
