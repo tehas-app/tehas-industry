@@ -58,7 +58,9 @@ pub(crate) struct Recipe<'a> {
     pub key_env: &'a str,
     /// How the service's key is named in a refusal, as its own file says it.
     pub key_words: &'a str,
+    /// The program as its release holds it, and as the container has it.
     pub program: &'a str,
+    pub installed: &'a str,
     pub unit: &'a str,
     pub drop_ins: &'a str,
     pub status_sh: &'a str,
@@ -200,7 +202,7 @@ pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Built<Vec<Step>> {
     for p in files {
         steps.push(put_read(r, p)?);
     }
-    steps.push(machine::install(on, bin, r.program)?);
+    steps.push(machine::install(on, bin, r.program, r.installed)?);
     steps.push(root_dir(r, r.drop_ins, "root", "0755")?);
     for p in units {
         steps.push(machine::put_in(on, p)?);

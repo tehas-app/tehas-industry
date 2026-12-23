@@ -1,24 +1,25 @@
 //! [`recipe`]: the container recipe an annex is applied by is the registry
 //! entry it holds, every name, path and word of it: the recipe reads every
-//! word from the entry, and only its kind guard and the plant's arms name
-//! the service. A second annex of the same dress needs its entry, its
-//! plant's settings arm and its service name on the host's port, and is
-//! read by the same recipe besides. An entry the host's port names no
+//! word from the entry, and only the plant's arms name the service. A second
+//! annex of the same dress needs its entry and its plant's settings arm, and
+//! is read by the same recipe besides. An entry the host's port names no
 //! container for is refused, and so is one named after a container of the
 //! port that is no annex: the port's set of containers is its own, the
 //! registry owns the annex names, and a name either cannot answer for is a
 //! fault, not a guess (#2527 A2).
 
+use std::path::Path;
+
+use provision::create::{Act, MachineAct};
+use provision::{HostPath, ProgramName};
 use settings::view::annex::{OBEYA, Plant, Spec};
 
 use super::recipe;
+use crate::service;
 
 /// The other entry these tests read: everything the recipe takes from the
-/// entry is Yokoten's. Its name is Obeya's, the name of the one annex the
-/// host's port names a container for today: an entry resolves only to an
-/// annex service, so a second annex's entry would carry its own name once
-/// the port names its container too; the plant the entry points at is none
-/// of the recipe's business here, so it stays the only plant there is.
+/// entry is Yokoten's but its name and its plant, which are Obeya's, so that
+/// the port names a container for it.
 fn yokoten() -> Spec {
     Spec {
         name: settings::view::annex::NAME,
@@ -56,15 +57,13 @@ fn yokoten() -> Spec {
 
 /// The recipe of an entry that is not Obeya's is that entry: its names, its
 /// paths, its words and its route, and not one of Obeya's. The one recipe
-/// reads the entry whole; a second annex needs its entry, its plant's
-/// settings arm and its service name on the host's port, and its data is
-/// read as this entry's is.
+/// reads the entry whole; a second annex needs its entry and its plant's
+/// settings arm, and its data is read as this entry's is.
 #[test]
 fn a_second_registry_entry_is_the_recipe_with_its_own_data() {
     let y = yokoten();
     let r = recipe(&y).unwrap_or_else(|e| panic!("{e}"));
-    // The one annex container the port names today: the entry resolves to
-    // an annex service, not to a guessed machine.
+    // The entry resolves to its annex's container, not to a guessed machine.
     assert_eq!(r.service, provision::Service::Obeya);
     assert_eq!(r.user, y.user);
     assert_eq!(r.state, y.state);
@@ -115,10 +114,56 @@ fn the_obeya_recipe_is_the_entry_it_holds() {
     assert_eq!(r.key_env, OBEYA.key_env);
     assert_eq!(r.key_words, OBEYA.key_words);
     assert_eq!(r.program, OBEYA.program);
+    assert_eq!(r.installed, OBEYA.program);
     assert_eq!(r.unit, OBEYA.unit);
     assert_eq!(r.served_route, OBEYA.served_route);
     assert_eq!(r.names_itself, Some(settings::view::annex::NAME));
     assert_eq!(r.header, settings::view::annex::ANNEX_KEY_HEADER);
+}
+
+/// An annex the settings register has the container of its name, its own
+/// user in it, and its program under the name its unit starts (#3224).
+#[test]
+fn an_annex_the_settings_register_has_a_container_of_its_own() {
+    let sample = Spec {
+        name: "sample",
+        program: "sample-server",
+        plant: Plant::Own,
+        user: "tehas-sample",
+        unit: "tehas-sample.service",
+        ..OBEYA
+    };
+    let r = recipe(&sample).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r.service.name(), "sample");
+    assert_eq!(Some(r.service), provision::Service::annex(&sample));
+    assert_eq!(r.user, "tehas-sample");
+    assert_eq!(r.names_itself, Some("sample"));
+    // The step takes the release's program and puts it where the unit starts it.
+    let installed: Vec<_> = service::steps(&r, Path::new("/opt/sample/bin"), &[])
+        .unwrap()
+        .into_iter()
+        .filter_map(|s| match s.act {
+            Act::Machine {
+                on,
+                act: MachineAct::InstallProgram { from, name },
+            } => Some((on, from, name)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        installed,
+        [(
+            "sample".to_owned(),
+            HostPath::new(Path::new("/opt/sample/bin/sample-server")).unwrap(),
+            ProgramName::new("tehas-sample").unwrap(),
+        )]
+    );
+    // No second entry gets Obeya's container.
+    let taken = Spec {
+        name: settings::view::annex::NAME,
+        ..sample
+    };
+    assert!(recipe(&taken).is_err());
 }
 
 /// An entry the host's port names no container for is refused, not applied
@@ -139,39 +184,26 @@ fn an_entry_the_port_cannot_name_is_refused() {
     );
 }
 
-/// An entry named after a container of the port that is no annex is
-/// refused, not applied to that container: the port answers for the
-/// workshop besides its annexes, and the off steps and the
-/// bring up of a recipe act on the named container, so they must never
-/// reach a container that is no annex (#2527 A2).
+/// An entry named after the workshop is refused, whatever plant it has: the
+/// off steps and the bring up of a recipe act on the named container, so they
+/// must never reach one that is no annex (#2527 A2).
 #[test]
 fn an_entry_naming_a_container_that_is_no_annex_is_refused() {
     let name = settings::WORKSHOP_CONTAINER;
-    let y = Spec { name, ..yokoten() };
-    let e = match recipe(&y) {
-        Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
-        Err(e) => e,
-    };
-    assert!(e.contains(name) && e.contains("no annex"), "{e}");
-}
-
-/// The refusal of such an entry rests on the kind the port gives the
-/// name, not only on whether the registry happens to hold an entry of it:
-/// the recipe's off steps and bring up act on the named container, so a
-/// container the port answers for as no annex is refused by its kind, as
-/// the recipe reads the kind first (#2527 A2).
-#[test]
-fn an_entry_naming_a_non_annex_service_is_refused_by_its_kind() {
-    let name = settings::WORKSHOP_CONTAINER;
-    let y = Spec { name, ..yokoten() };
-    let e = match recipe(&y) {
-        Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
-        Err(e) => e,
-    };
-    assert!(
-        e.contains(name) && e.contains("no annex") && e.contains("by its kind"),
-        "{e}"
-    );
+    for plant in [Plant::Obeya, Plant::Own] {
+        let e = match recipe(&Spec {
+            name,
+            plant,
+            ..OBEYA
+        }) {
+            Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
+            Err(e) => e,
+        };
+        assert!(
+            e.contains(name) && e.contains("names no service container"),
+            "{e}"
+        );
+    }
 }
 
 /// No name of the registry is one the host's port gives a container that
@@ -181,7 +213,7 @@ fn an_entry_naming_a_non_annex_service_is_refused_by_its_kind() {
 #[test]
 fn no_registry_name_is_given_a_service_that_is_no_annex() {
     for entry in settings::view::annex::Registry::default().iter() {
-        let service = provision::Service::named(entry.name)
+        let service = provision::Service::annex(entry)
             .unwrap_or_else(|| panic!("the port names no container for {:?}", entry.name));
         assert!(
             matches!(service, provision::Service::Obeya),

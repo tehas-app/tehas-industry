@@ -188,17 +188,17 @@ fn put_as(on: Service, p: &Put, owner: Owner) -> Built<Step> {
     ))
 }
 
-/// `program` from `bin` as `/usr/local/bin/<program>` in `on`, put in place
+/// `program` from `bin` as `/usr/local/bin/<installed>` in `on`, put in place
 /// by a rename: the service may be running it, and a rename leaves either
 /// the old program or the new one.
-pub(crate) fn install(on: Service, bin: &Path, program: &str) -> Built<Step> {
+pub(crate) fn install(on: Service, bin: &Path, program: &str, installed: &str) -> Built<Step> {
     let what = format!("push {program}");
     Ok(Step::machine(
         &what,
         on.name(),
         MachineAct::InstallProgram {
             from: HostPath::new(&bin.join(program)).map_err(bad(&what))?,
-            name: ProgramName::new(program).map_err(bad(&what))?,
+            name: ProgramName::new(installed).map_err(bad(&what))?,
         },
     ))
 }

@@ -5,10 +5,10 @@
 //! words: an annex is released from its own repository, so its program comes from the release
 //! `[annex.<name>.release]` pins, checked against the public key that names,
 //! not from industry's tarball. The registry holds every annex's release
-//! words, and the recipe reads every word of them from the entry: only its
-//! kind guard and the plant's arms name the service. A second annex of the
-//! same dress needs its entry in `settings::view::annex`, its plant's
-//! settings arm and its service name on the host port, not a second recipe.
+//! words, and the recipe reads every word of them from the entry: only the
+//! plant's arms name the service. A second annex of the same dress needs its
+//! entry in `settings::view::annex` and its plant's settings arm, not a
+//! second recipe: the host's port names its container by the entry.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:
@@ -126,47 +126,17 @@ pub struct Pair<'a> {
 
 /// The recipe the annex `spec` is applied by: the shared container recipe
 /// with the entry's names, its paths, its step names and its words, and the
-/// annex's own name at the workshop's door (#2261, #2527 A2). Refused when
-/// the host's port names no service container of that name: the port's set
-/// of containers is its own, and an entry it cannot name is a fault, not a
-/// guess. Refused as well when the port answers the name for a container
-/// that is no annex: an entry resolves only to an annex service, never to
-/// the workshop's container, whose steps a recipe must not
-/// act on (#2527 A2).
+/// annex's own name at the workshop's door (#2261, #2527 A2). The host's port
+/// says which container is the entry's. Refused when it names none, as the
+/// off steps and the bring up of a recipe act on that container: an entry
+/// never resolves to the workshop's, nor to a machine that is guessed.
 fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
-    let service = provision::Service::named(spec.name).ok_or_else(|| {
+    let service = provision::Service::annex(spec).ok_or_else(|| {
         format!(
             "annex {:?} is registered, but the host's port names no service container for it",
             spec.name
         )
     })?;
-    // The port answers for the workshop besides its annex
-    // containers, and the off steps and the bring up of a recipe act on
-    // the named container: the kind the port gives the name is read first,
-    // so a container of the port that is no annex is refused by what the
-    // port says it is, whatever else the registry holds (#2527 A2).
-    match service {
-        provision::Service::Workshop => {
-            return Err(format!(
-                "annex {:?} is named by the port's service {service:?}, which is no \
-                 annex: a recipe resolves only to an annex service, and an entry \
-                 naming a container of the port that is no annex is refused by its \
-                 kind, not only by whether the registry holds an entry of that name",
-                spec.name
-            ));
-        }
-        provision::Service::Obeya => {}
-    }
-    // The registry is the one owner of annex names, and an entry it holds
-    // none for names a container this recipe is never applied to (#2527 A2).
-    if annex::spec(spec.name).is_none() {
-        return Err(format!(
-            "annex {:?} names a container of the host's port that is no annex: \
-             the registry holds no entry of that name, and an entry resolves \
-             only to an annex service",
-            spec.name
-        ));
-    }
     Ok(Recipe {
         service,
         user: spec.user,
@@ -179,6 +149,10 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
         key_env: spec.key_env,
         key_words: spec.key_words,
         program: spec.program,
+        // The name its unit starts, `tehas-<name>`, whatever the release
+        // calls the program: one it calls `systemctl` must not take the place
+        // of what the steps run in the container.
+        installed: spec.unit.strip_suffix(".service").unwrap_or(spec.unit),
         unit: spec.unit,
         drop_ins: spec.drop_ins,
         status_sh: spec.status_sh,
@@ -1282,8 +1256,8 @@ fn ask_served<R: Runner>(
 /// `pair` carries industry's version and the table of the APIs it serves
 /// ([`Pair`]), and `spec` is the annex's entry of the registry: every name,
 /// path and word the recipe says comes from it, so a second annex needs
-/// its registry entry and its plant's settings arm and port service name,
-/// not a new recipe (#2527 A2).
+/// its registry entry and its plant's settings arm, not a new recipe
+/// (#2527 A2).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
