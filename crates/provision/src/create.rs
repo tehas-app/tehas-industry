@@ -3616,41 +3616,6 @@ pub fn already_done(what: &str) -> String {
     format!("{what}: already done")
 }
 
-/// Run `step` as [`run_steps`] runs it, and give back the run of a command
-/// on a machine that ran and did not exit 0, for a caller that decides on
-/// its exit: [`run_steps`] folds the exit into its words. Such a caller
-/// words the failure `<what>: <the run's failure>`, as [`run_steps`]
-/// does. Every other step, and a call that got no answer, fails as in
-/// [`run_steps`].
-pub fn run_step_ended<R: Runner>(
-    runner: &R,
-    step: &Step,
-    say: &mut impl FnMut(&str),
-) -> Result<Result<(), Ran>, String> {
-    let Act::Machine {
-        on,
-        act: MachineAct::Exec(run),
-    } = &step.act
-    else {
-        return run_steps(runner, std::slice::from_ref(step), say).map(Ok);
-    };
-    if step.unless.is_some()
-        || !step.env.is_empty()
-        || step.stdin.is_some()
-        || step.last_error
-        || step.within.is_some()
-    {
-        return run_steps(runner, std::slice::from_ref(step), say).map(Ok);
-    }
-    let t = Target::of(on).map_err(|e| format!("{}: {e}", step.what))?;
-    say(&step.what);
-    let ran = runner
-        .machines()
-        .exec(&t, run)
-        .map_err(|f| format!("{}: {f}", step.what))?;
-    Ok(if ran.ended.ok() { Ok(()) } else { Err(ran) })
-}
-
 /// Push `pem`, the decoded key of the adapter's app, to where a release
 /// before the 2.2 line reads it alone ([`app_key_on_machine`], its 2.1
 /// name), owned by the factory's user at mode 0600 as the install gives
