@@ -11,14 +11,15 @@
 //! bound of a `mint/cycle`, and every token this listener mints, comes
 //! from one table of eight fixed lists: [`FULL`], [`SESSION`], [`READ`] and
 //! [`ADAPTER_READ`], the four that version 1's protocol names, [`AGENT`],
-//! [`FILES`], [`CYCLE_LEND`] and [`CYCLE_ISSUES`]. A bound is one of the four, pair for pair, in any order, and
-//! answers with the scope word the list stands for: `full`, `session` or
-//! `read`. Any other list is refused with `403` and `permissions`, and
-//! nothing is minted. A version 2 raw mint, `POST /v2/mint/<scope>`, asks a
-//! word directly: a factory's certificate asks `session` or `read`; the
-//! `adapter` class may also ask `full`, and for a row of the workshop
-//! `agent`, and for a factory `cycle-lend` and `cycle-issues`, none of which
-//! a raw mint hands out; `files` is a raw mint's alone, for
+//! [`FILES`], [`CYCLE_LEND`] and [`CYCLE_ISSUES`]. A bound is one of the
+//! four, pair for pair, in any order, and answers with the scope word the
+//! list stands for: `full`, `session` or `read`. Any other list is refused
+//! with `403` and `permissions`, and nothing is minted. A version 2 raw
+//! mint, `POST /v2/mint/<scope>`, asks a word directly: a factory's
+//! certificate asks `session` or `read`; the `adapter` class may also ask
+//! `full`, and for a row of the workshop `agent`, and for a factory
+//! `cycle-lend` and `cycle-issues`, none of which a raw mint hands out;
+//! `files` is a raw mint's alone, for
 //! the rows of the settings repository, for the host's row of a repository
 //! whose files the settings have the host read, and for no other certificate;
 //! any other word is refused with `403` and `scope`, and nothing is minted.
