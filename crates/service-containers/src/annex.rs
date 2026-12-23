@@ -239,9 +239,9 @@ struct Plant {
 /// The plant's settings and files, read by the annex's own checker, or None
 /// when the annex is registered but on for no factory: the registry entry
 /// alone says whether an annex is known, and `[workshop] annexes` who has it
-/// on. The word the entry carries says whose plant this is; this arm, the
-/// one of `plant_refused` and the kind guard of `recipe` are where the
-/// recipe names the service (#2527 A2).
+/// on. The word the entry carries says whose plant this is; this arm and
+/// the one of `plant_refused` are where the recipe names the service
+/// (#2527 A2).
 fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Stop> {
     let url = match annex::registered(s, spec.name) {
         Some(a) => a.url.clone(),

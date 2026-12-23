@@ -45,6 +45,13 @@
 //! workshop's site lets Obeya's one fixed address in on `/annex/obeya/*`
 //! alone, and every other site answers that address with 403.
 //!
+//! An annex the settings register and industry runs (#3224) gets the same
+//! three: its site `<annex>.<suffix>`, its guard on every other site, and
+//! its way to the workshop on `/annex/<annex>/*`. The way is written only when
+//! the annex's container is found at its address, isolated, pinned and
+//! filtered there ([`stands`]), and that is asked each time the names are
+//! written.
+//!
 //! With an annex the settings register with a release (#2528), its view
 //! site, `<annex>-view.<suffix>`, goes to the workshop whole, behind the
 //! same door as a host site: the workshop serves the annex's embedded
@@ -58,10 +65,15 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use crate::workshop::CONTAINER;
+use crate::machine;
+use crate::service;
+use crate::workshop::{CONTAINER, Stop};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
+use provision::{Machines, Service, Target};
+use settings::Settings;
 use settings::view::Sites;
+use settings::view::annex::{Spec, registered};
 
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
@@ -87,7 +99,7 @@ pub const REFUSED: &str = "refused";
 /// Obeya's on `/annex/obeya/...`. A regular expression, as Caddy's `path`
 /// matcher ignores case and would let `/ANNEX/OBEYA/` through too. Caddy
 /// matches the cleaned path, so `/annex/obeya/../x` is `/x` and refused.
-fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, &str)], pad: usize) -> String {
+fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, String)], pad: usize) -> String {
     let p = " ".repeat(pad);
     // The network is the address masked by the prefix, whatever the prefix,
     // so the door covers exactly the bridge's addresses.
@@ -107,9 +119,11 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, &str)], pad: u
     )
 }
 
-/// What of the workshop's Obeya calls, its annex door (#2263), as Caddy's
-/// `path_regexp`, which is case-sensitive.
-pub const OBEYA_PATHS: &str = "^/annex/obeya/";
+/// What of the workshop's the annex `name` calls, its own door (#2263), as
+/// Caddy's `path_regexp`, which is case-sensitive.
+fn door_paths(name: &str) -> String {
+    format!("^/annex/{name}/")
+}
 
 /// The snippet that compresses a site's answers.
 const COMPRESS: &str = "compress";
@@ -137,8 +151,65 @@ fn compress_snippet() -> String {
     )
 }
 
-/// The snippet that shuts a site to Obeya.
-const OBEYA_GUARD: &str = "not_the_obeya";
+/// An annex at the proxy: its site, its guard and its way to the workshop.
+struct Door<'a> {
+    name: &'a str,
+    address: Ipv4Addr,
+    /// Where it listens in its container; without one it has no site.
+    port: Option<u16>,
+    /// Whether the workshop's site lets its address in on its own paths.
+    open: bool,
+}
+
+impl Door<'_> {
+    /// The snippet that shuts a site to the annex.
+    fn guard(&self) -> String {
+        format!("not_the_{}", self.name)
+    }
+}
+
+/// What the names need of an annex the settings register and industry runs:
+/// one with a release and a slot (#3224).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Annex {
+    pub spec: Spec,
+    /// The address its slot stands for on the bridge.
+    pub address: Ipv4Addr,
+    /// The port of `[annex.<name>] listen`, in its container. An entry
+    /// without one has no site, and is shut out of the others all the same.
+    pub port: Option<u16>,
+}
+
+impl Annex {
+    /// Those of the settings `s` on the bridge at `bridge`, in the
+    /// registry's order. Obeya is not among them: [`Sites`] has it. Nor is an
+    /// entry without a release, which runs elsewhere: the load refuses it a
+    /// slot.
+    pub fn of(s: &Settings, bridge: Ipv4Addr) -> Vec<Self> {
+        s.registry
+            .iter()
+            .filter_map(|spec| {
+                let a = registered(s, spec.name)?;
+                Some(Self {
+                    spec: *spec,
+                    address: slot_address(bridge, a.slot?),
+                    port: a.listen.map(|l| l.port()),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The address `[annex.<name>] slot` stands for on the bridge at `bridge`:
+/// slot 1's is the one below Obeya's, and each slot after it the next one
+/// down, the bridge's own left out. The number alone decides it, so an
+/// annex's address stays when another annex comes or goes (#3224).
+fn slot_address(bridge: Ipv4Addr, slot: u8) -> Ipv4Addr {
+    let obeya = u32::from(settings::bridge::obeya_address(bridge));
+    let at = obeya - u32::from(slot);
+    let passed = (at..obeya).contains(&u32::from(bridge));
+    Ipv4Addr::from(at - u32::from(passed))
+}
 
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
 /// `port`, found by the bridge's dnsmasq, indented by `pad` spaces, with
@@ -156,17 +227,42 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
     proxy_with(machine, port, ip, pad, &[])
 }
 
-/// The Caddyfile of `sites`.
+/// The Caddyfile of `sites`, with no annex but Obeya. Only tests call this: a
+/// host's file comes from [`write`].
 pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
+    caddyfile_with(domain, ip, prefix, sites, &[])
+}
+
+/// The Caddyfile of `sites` and the annexes the settings register, each with
+/// whether its container [`stands`].
+pub fn caddyfile_with(
+    domain: &str,
+    ip: Ipv4Addr,
+    prefix: u8,
+    sites: &Sites,
+    annexes: &[(Annex, bool)],
+) -> String {
     let (chat, gateway) = (sites.chat.as_ref(), sites.gateway);
-    let obeya = sites.obeya.as_ref();
+    let obeya = sites.obeya.iter().map(|o| Door {
+        name: settings::view::annex::NAME,
+        address: o.address,
+        port: Some(o.port),
+        open: true,
+    });
+    let doors: Vec<Door> = obeya
+        .chain(annexes.iter().map(|(a, stands)| Door {
+            name: a.spec.name,
+            address: a.address,
+            port: a.port,
+            open: *stands,
+        }))
+        .collect();
     let guard = |pad: usize| {
         let p = " ".repeat(pad);
-        let mut out = String::new();
-        if obeya.is_some() {
-            out.push_str(&format!("{p}import {OBEYA_GUARD}\n"));
-        }
-        out
+        doors
+            .iter()
+            .map(|d| format!("{p}import {}\n", d.guard()))
+            .collect::<String>()
     };
     let site = |pattern: &str, port: u16| {
         format!(
@@ -176,10 +272,12 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         )
     };
     let mut snippet = compress_snippet();
-    if let Some(o) = obeya {
+    for d in &doors {
         snippet.push_str(&format!(
-            "({OBEYA_GUARD}) {{\n    @obeya remote_ip {}\n    respond @obeya 403\n}}\n\n",
-            o.address
+            "({}) {{\n    @{n} remote_ip {}\n    respond @{n} 403\n}}\n\n",
+            d.guard(),
+            d.address,
+            n = d.name
         ));
     }
     let mut out = format!(
@@ -189,11 +287,13 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         site("*.*", 8081)
     );
     if let Some(c) = chat {
-        // Obeya is let in by the door alone, on its own paths: its guard
-        // here would shut those too.
-        let programs: Vec<(Ipv4Addr, &str)> = obeya
-            .map(|o| (o.address, OBEYA_PATHS))
-            .into_iter()
+        // An annex is let in by the door alone, on its own paths: its guard
+        // here would shut those too. One with no way in is refused as any
+        // other client on the bridge.
+        let programs: Vec<(Ipv4Addr, String)> = doors
+            .iter()
+            .filter(|d| d.open)
+            .map(|d| (d.address, door_paths(d.name)))
             .collect();
         out.push_str(&format!(
             "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
@@ -203,18 +303,25 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
             proxy(CONTAINER, c.port, ip, 4)
         ));
     }
-    if let Some(o) = obeya {
+    for d in &doors {
+        let Some(port) = d.port else { continue };
+        // Its own site alone is open to it. Another annex's is not.
+        let others: String = doors
+            .iter()
+            .filter(|o| o.name != d.name)
+            .map(|o| format!("    import {}\n", o.guard()))
+            .collect();
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}}}\n",
-            settings::view::annex::NAME,
-            proxy(settings::view::annex::NAME, o.port, ip, 4)
+            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{others}{}}}\n",
+            d.name,
+            proxy(d.name, port, ip, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
     for f in chat_factories {
         let mcp_guard = guard(8);
         // The host bridge's paths go to the workshop, behind its own door.
-        // Only a factory of [workshop] has ticket pages; Obeya's exception
+        // Only a factory of [workshop] has ticket pages; an annex's exception
         // is left out, as no path here is one of its own.
         let host = chat
             .filter(|c| c.factories.contains(f))
@@ -285,13 +392,75 @@ fn put(path: &Path, text: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Caddy installed, configured and running. True when anything changed.
+/// Whether the annex's container is found at the address its slot stands
+/// for, isolated, pinned and filtered there. A machine that is not there, is
+/// stopped or does not answer is not. The pin and the filter hold the
+/// container to the address; that it has it, it says itself. So this keeps
+/// the way shut while something else got the address. It proves nobody's
+/// name: what an annex may do at the workshop, its key decides.
+fn stands<R: Runner>(r: &R, a: &Annex) -> bool {
+    let Some(service) = Service::annex(&a.spec) else {
+        return false;
+    };
+    let held = r.machines().nic(&Target::Service(service));
+    held.is_ok_and(|n| n.is_some_and(|n| n.covers(&machine::pinned(a.address))))
+        && service::found_at(r, service, a.address)
+}
+
+/// The names the settings `s` give, written for Caddy: the one way `init`,
+/// `workshop create` and an annex's apply write them, so none opens a door
+/// another would not. Whether an annex's container [`stands`] is asked here
+/// each time: one that lost its filter or its address since loses its way to
+/// the workshop, and that is said.
+pub fn write<R: Runner>(
+    r: &R,
+    l: &Layout,
+    domain: &str,
+    s: &Settings,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
+    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
+    let sites = Sites::of(s, bridge.0);
+    let annexes: Vec<(Annex, bool)> = Annex::of(s, bridge.0)
+        .into_iter()
+        .map(|a| {
+            let stands = stands(r, &a);
+            (a, stands)
+        })
+        .collect();
+    for (a, _) in annexes.iter().filter(|(_, stands)| !stands) {
+        let name = a.spec.name;
+        say(&format!(
+            "annex {name}: its container is not found at {}, isolated, pinned and filtered \
+             there, so the proxy gives it no way to the workshop. Every other site refuses \
+             that address, whichever machine has it",
+            a.address
+        ));
+    }
+    let text = caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes);
+    put_names(r, l, &text, say).map_err(Stop::Failed)
+}
+
+/// Caddy installed, configured for `sites` and running. True when anything
+/// changed. Only tests call this: it knows no annex but Obeya, and a host's
+/// names are [`write`]'s.
 pub fn apply<R: Runner>(
     r: &R,
     l: &Layout,
     domain: &str,
     (ip, prefix): (Ipv4Addr, u8),
     sites: &Sites,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, String> {
+    put_names(r, l, &caddyfile_of(domain, ip, prefix, sites), say)
+}
+
+/// Caddy installed, running, and configured by the Caddyfile `text`. True
+/// when anything changed.
+fn put_names<R: Runner>(
+    r: &R,
+    l: &Layout,
+    text: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
     let install = Step::new(
@@ -304,10 +473,7 @@ pub fn apply<R: Runner>(
         .ask("sh", &["-c".to_owned(), "command -v caddy".to_owned()])
         .is_ok_and(|o| o.ok());
     run_steps(r, &[install], say)?;
-    let file = put(
-        &l.root.join("etc/caddy/Caddyfile"),
-        &caddyfile_of(domain, ip, prefix, sites),
-    )?;
+    let file = put(&l.root.join("etc/caddy/Caddyfile"), text)?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();
     if unit {

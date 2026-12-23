@@ -115,7 +115,7 @@ impl Service {
 }
 
 /// A machine the port acts on: a factory's, or a service container. The host
-/// has one machine of a name, so two of one name are equal, as Incus takes
+/// has one machine of a name, so two of one name are equal, as the host takes
 /// them. The fake and the tests compare them.
 #[derive(Clone, Debug)]
 pub enum Target {

@@ -1,0 +1,399 @@
+//! An annex the settings register at the proxy (#3224): its site, its guard
+//! on every other site, and its way to the workshop, which is there only
+//! while its container is found at its address, pinned and filtered there.
+
+use std::net::Ipv4Addr;
+
+use crate::common::Fake;
+use provision::layout::Layout;
+use provision::{Nic, Presence, Service, Target};
+use service_containers::names::{Annex, caddyfile_of, caddyfile_with, write};
+use settings::Settings;
+use settings::bridge::{PREFIX, bridge, obeya_address};
+use settings::view::{ObeyaNames, Sites};
+
+/// The settings of the example with a workshop, and each of `annexes`, a name
+/// and its slot, run by industry.
+fn settings_with(annexes: &[(&str, u8)]) -> (testing::TestDir, Settings) {
+    let root = testing::TestDir::new("annex-names");
+    let repo = root.join("repo");
+    testing::copy_example(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &repo,
+        settings::adapter_cert_set,
+    );
+    let toml = repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap().replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    text.push_str(
+        "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n",
+    );
+    for (name, slot) in annexes {
+        text.push_str(&format!(
+            "\n[annex.{name}]\nrepo = \"acme/{name}\"\nurl = \"http://{name}.tehas\"\n\
+             listen = \"0.0.0.0:85{slot:02}\"\nslot = {slot}\n\
+             [annex.{name}.release]\ntag = \"v1.0.0\"\nkey = \"annex.pub\"\n"
+        ));
+    }
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(repo.join("annex.pub"), "a placeholder\n").unwrap();
+    std::fs::write(
+        repo.join("factories/acme-web/millwright.env"),
+        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+    )
+    .unwrap();
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("{:#?}", p.0));
+    (root, s)
+}
+
+fn names(s: &Settings) -> Vec<Annex> {
+    Annex::of(s, bridge(s).unwrap().0)
+}
+
+/// The Caddyfile of `s`, the annexes of `stand` found at their addresses.
+fn file(s: &Settings, stand: &[&str]) -> String {
+    let ip = bridge(s).unwrap().0;
+    let annexes: Vec<(Annex, bool)> = names(s)
+        .into_iter()
+        .map(|a| {
+            let stands = stand.contains(&a.spec.name);
+            (a, stands)
+        })
+        .collect();
+    caddyfile_with("tehas", ip, PREFIX, &Sites::of(s, ip), &annexes)
+}
+
+/// The site of the Caddyfile that starts with `head`.
+fn site<'a>(c: &'a str, head: &str) -> &'a str {
+    let start = c.find(head).unwrap_or_else(|| panic!("no {head}: {c}"));
+    let end = c[start..].find("\n}\n").unwrap() + start + 2;
+    &c[start..end]
+}
+
+const WORKSHOP: &str = "http://chat.tehas, http://industry.tehas {";
+
+/// The way in of the annex `name` at `address`, as the workshop's site has it.
+fn way_in(name: &str, address: Ipv4Addr) -> String {
+    format!(
+        "        not {{\n            remote_ip {address}\n            path_regexp ^/annex/{name}/\n        }}\n"
+    )
+}
+
+/// The slot alone says which address, below Obeya's, whoever else is there.
+#[test]
+fn an_annexs_address_is_its_slots() {
+    let (_d, s) = settings_with(&[("memo", 16), ("sample", 1)]);
+    let ip = bridge(&s).unwrap().0;
+    let at = |s: &Settings| -> Vec<(&str, Ipv4Addr)> {
+        names(s).iter().map(|a| (a.spec.name, a.address)).collect()
+    };
+    let below = |n: u32| Ipv4Addr::from(u32::from(obeya_address(ip)) - n);
+    assert_eq!(at(&s), [("memo", below(16)), ("sample", below(1))]);
+    let (_d, alone) = settings_with(&[("sample", 1)]);
+    assert_eq!(at(&alone), [("sample", below(1))]);
+}
+
+/// Every slot has an address of its own that is neither the bridge's nor
+/// Obeya's, wherever the bridge is in its network.
+#[test]
+fn no_two_slots_share_an_address() {
+    let all: Vec<(String, u8)> = (1..=16).map(|n| (format!("a{n}"), n)).collect();
+    let all: Vec<(&str, u8)> = all.iter().map(|(a, n)| (a.as_str(), *n)).collect();
+    let (_d, s) = settings_with(&all);
+    let net = u32::from(bridge(&s).unwrap().0) & !0xff;
+    for last in 1..255 {
+        let ip = Ipv4Addr::from(net | last);
+        let mut taken: Vec<Ipv4Addr> = Annex::of(&s, ip).iter().map(|a| a.address).collect();
+        assert_eq!(taken.len(), 16);
+        taken.extend([ip, obeya_address(ip)]);
+        assert!(taken.iter().all(|a| u32::from(*a) & !0xff == net), "{ip}");
+        taken.sort_unstable();
+        taken.dedup();
+        assert_eq!(taken.len(), 18, "the bridge at {ip}");
+    }
+}
+
+/// Each annex has its site, reaches the workshop on its own paths alone, and
+/// reaches no other site, another annex's among them.
+#[test]
+fn each_annex_reaches_its_own_paths_and_no_other_site() {
+    let (_d, s) = settings_with(&[("memo", 2), ("sample", 1)]);
+    let c = file(&s, &["memo", "sample"]);
+    let [memo, sample] = &names(&s)[..] else {
+        panic!("two annexes")
+    };
+    for (a, port) in [(memo, 8502), (sample, 8501)] {
+        let (name, address) = (a.spec.name, a.address);
+        let own = site(&c, &format!("http://{name}.tehas {{"));
+        assert!(own.contains(&format!("name {name}.incus")), "{own}");
+        assert!(own.contains(&format!("port {port}")), "{own}");
+        let guard = format!("import not_the_{name}\n");
+        assert!(!own.contains(&guard), "its own site: {own}");
+        assert!(
+            c.contains(&format!(
+                "(not_the_{name}) {{\n    @{name} remote_ip {address}\n    respond @{name} 403\n}}\n"
+            )),
+            "{c}"
+        );
+        for head in ["http://*.tehas {", "http://*.*.tehas {"] {
+            let other = site(&c, head);
+            assert!(other.contains(&guard), "{head}: {other}");
+            assert!(other.find(&guard) < other.find("reverse_proxy"), "{other}");
+        }
+        // The factory's own site: its MCP server and its dashboard. Its
+        // /host/* refuses the whole bridge.
+        assert_eq!(
+            site(&c, "http://acme-web.tehas {").matches(&guard).count(),
+            2
+        );
+        let workshop = site(&c, WORKSHOP);
+        assert!(workshop.contains(&way_in(name, address)), "{workshop}");
+        assert!(!workshop.contains(&guard), "{workshop}");
+    }
+    assert!(site(&c, "http://memo.tehas {").contains("import not_the_sample\n"));
+    assert!(site(&c, "http://sample.tehas {").contains("import not_the_memo\n"));
+    assert_eq!(c.matches("path_regexp").count(), 2, "one way in each: {c}");
+}
+
+/// An annex whose container is not found at its address is refused by every
+/// site, the workshop's among them.
+#[test]
+fn an_annex_that_does_not_stand_has_no_way_in_and_keeps_its_guard() {
+    let (_d, s) = settings_with(&[("memo", 2), ("sample", 1)]);
+    let c = file(&s, &["memo"]);
+    let sample = &names(&s)[1];
+    let workshop = site(&c, WORKSHOP);
+    assert_eq!(workshop.matches("not {").count(), 1, "{workshop}");
+    assert!(
+        !workshop.contains(&sample.address.to_string()),
+        "{workshop}"
+    );
+    assert!(site(&c, "http://*.tehas {").contains("import not_the_sample\n"));
+}
+
+/// Obeya beside a registered annex: each is shut out of the other's site,
+/// and both of the gateway's. Without the lines that name the annex the file
+/// is what it is without the annex.
+#[test]
+fn beside_obeya_each_keeps_to_its_own() {
+    let (_d, s) = settings_with(&[("sample", 1)]);
+    let ip = bridge(&s).unwrap().0;
+    let mut sites = Sites::of(&s, ip);
+    sites.gateway = Some(std::net::SocketAddr::new(ip.into(), 8480));
+    sites.obeya = Some(ObeyaNames {
+        address: obeya_address(ip),
+        port: 8493,
+    });
+    let sample = names(&s).remove(0);
+    let with = caddyfile_with("tehas", ip, PREFIX, &sites, &[(sample.clone(), true)]);
+    let shut_to =
+        |head: &str, name: &str| site(&with, head).contains(&format!("import not_the_{name}\n"));
+    assert!(shut_to("http://obeya.tehas {", "sample"));
+    assert!(!shut_to("http://obeya.tehas {", "obeya"));
+    assert!(shut_to("http://sample.tehas {", "obeya"));
+    assert!(!shut_to("http://sample.tehas {", "sample"));
+    for name in ["obeya", "sample"] {
+        assert!(shut_to("http://gateway.tehas {", name), "{name}");
+    }
+
+    // Its site first, while its lines are whole; the guard in a factory's
+    // site stands deeper than the others'.
+    let own = [
+        format!("\n{}\n", site(&with, "http://sample.tehas {")),
+        "        import not_the_sample\n".to_owned(),
+        "    import not_the_sample\n".to_owned(),
+        format!(
+            "(not_the_sample) {{\n    @sample remote_ip {0}\n    respond @sample 403\n}}\n\n",
+            sample.address
+        ),
+        way_in("sample", sample.address),
+    ];
+    let mut rest = with.clone();
+    for lines in &own {
+        assert!(rest.contains(lines), "{lines}");
+        rest = rest.replace(lines, "");
+    }
+    assert_eq!(rest, caddyfile_with("tehas", ip, PREFIX, &sites, &[]));
+}
+
+/// An entry that names no `listen` has no site, and its address is shut out
+/// all the same.
+#[test]
+fn an_annex_with_no_listen_keeps_its_guard() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let repo = d.join("repo");
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("listen = \"0.0.0.0:8501\"\n", "")).unwrap();
+    let s = settings::load(&repo).unwrap_or_else(|p| panic!("{:#?}", p.0));
+    let address = names(&s)[0].address;
+    // The guard is written whether or not its container stands.
+    for stand in [&[][..], &["sample"]] {
+        let c = file(&s, stand);
+        assert!(!c.contains("http://sample.tehas"), "{c}");
+        assert!(site(&c, "http://*.tehas {").contains("import not_the_sample\n"));
+        assert!(
+            c.contains(&format!(
+                "(not_the_sample) {{\n    @sample remote_ip {address}\n    respond @sample 403\n}}\n"
+            )),
+            "{c}"
+        );
+    }
+}
+
+/// With no annex registered the file is what it was.
+#[test]
+fn with_no_annex_registered_nothing_changes() {
+    let (_d, s) = settings_with(&[]);
+    let ip = bridge(&s).unwrap().0;
+    assert_eq!(
+        file(&s, &[]),
+        caddyfile_of("tehas", ip, PREFIX, &Sites::of(&s, ip))
+    );
+}
+
+/// The container of `a` as an apply leaves it.
+fn stands(f: &Fake, a: &Annex) {
+    let own = Service::annex(&a.spec).unwrap();
+    f.made(own, pinned(a.address));
+    has(f, a, &format!("{} 2001:db8::1", a.address));
+}
+
+fn pinned(address: Ipv4Addr) -> Nic {
+    Nic {
+        port_isolated: true,
+        ipv4: Some(address),
+        ipv4_filtered: true,
+    }
+}
+
+fn has(f: &Fake, a: &Annex, addresses: &str) {
+    let ask = format!("exec {}: hostname -I", a.spec.name);
+    f.answer(&[ask.as_str()], 0, addresses);
+}
+
+/// Runs [`write`] on `f`, and gives the workshop's site and what was said.
+fn written(f: &Fake, l: &Layout, s: &Settings) -> (String, String) {
+    let mut said = Vec::new();
+    write(f, l, "tehas", s, &mut |line| said.push(line.to_owned()))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let c = std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap();
+    (site(&c, WORKSHOP).to_owned(), said.join("\n"))
+}
+
+/// Pinned, filtered, isolated and found at its address: each of them is
+/// needed, and the one that fails is not made up for by the others.
+#[test]
+fn the_way_in_opens_only_to_a_container_found_at_its_address() {
+    let (d, s) = settings_with(&[("sample", 1)]);
+    let sample = &names(&s)[0];
+    let own = Service::annex(&sample.spec).unwrap();
+    let l = Layout::under(&d.join("root"));
+    let at = sample.address;
+    let next = Ipv4Addr::from(u32::from(at) - 1);
+
+    let f = Fake::default();
+    stands(&f, sample);
+    let (site, said) = written(&f, &l, &s);
+    assert!(site.contains(&way_in("sample", at)), "{site}");
+    assert!(!said.contains("annex sample"), "{said}");
+
+    let shut = |what: &str, f: &Fake| {
+        let (site, said) = written(f, &l, &s);
+        assert!(!site.contains("path_regexp"), "{what}: {site}");
+        assert!(
+            said.contains(&format!(
+                "annex sample: its container is not found at {at}, isolated, pinned and filtered there"
+            )),
+            "{what}: {said}"
+        );
+    };
+    shut("not there yet", &Fake::default());
+
+    // A factory's machine was given the address by lease, so the annex's
+    // container, pinned there, has none.
+    let f = Fake::default();
+    f.made(own, pinned(at));
+    has(&f, sample, "");
+    let factory = Target::of("acme-web").unwrap();
+    f.port()
+        .machine(&factory, Presence::Running)
+        .with_nic(&factory, Some(pinned(at)));
+    shut("held by a factory", &f);
+
+    for (what, nic) in [
+        (
+            "no filter",
+            Nic {
+                ipv4_filtered: false,
+                ..pinned(at)
+            },
+        ),
+        (
+            "not isolated",
+            Nic {
+                port_isolated: false,
+                ..pinned(at)
+            },
+        ),
+        (
+            "no pin",
+            Nic {
+                ipv4: None,
+                ..pinned(at)
+            },
+        ),
+        ("another pin", pinned(next)),
+    ] {
+        let f = Fake::default();
+        stands(&f, sample);
+        f.made(own, nic);
+        shut(what, &f);
+    }
+
+    // Pinned, but somebody else had the address when it asked.
+    let f = Fake::default();
+    f.made(own, pinned(at));
+    has(&f, sample, &next.to_string());
+    shut("found elsewhere", &f);
+
+    let f = Fake::default();
+    f.there(own, Presence::Stopped)
+        .with_nic(&Target::Service(own), Some(pinned(at)));
+    has(&f, sample, &at.to_string());
+    shut("stopped", &f);
+}
+
+/// An annex that had its way in and lost its filter since loses it at the
+/// next run, and Caddy is started again for it.
+#[test]
+fn a_container_that_lost_its_filter_loses_its_way_in() {
+    let (d, s) = settings_with(&[("sample", 1)]);
+    let sample = &names(&s)[0];
+    let own = Service::annex(&sample.spec).unwrap();
+    let l = Layout::under(&d.join("root"));
+    let f = Fake::default();
+    stands(&f, sample);
+    assert!(written(&f, &l, &s).0.contains("path_regexp"));
+
+    let f = Fake::default();
+    stands(&f, sample);
+    f.made(
+        own,
+        Nic {
+            ipv4_filtered: false,
+            ..pinned(sample.address)
+        },
+    );
+    let (site, said) = written(&f, &l, &s);
+    assert!(!site.contains("path_regexp"), "{site}");
+    assert!(said.contains("annex sample"), "{said}");
+    assert!(
+        f.ran()
+            .iter()
+            .any(|line| line.contains("systemctl restart caddy"))
+    );
+}
