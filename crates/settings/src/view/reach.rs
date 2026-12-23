@@ -99,7 +99,8 @@ fn file_repos(s: &Settings) -> Vec<&str> {
         }
         Source::Release { .. } | Source::Checkout { .. } => None,
     };
-    let annexes = crate::view::annex::REGISTRY
+    let annexes = s
+        .registry
         .iter()
         .filter(|spec| crate::view::annex::registered(s, spec.name).is_some())
         .map(|spec| spec.repo);
@@ -150,7 +151,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             // Debug reports are filed in the annex registry's repository
             // of the annex industry runs in the container.
             if crate::view::annex::registered(s, crate::view::annex::NAME).is_some()
-                && let Some(spec) = crate::view::annex::spec(crate::view::annex::NAME)
+                && let Some(spec) = s.registry.spec(crate::view::annex::NAME)
             {
                 push(spec.repo);
             }

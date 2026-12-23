@@ -161,9 +161,9 @@ pub fn annexes(
     let Some(s) = s else {
         return Vec::new();
     };
-    settings::view::annex::KNOWN
+    s.registry
         .iter()
-        .filter_map(|name| Some((*name, settings::view::annex::registered(s, name)?)))
+        .filter_map(|spec| Some((spec.name, settings::view::annex::registered(s, spec.name)?)))
         .map(|(name, annex)| {
             let entry = lists.iter().find(|e| e.part == name);
             let (plugins, plugins_fault) = match kept.iter().find(|(at, _)| *at == name) {
@@ -227,7 +227,7 @@ pub fn plugin_list_refused(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for spec in settings::view::annex::REGISTRY {
+    for spec in s.registry.iter() {
         let Some(annex) = settings::view::annex::registered(s, spec.name) else {
             continue;
         };

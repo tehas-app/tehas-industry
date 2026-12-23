@@ -616,7 +616,7 @@ fn without_optional_sites_the_wildcards_still_compress() {
 /// with its label, and the site stands behind the same door as a host site.
 #[test]
 fn each_annex_with_a_release_gets_its_view_site_on_the_workshop() {
-    let annex = settings::view::annex::REGISTRY[0].name;
+    let annex = settings::view::annex::Registry::default()[0].name;
     let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
     let sites = Sites {
         chat: Some(chat()),
@@ -636,7 +636,7 @@ fn each_annex_with_a_release_gets_its_view_site_on_the_workshop() {
 /// annex with no release has none to serve: no view site either way.
 #[test]
 fn no_view_site_without_the_workshop_or_a_release() {
-    let annex = settings::view::annex::REGISTRY[0].name;
+    let annex = settings::view::annex::Registry::default()[0].name;
     let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
     let no_workshop = Sites {
         annex_views: vec![annex.to_owned()],

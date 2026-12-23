@@ -127,7 +127,7 @@ const LARGEST: u64 = 16 * 1024 * 1024;
 /// among them. The tag each is pinned at is not taken from here but read
 /// at serve time ([`Pins`], #2528).
 pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
-    settings::view::annex::REGISTRY
+    s.registry
         .iter()
         .filter(|a| {
             s.factories.keys().any(|f| {
@@ -224,11 +224,12 @@ impl Pins {
 
 /// The annex of the registry whose view site `first`, a host's first
 /// label, names: `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]).
+/// Asked of a host alone, with no settings at hand.
 pub(crate) fn annex_of(first: &str) -> Option<String> {
-    settings::view::annex::KNOWN
+    settings::view::annex::Registry::default()
         .iter()
-        .find(|a| first.strip_prefix(**a) == Some(settings::view::annex::VIEW_LABEL))
-        .map(|a| (*a).to_owned())
+        .find(|a| first.strip_prefix(a.name) == Some(settings::view::annex::VIEW_LABEL))
+        .map(|a| a.name.to_owned())
 }
 
 /// The policy of every file the site serves: its own origin alone, no
