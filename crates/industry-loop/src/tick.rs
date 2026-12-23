@@ -74,6 +74,12 @@ pub const API_EVERY: Seconds = 300;
 /// read.
 pub const REFRESH_WITHIN: Duration = Duration::from_secs(REFRESH_TIMEOUT.as_secs() + 5);
 
+/// The longest a turn waits on the limit of a factory whose status is stale
+/// or says it is held until cleared. The turn sends no limit before every
+/// factory answered, so one that hangs on this read holds the others up for
+/// this long and no longer.
+pub const LIMIT_WITHIN: Duration = Duration::from_secs(10);
+
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
 pub struct Memory {
@@ -99,6 +105,10 @@ pub struct Memory {
     /// The last problem logged for each factory, so a factory that stays
     /// down is logged once.
     pub problem: BTreeMap<String, String>,
+    /// The factories stale or held until cleared whose own limit did not
+    /// read, so the loop goes by their status's copy: said once until one
+    /// reads again. Kept apart from `problem`, which says stale or held.
+    limit_unread: BTreeSet<String>,
     /// The last drift logged for each factory, so a factory that stays off
     /// its tag is logged once. Drift keeps its own state: the status phase
     /// clears `problem` every turn, and a drift outlasts a turn.
@@ -513,24 +523,39 @@ pub async fn tick<B: Backend + Sync>(
     let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
     // The factories under an upgrade's mark. They get no limit, whatever
     // their status says, and are not asked for their limit.
-    let upgrades: BTreeMap<String, Upgrading> = state
+    let upgrades: &BTreeMap<String, Upgrading> = &state
         .as_ref()
         .map(|st| st.upgrades.clone())
         .unwrap_or_default();
-    // The status is a file the factory's poll publishes, so it shows a drain
-    // only after the next poll. Whether a factory is held is read from the
+    // The status is a file the factory's poll publishes, so its copy of the
+    // limit is from the last poll. Whether a factory is held is read from the
     // limit itself, as drain and undrain read it, or the loop would overwrite
-    // a drain made since the last poll (AGENTS.md rule 2). Only a factory
-    // the status says is free is asked: one stale, held or under an upgrade
-    // gets no limit anyway.
-    let free =
-        |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !left_alone(&s.limit));
-    let upgrades = &upgrades;
+    // a drain made since the last poll (AGENTS.md rule 2) or go on holding a
+    // factory undrained since.
+    //
+    // A limit that a person sets after this read and before the turn's send
+    // is still replaced: `tehas limit set` takes no condition. The window is
+    // the rest of these reads, the decision and, for a factory not reduced,
+    // the reductions sent first.
     let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
-        if free(a) && !upgrades.contains_key(*n) {
-            Some(read_limit(backend, n).await)
-        } else {
-            None
+        let ask = a
+            .as_ref()
+            .map_or(LimitAsk::No, |s| limit_ask(s, upgrades.contains_key(*n)));
+        match ask {
+            LimitAsk::No => OwnLimit::NotAsked,
+            LimitAsk::Needed => match read_limit(backend, n).await {
+                Ok(l) => OwnLimit::Read(l),
+                Err(e) => OwnLimit::Withheld(e),
+            },
+            LimitAsk::OrCopy => {
+                match tokio::time::timeout(LIMIT_WITHIN, read_limit(backend, n)).await {
+                    Ok(Ok(l)) => OwnLimit::Read(l),
+                    Ok(Err(e)) => OwnLimit::GoByCopy(e),
+                    Err(_) => {
+                        OwnLimit::GoByCopy(format!("tehas limit: no answer in {LIMIT_WITHIN:?}"))
+                    }
+                }
+            }
         }
     }))
     .await;
@@ -544,19 +569,23 @@ pub async fn tick<B: Backend + Sync>(
                         .versions
                         .insert((*name).to_owned(), usable_versions(v));
                 }
-                let limit_from = if matches!(limit, Some(Ok(_))) {
-                    LimitSource::Limit
-                } else {
-                    LimitSource::Status
-                };
+                let mut limit_from = LimitSource::Status;
                 match limit {
-                    // The limit read is newer than the status's copy of it,
-                    // and the decision and the send both go by it.
-                    Some(Ok(l)) => s.limit = l,
+                    // tehas gives the status's copy no time of writing, so
+                    // the order of the reads says which is newer: the limit
+                    // was asked for after the status had answered. The
+                    // decision and the send both go by it.
+                    OwnLimit::Read(l) => {
+                        s.limit = l;
+                        limit_from = LimitSource::Limit;
+                        if memory.limit_unread.remove(*name) {
+                            log.push(format!("{name}: its own limit read again"));
+                        }
+                    }
                     // A factory whose hold cannot be read may hold a drain:
                     // it counts as down, gets no limit, and its last one
                     // expires.
-                    Some(Err(e)) => {
+                    OwnLimit::Withheld(e) => {
                         note(
                             &mut log,
                             memory,
@@ -565,26 +594,20 @@ pub async fn tick<B: Backend + Sync>(
                         );
                         continue;
                     }
-                    None => {}
+                    // Said once while it lasts, whatever the next failure is.
+                    OwnLimit::GoByCopy(e) => {
+                        if memory.limit_unread.insert((*name).to_owned()) {
+                            log.push(format!(
+                                "{name}: its own limit not read: {e}; going by its status's copy"
+                            ));
+                        }
+                    }
+                    OwnLimit::NotAsked => {}
                 }
                 if let Some(u) = upgrades.get(*name) {
                     note(&mut log, memory, name, u.line(name));
-                } else if s.stale {
-                    note(&mut log, memory, name, "stale".to_owned());
-                } else if !limit_known(&s.limit) {
-                    note(
-                        &mut log,
-                        memory,
-                        name,
-                        "its limit is in a state industry does not know; no limit sent".to_owned(),
-                    );
-                } else if s.limit.lasts() {
-                    note(
-                        &mut log,
-                        memory,
-                        name,
-                        "held until cleared, by a drain or a person; no limit sent".to_owned(),
-                    );
+                } else if let Some(why) = standing(&s) {
+                    note(&mut log, memory, name, why);
                 } else if !unreadable.contains(name) {
                     clear(&mut log, memory, name);
                 }
@@ -795,6 +818,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.sent.retain(|n, _| known(n));
     memory.may_last.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));
+    memory.limit_unread.retain(|n| known(n));
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
     memory.pool_held.retain(|n| known(n));
@@ -1315,6 +1339,63 @@ fn only_order(status: &factory_api::Status) -> Option<BTreeSet<u64>> {
 /// cleared, or one in a state industry does not know.
 fn left_alone(limit: &factory_api::Limit) -> bool {
     limit.lasts() || !limit_known(limit)
+}
+
+/// Whether the turn asks a factory for its own limit beside its status, and
+/// what a read that fails means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LimitAsk {
+    /// Under an upgrade's mark, or in a state industry does not know: the
+    /// factory gets no limit anyway.
+    No,
+    /// The status says the factory is free. Unread, it may hold a drain, so
+    /// it gets no limit.
+    Needed,
+    /// The status is stale or says held until cleared. Unread, the loop goes
+    /// by the status's copy.
+    OrCopy,
+}
+
+/// What came of [`LimitAsk`].
+enum OwnLimit {
+    NotAsked,
+    /// The limit the factory obeys.
+    Read(Limit),
+    /// It did not read, in these words, and the factory gets no limit.
+    Withheld(String),
+    /// It did not read, in these words, and the status's copy stands.
+    GoByCopy(String),
+}
+
+/// Whether to ask the factory of `status` for its own limit; `marked` is
+/// one under an upgrade's mark.
+fn limit_ask(status: &Status, marked: bool) -> LimitAsk {
+    if marked {
+        LimitAsk::No
+    } else if status.stale || status.limit.lasts() {
+        LimitAsk::OrCopy
+    } else if limit_known(&status.limit) {
+        LimitAsk::Needed
+    } else {
+        LimitAsk::No
+    }
+}
+
+/// The problem a factory's `status` shows, once its limit is the newest
+/// read. None when the loop may send it an allowance.
+fn standing(status: &Status) -> Option<String> {
+    let held = if !limit_known(&status.limit) {
+        Some("its limit is in a state industry does not know; no limit sent")
+    } else if status.limit.lasts() {
+        Some("held until cleared, by a drain or a person; no limit sent")
+    } else {
+        None
+    };
+    match (status.stale, held) {
+        (true, Some(held)) => Some(format!("stale; {held}")),
+        (true, None) => Some("stale".to_owned()),
+        (false, held) => held.map(str::to_owned),
+    }
 }
 
 /// Decide the refreshes to ask each managed factory for, from its newest
