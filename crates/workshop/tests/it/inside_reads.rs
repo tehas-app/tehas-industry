@@ -27,27 +27,27 @@ use crate::web::{milestone_view, report};
 
 const CHAT: &str = "chat.example.org";
 /// The handle of [`PERSON`], who reads the repository.
-const READER: &str = "handle-of-the-reader";
+pub(crate) const READER: &str = "handle-of-the-reader";
 /// The handle of somebody the repository does not know.
-const STRANGER: &str = "handle-of-a-stranger";
+pub(crate) const STRANGER: &str = "handle-of-a-stranger";
 /// The handle of somebody whose token the code host takes no more.
-const GONE: &str = "handle-of-one-gone";
+pub(crate) const GONE: &str = "handle-of-one-gone";
 const WINDOW: &str = "w0123456789abcdef01234567";
 /// Longer than any of these waits takes when all is well.
 const SOON: Duration = Duration::from_secs(10);
 
-struct Rig {
-    w: Workshop,
+pub(crate) struct Rig {
+    pub(crate) w: Workshop,
     cookie: String,
-    inside: Inside,
+    pub(crate) inside: Inside,
     world: World,
     /// The site as a person reaches it, which can hide its repository.
-    persons: PersonSite,
+    pub(crate) persons: PersonSite,
 }
 
 /// A workshop with something to answer to each call, whose one repository is
 /// public or not.
-async fn rig(public: bool) -> Rig {
+pub(crate) async fn rig(public: bool) -> Rig {
     let (w, cookie) = Workshop::read().await;
     let world = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
     let world = world.with_account("stranger", AccountKind::Person, Standing::None);
@@ -97,7 +97,7 @@ async fn rig(public: bool) -> Rig {
     }
 }
 
-fn of(handle: &str) -> Call {
+pub(crate) fn of(handle: &str) -> Call {
     Call::none().person(PersonHandle::new(handle))
 }
 
@@ -311,7 +311,12 @@ async fn a_handle_names_its_person_until_it_ends() {
     let now = workshop::Moment::now();
     let handle = people.open(r.w.person.clone().unwrap(), now).unwrap();
     let handles = workshop::handles_of(people.clone());
-    assert_eq!(handles(handle.expose()).unwrap().login, PERSON);
+    let person = handles(handle.expose()).unwrap();
+    assert_eq!(person.login, PERSON);
+    assert!(
+        handles(person.key()).is_none(),
+        "the lender's key is no handle"
+    );
     people.end(handle.expose());
     assert!(handles(handle.expose()).is_none());
 }

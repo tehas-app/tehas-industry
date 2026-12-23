@@ -122,7 +122,7 @@ impl From<Failed> for String {
 }
 
 /// Who a write is made as: the factory's account, or a person by the key
-/// their user token is held under in the program's `People`. No token
+/// their user token is lent under by the workshop. No token
 /// crosses here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum By {

@@ -47,7 +47,7 @@ pub(super) fn handle(headers: &HeaderMap) -> Result<Option<&str>, Box<Response>>
 impl Inside {
     /// The person of a call, or None for nobody. A handle the workshop does
     /// not know is refused, and never taken for nobody.
-    fn asker(&self, headers: &HeaderMap) -> Result<Option<Person>, Box<Response>> {
+    pub(super) fn asker(&self, headers: &HeaderMap) -> Result<Option<Person>, Box<Response>> {
         let Some(handle) = handle(headers)? else {
             return Ok(None);
         };

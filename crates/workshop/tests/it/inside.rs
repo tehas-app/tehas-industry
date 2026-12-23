@@ -126,8 +126,19 @@ impl Workshop {
         Workshop::bare_of(uid, &[FACTORY]).await
     }
 
+    /// [`Workshop::read`] with no socket handed to it: its people's address is
+    /// all there is of it.
+    pub(crate) async fn unhanded() -> (Workshop, String) {
+        let w = Workshop::made(None, &[FACTORY]).await;
+        w.in_state(State::Read).await
+    }
+
     /// [`Workshop::bare`] with these factories.
     pub(crate) async fn bare_of(uid: u32, factories: &[&str]) -> Workshop {
+        Workshop::made(Some(uid), factories).await
+    }
+
+    async fn made(uid: Option<u32>, factories: &[&str]) -> Workshop {
         let dir = TestDir::new("inside");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
@@ -142,16 +153,18 @@ impl Workshop {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(Arc::clone(&app).serve(listener));
         let socket = dir.path().join("ui.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let named = Arc::clone(&people);
-        tokio::spawn(serve_program(
-            Arc::clone(&app),
-            ProgramSocket { listener, uid },
-            listen,
-            Arc::new(move |handle| named.lock().unwrap().get(handle).cloned()),
-        ));
+        if let Some(uid) = uid {
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            tokio::spawn(serve_program(
+                Arc::clone(&app),
+                ProgramSocket { listener, uid },
+                listen,
+                Arc::new(move |handle| named.lock().unwrap().get(handle).cloned()),
+            ));
+        }
         Workshop {
             _dir: dir,
             app,
@@ -172,7 +185,11 @@ impl Workshop {
     /// One in `state`, else as the route snapshots build it, with the
     /// session cookie of [`PERSON`].
     async fn at(state: State) -> (Workshop, String) {
-        let mut w = Workshop::bare(own_uid()).await;
+        Workshop::bare(own_uid()).await.in_state(state).await
+    }
+
+    async fn in_state(mut self, state: State) -> (Workshop, String) {
+        let w = &mut self;
         let app = &w.app;
         let mut view = queue::View::default();
         view.loose.insert(9, item(9, queue::State::CanStart));
@@ -236,7 +253,7 @@ impl Workshop {
         let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{}={id}", auth.names(&origin).0);
         w.person = Some(person);
-        (w, cookie)
+        (self, cookie)
     }
 
     /// One call on the socket: the status and the body.
@@ -762,6 +779,11 @@ pub(crate) struct Program {
 
 impl Program {
     pub(crate) async fn start(w: &Workshop) -> Program {
+        // The handle of [`Provider`] names the person the workshop's page has.
+        if let Some(person) = &w.person {
+            let mut people = w.people.lock().unwrap();
+            people.insert("made-up".to_owned(), person.clone());
+        }
         let (stop, stopped) = oneshot::channel::<()>();
         let mount = Mount {
             exchange: Box::new(|_| Provider),

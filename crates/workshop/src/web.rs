@@ -92,6 +92,7 @@ mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
+pub(crate) use reader::Reads;
 /// What a press of a cut another press has taken is answered with: one
 /// press is ended by one press, and nothing is posted twice.
 pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
@@ -447,6 +448,8 @@ pub struct App {
     report_site: OnceLock<Arc<dyn tehas_ports::Site>>,
     /// What Obeya's calls keep between requests.
     obeya_kept: ticket_acts::Kept,
+    /// Who is being asked about now, for [`App::reads`].
+    asking: reader::Asking,
     /// Each factory's last good bridge fragment from Obeya, which the poll
     /// keeps and the bridge answer merges while it is fresh.
     fragments: Mutex<BTreeMap<String, fragment::Kept>>,
@@ -2321,6 +2324,7 @@ impl App {
             annex_keys: OnceLock::new(),
             annexes: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
+            asking: reader::Asking::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
             report_site: OnceLock::new(),

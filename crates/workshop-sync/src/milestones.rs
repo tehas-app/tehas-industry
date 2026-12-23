@@ -36,7 +36,7 @@ use reach::{BumpState, By, Failed, Reach};
 /// factory's queue site, which the pass reads and writes through as the
 /// factory's account and the epics are read through as the queue reads
 /// them; and the site a person's press goes through, the ticket pages' own
-/// on the workshop's one `Program`, whose `People` hold their user tokens.
+/// on the workshop's one `Program`, whose lender has their user tokens.
 #[derive(Clone)]
 pub struct Sites {
     pub queue: QueueSite,
@@ -1549,7 +1549,7 @@ fn rows(held: &[Held]) -> Vec<Row> {
 }
 
 /// What `login` pressed, as them: the person whose user token the
-/// program's `People` hold under `person`. Writes it to GitHub through the
+/// workshop lends under `person`. Writes it to GitHub through the
 /// person's site and says what was done.
 pub async fn press(
     sites: &Sites,
@@ -1684,7 +1684,7 @@ pub async fn press(
 }
 
 /// Puts ticket `issue` in milestone `milestone` as the person whose user
-/// token the program's `People` hold under `person`, through the person's
+/// token the workshop lends under `person`, through the person's
 /// site: Obeya's moves and a filed ticket's release. What failed is said
 /// as a clause in our words, for the caller's sentence.
 pub async fn place(
@@ -2083,8 +2083,8 @@ pub struct Released {
     pub url: Option<String>,
 }
 
-/// The second step of a release: the person whose user token the program's
-/// `People` hold under `person` merges the prepared bump of `kind` as
+/// The second step of a release: the person whose user token the workshop
+/// lends under `person` merges the prepared bump of `kind` as
 /// them, read again from GitHub first, its checks among it, so a bump whose
 /// checks have not passed, or whose head moved since it was prepared, is
 /// refused. So is a pull request that is not the bump industry opened
