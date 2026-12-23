@@ -12,7 +12,7 @@ by the crate, not by its source path. Cargo's lock does not stop that, so
 the tests report wrong results.
 
 Remove the build directory when the task ends: merged, abandoned or handed
-back. A fresh one takes 13 to 19 GB. With a wrapper, for example:
+back. A fresh one takes about 6 GB. With a wrapper, for example:
 
 ```sh
 export CARGO_TARGET_DIR=/path/to/targets/<task>
@@ -21,6 +21,12 @@ trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
 
 A directory kept across tasks on purpose goes on the host's keep list for
 its cleanup job, so the job does not remove it.
+
+Development builds carry no debug info: a panic names its file and line, a
+backtrace only its functions. When you need the lines, set
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` and `RUST_BACKTRACE=1` for the
+command, or `CARGO_PROFILE_DEV_DEBUG=full` for a debugger. The first such run
+builds the crates again, beside the ordinary build.
 
 ## Merging
 

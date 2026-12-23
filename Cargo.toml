@@ -112,6 +112,13 @@ rust-version = "1.100"
 license = "Apache-2.0"
 publish = false
 
+# No debug info: a build of the workspace and its tests takes about 6 GB in
+# place of 20, and less time. A panic still names its file and line, and a
+# backtrace its functions. For lines in backtraces set
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only, or =full for a debugger.
+[profile.dev]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
