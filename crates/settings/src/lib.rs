@@ -1,8 +1,8 @@
 //! Industry's settings, read from the settings directory (spec, "What is kept, and
 //! where"):
 //!
-//! `industry factory add`, `factory set` and `pool set` write into this
-//! directory; the change is committed in the operator's settings repository.
+//! `industry factory add`, `factory set`, `pool set` and `plugin disable`
+//! write into this directory; the change is committed in the operator's settings repository.
 //!
 //! ```text
 //! industry.toml                  the pools and the sizes
@@ -395,7 +395,7 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use edit::{FactoryChange, Retag, adapter_cert_set, add, pool_set, retag, set};
+pub use edit::{FactoryChange, adapter_cert_set, add, plugin_off, pool_set, set};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
