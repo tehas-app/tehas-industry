@@ -261,8 +261,9 @@ fn the_command_stands_before_what_git_said() {
     assert!(line.contains("move away /var/lib/"), "{line}");
 }
 
-/// A second pair confirmed leaves the first one confirmed, and one confirmed
-/// again is not kept twice.
+/// A second pair confirmed leaves the first one confirmed, that of another
+/// repository or of the same one's next version, so the way back to the one
+/// before stays open. One confirmed again is not kept twice.
 #[test]
 fn each_confirmed_pair_is_kept() {
     let d = testing::TestDir::new("plugin-pins-two");
@@ -270,13 +271,19 @@ fn each_confirmed_pair_is_kept() {
         repo: "https://example.org/other/notes.git".to_owned(),
         ..entry(C2)
     };
+    let next = settings::Plugin {
+        version: Some("1.3.0".to_owned()),
+        ..entry(C2)
+    };
     check(&d, at(C1), &entry(C1));
     check(&d, at(C2), &other);
+    check(&d, Ok(format!("{HEAD}{C2}\trefs/tags/v1.3.0\n")), &next);
     let file = d.join("confirmed.json");
     check(&d, at(C1), &entry(C1));
-    assert_eq!(super::read(&file).unwrap().len(), 2);
-    assert_eq!(check(&d, down(), &entry(C1)).0, "");
-    assert_eq!(check(&d, down(), &other).0, "");
+    assert_eq!(super::read(&file).unwrap().len(), 3);
+    for p in [entry(C1), other, next] {
+        assert_eq!(check(&d, down(), &p).0, "");
+    }
 }
 
 /// A version confirmed at another commit is no longer confirmed at the one
