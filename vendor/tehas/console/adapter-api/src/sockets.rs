@@ -26,6 +26,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::frame::{MAX_END, MAX_FRAME};
+
 /// The five socket files, by name, in the order the host binds them.
 pub const NAMES: [&str; 5] = [
     "dispatch.sock",
@@ -277,6 +279,16 @@ impl Serve {
         match self {
             Serve::Caller(socket) => socket.name(),
             Serve::Agent => AGENT_NAME,
+        }
+    }
+
+    /// The most bytes of one `end` on this socket (10.2). The dispatcher,
+    /// a cycle and the console read whole lists and may ask for a long one;
+    /// the others are answered within one frame, whatever their call names.
+    pub fn most(self) -> usize {
+        match self {
+            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) => MAX_END,
+            Serve::Caller(Socket::Mcp | Socket::PluginGate) | Serve::Agent => MAX_FRAME,
         }
     }
 

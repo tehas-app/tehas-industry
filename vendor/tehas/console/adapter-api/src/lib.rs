@@ -81,6 +81,7 @@ pub mod lend;
 pub mod names;
 pub mod operator;
 pub mod record;
+mod room;
 mod scopes;
 pub mod serve;
 #[cfg(feature = "component")]

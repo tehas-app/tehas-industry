@@ -42,6 +42,7 @@ use crate::frame::{self, Body, Frame, Item, Kind};
 use crate::lend::{handle_of, links_of, person_of, serves_person, Desk, RENEW};
 use crate::operator;
 use crate::record;
+use crate::room;
 use crate::scopes;
 use crate::site::{meter_rows, realm_name};
 use crate::sockets::{self, Port, Socket};
@@ -291,29 +292,32 @@ fn arg<T: DeserializeOwned>(args: &Item) -> Result<T, p::Outcome> {
     decode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))
 }
 
-/// `answer`, or `Unread(Cut)` where its item does not fit the one `end`
-/// frame of call `call`: an answer is whole or it is cut, and a frame past
-/// the profile's bound would only break the connection, which tells the
+/// The `end` body of call `call` that carries `item`, or `Unread(Cut)` where
+/// its frame is past the most this call takes: an answer is whole or it is
+/// cut, and a longer frame would only break the connection, which tells the
 /// caller nothing of why. Of a write the word says as much as the broken
 /// line did: it may have reached the site.
-fn fitting(call: u64, answer: Answer) -> Answer {
-    let (item, bytes) = answer?;
+fn fitting(call: u64, item: Item) -> Result<Body, p::Outcome> {
     let frame = Frame {
         v: frame::PROTOCOL_V,
         // The longest number a frame may have, so any fits that does here.
         seq: u64::MAX,
         call,
         kind: Kind::End,
-        body: Body::map(vec![("ok".to_string(), item.clone())]),
+        body: Body::map(vec![("ok".to_string(), item)]),
     };
-    if frame::encode(&frame).len() - 4 > frame::MAX_FRAME {
+    if !room::fits(frame.size()) {
         return Err(p::Outcome::Unread(p::Unread::Cut));
     }
-    Ok((item, bytes))
+    Ok(frame.body)
 }
 
-/// A method's own return, whole, as the end's item.
+/// A method's own return, whole, as the end's item, or `Unread(Cut)` where
+/// the host may not build it for this call (`room`).
 fn out<R: Serialize>(answer: &R) -> Answer {
+    if !room::admits(answer) {
+        return Err(p::Outcome::Unread(p::Unread::Cut));
+    }
     encode(answer)
         .map(|item| (item, Vec::new()))
         .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
@@ -1128,6 +1132,15 @@ impl Peer<'_> {
                 return (Err(p::Outcome::Forbidden), None);
             }
         }
+        // The most this call's `end` may be: what the call names, held to
+        // its socket's own; the bound of every frame where it names none.
+        if let Some(most) = body.get(frame::MOST) {
+            let most = most.int().and_then(|n| usize::try_from(n).ok());
+            let Some(most) = most.filter(|n| *n > 0) else {
+                return (Err(invalid()), None);
+            };
+            room::set_most(most.min(self.socket.most()));
+        }
         // A call carries one credential: the factory's token, or a
         // person's, never both. A person's is judged whole here, before
         // the desk holds it and before the call is answered.
@@ -1280,6 +1293,10 @@ impl Peer<'_> {
                 why: p::Passing::Timeout,
                 sent: p::Sent::No,
             });
+        }
+        if let Some(at) = at {
+            let left = u64::try_from(at.secs().saturating_sub(now_secs())).unwrap_or(0);
+            room::set_left(Duration::from_secs(left));
         }
         let port = body
             .text("port")
@@ -1685,8 +1702,14 @@ impl Peer<'_> {
                 continue;
             }
             let metered = self.record.as_ref().map(|_| meter_sum(self.site));
+            let room = room::Open::on(self.socket);
             let (answer, cause) = self.lent(call, &frame.body);
-            let answer = fitting(call, answer);
+            // What the record says of an answer is read before its item goes
+            // into the frame.
+            let answer = answer.and_then(|(item, bytes)| {
+                let failed = failed(&item);
+                Ok((fitting(call, item)?, bytes, failed))
+            });
             if self.desk.broken() || self.stream_broke {
                 // A renewal left the connection out of step, or a live
                 // stream lost its line: closed, unanswered. What the
@@ -1695,7 +1718,7 @@ impl Peer<'_> {
                 return;
             }
             let failed = match &answer {
-                Ok((item, _)) => failed(item),
+                Ok((_, _, failed)) => failed.clone(),
                 Err(why) => Some(why.clone()),
             };
             let word = failed.map_or("ok".to_string(), |why| {
@@ -1705,9 +1728,9 @@ impl Peer<'_> {
                     .to_string()
             });
             let sent = match answer {
-                Ok((item, bytes)) => self.stream(call, &bytes).and_then(|()| {
-                    self.send(Kind::End, call, Body::map(vec![("ok".to_string(), item)]))
-                }),
+                Ok((end, bytes, _)) => self
+                    .stream(call, &bytes)
+                    .and_then(|()| self.send(Kind::End, call, end)),
                 Err(outcome) => {
                     // The upstream path's cause, in the host's own
                     // words, rides an unavailable end (10.7): a timeout
@@ -1730,7 +1753,9 @@ impl Peer<'_> {
                     // A credential call's refusal says the host took it,
                     // so its caller never reads it as a host that knows
                     // no credential port (tehas-app/tehas-factory#5226).
-                    let end = if self.asked_credential {
+                    let end = if let Some(bytes) = room::over() {
+                        crate::caller::long_end_of(&outcome, bytes)
+                    } else if self.asked_credential {
                         crate::caller::taken_end_of(&outcome, cause.as_deref())
                     } else {
                         end_of(&outcome, cause.as_deref())
@@ -1738,6 +1763,7 @@ impl Peer<'_> {
                     self.send(Kind::End, call, end)
                 }
             };
+            drop(room);
             if sent.is_none() {
                 return;
             }
