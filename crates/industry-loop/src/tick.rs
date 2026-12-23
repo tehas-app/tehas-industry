@@ -551,9 +551,7 @@ pub async fn tick<B: Backend + Sync>(
                 match tokio::time::timeout(LIMIT_WITHIN, read_limit(backend, n)).await {
                     Ok(Ok(l)) => OwnLimit::Read(l),
                     Ok(Err(e)) => OwnLimit::GoByCopy(e),
-                    Err(_) => {
-                        OwnLimit::GoByCopy(format!("tehas limit: no answer in {LIMIT_WITHIN:?}"))
-                    }
+                    Err(_) => OwnLimit::GoByCopy(format!("no answer in {LIMIT_WITHIN:?}")),
                 }
             }
         }

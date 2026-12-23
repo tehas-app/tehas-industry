@@ -176,7 +176,10 @@ impl Backend for Fake {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
             }
         }
-        if args == ["limit", "--json"] && self.mute.lock().unwrap().contains(factory) {
+        if args.first().map(String::as_str) == Some("limit")
+            && args.get(1).map(String::as_str) == Some("--json")
+            && self.mute.lock().unwrap().contains(factory)
+        {
             std::future::pending::<()>().await;
         }
         if args.first().map(String::as_str) == Some("limit")
@@ -2863,8 +2866,7 @@ async fn a_stale_factory_that_hangs_on_its_limit_does_not_hold_up_the_others() {
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert!(
         log.contains(
-            &"a: its own limit not read: tehas limit: no answer in 10s; going by its status's copy"
-                .to_owned()
+            &"a: its own limit not read: no answer in 10s; going by its status's copy".to_owned()
         ),
         "{log:?}"
     );
