@@ -479,8 +479,8 @@ async fn wake<B: Backend>(backend: &B, name: &str, say: &mut impl FnMut(&str)) {
 /// check that `tehas limit`, which the dispatcher obeys, still holds
 /// nothing, then wait, for at most [`STATUS_FOR`] and reading every
 /// [`STATUS_EVERY`], for a status written at or after `at` that shows no
-/// limit. The loop goes by the status, so a factory whose status still
-/// shows the drain gets no limit however its limit reads
+/// limit. The loop asks for the limit itself, but takes a factory with no
+/// fresh status for down, so the undrain is confirmed only by a poll
 /// (tehas-app/tehas-industry#3197). Nothing is cleared here: a drain or a
 /// person's hold placed meanwhile is kept, and said. With no such status
 /// in time it fails, naming the dispatch timer and the poll to ask.
@@ -535,7 +535,7 @@ async fn settle<B: Backend>(
         let waited = tokio::time::Instant::now() - began;
         if waited >= STATUS_FOR {
             return Err(format!(
-                "`tehas limit` shows no hold, but {why} after {}, and the loop goes by the status, so the undrain is not confirmed: {}",
+                "`tehas limit` shows no hold, but {why} after {}, so the undrain is not confirmed: {}",
                 minutes(waited),
                 no_poll()
             ));
