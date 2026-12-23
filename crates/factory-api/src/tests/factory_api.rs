@@ -159,6 +159,11 @@ fn not_one_json_object_is_refused() {
 fn status_parses_the_spec_example() {
     let s = Status::parse(STATUS_JSON).unwrap();
     assert_eq!(s.time.timestamp(), unix("2026-10-17T13:59:40Z"));
+    assert_eq!(
+        s.time(),
+        s.time,
+        "the time a caller reads is the file's own"
+    );
     assert_eq!(s.age, 40);
     assert!(!s.stale);
     assert_eq!(s.state, "pass");
