@@ -118,7 +118,7 @@ key for a factory that asked. The pair in the factory's `factory.toml` is
 the ask: a factory that names neither `adapter_client_cert` nor
 `adapter_client_key` keeps the App key path as it did on 2.0, and a
 factory that has to work names neither. The client pair is asked of a
-factory that named it, on tehas v2.1.0-beta.3 or later: its
+factory that named it, on tehas v2.2.0 or later: its
 create and upgrade stop with 78 while the other half of the pair is not
 named, a file does not read, or the certificate's key is none of the
 factory's `adapter_spki` pins.
@@ -1130,7 +1130,8 @@ v2.1.0 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
-factory's release tehas v2.1.0-beta.3 or later, the first that takes it,
+factory's release tehas v2.2.0 or later, the first that runs on it in
+the machine industry makes,
 and the factory's `factory.toml` naming its client pair; a host whose
 factories run an older tehas keeps them on the App key path, and so does
 every factory that names neither part of the pair, then and after it)
@@ -1160,8 +1161,21 @@ reads that file at, 16384 bytes for the key and 65536 for the
 certificate, and a longer file is refused naming the bound too; a file
 of exactly the bound is taken. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file.
-When the command runs as root (the normal `sudo industry factory
-create`), the two files sit under the factory's own folder,
+The normal `sudo industry factory create <project>`, and `upgrade`, read
+the two files as the user `industry`, so both files are that user's, in
+folders that are root's:
+
+```
+sudo chown industry:industry /etc/industry/upstream/<factory>/client.pem /etc/industry/upstream/<factory>/client.key
+sudo chmod 755 /etc/industry/upstream /etc/industry/upstream/<factory>
+```
+
+With files that only root can read, the command stops with 78 and
+"permission denied" before it touches anything. A command you run as root
+with `--repo` takes only files that are root's, and refuses these.
+
+When the command runs as root (with an explicit `--repo`), the two files
+sit under the factory's own folder,
 `/etc/industry/upstream/<factory>/`, the one the example above uses: the
 open walks the path one part at a time from `/`, follows no link, and
 takes the file only when the path stays under that folder and every part
@@ -1352,13 +1366,46 @@ one step of the path that does run there: from a release that takes the
 upstream it goes with the direct word and the factory's repository, and
 it carries no pin, client file or upstream line of the path with it.
 
-To rotate a client certificate: add the new key's pin to `adapter_spki`
-beside the old one (at most two), point the two settings at the new files,
-push the factory again, then drop the old pin. To push it, run `sudo
-industry factory upgrade <project>` when its tag moves; at the tag it runs,
-an upgrade does nothing, so drain it, run `sudo industry factory create
-<project>`, then undrain it. Industry does not push the files again on its
-own when they change.
+To rotate a client certificate: add the new key's pin to `adapter_spki` beside
+the old one (at most two), wait for the settings pull, and run `sudo systemctl
+restart industry-gateway`, since the gateway reads these pins only when it
+starts. Then point the two settings at the new files, which belong to
+`industry`, the key with mode 600, wait for the pull, push the factory again,
+drop the old pin, wait for the pull, and restart the gateway once more. To push it, run `sudo industry factory upgrade <project>`
+when its tag moves; at the tag it runs, an upgrade does nothing, so drain it,
+run `sudo industry factory create <project>`, then undrain it. Industry does
+not push the files again on its own when they change.
+
+### Taking a factory off the gateway
+
+A factory leaves the gateway for the app's key in this order. If all three
+settings of step 2 are out already and the two files still lie in the folder,
+do step 4 first, then steps 1, 3 and 5.
+
+1. Move `client.pem` and `client.key` out of
+   `/etc/industry/upstream/<project>/` to a safe place. Files left there count
+   as industry's own once the settings no longer name them: industry can
+   replace the certificate, and it deletes the whole folder, the key with it,
+   at the first settings pull after the factory's tag goes below v2.2.0, or
+   after the factory leaves the settings or gets an app of its own.
+2. Take `adapter_client_cert`, `adapter_client_key` and `adapter_spki` out of
+   its `factory.toml`, all three in one commit. With `adapter_spki` left
+   behind, every settings pull fails with `a pin stands in one place`.
+3. Wait for two settings pulls that end well. One comes every five minutes:
+   `journalctl -u industry-pull`.
+4. Bring the factory onto the app's key. When its tag moves, `sudo industry
+   factory upgrade <project>` does it. At the tag it runs, an upgrade does
+   nothing: drain it with `sudo industry factory drain <project>`, wait until
+   no cycle runs, run `sudo industry factory create <project>`, and undrain it
+   with `sudo industry factory undrain <project>`. Do not leave out the drain:
+   create does not always stop for a factory at work.
+5. Run `sudo systemctl restart industry-gateway`. The gateway reads the pins
+   of the settings only when it starts, so this takes the old key out of use.
+   `sudo industry upgrade` restarts it too. A factory still behind the gateway
+   with the old key cannot reach the code host from then on, so do step 4
+   before either.
+
+To keep a factory behind the gateway, change its key instead, as above.
 
 ## Upgrading Incus
 
@@ -1637,6 +1684,32 @@ the app's page, set the key and run the upgrade again:
 ```
 base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
 ```
+
+### The millwright's memory on the way back
+
+2.1 reads the memory as it stood at the first upgrade to 2.2. To give it what
+was recorded on 2.2, do this once the industry is back on 2.1 and before you
+use the millwright there:
+
+```
+sudo incus exec workshop -- systemctl stop industry-workshop.service
+sudo incus exec workshop -- ls /var/lib/industry-workshop-agent/memory
+```
+
+If `memory.db-journal` stands there, a write was cut: start the service again
+and leave the memory as it is. Otherwise:
+
+```
+sudo incus exec workshop -- runuser -u millwright -- mkdir -p /home/millwright/.local/share/millwright
+sudo incus exec workshop -- sh -c 'set -e; m=/var/lib/industry-workshop-agent/memory/memory.db; [ -f "$m" ] && [ ! -L "$m" ] || { echo "no plain memory.db there: nothing changed"; exit 1; }; cd /home/millwright/.local/share/millwright; [ ! -e memory.db.before ] || { echo "memory.db.before stands already: done before"; exit 1; }; for s in "" -journal; do [ ! -e "memory.db$s" ] || mv -T "memory.db$s" "memory.db.before$s"; done; install -o millwright -g millwright -m 644 "$m" memory.db'
+sudo incus exec workshop -- systemctl start industry-workshop.service
+```
+
+The old file stays beside it as `memory.db.before`. This takes the place of
+what 2.1 had recorded, and it goes one way: what 2.1 records from then on does
+not reach 2.2 when you come up again. On a second way back, move
+`memory.db.before` away first. Approvals are not in this file and have to be
+given again.
 
 ### Skills from other repositories
 
@@ -1996,6 +2069,22 @@ industry-gateway -u industry-loop` shows why it failed.
 Look at the checkout as its owner, with `sudo -u industry git -C
 /var/lib/industry/settings log -1`. As root, git refuses it for dubious
 ownership. Do not add a `safe.directory` exception.
+
+When it says `Your local changes to the following files would be overwritten
+by merge`, an upgrade has written a factory's new tag into the checkout. Once
+that tag is merged in the settings repository, and not before, look at the
+change:
+
+```
+sudo -u industry git -C /var/lib/industry/settings diff
+```
+
+When it shows the one tag line and nothing else, put the file back and pull:
+
+```
+sudo -u industry git -C /var/lib/industry/settings checkout -- factories/<project>/factory.toml
+sudo systemctl start industry-pull.service
+```
 
 `industry doctor` checks everything again and changes nothing.
 
