@@ -7163,7 +7163,10 @@ fn shared_annex_hosts(
         if registry.spec(name).map(|s| s.plant) != Some(view::annex::Plant::Own) {
             continue;
         }
-        let host = origin_host(&a.url);
+        // A url with no host is refused where the entry is read.
+        let Some(host) = origin_host(&a.url) else {
+            continue;
+        };
         let sites = landing
             .map(str::to_owned)
             .into_iter()
@@ -7178,7 +7181,10 @@ fn shared_annex_hosts(
                     .filter(|(other, _)| *other != name)
                     .map(|(_, b)| b.url.clone()),
             );
-        if let Some(other) = sites.into_iter().find(|other| origin_host(other) == host) {
+        if let Some(other) = sites
+            .into_iter()
+            .find(|other| origin_host(other) == Some(host))
+        {
             out.push(format!(
                 "industry.toml: annex {name:?} url {:?} is on the host of {other:?}; an annex needs a host of its own",
                 a.url

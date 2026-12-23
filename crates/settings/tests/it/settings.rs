@@ -9203,20 +9203,30 @@ fn an_annexs_url_is_on_a_host_of_its_own() {
     let with = |url: &str| {
         let repo = annex_repo("https://obeya.acme.test", "");
         let path = repo.path().join("industry.toml");
-        let text = std::fs::read_to_string(path).unwrap();
+        let text = std::fs::read_to_string(path).unwrap().replacen(
+            "[workshop]\n",
+            "[workshop]\nurl = \"https://industry.acme.test\"\n",
+            1,
+        );
         repo.write("industry.toml", &format!("{text}{}", sample_at(url)));
         repo
     };
     let s = with("https://sample.acme.test")
         .load()
         .expect("its own host");
-    let landing = s.workshop.as_ref().and_then(|w| w.url.clone());
-    // Another port of the same host shares its cookies.
-    let mut taken = vec!["https://obeya.acme.test:8443".to_owned()];
-    taken.extend(landing);
-    for url in taken {
+    assert_eq!(
+        s.workshop.as_ref().and_then(|w| w.url.as_deref()),
+        Some("https://industry.acme.test"),
+        "the landing site has a host to share"
+    );
+    for url in [
+        // Another port of the same host shares its cookies.
+        "https://obeya.acme.test:8443",
+        "https://industry.acme.test",
+        "https://acme-web.acme.test",
+    ] {
         refused(
-            &with(&url),
+            &with(url),
             &format!("industry.toml: annex \"sample\" url {url:?} is on the host of"),
         );
     }
