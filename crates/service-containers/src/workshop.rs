@@ -805,14 +805,7 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
         "clone the settings"
     };
     let mut steps = vec![put(&git_helper())?];
-    for (name, text) in git_files(token)? {
-        steps.push(put(&Put {
-            path: format!("{PULL_ADAPTER}/{name}"),
-            owner: USER,
-            mode: "0600",
-            text,
-        })?);
-    }
+    steps.extend(pull_files_steps(token)?);
     if !stands {
         steps.push(user_step(
             &format!("clear {new}, where a clone that was cut is left"),
@@ -839,6 +832,34 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
         )?);
     }
     Ok(steps)
+}
+
+/// The token `token` in the two files of [`PULL_ADAPTER`] that git's
+/// helper reads, the workshop's user's alone.
+fn pull_files_steps(token: &str) -> Built<Vec<Step>> {
+    git_files(token)?
+        .into_iter()
+        .map(|(name, text)| {
+            put(&Put {
+                path: format!("{PULL_ADAPTER}/{name}"),
+                owner: USER,
+                mode: "0600",
+                text,
+            })
+        })
+        .collect()
+}
+
+/// Whether both files of [`PULL_ADAPTER`] that git's helper reads are there
+/// and not empty.
+fn pull_files_there<R: Runner>(r: &R) -> Built<bool> {
+    for name in port_site::entry::GIT_FILES {
+        let at = format!("{PULL_ADAPTER}/{name}");
+        if !machine::holds(r, ON, &root(&["test", "-s", &at])?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A token that reads the files of the settings repository `name` and
@@ -909,6 +930,7 @@ fn settings_checkout<R: Runner>(
         }
         if has == hosts {
             say("the settings checkout: already there");
+            pull_files(r, name, say).map_err(Stop::Failed)?;
             return Ok(Checkout {
                 moved: false,
                 at_hosts: true,
@@ -951,6 +973,28 @@ fn settings_checkout<R: Runner>(
             })
         }
     }
+}
+
+/// The settings pull's own files for a checkout that needs no pull of this
+/// run, when they are not there: a checkout that 2.1 made has none, since
+/// its pull kept its login elsewhere, and the workshop writes them only once
+/// it serves. The run starts the pull before that, so without them its first
+/// pull failed with no credential (tehas-app/tehas-industry#3171). A token
+/// that cannot be minted is said, and the run goes on: the workshop writes
+/// the files once it serves, and the timer pulls again.
+fn pull_files<R: Runner>(r: &R, name: &str, say: &mut impl FnMut(&str)) -> Built<()> {
+    if pull_files_there(r)? {
+        return Ok(());
+    }
+    let written =
+        settings_token(r, name).and_then(|token| run_steps(r, &pull_files_steps(&token)?, say));
+    if let Err(e) = written {
+        say(&format!(
+            "the settings pull has no token in {PULL_ADAPTER} until the workshop writes one: {e}; \
+             {MINT_PACE}, and sudo industry workshop create tries it again"
+        ));
+    }
+    Ok(())
 }
 
 /// What a person who runs the command again needs to know of the token it
@@ -1896,6 +1940,69 @@ fn workshop_secrets(
 /// App key's pair.
 fn is_sign_in(name: &str) -> bool {
     sign_in_names().iter().any(|(_, n)| *n == name)
+}
+
+/// The workshop container's copies of the sign-in secrets among `names`
+/// taken away, for `industry secrets unset`, which took them out of a layer
+/// the workshop reads (tehas-app/tehas-industry#3162): each one's file in
+/// [`KEYS`], and in [`SECRETS`] where a run of 2.0 left it, with what a put
+/// that was cut leaves beside either. The record of what a run applied goes
+/// first, so the next `workshop create` writes what the secrets hold then,
+/// though it be the same value. The files go whether the container runs or
+/// is stopped. A running workshop read its sign-in when it started, so it
+/// is restarted and holds no old value; a stopped one reads the folder as
+/// it is when it starts. With no container, or no sign-in among `names`,
+/// nothing is done; only the second asks the machines nothing.
+pub fn forget_sign_in<R: Runner>(
+    r: &R,
+    names: &[&str],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use provision::Machines as _;
+    let gone: Vec<&str> = names.iter().copied().filter(|n| is_sign_in(n)).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let held = |why: String| {
+        format!(
+            "the workshop's container may still hold its copy of {}: {why}",
+            gone.join(" and ")
+        )
+    };
+    let on = Target::Service(ON);
+    let presence = r
+        .machines()
+        .state(&on)
+        .map_err(|e| held(format!("cannot tell whether it is there: {e}")))?;
+    if presence == provision::Presence::Missing {
+        return Ok(());
+    }
+    let mut paths = vec![APPLIED.to_owned()];
+    for name in &gone {
+        for dir in [KEYS, SECRETS] {
+            paths.push(format!("{dir}/{name}"));
+            paths.push(format!("{dir}/.{name}.new"));
+        }
+    }
+    for path in &paths {
+        let at = provision::GuestPath::new(path).map_err(|e| held(e.to_string()))?;
+        r.machines()
+            .remove(&on, &at)
+            .map_err(|e| held(format!("{path}: {e}")))?;
+    }
+    for name in &gone {
+        say(&format!("{name} taken out of the workshop's container"));
+    }
+    if presence == provision::Presence::Running {
+        let again = exec(
+            "restart the workshop, so it holds no sign-in that was taken out",
+            &systemd_argv("try-restart", &[], "industry-workshop.service"),
+        )?;
+        run_steps(r, &[again], say)
+            .map_err(|e| format!("the workshop may still sign in with what was taken out: {e}"))?;
+    }
+    say("sudo industry workshop create gives the workshop what the secrets hold now");
+    Ok(())
 }
 
 /// The files the container gets: the secrets, the gate's SSH settings,
