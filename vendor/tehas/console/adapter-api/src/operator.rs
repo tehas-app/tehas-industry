@@ -37,15 +37,18 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
             why: format!(
                 "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text"
             ),
+            turned_away: false,
         }),
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
         Some(_) => Err(Down {
             why: format!(
                 "{SOCK_DIR} is set but empty: name the adapter host's socket directory"
             ),
+            turned_away: false,
         }),
         None => Err(Down {
             why: format!("the operator gave no adapter socket directory ({SOCK_DIR})"),
+            turned_away: false,
         }),
     }
 }

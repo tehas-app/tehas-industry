@@ -402,11 +402,14 @@ only `api` and `state`.
 - `set` replaces the whole limit. The same arguments twice leave the same
   limit, and `clear` without a limit is fine. After a `clear` there is no
   `set` to read.
-- **A raise asks for a poll.** A `set` or `clear` that lets more cycles run
-  than before, while the last poll's demand has an issue waiting, writes
+- **A raise asks for a poll.** A `set` that lets more cycles run than
+  before, while the last poll's demand has an issue waiting, writes
   `state/dispatch.again` as [`tehas wake`](#tehas-wake) does. The poll that
   acts on the new limit comes now, not at the next timer. An expired or
   unreadable limit counts as 0 here, and no limit as no cap.
+- **A clear asks for a poll.** A `clear` that took a limit off writes
+  `state/dispatch.again` whatever waits, so the status, which a poll
+  writes, follows it at once. A `clear` of no limit asks for none.
 
 Exit 0; 64 on a bad argument (a `--until` in the past included), which
 writes nothing; 78 without an instance.
@@ -1066,6 +1069,8 @@ tehas drain [--wait SECONDS] [--json]
 The same as `tehas limit set --cycles 0 --plan off --reason draining`, a limit
 that does not expire, then with `--wait` waiting up to that many seconds for
 the running cycles to end. `running` lists the issues whose cycles still run.
+A drain that wrote its limit, not one over a drain, then asks for a poll as
+[`tehas wake`](#tehas-wake) does, so the status says the drain at once.
 `tehas limit clear` ends it.
 
 `api/drain.schema.json` in the source says what the object holds, and

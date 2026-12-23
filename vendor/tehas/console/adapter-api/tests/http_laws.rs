@@ -900,6 +900,35 @@ fn a_mark_of_a_proposal_goes_out_encoded_and_a_bad_one_never_leaves() {
 }
 
 #[test]
+fn a_mark_with_a_dot_or_a_space_goes_out_in_one_segment() {
+    // A project's mark whose name holds a dot or a space is taken off as
+    // it was put on: the space written `%20`, the dot plain, one segment,
+    // and the lone dot and two dots still refused with nothing sent
+    // (tehas-app/tehas-factory#5609).
+    let mut g = gate();
+    g.begin(
+        call(Credential::Factory, vec![label_route()], 3),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.request(label("needs review")).unwrap();
+    g.request(label("v2.2")).unwrap();
+    let urls: Vec<&str> = g.wire().seen.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://api.example.com/spaces/acme/widgets/items/7/marks/needs%20review",
+            "https://api.example.com/spaces/acme/widgets/items/7/marks/v2.2",
+        ]
+    );
+    for mark in [".", ".."] {
+        assert_eq!(refused(g.request(label(mark))), Rule::Path, "{mark:?}");
+    }
+    assert_eq!(g.wire().seen.len(), 2, "the dots never left");
+}
+
+#[test]
 fn the_proposal_call_carries_the_bound_of_the_files_it_was_given() {
     // The host armed this one call's body row from the files the caller
     // gave it; the bound of the origin does not cut it, and no other

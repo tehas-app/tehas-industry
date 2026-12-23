@@ -10079,8 +10079,8 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
     echo "bootstrap: made the user $user"
   fi
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}"
+  again "the package lists" apt-get update -qq
+  again "the system packages" apt-get install -y -qq "${packages[@]}"
   usermod -aG docker "$user"
   loginctl enable-linger "$user"
   systemctl enable --now docker >/dev/null
@@ -10466,7 +10466,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "00f1a041dfdc5945006911ce77564f75fd031f42e4e4845963d229be3c1c6f31",
+        "481f5fa8cbb97d158cd25ddbec4d47f64aaa129ffd86b52a3bb40e24a7e01ff0",
     ),
     (
         "host/versions.env",
@@ -10517,7 +10517,8 @@ const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
 /// owns the step it guards and standing before it. The redo steps run on
 /// every rerun, and they redo rather than preserve: `apt-get update`
 /// refreshes the package lists on every run, and `apt-get install` of the
-/// one package set may upgrade a package once a newer candidate appears;
+/// one package set may upgrade a package once a newer candidate appears,
+/// each tried once more after a pause when its download broke;
 /// `usermod -aG docker` keeps a member a member; `loginctl enable-linger`
 /// and `systemctl enable --now docker` are the same commands again. They
 /// are the same end the first run reaches at that moment, so the rerun

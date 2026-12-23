@@ -5372,8 +5372,8 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, own_comment, project_holds, proposal_files_bytes, refuse_remote,
-        remote_authority, remote_holds, secs, Entry, Outcome, Refusal, REMOTE_PORT,
+        bound_data, cap, en_propose, own_comment, project_holds, proposal_files_bytes,
+        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, REMOTE_PORT,
         SERVED_CALL_CAP,
     };
     use crate::caller::{MARGIN, POLL_BOUND};
@@ -5896,6 +5896,24 @@ mod laws {
             ],
             "a stranger's held call is bare, whatever the method named"
         );
+    }
+
+    #[test]
+    fn the_proposal_gives_the_host_the_branch_of_its_call() {
+        // The call that opens a change names its branch to the host, in
+        // the form the ref update's path takes it, the slash of the name
+        // kept: the host fills the path from it and the component names
+        // no branch of its own (tehas-app/tehas-factory#5609).
+        let branch = p::Branch::new("tehas/7-fix-labels").unwrap();
+        let entry = en_propose(&branch, &[]);
+        assert_eq!(entry.method, "code-host-writes.propose");
+        let refs: Vec<&[String]> = entry
+            .values
+            .iter()
+            .filter(|(k, _)| *k == "ref")
+            .map(|(_, v)| v.as_slice())
+            .collect();
+        assert_eq!(refs, [["heads/tehas/7-fix-labels".to_string()].as_slice()]);
     }
 
     #[test]

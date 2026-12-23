@@ -8447,7 +8447,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "checkout.rs",
-        "492a39fd6f57eb6a08ce2c14ffffcb1bd2182e680b360db50451dd3d2f09bdb6",
+        "71134f7a18686295b044be5ae4ebd0625c611a1c5e4c2047861c9cd8c879c679",
     ),
     (
         "entry.rs",
@@ -8487,7 +8487,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "4b422a7773b4886c2d787d8f63b9062f18ed1215ccdcec0ca0241dacd853cd51",
+        "d9fbde4126fe711d510b9310c3b1466f640ae81e841a088f01db9df5248608ed",
     ),
     (
         "pages.rs",

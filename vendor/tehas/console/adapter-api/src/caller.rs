@@ -155,6 +155,10 @@ pub enum End {
 pub struct Down {
     /// What to say on standard error.
     pub why: String,
+    /// The host closed the fresh connection before it answered, as a host
+    /// that holds all its places does: a later connection may be served
+    /// (tehas-app/tehas-factory#5719).
+    pub turned_away: bool,
 }
 
 /// What answers the host's `callback` question for the token handle `id`:
@@ -299,12 +303,14 @@ impl Connection {
             );
             let down = Down {
                 why: format!("the adapter host does not answer {}: {why}", path.display()),
+                turned_away: false,
             };
             (down, none)
         })?;
         stream.set_write_timeout(Some(QUIET)).map_err(|why| {
             let down = Down {
                 why: format!("the socket will not take its write timeout: {why}"),
+                turned_away: false,
             };
             (down, false)
         })?;

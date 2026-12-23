@@ -255,6 +255,9 @@ mod tests {
     // A checkout at <home>/platform with a commit of its own, cloned from a bare
     // origin one commit ahead.
     fn behind(home: &Path) -> PathBuf {
+        // The product's git runs in this process: it takes git's mail
+        // address from here and never asks the machine for the host's name.
+        std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
         let work = home.join("work");
         let origin = home.join("origin");
         let checkout = home.join("platform");
