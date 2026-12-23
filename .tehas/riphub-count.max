@@ -24,12 +24,12 @@
   "crates/site": 7,
   "crates/testing": 21,
   "crates/ticket-text": 54,
-  "crates/workshop": 788,
+  "crates/workshop": 791,
   "crates/workshop-auth": 37,
   "crates/workshop-sessions": 131,
   "crates/workshop-sync": 544,
   "crates/xtask": 61,
-  "deploy": 70,
+  "deploy": 73,
   "docs": 424,
   "docs/gateway-check": 1,
   "example": 1,
@@ -46,9 +46,9 @@
   "gh_ident": 271,
   "graphql": 635,
   "host": 909,
-  "name": 3753,
+  "name": 3759,
   "path": 2,
   "token": 265,
-  "total": 5070
+  "total": 5076
  }
 }
