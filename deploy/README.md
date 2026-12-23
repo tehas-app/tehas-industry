@@ -118,7 +118,7 @@ key for a factory that asked. The pair in the factory's `factory.toml` is
 the ask: a factory that names neither `adapter_client_cert` nor
 `adapter_client_key` keeps the App key path as it did on 2.0, and a
 factory that has to work names neither. The client pair is asked of a
-factory that named it, on tehas v2.1.0-beta.3 or later: its
+factory that named it, on tehas v2.2.0 or later: its
 create and upgrade stop with 78 while the other half of the pair is not
 named, a file does not read, or the certificate's key is none of the
 factory's `adapter_spki` pins.
@@ -1127,7 +1127,8 @@ v2.1.0 kit lists `adapter-upstream`, so what is written below
 happens to a factory that asked: a create or an upgrade of a factory on
 the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
-factory's release tehas v2.1.0-beta.3 or later, the first that takes it,
+factory's release tehas v2.2.0 or later, the first that runs on it in
+the machine industry makes,
 and the factory's `factory.toml` naming its client pair; a host whose
 factories run an older tehas keeps them on the App key path, and so does
 every factory that names neither part of the pair, then and after it)
