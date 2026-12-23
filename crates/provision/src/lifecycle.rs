@@ -2151,11 +2151,22 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String>
     // moment ago: `tehas limit` reads the one held now. tehas drain cannot
     // say it, as it places the drain it reports. Past the status read, no
     // failure of either is the never-ran shape.
-    let held = limit(backend, name).await?;
-    if !held.lasts() || held.cycles != Some(0) {
-        return Err(format!(
-            "not drained: run industry factory drain {name} first"
-        ));
+    let now = limit(backend, name).await?;
+    // Only tehas drain's own limit is a drain. A person's lasting limit of
+    // 0 cycles holds the factory too, but tehas drain below would replace
+    // it, and the stop would then hold the factory as drained unasked.
+    match held_by(&now) {
+        Held::Drain if now.cycles == Some(0) => {}
+        Held::Person(reason) => {
+            return Err(format!(
+                "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+            ));
+        }
+        Held::Drain | Held::No | Held::Unknown => {
+            return Err(format!(
+                "not drained: run industry factory drain {name} first"
+            ));
+        }
     }
     // With the drain held, tehas drain changes nothing and reads the
     // cycles now.

@@ -1703,6 +1703,39 @@ async fn stop_judges_the_drain_by_the_limit_now_not_the_last_poll() {
     assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
 }
 
+/// A person's limit of 0 cycles that lasts until cleared holds the factory
+/// as a drain does, but it is not one: the stop asks for tehas drain's own
+/// limit, so it refuses, places no drain over the person's limit, stops
+/// nothing and keeps no note.
+#[tokio::test]
+async fn stop_refuses_a_persons_lasting_limit_of_0_cycles() {
+    for (shown, said) in [
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"quiet weekend"}"#,
+            "\"quiet weekend\"",
+        ),
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false}"#,
+            "\"no reason\"",
+        ),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a status --json", &[status(drained_limit())]);
+        f.answer("tehas@a limit --json", &[limit_shown(shown)]);
+        f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+        let e = stop(&f, &f, "a", asked(None), &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.starts_with("not drained: "), "{e}");
+        assert!(e.contains("a person set"), "{e}");
+        assert!(e.contains(said), "{e}");
+        assert!(e.contains("industry factory drain a"), "{e}");
+        assert!(!f.ran("tehas@a drain"), "stop places no drain: {e}");
+        assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+        assert_eq!(f.held("a"), None, "no note kept");
+    }
+}
+
 #[tokio::test]
 async fn stop_refuses_when_the_factory_cannot_say() {
     let f = Fake::default();
