@@ -237,7 +237,7 @@ pub enum Marked {
 /// One that answers false can tell now, and may have lost its first answer:
 /// it is asked about `text` once more.
 ///
-/// A marker quoted in code counts too. From the GitHub plugin v2.0.1 the
+/// A marker quoted in code counts too. From the code host's plugin v2.0.1 the
 /// site reads one in a code span or a fence as plain words, but a report
 /// that quotes an older one is still taken for it by a search of its text
 /// (`industry om intake`), and a factory on an older tehas may still read
@@ -465,8 +465,8 @@ mod tests {
         );
     }
 
-    /// A site that reads a marker in code as plain words, as the GitHub
-    /// plugin does from v2.0.1, does not let a quoted one out: in a fence
+    /// A site that reads a marker in code as plain words, as the code
+    /// host's plugin does from v2.0.1, does not let a quoted one out: in a fence
     /// of either sign and in a span it is told as a marker, and plain code
     /// is not.
     #[test]
