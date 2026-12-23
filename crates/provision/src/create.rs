@@ -3668,7 +3668,7 @@ pub fn put_app_key_back<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
-    let file = work.0.join("github-app.pem");
+    let file = work.0.join("app-key.pem");
     write_private(&file, pem.as_bytes())?;
     let to = app_key_on_machine(m.user);
     let step = push_private(

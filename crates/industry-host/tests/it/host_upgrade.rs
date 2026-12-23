@@ -946,7 +946,7 @@ fn key_value() -> String {
         .to_owned()
 }
 
-/// The settings of `l` with the app's table under its old name, `[github]`,
+/// The settings of `l` with the app's table under its 2.1 name,
 /// which 2.2 reads as well and a release before it alone: the way back to
 /// such a release is taken on them (tehas-app/tehas-industry#3180).
 fn table_as_two_one_reads_it(l: &Layout) {
@@ -4835,7 +4835,7 @@ fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
         assert_eq!(in_place(&l), first.tag);
         assert!(first.stands(&l));
 
-        // 2.1.3 reads the app's table as `[github]` alone.
+        // 2.1.3 reads the app's table under its 2.1 name alone.
         table_as_two_one_reads_it(&l);
         s.upgrade("v2.1.3").unwrap();
         assert_eq!(in_place(&l), "v2.1.3");
@@ -5095,7 +5095,7 @@ fn the_way_back_to_2_1_stops_the_adapter_hosts_on_the_host_after_the_check() {
 /// The way back from 2.2 to 2.1 while industry.toml and a factory's
 /// factory.toml name the app's table `[adapter]`, which 2.1 does not read
 /// (tehas-app/tehas-industry#3180): the upgrade names each file and the
-/// rename to `[github]` before it downloads anything, and nothing is
+/// rename to its 2.1 name before it downloads anything, and nothing is
 /// changed: the settings, the programs and the adapter hosts stay.
 #[test]
 fn the_way_back_to_2_1_names_each_file_that_holds_the_new_table_first() {
