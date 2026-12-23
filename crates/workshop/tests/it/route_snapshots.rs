@@ -1029,9 +1029,10 @@ fn every_refusal_a_program_reads_is_a_problem() {
         );
         problems += 1;
     }
-    // 64 when the ticket wizard's cases went (#2745); 77 before, 69 JSON
-    // refusals and 8 call paths' 404s.
-    assert!(problems >= 64, "{problems} problems");
+    // 62 when the two of the chat about a ticket went (#3129); 64 when the
+    // ticket wizard's cases went (#2745); 77 before, 69 JSON refusals and 8
+    // call paths' 404s.
+    assert!(problems >= 62, "{problems} problems");
 }
 
 /// Prints one JSON line per case, the shape of the fixture. Run with
@@ -1109,14 +1110,6 @@ fn cases() -> Vec<Case> {
             "/api/acme-web/ticket/1/events",
             COOKIE,
             None,
-        ),
-        case(
-            "chat ticket say",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/say",
-            COOKIE,
-            empty(),
         ),
         case(
             "chat ticket act",
@@ -1260,7 +1253,7 @@ fn cases() -> Vec<Case> {
             "asset css",
             "GET",
             INDUSTRY,
-            "/chat.c4943ef1.css",
+            "/chat.5701ec18.css",
             &[],
             None,
         ),
@@ -1268,7 +1261,7 @@ fn cases() -> Vec<Case> {
             "asset css gzip",
             "GET",
             INDUSTRY,
-            "/chat.c4943ef1.css",
+            "/chat.5701ec18.css",
             &[("accept-encoding", "gzip")],
             None,
         ),
@@ -1346,9 +1339,9 @@ fn cases() -> Vec<Case> {
             "shell ticket press from another site",
             "POST",
             INDUSTRY,
-            "/api/acme-web/ticket/1/say",
+            "/api/acme-web/ticket/1/act",
             &[("cookie", "%COOKIE"), ("origin", CHAT_ORIGIN)],
-            Some(json!({"text": "x"})),
+            Some(json!({"kind": "top"})),
         ),
         case(
             "factory usage.json gate",
@@ -2021,7 +2014,7 @@ fn cases() -> Vec<Case> {
             "host ticket css",
             "GET",
             HOST_SITE,
-            "/ticket.5ee00acc.css",
+            "/ticket.0c39da2a.css",
             &[],
             None,
         ),
@@ -2040,14 +2033,6 @@ fn cases() -> Vec<Case> {
             "/api/ticket/42/events",
             HOSTC,
             None,
-        ),
-        case(
-            "host ticket say",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/say",
-            HOSTW,
-            empty(),
         ),
         case(
             "host ticket act",

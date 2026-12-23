@@ -867,7 +867,7 @@ a.mark { color: inherit; text-decoration: none; }
   .tk-sn b { font-size: 10px; white-space: normal; overflow-wrap: anywhere; }
 }
 
-/* The lines above the chat: worked on, or waits. */
+/* The lines above the activity: worked on, or waits. */
 .tk-banner { padding: 10px 18px; border-bottom: var(--edge) solid var(--rule); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .tk-banner b { font-weight: 600; }
 .tk-banner.lock { background: var(--stage-build-soft); }
@@ -876,22 +876,16 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-banner.waits b { color: var(--stage-line); }
 .tk-banner a { color: var(--text-cool); font-weight: 600; }
 
-/* The chat: the one place to act. */
+/* The activity (.tk-chat): the presses, the history and the place to act. */
 .tk-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }
 .tk-thread > :first-child { margin-top: auto; }
 .tk-empty { align-self: center; font-size: 13px; color: var(--text-quiet); text-align: center; max-width: 420px; }
 .tk-ev { align-self: center; max-width: 100%; text-align: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; overflow-wrap: anywhere; }
 .tk-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); overflow-wrap: anywhere; }
 .tk-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }
-.tk-msg.them { align-self: flex-start; border-top-left-radius: 3px; }
-.tk-propose { align-self: flex-start; max-width: min(80%, 560px); display: grid; gap: 4px; }
-.tk-thinking { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-quiet); padding: 2px 4px; }
 .tk-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }
 .tk-msg p { font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
 .tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
-.tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
-.tk-log:disabled { opacity: 0.45; cursor: default; }
-.tk-nolog { font-size: 11px; color: var(--text-cool); }
 .tk-filed { color: var(--text-cool); font-weight: 600; }
 .tk-filed a { color: inherit; }
 
@@ -912,17 +906,12 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-reason { display: flex; gap: 8px; flex-wrap: wrap; }
 .tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }
 .tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
+.tk-row button:disabled { opacity: 0.5; cursor: default; }
 .tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
-.tk-walk .tk-note { flex: 1 1 100%; text-align: left; margin: 0; }
-.tk-edit { display: grid; gap: 6px; }
-.tk-edit .tk-edit-body { font-size: 13px; color: var(--text); }
-.tk-changing { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }
-.tk-changing span { flex: 1 1 200px; min-width: 0; }
-.tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
-.tk-row { display: flex; gap: 8px; align-items: flex-end; }
-.tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+.tk-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.tk-row textarea { flex: 1 1 100%; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
 /* The box grows with its text up to ten lines, then scrolls. field-sizing
-   is the browser's own: where it is missing the box stays one line and
+   is the browser's own: where it is missing the box stays two lines and
    scrolls, which is how it was. */
 .tk-row textarea { field-sizing: content; line-height: 1.45; max-height: calc(10lh + 20px); overflow-y: auto; }
 .tk-row textarea:read-only { color: var(--text-quiet); cursor: progress; }
@@ -930,18 +919,7 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-hint { font-size: 11px; color: var(--text-quiet); }
 .tk-said { font-size: 12px; color: var(--text-warm); }
 
-/* "Add to logbook": the comment to read and edit before it posts. */
-.tk-dlg { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 0; border: var(--frame); border-radius: calc(var(--radius) * 2); background: var(--surface); color: var(--text); }
-.tk-dlg::backdrop { background: rgb(0 0 0 / 0.45); }
-.tk-dlg-form { display: grid; gap: 10px; padding: 16px; }
-.tk-dlg-form h2 { margin: 0; font-size: 16px; }
-.tk-dlg-text { font: inherit; font-size: 14px; line-height: 1.45; min-height: 220px; max-height: 60vh; resize: vertical; border: var(--frame); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
-.tk-dlg-row { display: flex; justify-content: flex-end; gap: 8px; }
-.tk-dlg-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; }
-.tk-dlg-row button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
-.tk-dlg-row button:disabled { opacity: 0.5; cursor: default; }
-
-/* The logbook: a plain read-only list, no bubbles, no buttons. */
+/* The logbook: a plain list, no bubbles, and the box that adds to it. */
 .tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }
 .tk-line1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }
@@ -953,7 +931,6 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
 .tk-more { margin-top: 4px; font-size: 12px; color: var(--text-quiet); }
 .tk-more a { color: inherit; }
-.tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
 
 @media (max-width: 900px) {
   .tk-grid { grid-template-columns: minmax(0, 1fr); }
@@ -962,24 +939,12 @@ a.mark { color: inherit; text-decoration: none; }
   .tk-switch button[aria-selected="true"] { background: var(--accent); color: var(--text-cool); }
   .tk-grid[data-show="chat"] .tk-logbook, .tk-grid[data-show="logbook"] .tk-chat { display: none; }
   .tk-pane { height: calc(100dvh - 230px); min-height: 360px; }
-  .tk-msg, .tk-question, .tk-propose { max-width: 88%; }
+  .tk-msg, .tk-question { max-width: 88%; }
   .topbar .mark small, .tk-links .who { display: none; }
 }
-/* The chat holds every form it may show and the page shows the one opened:
+/* The activity holds every form it may show and the page shows the one opened:
    a hidden one stays hidden whatever its own display. */
 .tk .tk-chat [hidden] { display: none; }
-
-/* Attaching files: the button before the box, the chosen files above it
-   as chips, and a sent file in the chat as one line. */
-.tk-row .tk-attach { background: var(--surface); border-color: var(--line); color: var(--text-quiet); font-weight: 500; padding: 8px 12px; }
-.tk-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.tk-files li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--surface-quiet); }
-.tk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.tk-chip-size { color: var(--text-quiet); white-space: nowrap; }
-.tk-files button { font: inherit; line-height: 1; border: 0; border-radius: 999px; width: 22px; height: 22px; background: transparent; color: var(--text-quiet); cursor: pointer; }
-.tk-files button:hover { background: var(--surface); color: var(--text); }
-.tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }
-.tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -1128,12 +1093,9 @@ function world(sample) {
         factory: "acme-web", issue: 1, title: "Add the snapshot", url: "https://github.com/acme/acme-web/issues/1", you: "snap-person",
         state: { says: "In tehas:p-production", tone: "build" }, lock: null, waits: null,
         actions: [{ kind: "hold", text: "Hold", enabled: true }],
-        walk: { may_withdraw: false, may_change: true },
-        assistant: { on: true, thinking: false },
         chat: [
           { kind: "line", text: "Blueprint approved by snap-person.", at: NOW - 5400 },
-          { kind: "say", id: 11, who: "snap-person", text: "Does the snapshot cover the chat page too?", at: NOW - 4000 },
-          { kind: "assistant", id: 12, html: "<p>Yes. The blueprint names the chat page, the landing page and the ticket page.</p>", at: NOW - 3990, may_log: true },
+          { kind: "press", id: 11, who: "snap-person", text: "snap-person moved this to the top of the queue.", at: NOW - 4000 },
         ],
         logbook: [
           { who: "snap-person", kind: "opened", at: NOW - 86400, url: "https://github.com/acme/acme-web/issues/1", html: "<p>Every page the workshop serves gets a snapshot test.</p>", more: 0 },
@@ -1622,38 +1584,26 @@ function tkProgress(v) {
   }
   return out + "</div></section>";
 }
-function tkLogButton(row, v) {
-  return `<button class="tk-log" type="button" data-log="${row.id}"${row.kind === "say" ? " data-mine" : ""} data-text="${esc(row.text || "")}"${v.lock ? " disabled" : ""} title="${esc(v.lock || "Read and edit it, then post it to the ticket on GitHub as you")}">Add to logbook</button>`;
-}
 function tkChat(v) {
   const n = v.issue;
-  let out = `<section class="tk-pane tk-chat" data-part="chat" aria-label="Your chat"><div class="tk-ph"><h2>Your chat about #${n}</h2><span>only you see this</span></div>`;
-  if (v.lock) out += `<div class="tk-banner lock" role="status"><b>Being worked on. </b>${esc(v.lock)} You can still talk here.</div>`;
+  let out = `<section class="tk-pane tk-chat" data-part="chat" aria-label="Activity"><div class="tk-ph"><h2>Activity on #${n}</h2><span>presses and history</span></div>`;
+  if (v.lock) out += `<div class="tk-banner lock" role="status"><b>Being worked on. </b>${esc(v.lock)}</div>`;
   out += "<div class=\"tk-thread\" aria-live=\"polite\">";
-  out += `<div class="tk-msg them tk-opening" hidden><p>Filed as #${n}. Nothing is being worked on yet.</p>${v.walk.may_change ? "<div class=\"tk-choices\"><button class=\"tk-choice\" type=\"button\" data-open=\"change\">Change it</button></div>" : ""}</div>`;
-  if (!v.chat.length) out += `<p class="tk-empty">Only you see this chat.${v.assistant.on ? " Ask the assistant anything about it." : ""} Write a note, then press "Add to logbook" on it to post it to #${n} as you.</p>`;
+  if (!v.chat.length) out += "<p class=\"tk-empty\">No presses and no history yet.</p>";
   for (const row of v.chat) {
     const at = `<span data-when="${row.at}"></span>`;
     if (row.kind === "line") out += `<div class="tk-ev">${esc(row.text)} · ${at}</div>`;
-    else if (row.kind === "assistant") out += `<div class="tk-msg them"><div class="tk-who">Assistant</div><div class="md tk-md">${row.html}</div><div class="tk-meta">${at}${row.may_log ? tkLogButton(row, v) : ""}</div></div>`;
-    else out += `<div class="tk-msg me"><div class="tk-who">${esc(row.who)}</div><p>${esc(row.text)}</p><div class="tk-meta">${at}${tkLogButton(row, v)}</div></div>`;
+    else out += `<div class="tk-msg me"><div class="tk-who">${esc(row.who)}</div><p>${esc(row.text)}</p><div class="tk-meta">${at}</div></div>`;
   }
   out += "</div><div class=\"tk-compose\">";
   out += `<div class="tk-quick" role="toolbar" aria-label="Actions on #${n}">`;
-  if (v.walk.may_change) out += "<button type=\"button\" data-kind=\"change\" data-open=\"change\">Change it</button>";
   for (const a of v.actions) out += `<button type="button" data-kind="${esc(a.kind)}"${a.kind === "hold" ? " data-open=\"hold\"" : ""}>${esc(a.text)}</button>`;
   out += "</div>";
-  if (v.walk.may_change) out += "<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden><span>Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\".</span><button type=\"button\" class=\"quiet\" data-close>Not now</button></div>";
   if (v.actions.some((a) => a.kind === "hold")) out += "<form class=\"tk-reason\" data-form=\"hold\" hidden><input type=\"text\" maxlength=\"300\" placeholder=\"Why is it held?\" aria-label=\"Why is it held?\"><button type=\"submit\">Hold</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>";
-  const asks = `Message about #${n}`;
-  const attach = v.assistant.on ? "<input type=\"file\" class=\"tk-file-input\" multiple hidden><button type=\"button\" class=\"tk-attach\" data-attach title=\"Attach files: text, PDF, Office, OpenDocument or images\" aria-label=\"Attach files\">Attach</button>" : "";
-  out += `<ul class="tk-files" aria-label="Files to send" hidden></ul><div class="tk-row">${attach}<textarea rows="1" placeholder="${asks}" aria-label="${asks}" data-ask="${asks}"${v.walk.may_change ? ` data-change="What should change in #${n}?"` : ""}></textarea><button type="button" data-send>Send</button></div><div class="tk-said" role="alert" hidden></div>`;
-  const hint = v.lock ? "Locked while the work runs: logging opens again when it stops."
-    : `Messages stay in the chat. Press "Add to logbook" on one to post it to #${n} as you.${v.assistant.on ? " Attached files are read for the assistant and never go to the logbook." : ""}`;
-  return out + `<div class="tk-hint">${esc(hint)}</div></div></section>`;
+  return out + "<div class=\"tk-said\" role=\"alert\" hidden></div></div></section>";
 }
 function tkLogbook(v) {
-  let out = `<section class="tk-pane tk-logbook" data-part="logbook" data-count="${v.logbook.length}" aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2><span>the record on GitHub · read only</span></div><ul class="tk-book">`;
+  let out = `<section class="tk-pane tk-logbook" data-part="logbook" data-count="${v.logbook.length}" aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2><span>the record on GitHub</span></div><ul class="tk-book">`;
   for (const e of v.logbook) {
     const what = e.kind === "opened" ? " opened the issue" : e.kind ? ` <span class="tk-kind">${esc(e.kind)}</span>` : "";
     out += `<li><div class="tk-line1"><span><b>${esc(e.who)}</b>${what}</span><a href="${esc(e.url)}" rel="noreferrer" data-when="${e.at}"></a></div>`;
@@ -1661,7 +1611,9 @@ function tkLogbook(v) {
     if (e.more > 0) out += `<div class="tk-more"><a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${e.more} more characters on GitHub ↗</a></div>`;
     out += "</li>";
   }
-  return out + "</ul><div class=\"tk-ro\">A reference: every entry is a comment on GitHub. Entries come from the chat, one press each.</div></section>";
+  const hint = v.lock ? "Locked while the work runs: the logbook opens again when it stops." : `It posts a comment to #${v.issue} on GitHub as you.`;
+  out += `</ul><div class="tk-compose tk-add"><div class="tk-row"><textarea rows="2" placeholder="Write a comment" aria-label="Comment for the logbook" data-max="60000"></textarea><button type="button" data-add${v.lock ? ` disabled data-shut title="${esc(v.lock)}"` : ""}>Add to logbook</button></div>`;
+  return out + `<div class="tk-said" role="alert" hidden></div><div class="tk-hint">${esc(hint)}</div></div></section>`;
 }
 function drawTicket(root, route) {
   const v = W.tickets[route.factory + "/" + route.n];
@@ -1674,7 +1626,7 @@ function drawTicket(root, route) {
 <main id="ticket" class="tk" data-factory="${esc(v.factory)}" data-issue="${v.issue}" data-login="${esc(W.login)}" data-api="/api/${esc(v.factory)}/ticket/${v.issue}">
   ${tkHead(v)}
   ${tkProgress(v)}
-  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Chat</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook (${v.logbook.length})</button></div>
+  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Activity</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook (${v.logbook.length})</button></div>
   <div class="tk-grid" data-show="chat">
     ${tkChat(v)}
     ${tkLogbook(v)}

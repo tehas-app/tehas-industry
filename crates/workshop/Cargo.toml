@@ -37,7 +37,6 @@ base64.workspace = true
 bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
-model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 # The drop from root in main.rs: the user's identity, and the calls that
 # shed it. Only the features those live behind.
@@ -72,10 +71,6 @@ tokio.workspace = true
 # The route table is called as a tower service (web.rs).
 tower-service.workspace = true
 site = { path = "../site" }
-zip.workspace = true
-quick-xml.workspace = true
-calamine.workspace = true
-pdf-extract.workspace = true
 
 [dev-dependencies]
 # The tests read the clock (chrono::Utc::now), which the library does not.

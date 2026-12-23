@@ -118,8 +118,8 @@ pub struct Answer {
     /// the key names it: a reader that kept the whole answer has to say which
     /// factory's rows it is taking, so no factory's queue shows another's
     /// tokens. An issue with nothing recorded is no key, which a reader shows
-    /// as not known rather than as a 0. A person's work is never in it: their tokens count
-    /// toward their project and no ticket.
+    /// as not known rather than as a 0. A person's work is never in it: their
+    /// tokens count toward their project and no ticket.
     #[serde(default)]
     pub by_issue: BTreeMap<String, BTreeMap<u64, IssueTokens>>,
     pub unreadable: u64,

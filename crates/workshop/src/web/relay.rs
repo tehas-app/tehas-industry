@@ -86,7 +86,7 @@ impl Said {
 
 /// The route's own answer: a problem of `status` saying `why`, with the
 /// outcome's word in [`RELAY_HEADER`].
-fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
+pub(super) fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
     let mut r = error(status, why);
     r.headers_mut()
         .insert(RELAY_HEADER, HeaderValue::from_static(said.word()));

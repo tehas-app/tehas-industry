@@ -20,15 +20,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use axum::routing::get;
 use serde::Serialize;
 
 pub use handed::{PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, program_socket};
 
+use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
-use crate::web::{App, SAY_BODY_MAX, lock};
+use crate::web::{App, lock};
 
 /// The version of these calls. The program stops on another than its own.
 const API: u32 = 1;
@@ -81,9 +82,9 @@ fn unread(what: &str) -> Response {
     refuse(StatusCode::SERVICE_UNAVAILABLE, &title)
 }
 
-/// The start: the versions, where people come in, and what the program holds
-/// a request to. Without a sign-in there is no landing site to name, which
-/// only a test's server lacks.
+/// The start: the versions, where people come in, the factories and the code
+/// host. Without a sign-in there is no landing site to name, which only a
+/// test's server lacks.
 async fn h_hello(State(s): State<Arc<Inside>>) -> Response {
     let Some(landing) = s.app.landing_site() else {
         return unread("The sign-in");
@@ -96,22 +97,43 @@ async fn h_hello(State(s): State<Arc<Inside>>) -> Response {
         listen: s.listen.to_string(),
         origins: origins(&s.app, &landing, &factories),
         factories,
-        limits: hello::Limits {
-            say_body_max: SAY_BODY_MAX as u64,
-        },
+        milestones: s.app.milestone_factories(),
+        adapter: ui::code_host(),
     })
 }
 
-/// Every site of the people's address by its host name. A factory's own site,
-/// `<factory>.<domain>`, which holds the host bridge alone, is not among them:
-/// the model has no such site yet.
+/// `origin` as a browser writes it, and its host's name alone. A browser
+/// leaves out the port that is the scheme's own, and the program refuses an
+/// origin that has it.
+fn as_browser(origin: &str) -> Option<(String, String)> {
+    let uri = origin.parse::<Uri>().ok()?;
+    let (scheme, host) = (uri.scheme_str()?, uri.host()?.to_ascii_lowercase());
+    let own = if scheme == "https" { 443 } else { 80 };
+    let port = match uri.port_u16() {
+        Some(port) if port != own => format!(":{port}"),
+        _ => String::new(),
+    };
+    Some((format!("{scheme}://{host}{port}"), host))
+}
+
+/// Every site of the people's address: its host's name and its whole origin.
+/// A factory of `[workshop]` has two: its host site, and its dashboard's,
+/// `<factory>.<domain>`, of which only the host bridge comes here.
 fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin> {
-    use hello::OriginSite::{AnnexView, Chat, Host, Landing};
+    use hello::OriginSite::{AnnexView, Chat, Factory, Host, Landing};
     let mut sites = vec![(Some(landing.to_owned()), Landing), (app.chat_site(), Chat)];
     for factory in factories {
-        let site = app.auth.get().and_then(|a| a.host_site(factory));
+        let auth = app.auth.get();
+        let host = auth.and_then(|a| a.host_site(factory));
+        let own = auth.and_then(|a| a.factory_site(factory));
         let factory = factory.clone();
-        sites.push((site, Host { factory }));
+        sites.push((
+            host,
+            Host {
+                factory: factory.clone(),
+            },
+        ));
+        sites.push((own, Factory { factory }));
     }
     for annex in app.view_annexes.get().into_iter().flat_map(|(on, _)| on) {
         let label = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
@@ -122,8 +144,8 @@ fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin>
     sites
         .into_iter()
         .filter_map(|(origin, site)| {
-            let host = origin?.parse::<Uri>().ok()?.host()?.to_owned();
-            Some(hello::Origin { host, site })
+            let (origin, host) = as_browser(&origin?)?;
+            Some(hello::Origin { host, origin, site })
         })
         .collect()
 }
@@ -146,12 +168,17 @@ async fn h_status(State(s): State<Arc<Inside>>) -> Response {
 }
 
 /// The gate's last answer of the token use, whole: the program draws the
-/// panel from it and shows no row of it.
+/// panel from it and shows no row of it. `Age` says how many seconds ago the
+/// workshop read it, which the panel tells the person.
 async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
-    match s.app.drawn.usage() {
-        Some(usage) => answer(&*usage),
-        None => unread("The token use"),
-    }
+    s.app.usage_view(|panel, _| match panel {
+        Panel::Read { usage, age, .. } => {
+            let mut r = answer(usage);
+            r.headers_mut().insert(header::AGE, HeaderValue::from(*age));
+            r
+        }
+        Panel::Unread | Panel::Unavailable => unread("The token use"),
+    })
 }
 
 async fn h_known(State(s): State<Arc<Inside>>) -> Response {
@@ -182,8 +209,38 @@ mod tests {
     use crate::web::ViewListAnnexes;
     use workshop_sync::Store;
 
+    /// An origin goes over as a browser writes it, whatever the settings'
+    /// url has of the scheme's own port or of capitals.
+    #[test]
+    fn an_origin_has_no_port_of_its_schemes_own() {
+        for (from, origin, host) in [
+            (
+                "https://a.example.org",
+                "https://a.example.org",
+                "a.example.org",
+            ),
+            (
+                "https://a.example.org:443",
+                "https://a.example.org",
+                "a.example.org",
+            ),
+            ("http://A.example:80/", "http://a.example", "a.example"),
+            ("http://a.example:443", "http://a.example:443", "a.example"),
+            (
+                "http://a.example:8490",
+                "http://a.example:8490",
+                "a.example",
+            ),
+        ] {
+            let want = Some((origin.to_owned(), host.to_owned()));
+            assert_eq!(as_browser(from), want, "{from}");
+        }
+        assert_eq!(as_browser("a.example"), None);
+    }
+
     /// The names the program picks a site by, each with no scheme and no
-    /// port, an annex's view site among them.
+    /// port, and beside it the whole origin; an annex's view site among
+    /// them.
     #[test]
     fn every_site_is_named_by_its_host() {
         let dir = testing::TestDir::new("inside-origins");
@@ -206,10 +263,16 @@ mod tests {
                 "industry.example.org",
                 "chat.example.org",
                 "acme-web-host.example.org",
+                "acme-web.example.org",
                 &format!("{annex}-view.example.org"),
             ]
         );
+        for o in &got {
+            assert_eq!(o.origin, format!("http://{}:8080", o.host));
+        }
+        let factory = "acme-web".to_owned();
+        assert_eq!(got[3].site, hello::OriginSite::Factory { factory });
         let annex = annex.to_owned();
-        assert_eq!(got[3].site, hello::OriginSite::AnnexView { annex });
+        assert_eq!(got[4].site, hello::OriginSite::AnnexView { annex });
     }
 }

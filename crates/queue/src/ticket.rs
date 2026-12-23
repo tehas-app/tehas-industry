@@ -463,7 +463,7 @@ pub enum Action {
     Reply {
         text: String,
     },
-    /// "Add to logbook": a message from the chat, as a comment.
+    /// "Add to logbook": the person's own text, as a comment.
     Log {
         text: String,
     },

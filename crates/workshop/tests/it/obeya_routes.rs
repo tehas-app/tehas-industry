@@ -47,6 +47,9 @@ use crate::ports_forward::PassWrites;
 use crate::samples;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
+mod logbook;
+mod named;
+
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
@@ -2804,7 +2807,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
             &session,
             "POST",
             "ticket/431/act",
-            Some(json!({"kind": "log", "row": 1})),
+            Some(json!({"kind": "log", "text": "Noted."})),
         )
         .await;
     assert_eq!(status, 400);

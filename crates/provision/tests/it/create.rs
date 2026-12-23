@@ -4199,7 +4199,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".to_owned(),
         pool: "main".to_owned(),
-        vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
         senders: Default::default(),

@@ -658,8 +658,9 @@ pub fn epic_to_label(item: &WorkItem) -> bool {
 }
 
 /// Whether a ticket is an epic: sub-tickets, the mark `epic`, or a title
-/// that industry marks `epic` on this sync. A ticket being marked is an epic already, so none of its parts
-/// starts on its own in the sync that writes the mark.
+/// that industry marks `epic` on this sync. A ticket being marked is an epic
+/// already, so none of its parts starts on its own in the sync that writes
+/// the mark.
 pub fn is_epic(item: &WorkItem) -> bool {
     has_sub_issues(item) || item.ticket.digest.marks.contains(&Mark::Epic) || epic_to_label(item)
 }

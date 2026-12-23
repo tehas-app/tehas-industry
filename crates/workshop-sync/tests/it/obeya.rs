@@ -1271,7 +1271,10 @@ fn every_chat_item_carries_its_text() {
     ];
     let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
     let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "jules");
-    assert_eq!(items.len(), 6, "{items:?}");
+    // The presses alone: the other rows are of the chat a ticket had before
+    // 2.3, and are shown to nobody.
+    let kinds: Vec<&str> = items.iter().filter_map(|i| i["kind"].as_str()).collect();
+    assert_eq!(kinds, ["press", "line"], "{items:?}");
     for item in &items {
         assert!(
             item["text"].as_str().is_some_and(|t| !t.is_empty()),

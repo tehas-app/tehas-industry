@@ -560,12 +560,12 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
@@ -915,12 +915,12 @@ exec workshop as millwright in /home/millwright with HOME=/home/millwright with 
 exec workshop: test -d /home/millwright/.pi/agent/skills [ask, within 25s]
 say make /home/millwright/.pi/agent/skills
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0755 -- /home/millwright/.pi/agent/skills [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip [ask, within 25s]
 say refresh the package index
 exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
-exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
+exec workshop: sh -c command -v git && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip [ask, within 25s]
 say install the tools
-exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
+exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git jq sqlite3 openssh-client ca-certificates curl xz-utils unzip [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
 say install node 26.15.0
 exec workshop: sh -c d="$(mktemp -d)" && curl -fsSL --proto =https -o "$d/node.tar.xz" https://nodejs.example/node-v1-linux-x64.tar.xz && echo "aa11  $d/node.tar.xz" | sha256sum -c --quiet && tar -xJf "$d/node.tar.xz" -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -rf "$d" && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]

@@ -916,6 +916,31 @@ async fn a_json_answer_passes_unchanged_and_is_counted() {
     );
 }
 
+/// A message with an image in it goes on to the model server byte for byte,
+/// and the answer comes back: what a caller sends a model that reads images
+/// is between the two. The image is in no record.
+#[tokio::test]
+async fn a_message_with_an_image_goes_on_unchanged() {
+    let up = upstream().await;
+    let mut gw = gateway(&[up.addr]).await;
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ";
+    let body = format!(
+        r#"{{"model":"chat","messages":[{{"role":"user","content":[{{"type":"text","text":"What is in it?"}},{{"type":"image_url","image_url":{{"url":"{image}"}}}}]}}]}}"#
+    );
+    let resp = chat(&gw, &body).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, ANSWER);
+    let seen = up.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    assert_eq!(seen[0].body, body.as_bytes(), "the request byte for byte");
+    let line = serde_json::to_string(&gw.record().await).unwrap();
+    assert!(
+        !line.contains("image") && !line.contains("base64"),
+        "{line}"
+    );
+}
+
 /// Every token in the last seconds, a moment after now so the second the
 /// answer ended in is whole.
 fn spent(gw: &Gw) -> u64 {

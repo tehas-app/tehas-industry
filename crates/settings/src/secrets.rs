@@ -1,10 +1,10 @@
-//! Secrets: a secret's file read by its rule ([`secret`], [`group_secret`]),
+//! Secrets: a secret's file read by its rule ([`secret`]),
 //! and the small helpers every crate needs: hex, the constant-time compare,
 //! and random bytes from one source.
 
 mod file;
 
-pub use file::{group_mode_ok, group_secret, owner_mode_ok, secret};
+pub use file::{group_mode_ok, owner_mode_ok, secret};
 
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};

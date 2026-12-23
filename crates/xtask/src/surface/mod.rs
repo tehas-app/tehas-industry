@@ -1065,7 +1065,8 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     ));
     // The door's name header (#2261) is the annex module's const too, and
     // so is the header each of its answers says the served APIs in (#2226).
-    for name in ["ANNEX_HEADER", "APIS_HEADER"] {
+    // The header a page's press names its person in is there too (#3129).
+    for name in ["ANNEX_HEADER", "APIS_HEADER", "LOGIN_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
     // The relay of an annex's framed views (#2586): the framed version and

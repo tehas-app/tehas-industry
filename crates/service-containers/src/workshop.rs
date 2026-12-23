@@ -338,9 +338,7 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
 /// for node and bun. The adapter hosts' certificates are made and read
 /// with openssl, which the image of the release the container launches
 /// from already carries, as a server's own openssl comes with its system.
-// tesseract-ocr reads the text of an image attached in a ticket chat when
-// no vision model is set or it does not answer (#970).
-const PACKAGES: [&str; 9] = [
+const PACKAGES: [&str; 8] = [
     "git",
     "jq",
     "sqlite3",
@@ -349,11 +347,9 @@ const PACKAGES: [&str; 9] = [
     "curl",
     "xz-utils",
     "unzip",
-    "tesseract-ocr",
 ];
 const TOOLS: &str = "command -v git && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl && command -v xz && command -v unzip \
-                     && command -v tesseract";
+                     && command -v ssh && command -v curl && command -v xz && command -v unzip";
 
 /// The workshop's container on the machine port. With port isolation the
 /// workshop reaches the host and the outside, never a factory's machine
