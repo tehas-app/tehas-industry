@@ -30,6 +30,7 @@ case "$*" in
   fmt*) echo "$*" >>"$T/calls"; [ ! -e "$T/on.fmt" ] ;;
   "nextest run"*)
     echo "$*" >>"$T/calls"
+    [ ! -e "$T/before" ] || cat "$T/before"
     [ -e "$T/on.no-summary" ] || echo "     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped"
     [ ! -e "$T/reds" ] || { cat "$T/reds"; exit 100; }
     [ ! -e "$T/on.tests" ] || { echo "        FAIL [   0.1s] crate tests::bad"; exit 100; }
@@ -50,7 +51,7 @@ run() { # args...: runs the gate in the scratch copy, sets out and rc
   calls=$(cat "$T/calls" 2>/dev/null)
 }
 fresh() {
-  rm -f "$T"/on.* "$T/deps" "$T/reds" "$T/redtest"
+  rm -f "$T"/on.* "$T/deps" "$T/reds" "$T/redtest" "$T/before"
   rm -rf "$tree/.tehas"
   echo all >"$T/selection"
   unset CI
@@ -149,6 +150,40 @@ touch "$T/on.tests"
 run --changed
 check "a failed test fails the gate and is named" has "$out" "crate tests::bad"
 check "with exit 1" [ "$rc" = 1 ]
+
+fresh
+{
+  for n in $(seq 100); do echo "        PASS [   0.0${n}s] ($n/101) workshop::it ticket_page::passed_$n"; done
+  echo '        FAIL [   0.100s] (101/101) workshop::it obeya_routes::a_press'
+} >"$T/before"
+echo '        FAIL [   0.100s] (101/101) workshop::it obeya_routes::a_press' >"$T/reds"
+run
+check "the run's file holds the time of every test" has "$(grep '^nextest run' <<<"$calls")" "--status-level pass --final-status-level fail"
+check "a red run prints the failed test first" [ "$(grep -A1 '^FAIL  tests' <<<"$out" | tail -n 1 | awk '{print $NF}')" = obeya_routes::a_press ]
+check "and none of those that passed" lacks "$out" "ticket_page::passed_"
+rm -f "$T/reds"
+run
+check "a green run prints no test" lacks "$out" "ticket_page::passed_"
+
+# A run that ends before its summary: the failed test stands among many that
+# passed, and what comes last is nextest's own word, or nothing.
+for last in '  Cancelling due to interrupt: 3 tests still running' ''; do
+  fresh
+  touch "$T/on.no-summary"
+  {
+    echo '        FAIL [   0.100s] (  1/101) workshop::it obeya_routes::a_press'
+    for n in $(seq 100); do
+      echo "        PASS [   0.0${n}s] ($n/101) workshop::it ticket_page::passed_$n"
+      echo "        SLOW [> 60.000s] (───────) workshop::it ticket_page::slow_$n"
+      echo "        LEAK [   0.100s] ($n/101) workshop::it ticket_page::leaked_$n"
+    done
+    [ -z "$last" ] || echo "$last"
+  } >"$T/before"
+  run
+  check "a run that ends before its summary fails" [ "$rc" = 1 ]
+  check "and names the test that failed" has "$out" "obeya_routes::a_press"
+  check "and none that passed" lacks "$out" "ticket_page::"
+done
 
 fresh
 touch "$T/on.no-summary"
