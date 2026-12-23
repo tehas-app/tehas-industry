@@ -1575,9 +1575,10 @@ fn en_closed_work(ask: &BoardAsk, since: At, bound: Bound) -> Entry {
 
 /// The work under a target: its milestone word when the target names a
 /// milestone number. A target that names none holds the call whole: an
-/// entry without the milestone would send the filter's milestone as
-/// null, the plugin would ignore the target, and every ticket of the
-/// repository would come back as the work of that target.
+/// entry without the milestone would leave the filter's milestone out,
+/// which narrows nothing, and every ticket of the repository would come
+/// back as the work of that target. A null would not do either: the code
+/// host reads it as the tickets with no milestone.
 fn en_target_work(target: &TargetId, bound: Bound) -> Entry {
     let mut values = vec![
         ("target", as_text(target.as_str())),

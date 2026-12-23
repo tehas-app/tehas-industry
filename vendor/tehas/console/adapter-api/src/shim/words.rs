@@ -6,7 +6,8 @@
 //! route's variable of its name; the gate types it by the route's `ty`
 //! and refuses one the type does not take. An argument that narrows a
 //! read where no word carries the narrowing holds the call (`None`): its
-//! routes would otherwise send a null, and answer more than was asked.
+//! routes would otherwise leave the variable out, and answer more than
+//! was asked.
 //! Where a variable carries words rows, the host's fill turns each word
 //! of the call by them: a history's kinds are asked in the caller's own
 //! words, and the site's item type names stand in the table's rows.
