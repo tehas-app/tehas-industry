@@ -30,6 +30,7 @@ mod handed;
 mod live;
 mod mill;
 mod peer;
+mod people;
 mod plans;
 mod public;
 mod tickets;
@@ -97,6 +98,7 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/line", get(h_line))
         .route("/v1/annexes", get(annexes::h_annexes))
         .route("/v1/public/{*rest}", any(public::h_public))
+        .route("/v1/people/reads/{f}", get(people::h_reads))
         .route("/v1/factories", get(chat::h_factories))
         .route("/v1/people/frame", post(frame::h_frame))
         .route("/v1/f/{f}/milestones", get(plans::h_milestones))

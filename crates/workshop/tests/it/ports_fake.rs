@@ -571,6 +571,8 @@ pub struct PersonSite {
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
+    /// Whether the facts wait, and how often they were asked.
+    held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
 }
 
 /// What runs once after the next read of a ticket: a test's way to change
@@ -585,9 +587,14 @@ impl PersonSite {
         let after: Arc<Mutex<Option<After>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
+        let held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)> = Arc::default();
         {
             let facts = Arc::clone(&facts);
+            let held = Arc::clone(&held);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let mut now = held.0.lock().unwrap();
+                now.1 += 1;
+                drop(held.1.wait_while(now, |(waits, _)| *waits).unwrap());
                 if let Some(o) = facts.lock().unwrap().clone() {
                     return Err(o);
                 }
@@ -643,7 +650,20 @@ impl PersonSite {
             facts,
             after,
             logins,
+            held,
         }
+    }
+
+    /// Lets the reads of the repository wait until what this gives is dropped.
+    #[must_use]
+    pub fn hold(&self) -> Hold {
+        self.held.0.lock().unwrap().0 = true;
+        Hold(Arc::clone(&self.held))
+    }
+
+    /// How often the repository was asked for, those that wait among them.
+    pub fn facts_asked(&self) -> u32 {
+        self.held.0.lock().unwrap().1
     }
 
     /// Runs `f` once, right after the next read of a ticket.
@@ -680,6 +700,17 @@ impl PersonSite {
 
     pub fn site(&self) -> Arc<dyn Site> {
         self.pass.clone()
+    }
+}
+
+/// Holds the reads of a [`PersonSite`], also when a test fails meanwhile: a
+/// read that waits would keep its thread, and the test, for ever.
+pub struct Hold(Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().0 = false;
+        self.0.1.notify_all();
     }
 }
 

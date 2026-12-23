@@ -13,6 +13,9 @@ use std::sync::MutexGuard;
 use super::*;
 use port_site::{callers, pass};
 use tehas_ports::{Actor, Scope};
+#[cfg(test)]
+use tests::now;
+use tokio::sync::watch;
 use workshop_auth::Served;
 use workshop_sync::obeya::NOT_A_READER;
 
@@ -27,6 +30,43 @@ impl Served for OnFor {
     }
     fn not_on(&self) -> &'static str {
         NOTHING_HERE
+    }
+}
+
+/// Whether somebody may read a factory's repository, as [`App::reads`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    Yes,
+    No,
+    /// It could not be found out about a person.
+    Unsure,
+    /// The code host takes the person's token no more, and the sign-in that
+    /// held it has ended.
+    SignedOut,
+}
+
+/// How long [`App::reads`] waits for the code host.
+const READS_WAIT: Duration = Duration::from_secs(8);
+/// How long one question of it may take. Its answer is kept for the next.
+const READS_ASKING: Duration = Duration::from_secs(30);
+
+/// Who a question is about, by [`auth::Person::key`] or None for nobody
+/// signed in, and the factory.
+type About = (Option<String>, String);
+
+/// The questions of [`App::reads`] under way, each with its answer to come.
+#[derive(Default)]
+pub(super) struct Asking(Mutex<HashMap<About, watch::Receiver<Option<Reads>>>>);
+
+/// One question under way: it leaves [`Asking`] however it ends.
+struct Question {
+    app: Arc<App>,
+    about: About,
+}
+
+impl Drop for Question {
+    fn drop(&mut self) {
+        lock(&self.app.asking.0).remove(&self.about);
     }
 }
 
@@ -251,6 +291,92 @@ impl App {
         repo_public(&env, f).await == Some(true)
     }
 
+    /// Whether `person`, or anybody where it is None, may read `f`'s
+    /// repository, for annex `access` or, where that is None, for the
+    /// workshop itself. The one answer for whoever asks before it shows or
+    /// sends something of a factory.
+    ///
+    /// Nobody signed in hears `Yes` of a public repository and `No` of
+    /// everything else, a name that is no factory among it. A person hears
+    /// `No` only where the code host says so, or the annex is not on for `f`;
+    /// what cannot be found out in [`READS_WAIT`] is `Unsure`.
+    ///
+    /// Those who ask the same at once share one question of the code host. It
+    /// goes on when none of them waits any more, so a slow answer is there
+    /// for the next one.
+    pub(crate) async fn reads(
+        self: &Arc<Self>,
+        person: Option<&auth::Person>,
+        f: &str,
+        access: Option<&AnnexAccess>,
+    ) -> Reads {
+        if access.is_some_and(|access| !access.serves(f)) {
+            return Reads::No;
+        }
+        let doubt = person.map_or(Reads::No, |_| Reads::Unsure);
+        if !lock(&self.board.known).repos.contains_key(f) {
+            return doubt;
+        }
+        let mut answer = self.asking_of(person, f);
+        let said = answer.wait_for(Option::is_some);
+        match tokio::time::timeout(READS_WAIT, said).await {
+            Ok(Ok(said)) => said.unwrap_or(doubt),
+            Ok(Err(_)) | Err(_) => doubt,
+        }
+    }
+
+    /// The question of the code host about `person` and `f`: the one under
+    /// way, or a new one.
+    fn asking_of(
+        self: &Arc<Self>,
+        person: Option<&auth::Person>,
+        f: &str,
+    ) -> watch::Receiver<Option<Reads>> {
+        let about = (person.map(|p| p.key().to_owned()), f.to_owned());
+        let mut asking = lock(&self.asking.0);
+        if let Some(answer) = asking.get(&about) {
+            return answer.clone();
+        }
+        let (tell, answer) = watch::channel(None);
+        asking.insert(about.clone(), answer.clone());
+        let question = Question {
+            app: Arc::clone(self),
+            about,
+        };
+        let person = person.cloned();
+        tokio::spawn(async move {
+            let (app, f) = (&question.app, question.about.1.as_str());
+            let asked = app.ask_reads(person.as_ref(), f);
+            if let Ok(said) = tokio::time::timeout(READS_ASKING, asked).await {
+                tell.send_replace(Some(said));
+            }
+        });
+        answer
+    }
+
+    async fn ask_reads(&self, person: Option<&auth::Person>, f: &str) -> Reads {
+        let Some(person) = person else {
+            return match self.open_to_anyone(f).await {
+                true => Reads::Yes,
+                false => Reads::No,
+            };
+        };
+        let known = lock(&self.board.known).clone();
+        let on = OnFor(known.factories);
+        let env = self.read_env(&known.repos, &on);
+        match ticket_acts::triage(&env, person, f).await {
+            Ok(Some(_)) => Reads::Yes,
+            Ok(None) => Reads::No,
+            Err(r) if r.signed_out => {
+                if let Some(auth) = self.auth.get() {
+                    self.refused_by_provider(auth, person);
+                }
+                Reads::SignedOut
+            }
+            Err(_) => Reads::Unsure,
+        }
+    }
+
     /// [`App::page_gate`]'s rule for a person whose page is known already,
     /// as a press whose answer shows a ticket of `f` has it, or a call of
     /// the Interface's program: the refusal of a person who may not read its
@@ -264,5 +390,92 @@ impl App {
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
         self.reader_only(auth, &env, person, f).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+
+    use super::*;
+
+    thread_local! {
+        /// The time a test set for [`now`], on its own thread.
+        static TIME: Cell<Option<i64>> = const { Cell::new(None) };
+    }
+
+    /// The gate's clock in this file's tests: the time one set, else the
+    /// clock's.
+    pub(super) fn now() -> i64 {
+        TIME.get().unwrap_or_else(net::now)
+    }
+
+    /// An answer is kept five minutes from its question, for a person and for
+    /// nobody signed in, and then the code host is asked again.
+    #[tokio::test]
+    async fn an_answer_is_asked_again_after_five_minutes() {
+        for (signed_in, then) in [(true, Reads::Unsure), (false, Reads::No)] {
+            let dir = testing::TestDir::new("reader-age");
+            let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+            let (notify, _) = broadcast::channel(1);
+            let app = App::new(store, notify, Vec::new());
+            let (f, repo) = ("acme-web".to_owned(), "acme/web".to_owned());
+            app.set_known(Known {
+                factories: BTreeSet::from([f.clone()]),
+                repos: BTreeMap::from([(f.clone(), repo.clone())]),
+                endpoints: Vec::new(),
+            });
+            let person = auth::Person::new("person-1".into(), "made-up".into());
+            let world = World::new().person(person.key(), "person-1");
+            // It says the first time and refuses to say the next.
+            let once = Faulty::new(FakeSite::new(&world))
+                .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
+                .after(1);
+            let site: Arc<dyn tehas_ports::Site> = Arc::new(once);
+            let setup = TicketSetup {
+                factory: f.clone(),
+                repo,
+                tickets: settings::Tickets::Managed,
+                markers: Default::default(),
+                machine: Default::default(),
+            };
+            app.keep_tickets(vec![setup], BTreeMap::from([(f.clone(), site)]));
+            let person = signed_in.then_some(&person);
+
+            // Set back, so that a word dated by the machine's clock shows.
+            let start = net::now() - 1000;
+            TIME.set(Some(start));
+            assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
+            TIME.set(Some(start + 299));
+            assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
+            TIME.set(Some(start + 300));
+            assert_eq!(app.reads(person, &f, None).await, then);
+        }
+    }
+
+    /// An annex that is not on for the factory is a no, and nobody is asked.
+    /// One that is on is no answer yet.
+    #[tokio::test]
+    async fn an_annex_that_is_not_on_reads_nothing() {
+        let dir = testing::TestDir::new("reader-annex");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(1);
+        let app = App::new(store, notify, Vec::new());
+        let person = auth::Person::new("person-1".into(), "made-up".into());
+        let access = |on: &[&str]| {
+            let on: Vec<String> = on.iter().map(|f| (*f).to_owned()).collect();
+            AnnexAccess::new("https://annex.example.org".into(), on)
+        };
+        for (on, said) in [
+            (&["acme-api"][..], Reads::No),
+            (&["acme-web"], Reads::Unsure),
+        ] {
+            let got = app
+                .reads(Some(&person), "acme-web", Some(&access(on)))
+                .await;
+            assert_eq!(got, said, "{on:?}");
+        }
     }
 }

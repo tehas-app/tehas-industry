@@ -31,7 +31,6 @@ const CLIENT: &str = "v2.3.0-alpha.8";
 const NOT_SERVED: &[(&str, &str)] = &[
     ("25 people link", "tehas-app/tehas-interface#115"),
     ("26 people exchange", "tehas-app/tehas-interface#115"),
-    ("27 people reads", "tehas-app/tehas-interface#115"),
     ("28 people sign-out", "tehas-app/tehas-interface#115"),
 ];
 

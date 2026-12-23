@@ -303,6 +303,7 @@ mod tests {
     fn a_handle_ends_at_the_first_of_its_ends() {
         let start = start();
         let age = AGE_MAX.as_secs();
+        assert_eq!(age, 24 * 3600 + 600, "24 hours and ten minutes");
         for (what, ends, last) in [
             ("the token's end", START + 3600, 3599),
             ("its age", FAR, age - 1),
