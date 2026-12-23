@@ -17,7 +17,6 @@ use tehas_ports::{At, Site};
 use tokio::sync::Notify;
 use wire::View as Status;
 
-use crate::achievements;
 use crate::activity;
 use crate::board::{Board, read_live};
 use crate::fields;
@@ -56,7 +55,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct Watched {
     pub name: String,
     pub repo: String,
-    /// The project as the gate's `factory history <p>` names it: the name of
+    /// The project as the gate's `factory` requests name it: the name of
     /// its directory under `factories/`, which is `name` today and is kept
     /// apart so a gate request never names the wrong factory.
     pub project: String,
@@ -78,11 +77,6 @@ pub struct Watched {
     pub queue: open_work::QueueSite,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
-    /// Where this factory sits in the workshop's list, and how many are read: the
-    /// achievements passes of the factories are spread over their interval by
-    /// these, so none of them asks its gate at the instant its neighbour does.
-    pub index: usize,
-    pub of: usize,
 }
 
 /// The factory's start order as the queue reaches it, and the last read of
@@ -909,105 +903,6 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
-}
-
-/// Reads the closed issues of `f` from GitHub and its history from the gate
-/// every `ACHIEVEMENTS_EVERY`, for the achievements panel. The two are read
-/// apart: one failing keeps the cards the other gave. A failed read keeps the
-/// last good one and records the failure and its time, so the panel says the
-/// read failed and when rather than showing a factory that did nothing.
-///
-/// `history` is None when industry.toml has no `[archive]`: the gate refuses
-/// `factory history <p>` without one, so the history is not asked for at all.
-pub async fn keep_achievements(
-    app: Arc<impl Hub>,
-    history: Option<Gate>,
-    f: Arc<Watched>,
-    scrub: Known,
-) {
-    let mut every = tokio::time::interval(achievements::ACHIEVEMENTS_EVERY);
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The factories the workshop reads are spread over the interval by where each
-    // sits in its list, so N factories do not ask their gate and GitHub at the
-    // same instant on boot and every pass after it.
-    let of = u32::try_from(f.of).unwrap_or(1).max(1);
-    let index = u32::try_from(f.index).unwrap_or(0).min(of - 1);
-    let spread = achievements::ACHIEVEMENTS_EVERY.mul_f64(f64::from(index) / f64::from(of));
-    tokio::time::sleep(spread).await;
-    let mut notice = Notice::default();
-    loop {
-        every.tick().await;
-        achievements_pass(&*app, history.as_ref(), &f, &scrub, &mut notice).await;
-    }
-}
-
-/// One pass of the achievements reads for one factory: the closed issues from
-/// GitHub and the history from the gate, each kept as it comes, both stamped
-/// with one moment so the two reads of a pass age together. Its own function
-/// so a test can take two passes in a row and see a read fail against what the
-/// pass before it kept.
-///
-/// A reason is run through `scrub` before it is logged or kept: the known
-/// secrets taken out, then what looks secret hidden. The readers name a verb
-/// or a status and never a request, and this is the second layer for that
-/// promise, the one the chat's lines are given.
-///
-/// `history` is the gate to read the history through, or None when the
-/// history reads are off (no `[archive]`): the pass then reads the closed
-/// issues alone and keeps no history, read or failed.
-///
-/// `notice` keeps a hold on GitHub's rate limit to one line when it starts
-/// and one when it ends, across passes.
-pub async fn achievements_pass(
-    app: &dyn Hub,
-    history: Option<&Gate>,
-    f: &Watched,
-    scrub: &Known,
-    notice: &mut Notice,
-) {
-    // The clock once, and the window read with it: the window arithmetic is
-    // the achievements module's, not this reader's.
-    let at = net::now();
-    let since = achievements::since(at);
-    let closed = achievements::closed_read(&f.queue, since);
-    let history = async {
-        match history {
-            Some(gate) => Some(
-                gate_client::factory_history(gate, &f.project)
-                    .await
-                    .map(achievements::Lines::of),
-            ),
-            None => None,
-        }
-    };
-    // The two reads share nothing and are kept apart, so a GitHub endpoint
-    // that stalls cannot hold up the history card of the same pass.
-    let (closed, history) = tokio::join!(closed, history);
-    match closed {
-        Ok(issues) => {
-            if let Some(said) = notice.worked() {
-                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
-            }
-            app.board()
-                .closed_read(&f.name, achievements::Closed::read(issues, since), at);
-        }
-        Err(e) => {
-            let why = scrub.clean_and_mask(&e);
-            if let Some(said) = notice.failed(&why) {
-                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
-            }
-            app.board().closed_failed(&f.name, why, at);
-        }
-    }
-    match history {
-        None => {}
-        Some(Ok(lines)) => app.board().history_read(&f.name, lines, at),
-        Some(Err(e)) => {
-            let why = scrub.clean_and_mask(&e);
-            eprintln!("industry-workshop: {}: history: {why}", f.name);
-            app.board().history_failed(&f.name, why, at);
-        }
-    }
 }
 
 /// Reads millwright's actions from its memory at `memory` every

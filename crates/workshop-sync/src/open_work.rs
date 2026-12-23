@@ -658,10 +658,7 @@ pub fn epic_to_label(item: &WorkItem) -> bool {
 }
 
 /// Whether a ticket is an epic: sub-tickets, the mark `epic`, or a title
-/// that industry marks `epic` on this sync. The one rule behind the chain:
-/// the queue's `view` and the achievements panel both ask it, so the same
-/// ticket cannot read as an epic to one and as two loose items to the
-/// other. A ticket being marked is an epic already, so none of its parts
+/// that industry marks `epic` on this sync. A ticket being marked is an epic already, so none of its parts
 /// starts on its own in the sync that writes the mark.
 pub fn is_epic(item: &WorkItem) -> bool {
     has_sub_issues(item) || item.ticket.digest.marks.contains(&Mark::Epic) || epic_to_label(item)

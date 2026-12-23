@@ -451,7 +451,7 @@ struct ReadyFactory {
     spec: Spec,
     schedule: settings::Schedule,
     mcp_key: redact::Secret,
-    /// The name the gate's `factory history <p>` is asked for, checked in
+    /// The name the gate's `factory` requests are asked for, checked in
     /// `ready` where it is read.
     project: String,
     tickets: settings::Tickets,
@@ -484,10 +484,6 @@ struct Ready {
     factories: Vec<ReadyFactory>,
     shift: Shift,
     gate: Gate,
-    /// Whether industry.toml has `[archive]`: the gate's `factory history
-    /// <p>` refuses without one, so the achievements history is read only
-    /// when it is there.
-    archive: bool,
     scrub: redact::Known,
     sites: auth::Sites,
     /// The client id the sign-in's authorize link names. Not a secret;
@@ -793,7 +789,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         known,
         factories,
         gate,
-        archive: settings.archive.is_some(),
         scrub,
         lines,
         passed,
@@ -967,14 +962,8 @@ async fn serve(
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
     }
     // The gate is asked for the status, the token use, the live stream and
-    // each factory's history: one handle, cloned for each loop that needs it.
+    // each ticket's history: one handle, cloned for each loop that needs it.
     let gate = r.gate.clone();
-    // Without [archive] the gate refuses every history read, so none is
-    // asked for, and the log says so once rather than on every pass.
-    let history = r.archive.then(|| gate.clone());
-    if history.is_none() {
-        eprintln!("industry-workshop: achievements history is off: industry.toml has no [archive]");
-    }
 
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
@@ -986,8 +975,7 @@ async fn serve(
     // The row the sign-in's code is traded on: the first factory's
     // repository, the same row the App's bot id was read from.
     let home = r.factories.first().map(|f| f.c.repo.clone());
-    let of = r.factories.len();
-    for (index, ready) in r.factories.into_iter().enumerate() {
+    for ready in r.factories {
         let ReadyFactory {
             c,
             mut spec,
@@ -1057,8 +1045,6 @@ async fn serve(
                 mcp,
                 queue,
                 ordering,
-                index,
-                of,
             }),
             session,
         ));
@@ -1066,9 +1052,6 @@ async fn serve(
     // Each factory of [workshop] has a site of its own for its ticket pages.
     let page_sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
-    if history.is_none() {
-        app.history_off();
-    }
     // A person signs in, and the code the sign-in carries is traded on the
     // credential host of the home row (I-P15b): the workshop asks no secret
     // of the sign-in and holds none, and the token of a signed-in person
@@ -1239,13 +1222,7 @@ async fn serve(
         tokio::spawn(workshop_sync::keep_queue(
             Arc::clone(&app),
             Arc::clone(&store),
-            Arc::clone(&w),
-        ));
-        tokio::spawn(workshop_sync::keep_achievements(
-            Arc::clone(&app),
-            history.clone(),
             w,
-            r.scrub.clone(),
         ));
     }
     tokio::spawn(workshop_sync::keep_status(

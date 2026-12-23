@@ -542,50 +542,6 @@ pub fn number_of(item: &WorkItem) -> u64 {
     }
 }
 
-/// `issues`, as the 1.x closed-issues read gave them, as the achievements
-/// read takes them through the board (I4 slice 18): each filed into one
-/// World at its `closedAt`, so it closes then, and read with
-/// `achievements::closed_ask`.
-pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
-    use tehas_ports::Site;
-    let world = World::new();
-    put_parts(&world, issues);
-    let then = world.now();
-    for v in issues {
-        if let Some(when) = at(&v["closedAt"]) {
-            world.set_now(when);
-        }
-        put(&world, v);
-    }
-    world.set_now(then);
-    let site = FakeSite::new(&world);
-    let mut board = site
-        .board(
-            &workshop_sync::open_work::QUEUE_ACTOR,
-            port_site::callers::WORKSHOP_ACHIEVEMENTS,
-        )
-        .unwrap();
-    issues
-        .iter()
-        .map(|v| {
-            let n = v["number"].as_u64().unwrap();
-            board
-                .work_item(&world.key(n), &workshop_sync::closed_ask())
-                .unwrap_or_else(|o| panic!("#{n}: {o:?}"))
-        })
-        .collect()
-}
-
-/// `issues` by factory, read as [`closed_items`] reads them.
-pub fn closed_by(
-    issues: &std::collections::BTreeMap<String, Vec<Value>>,
-) -> std::collections::BTreeMap<String, Vec<WorkItem>> {
-    issues
-        .iter()
-        .map(|(f, v)| (f.clone(), closed_items(v)))
-        .collect()
-}
-
 /// Files a bare open ticket for each part `issues` name that they do not
 /// hold themselves, so a part reads with its state.
 fn put_parts(world: &World, issues: &[Value]) {

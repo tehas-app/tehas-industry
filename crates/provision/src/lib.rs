@@ -2,7 +2,7 @@
 //! (`create`, with the `Runner` that runs each step and the `System` that
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
-//! its archive, analytics and history, the Incus backend, the GitHub reads
+//! its archive and analytics, the Incus backend, the GitHub reads
 //! of an install and the host's layout; systemctl's and git's words it asks
 //! of their owners in the argv-owners crate (#1978). The industry binary
 //! passes in its own version where an install writes it, so nothing here reads one of its
@@ -28,10 +28,9 @@
 //! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
-//! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
-//! `AnalyticsRefusal` beside the port's `Refusal`,
-//! `archive_lock` and `history_lock`, `history_read` and `hold_read`,
-//! `hold_write` and `journal_write`); each keeps its declared name in its
+//! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
+//! port's `Refusal`, `archive_lock`, `hold_read`, `hold_write` and
+//! `journal_write`); each keeps its declared name in its
 //! own module.
 
 pub mod create;
@@ -46,7 +45,6 @@ mod analytics;
 mod archive;
 mod bounds;
 mod downloads;
-mod history;
 mod hold;
 mod incus;
 mod journal;
@@ -76,10 +74,6 @@ pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
 /// [`create::upstream_push`]), never the live factory's `tehas api`, and
 /// the word that opens the upstream's lines.
 pub use factory_api::{ADAPTER_UPSTREAM, kit_words};
-pub use history::{
-    KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
-    lock as history_lock, no_answer, read as history_read,
-};
 pub use hold::{
     CHAT, Hold, REASON_MAX as HOLD_REASON_MAX, check_reason, clear, read as hold_read, shown, who,
     write as hold_write,

@@ -21,7 +21,7 @@ use hyper_util::rt::TokioIo;
 use port_site::testing::{ById, Hosts};
 use serde_json::{Value, json};
 use tehas_ports::fake::{
-    BoardOp, FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
+    FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
 };
 use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
 use testing::{TestDir, free_port, write_exe};
@@ -2339,93 +2339,9 @@ async fn keys_without_user_is_78() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// Runs serve until a line of stderr holds `until`, and returns what serve
-/// printed to stderr up to then. The first achievements pass of acme-web logs
-/// its closed-issue read once both reads of the pass are done, and then its
-/// history read when that failed.
-async fn first_achievements_pass(s: &Setup, until: &str) -> String {
-    s.fakes();
-    let Served {
-        child: _child,
-        mut said,
-        mut lines,
-    } = s.serve(&s.secrets()).await;
-    if said.contains(until) {
-        return said;
-    }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            said.push_str(&line);
-            said.push('\n');
-            if line.contains(until) {
-                return;
-            }
-        }
-        panic!("serve ended before the achievements pass: {said}");
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no achievements pass: {said}"));
-    said
-}
-
 /// The requests the fake gate was asked, one a line.
 fn gate_asked(s: &Setup) -> String {
     std::fs::read_to_string(s.d.path().join("log/gate")).unwrap_or_default()
-}
-
-/// Closed issue `n`, as the achievements' closed read takes it through the
-/// seam: the World closes it at its clock, inside the pass's window.
-fn closed_issue(n: u64) -> Value {
-    json!({"number": n, "title": format!("Closed {n}"), "state": "CLOSED",
-           "body": "What it asked for.", "author": {"login": "jules"}})
-}
-
-#[tokio::test]
-async fn without_an_archive_the_history_is_never_asked_for_and_said_once() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    // The World holds closed issues for the read; the seam fails its first
-    // one, so the pass says it, after the gate was asked whatever the pass
-    // asks it.
-    ports_fake::put(&s.world, &closed_issue(41));
-    s.serve_site(Arc::new(
-        Faulty::new(FakeSite::new(&s.world))
-            .on(Op::Board(BoardOp::ClosedWork), Fault::Unreachable)
-            .times(1),
-    ));
-    let said = first_achievements_pass(&s, "acme-web: closed issues").await;
-    let off = "achievements history is off: industry.toml has no [archive]";
-    assert_eq!(said.matches(off).count(), 1, "{said}");
-    assert!(!said.contains("acme-web: history:"), "{said}");
-    let asked = gate_asked(&s);
-    assert!(
-        !asked
-            .lines()
-            .any(|l| l.ends_with("factory history acme-web")),
-        "{asked}"
-    );
-}
-
-#[tokio::test]
-async fn with_an_archive_the_history_is_asked_for() {
-    let s = setup("http://127.0.0.1:9/mcp");
-    let archive = s.d.path().join("archive");
-    std::fs::create_dir_all(&archive).unwrap();
-    append(
-        &s.repo.join("industry.toml"),
-        &format!("\n[archive]\ndir = \"{}\"\n", archive.display()),
-    );
-    // The closed tickets read through the seam, and the fake gate answers
-    // with something that is not a history.
-    ports_fake::put(&s.world, &closed_issue(42));
-    let said = first_achievements_pass(&s, "acme-web: history:").await;
-    assert!(!said.contains("achievements history is off"), "{said}");
-    let asked = gate_asked(&s);
-    assert!(
-        asked
-            .lines()
-            .any(|l| l.ends_with("factory history acme-web")),
-        "{asked}"
-    );
 }
 
 /// The repository's World with ticket 9 waiting on ticket 8 by a link the
