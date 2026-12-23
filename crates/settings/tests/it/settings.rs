@@ -9075,10 +9075,11 @@ fn an_annex_needs_its_repo() {
             .collect();
         entry_repo(&text)
     };
-    refused(
-        &without("repo"),
-        "industry.toml: [annex.sample] needs repo: owner/repo, where its releases are",
-    );
+    let needs = "industry.toml: [annex.sample] needs repo: owner/repo, where its releases are";
+    refused(&without("repo"), needs);
+    // That is the whole of it: it is not called unknown beside it.
+    let said = format!("{:?}", without("repo").load().unwrap_err());
+    assert!(!said.contains("is not an annex industry knows"), "{said}");
     let neither = entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\n");
     refused(
         &neither,
@@ -9282,6 +9283,20 @@ fn a_registered_annex_is_listed_and_pinned_like_obeya() {
         annex::pins(&text).unwrap().into_iter().collect::<Vec<_>>(),
         [("sample".to_owned(), "v0.1.0".to_owned())]
     );
+}
+
+/// The text alone refuses an entry the load refuses, with the same
+/// sentence: a reader of the pins takes no entry that registers nothing.
+#[test]
+fn the_pins_refuse_an_entry_the_load_refuses() {
+    let text = |r: &Repo| std::fs::read_to_string(r.path().join("industry.toml")).unwrap();
+    let no_repo =
+        entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\nprogram = \"sample\"\n");
+    let own_repo = annex_repo("https://obeya.acme.test", "repo = \"acme/obeya\"\n");
+    for repo in [no_repo, own_repo] {
+        let why = annex::pins(&text(&repo)).expect_err("the load refuses it");
+        refused(&repo, &why);
+    }
 }
 
 #[test]
