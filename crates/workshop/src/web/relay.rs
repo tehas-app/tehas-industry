@@ -556,6 +556,11 @@ mod tests {
     /// The workshop with the sign-in, the annex served at [`PINNED`] and
     /// its door answering `answer`; jules is signed in.
     async fn rig_serving(answer: Vec<u8>, served: &[(&str, &str)]) -> Rig {
+        rig_of(answer, ViewListAnnexes::serving(served)).await
+    }
+
+    /// [`rig_serving`] of `annexes`, as the start would hand them over.
+    async fn rig_of(answer: Vec<u8>, annexes: ViewListAnnexes) -> Rig {
         let d = testing::TestDir::new("workshop-relay");
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let views = d.path().join("views");
@@ -567,7 +572,7 @@ mod tests {
         app.sign_in_with(Arc::clone(&auth));
         let (at, heard) = door(answer).await;
         app.obeya_with(ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned()).with_door(at));
-        app.view_list_annexes(ViewListAnnexes::serving(served));
+        app.view_list_annexes(annexes);
         // The set beside the annex's copy, as the apply writes it: its one
         // plugin's package digest gives the version it is served under.
         std::fs::create_dir_all(&views).unwrap();
@@ -1332,9 +1337,19 @@ mod tests {
     async fn a_session_is_kept_by_person_and_annex_and_a_sign_out_ends_both() {
         let ok = || json_answer(200, "{}", "");
         let (r, others) = rig_of_two(ok(), ok()).await;
-        for path in ["/relay/obeya/a", "/relay/plant-b/a"].repeat(2) {
+        for path in ["/relay/plant-b/a", "/relay/obeya/a"].repeat(2) {
             assert_eq!(read(&r, path).await.status(), StatusCode::OK, "{path}");
         }
+        // Another person's call at the same annex, and then jules's again.
+        let robin = auth::Person::new("robin".into(), "gho_other".into());
+        let robin = r.auth.session_for(robin, now()).unwrap();
+        let robins = Request::get("/relay/plant-b/a")
+            .header(header::HOST, "industry.tehas")
+            .header(header::COOKIE, format!("{}={robin}", auth::COOKIE))
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call");
+        assert_eq!(ask(&r, robins, Vec::new()).await.status(), StatusCode::OK);
+        read(&r, "/relay/plant-b/a").await;
         let sessions = |heard: &Heard| -> Vec<String> {
             let of = |head: &String| header_in(head, SESSION_HEADER).unwrap();
             heads(heard).iter().map(of).collect()
@@ -1342,6 +1357,11 @@ mod tests {
         let (at_obeya, at_other) = (sessions(&r.heard), sessions(&others));
         assert_eq!(at_obeya[0], at_obeya[1], "one annex's call ended another's");
         assert_eq!(at_other[0], at_other[1], "one annex's call ended another's");
+        assert_ne!(at_other[2], at_other[0], "two people on one session");
+        assert_eq!(
+            at_other[3], at_other[0],
+            "one person's call ended another's"
+        );
         r.auth.end_login("jules");
         assert!(!r.auth.frame_alive(Seat::Obeya, &at_obeya[0], now()));
         assert!(!r.auth.frame_alive(Seat::Annex(OTHER), &at_other[0], now()));
@@ -1361,6 +1381,27 @@ mod tests {
         assert_eq!(shut.status(), StatusCode::NOT_FOUND);
         assert_eq!(word(&shut), Some("refused"));
         assert!(heads(&r.heard).is_empty());
+    }
+
+    /// An annex with a tag and an open door whose view site this run does
+    /// not serve, as one on for no factory, is not relayed to.
+    #[tokio::test]
+    async fn an_annex_whose_view_site_is_not_served_is_not_relayed_to() {
+        let name = settings::view::annex::NAME;
+        let tags = [name, OTHER].map(|a| (a.to_owned(), PINNED.to_owned()));
+        let pins = super::super::annex_view::Pins::fixed(tags.into());
+        let served = ViewListAnnexes(Vec::new(), [name.to_owned()].into(), Some(pins));
+        let r = rig_of(json_answer(200, "{}", ""), served).await;
+        let (at, heard) = door(json_answer(200, "{}", "")).await;
+        let access = crate::AnnexAccess::new("https://b.example.org".to_owned(), []);
+        let access = access.with_door(at, OTHER_KEY.to_owned());
+        r.app.annexes_with([(OTHER.to_owned(), access)].into());
+        let a = read(&r, "/relay/plant-b/a").await;
+        assert_eq!(
+            (a.status(), word(&a)),
+            (StatusCode::NOT_FOUND, Some("refused"))
+        );
+        assert!(heads(&heard).is_empty() && heads(&r.heard).is_empty());
     }
 
     /// An annex that takes the call and says nothing holds up its own caller

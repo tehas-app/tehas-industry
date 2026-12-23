@@ -3252,7 +3252,9 @@ mod vouched_tests {
             app.sign_in_with(Arc::clone(&auth));
             if open {
                 let url = "http://b.example.org".to_owned();
-                let access = crate::AnnexAccess::new(url, ["acme-web".to_owned()]);
+                // On for one the settings name and this workshop does not run.
+                let on = ["acme-web", "acme-ops"].map(str::to_owned);
+                let access = crate::AnnexAccess::new(url, on);
                 app.annexes_with(BTreeMap::from([(OTHER.to_owned(), access)]));
             }
             let person = auth::Person::new("jules".into(), "gho_secret".into());
@@ -3287,6 +3289,7 @@ mod vouched_tests {
         for gone in [
             "/v/plant-b/room?factory=acme-api",
             "/v/plant-b/room?factory=ghost",
+            "/v/plant-b/room?factory=acme-ops",
         ] {
             let (status, _) = ask(&on, "industry.tehas", gone, &cookie).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
