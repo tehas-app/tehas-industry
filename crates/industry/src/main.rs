@@ -3053,7 +3053,7 @@ mod tests {
     /// the exit code, what it said, whether Obeya's kept set still stands,
     /// and how often the host was asked for anything.
     fn apply_with_a_sample(names: &[&str], entry: &str) -> (ExitCode, Vec<String>, bool, usize) {
-        let root = testing::TestDir::new("industry-apply-sample");
+        let root = testing::TestDir::new("industry-apply-two");
         let l = provision::layout::Layout::under(&root);
         let repo = l.settings();
         annex_settings(&repo, &[]);
