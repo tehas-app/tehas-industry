@@ -5239,7 +5239,7 @@ async fn upgrade_held(
 /// the 2.0 tags the 2.1 name, the made-up 2.30 and 2.31 tags tehas 2.2's.
 fn app_name(tag: &str) -> &'static str {
     match tag {
-        "v2.0.0" | "v2.0.0-rc.1" => GITHUB_APP_ID,
+        "v2.0.0" | "v2.0.0-rc.1" => OLD_APP_ID,
         "v2.30.0" | "v2.31.0" => ADAPTER_APP_ID,
         other => panic!("no name is written down here for {other}"),
     }
@@ -5250,13 +5250,13 @@ fn app_name(tag: &str) -> &'static str {
 /// it, the install's copy the name `to` reads (tehas-app/tehas-industry#3181).
 fn app_names(from: &str, to: &str) -> [&'static str; 2] {
     let both = app_name(from) == ADAPTER_APP_ID && app_name(to) == ADAPTER_APP_ID;
-    let before = if both { ADAPTER_APP_ID } else { GITHUB_APP_ID };
+    let before = if both { ADAPTER_APP_ID } else { OLD_APP_ID };
     [before, app_name(to)]
 }
 
 /// The app's name tehas 2.2 reads, and the one 2.1 reads alone.
 const ADAPTER_APP_ID: &str = "TEHAS_ADAPTER_APP_ID";
-const GITHUB_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
+const OLD_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
 
 async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     upgrade_held(from, to, Some(upstream_open())).await
@@ -7169,7 +7169,7 @@ async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
             "no upstream line is written: {env}"
         );
     }
-    names_the_app_as_each_push_is_read(&u.envs, [GITHUB_APP_ID, ADAPTER_APP_ID]);
+    names_the_app_as_each_push_is_read(&u.envs, [OLD_APP_ID, ADAPTER_APP_ID]);
     assert!(
         setup_of(&u.calls)
             .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
@@ -9770,7 +9770,7 @@ async fn an_upgrade_from_two_point_one_with_no_pair_keeps_the_app_key() {
             "no upstream line is written: {env}"
         );
     }
-    names_the_app_as_each_push_is_read(&u.envs, [GITHUB_APP_ID, ADAPTER_APP_ID]);
+    names_the_app_as_each_push_is_read(&u.envs, [OLD_APP_ID, ADAPTER_APP_ID]);
     assert!(
         setup_of(&u.calls)
             .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
@@ -10117,10 +10117,10 @@ fn names_the_app_as_each_push_is_read(envs: &[String], names: [&str; 2]) {
     for (env, name) in envs.iter().zip(names) {
         let line = format!("# Set by industry: the app it acts as.\n{name}=1\n");
         assert!(env.contains(&line), "{name}: {env}");
-        let other = if name == GITHUB_APP_ID {
+        let other = if name == OLD_APP_ID {
             ADAPTER_APP_ID
         } else {
-            GITHUB_APP_ID
+            OLD_APP_ID
         };
         assert!(!env.contains(other), "{name} alone: {env}");
     }
@@ -10136,8 +10136,8 @@ fn names_the_app_as_each_push_is_read(envs: &[String], names: [&str; 2]) {
 #[tokio::test]
 async fn an_upgrade_names_the_app_as_each_release_that_reads_the_push_reads_it() {
     for (from, to, names) in [
-        ("v2.1.3", "v2.2.1", [GITHUB_APP_ID, ADAPTER_APP_ID]),
-        ("v2.2.1", "v2.1.3", [GITHUB_APP_ID, GITHUB_APP_ID]),
+        ("v2.1.3", "v2.2.1", [OLD_APP_ID, ADAPTER_APP_ID]),
+        ("v2.2.1", "v2.1.3", [OLD_APP_ID, OLD_APP_ID]),
         ("v2.2.0", "v2.2.1", [ADAPTER_APP_ID, ADAPTER_APP_ID]),
     ] {
         let d = Dirs::release(to);

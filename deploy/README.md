@@ -1731,7 +1731,7 @@ the first change on the machine.
 **A `create` or `upgrade` stops on the code host's budget.** Industry reads
 the release of a public tehas repository without a token, so the read draws
 on the code host's budget for reads without a token from the host's address
-(on github.com, 60 an hour), which every other program on that address
+(60 an hour on the public one), which every other program on that address
 shares. When it is spent, `sudo industry factory create <project>` and
 `sudo industry factory upgrade <project>` stop before anything is touched,
 naming that budget and the time it comes back. Nothing was changed: run the

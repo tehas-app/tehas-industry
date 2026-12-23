@@ -8528,8 +8528,8 @@ fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
 
 /// The app is pushed under the name the release that reads the file reads
 /// it by: `TEHAS_ADAPTER_APP_ID` for tehas 2.2, which warns on every call
-/// that reads the old name, and `TEHAS_GITHUB_APP_ID` for 2.1, which reads
-/// the old name alone. Never both: the factory's own line of either name
+/// that reads the old name, and the 2.1 name for 2.1, which reads that name
+/// alone. Never both: the factory's own line of either name
 /// goes, and only industry's name stands (tehas-app/tehas-industry#3181).
 #[test]
 fn the_pushed_app_is_named_as_the_release_reads_it() {

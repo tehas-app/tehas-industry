@@ -41,6 +41,8 @@ const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
+/// The app ID's name before tehas 2.2, the only one tehas 2.1 reads.
+const OLD_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
 /// A factory's own lines for the app ID and the millwright's app, which
 /// industry writes itself.
 const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
@@ -3781,18 +3783,10 @@ fn create_writes_only_the_app_id() {
 #[test]
 fn a_create_names_the_app_as_the_factorys_tag_reads_it() {
     for (tag, name, not) in [
-        ("v2.1.3", "TEHAS_GITHUB_APP_ID", "TEHAS_ADAPTER_APP_ID"),
-        (
-            "v2.2.0-alpha.9",
-            "TEHAS_GITHUB_APP_ID",
-            "TEHAS_ADAPTER_APP_ID",
-        ),
-        (
-            "v2.2.0-alpha.10",
-            "TEHAS_ADAPTER_APP_ID",
-            "TEHAS_GITHUB_APP_ID",
-        ),
-        ("v2.2.1", "TEHAS_ADAPTER_APP_ID", "TEHAS_GITHUB_APP_ID"),
+        ("v2.1.3", OLD_APP_ID, "TEHAS_ADAPTER_APP_ID"),
+        ("v2.2.0-alpha.9", OLD_APP_ID, "TEHAS_ADAPTER_APP_ID"),
+        ("v2.2.0-alpha.10", "TEHAS_ADAPTER_APP_ID", OLD_APP_ID),
+        ("v2.2.1", "TEHAS_ADAPTER_APP_ID", OLD_APP_ID),
     ] {
         let d = Dirs::new();
         let fake = fresh_machine();

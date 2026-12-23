@@ -508,8 +508,9 @@ mod tests {
         // A tag past tehas 2.2's rename reads the app under its new name,
         // and the render names it so as the install does; nothing else of
         // the plain render changes (tehas-app/tehas-industry#3181).
-        assert!(plain.contains("\nTEHAS_GITHUB_APP_ID=1\n"), "{plain}");
-        let plain = plain.replace("\nTEHAS_GITHUB_APP_ID=1\n", "\nTEHAS_ADAPTER_APP_ID=1\n");
+        const OLD_LINE: &str = "\nTEHAS_GITHUB_APP_ID=1\n";
+        assert!(plain.contains(OLD_LINE), "{plain}");
+        let plain = plain.replace(OLD_LINE, "\nTEHAS_ADAPTER_APP_ID=1\n");
         // The closed kit renders the on-path factory plain: a named
         // listener and no client files change nothing the render writes,
         // no refusal and no line.
