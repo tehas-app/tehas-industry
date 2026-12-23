@@ -601,9 +601,9 @@ const MEMORY_FAILED: [&str; 2] = [
 const KNOWN: &[Known] = &[
     Known {
         name: "Obeya's links",
-        why: "they belong to the sign-in inside a frame, which stays the \
-              workshop's, so the program gives its page none",
-        mends: "tehas-app/tehas-interface#141",
+        why: "they go with the sign-in inside a frame, which the program does \
+              not serve yet, so it gives its page none",
+        mends: "tehas-app/tehas-interface#112",
         states: State::ALL,
         undo: |ours, theirs| {
             let link = ["<a href=\"http://obeya.tehas/f/acme-web/\"", "</a>"];
