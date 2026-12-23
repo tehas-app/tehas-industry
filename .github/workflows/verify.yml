@@ -216,12 +216,12 @@ jobs:
             # The kit's own last line, so a run cut short or of no scenario
             # is not taken for a good one.
             grep -qE '^all [1-9][0-9]* scenarios pass(;|$)' "$TMPDIR/said" ||
-              missed "it ended without the line that says its scenarios pass, or it had none"
+              missed "it ended without the line that says its scenarios pass, or it had none, or the kit words that line anew"
             exit 0
           fi
           counted=$(grep -E '^[0-9]+ of [0-9]+ scenarios failed' "$TMPDIR/said") ||
             missed "it stopped before its end, see the last lines above"
-          way="Change the prototype and the pages together, or name the scenario with designed(name, reason, fn) in prototype/oracle/scenarios.js."
+          way="Cure the page. For a change of design, change the prototype and the pages together, or name the scenario with designed(name, reason, fn) in prototype/oracle/scenarios.js."
           if [ "$enforcement" = enforced ]; then
             echo "::error::the oracle: $counted. $way"
             exit 1

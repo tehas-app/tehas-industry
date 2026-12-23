@@ -35,9 +35,10 @@ runs them on both.
 
 CI now enforces the oracle on every pull request (`oracle/enforcement`): a
 scenario that fails, or differs between the prototype and the pages, fails
-the `verify` job. The way out is to change the prototype and the pages
-together, or to name the scenario with `designed(name, reason, fn)`, which
-runs on the prototype only and needs its reason.
+the `verify` job. The way out is to cure the page. For a change of design,
+change the prototype and the pages together, or name the scenario with
+`designed(name, reason, fn)`, which runs on the prototype only and needs its
+reason.
 
 `oracle/kit/` is the oracle kit, vendored byte for byte from
 tehas-standard's `tools/oracle` at
