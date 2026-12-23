@@ -787,6 +787,7 @@ async fn a_public_file_of_an_issue_is_fetched() {
     assert_eq!(file, b"The notes of the bench.\n");
     assert_eq!(bench.carried(), [None, None], "the link, then its store");
     assert!(mints(&bench.provider).is_empty(), "nothing is minted");
+    lines(&bench.gateway.records, 2).await;
     let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
     assert!(!recorded.contains("bench-signature"), "{recorded}");
 }
@@ -999,6 +1000,7 @@ async fn a_mint_comes_once_a_minute_for_each_factory_and_scope() {
         [read(), of_web(&[("contents", "read")]), read()],
         "the refused ask reached no provider"
     );
+    lines(&bench.gateway.records, 4).await;
     let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
     let mut by_factory: Vec<(String, u64)> = recorded
         .lines()
