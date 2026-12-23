@@ -32,6 +32,15 @@ pub fn name_release() {
     pages::set_adapter(port_site::entry::label(), port_site::entry::web_host());
 }
 
+/// The code host as `hello` names it to the Interface's program: what
+/// [`name_release`] gives the pages drawn here.
+pub fn code_host() -> hello::Adapter {
+    hello::Adapter {
+        label: port_site::entry::label().to_owned(),
+        web_host: port_site::entry::web_host().to_owned(),
+    }
+}
+
 /// The tag the Interface's crates are pinned at. `build.rs` reads it from the
 /// root's `Cargo.toml`, the one place that names it.
 pub const INTERFACE_TAG: &str = env!("INTERFACE_TAG");

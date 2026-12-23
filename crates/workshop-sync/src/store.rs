@@ -143,7 +143,9 @@ pub struct HistoryRow {
     pub what: String,
 }
 
-/// What one row of a person's chat about a ticket is.
+/// What one row of a person's chat about a ticket is. Only a press is kept
+/// since 2.3. The other kinds are rows a person kept before it: they read,
+/// stay in the store and are shown to nobody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKind {
@@ -152,15 +154,11 @@ pub enum ChatKind {
     /// A press that posted to the logbook: its text is what it did, in
     /// plain words. Everyone's chat about the ticket shows it.
     Press,
-    /// The assistant's answer in this person's chat.
+    /// The answer of the assistant the chat had.
     Assistant,
-    /// A press the assistant proposed, as the JSON of a
-    /// `queue::ticket::Action`: a button in this person's chat that goes
-    /// through the page's own press.
+    /// A press the assistant proposed.
     Propose,
-    /// A file the person attached, read to text, as the JSON of
-    /// `attach::row_text`. Only this person's chat and their assistant
-    /// read it; it never goes to the logbook.
+    /// A file the person attached, read to text.
     File,
 }
 
@@ -189,7 +187,7 @@ impl ChatKind {
 
 /// One row of a person's chat about a ticket. `logged` is the address of
 /// the comment it became on GitHub, once someone pressed for it. `shaped`
-/// is a row of a shaped turn ([`crate::assistant::shaped`]).
+/// was an answer of the assistant made with the words of a plugin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatRow {
     pub id: i64,
@@ -868,52 +866,6 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
-    /// Keeps the assistant's answer in `login`'s chat, `shaped` when the
-    /// turn's instructions held plugin skills, and returns its id.
-    pub fn chat_answer(
-        &self,
-        factory: &str,
-        issue: u64,
-        login: &str,
-        at: i64,
-        text: &str,
-        shaped: bool,
-    ) -> Result<i64, String> {
-        self.chat_turn(factory, issue, login, at, ChatKind::Assistant, text, shaped)
-    }
-
-    /// Keeps one row of an assistant's turn in `login`'s chat, `shaped` when
-    /// the turn was, so a later turn reads that it is shaped too even when
-    /// the turn left no answer. Returns its id.
-    #[allow(clippy::too_many_arguments)]
-    pub fn chat_turn(
-        &self,
-        factory: &str,
-        issue: u64,
-        login: &str,
-        at: i64,
-        kind: ChatKind,
-        text: &str,
-        shaped: bool,
-    ) -> Result<i64, String> {
-        let db = self.db();
-        db.execute(
-            "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                factory,
-                issue_key(issue)?,
-                login,
-                at,
-                kind.as_str(),
-                text,
-                shaped
-            ],
-        )
-        .map_err(sqlerr)?;
-        Ok(db.last_insert_rowid())
-    }
-
     /// `login`'s own chat about `factory`'s `issue`, its newest
     /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it. The
     /// login is matched without case: a row kept before 2.0 has GitHub's
@@ -938,24 +890,6 @@ impl Store {
              ORDER BY id DESC LIMIT ?3",
             params![factory, issue_key(issue)?, CHAT_MAX],
         )
-    }
-
-    /// One row of `login`'s chat about `factory`'s `issue`, by its id: none
-    /// when it is someone else's or another ticket's. The login is matched
-    /// without case, as in [`Store::chat`].
-    pub fn chat_row(
-        &self,
-        factory: &str,
-        issue: u64,
-        login: &str,
-        id: i64,
-    ) -> Result<Option<ChatRow>, String> {
-        let mut rows = self.chat_rows(
-            "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE AND id = ?4",
-            params![factory, issue_key(issue)?, login, id],
-        )?;
-        Ok(rows.pop())
     }
 
     /// Row `id` became the comment at `url`.
@@ -1213,6 +1147,21 @@ impl Store {
                     key,
                     url
                 ],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
+    /// Frees `login`'s claimed `key` on `factory`'s `issue`, whose press
+    /// wrote nothing, so that the next press of it is made at once. A key
+    /// that posted is kept.
+    pub fn release(&self, factory: &str, issue: u64, login: &str, key: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM comment_keys
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
+                   AND url IS NULL",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
             )
             .map(|_| ())
             .map_err(sqlerr)

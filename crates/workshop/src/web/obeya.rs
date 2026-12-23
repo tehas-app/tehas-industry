@@ -42,7 +42,7 @@ const FILING_UNDER_WAY: &str =
 /// nothing. Past the window the claim is taken over and a press may go.
 pub const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
 /// How long an Obeya comment key may be, in bytes once trimmed.
-const COMMENT_KEY_MAX: usize = 200;
+pub(super) const COMMENT_KEY_MAX: usize = 200;
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -93,10 +93,10 @@ fn read_of(read_at: Option<i64>) -> (Value, Value) {
     )
 }
 
-/// The events a change of the workshop makes on one person's Obeya stream
-/// of factory `f`: hints to read again, and nothing of another person's
-/// chat. `queue` is filled in with the queue itself by the caller.
-fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
+/// The events a change of the workshop makes on an Obeya stream of factory
+/// `f`: hints to read again. `queue` is filled in with the queue itself by
+/// the caller.
+fn hints(c: &Change, f: &str) -> Vec<(&'static str, Value)> {
     match c {
         Change::Queue(g) if g == f => vec![
             ("queue", Value::Null),
@@ -105,9 +105,6 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
         ],
         Change::Releases(g) if g == f => vec![("releases", json!({}))],
         Change::Ticket(g, n) if g == f => vec![("ticket", json!({ "issue": n }))],
-        Change::Chat(g, n, who) if g == f && who == login => {
-            vec![("chat", json!({ "issue": n }))]
-        }
         Change::Refill(g, release, tickets) if g == f => {
             vec![("refill", json!({ "release": release, "tickets": tickets }))]
         }
@@ -218,9 +215,7 @@ impl App {
             (&Method::POST, ["ticket", n, "text"]) => self.obeya_text(f, n, &person, req).await,
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
-            (&Method::GET, ["events"]) => {
-                Arc::clone(&self).obeya_events(f, person.login.clone(), session)
-            }
+            (&Method::GET, ["events"]) => Arc::clone(&self).obeya_events(f, session),
             _ => not_found(),
         };
         as_problem(r)
@@ -1468,7 +1463,7 @@ impl App {
             return self.obeya_ticket_saying(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
-            .press_on(t, setup, number, person, &action, None, None, |_| Ok(()))
+            .press_on(t, setup, number, person, &action, None, |_| Ok(()))
             .await
         {
             return *r;
@@ -1676,7 +1671,7 @@ impl App {
             _ => Ok(()),
         };
         match self
-            .press_on(t, setup, number, person, &action, None, gate_cut, guard)
+            .press_on(t, setup, number, person, &action, gate_cut, guard)
             .await
         {
             Ok(url) => {
@@ -2229,9 +2224,9 @@ impl App {
 
     /// `GET .../events`: one person's stream of factory `f`. The queue at
     /// once and on each change, hints to read the tickets, the releases or
-    /// a ticket again, and a hint of the person's own chat alone. It joins
-    /// no presence. A session that ended ends it with `signed_out`.
-    fn obeya_events(self: Arc<Self>, f: &str, login: String, session: String) -> Response<Out> {
+    /// a ticket again. It joins no presence. A session that ended ends it with
+    /// `signed_out`.
+    fn obeya_events(self: Arc<Self>, f: &str, session: String) -> Response<Out> {
         let mut changes = self.board.changes.subscribe();
         let (tx, rx) = mpsc::channel(16);
         let app = Arc::clone(&self);
@@ -2280,7 +2275,7 @@ impl App {
                                 }
                                 Vec::new()
                             }
-                            _ => hints(&c, &f, &login),
+                            _ => hints(&c, &f),
                         },
                         Err(broadcast::error::RecvError::Lagged(_)) => vec![
                             ("queue", Value::Null),
@@ -2321,11 +2316,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stream_hears_its_factory_and_its_own_chat_alone() {
+    fn a_stream_hears_its_factory_alone() {
         let f = "acme-web";
-        let names = |c: Change| -> Vec<&'static str> {
-            hints(&c, f, "jules").into_iter().map(|(n, _)| n).collect()
-        };
+        let names =
+            |c: Change| -> Vec<&'static str> { hints(&c, f).into_iter().map(|(n, _)| n).collect() };
         assert_eq!(
             names(Change::Queue(f.into())),
             ["queue", "tickets", "releases"]
@@ -2335,12 +2329,6 @@ mod tests {
         assert!(names(Change::Releases("acme-api".into())).is_empty());
         assert_eq!(names(Change::Ticket(f.into(), 7)), ["ticket"]);
         assert!(names(Change::Ticket("acme-api".into(), 7)).is_empty());
-        assert_eq!(names(Change::Chat(f.into(), 7, "jules".into())), ["chat"]);
-        assert!(
-            names(Change::Chat(f.into(), 7, "teammate".into())).is_empty(),
-            "another person's chat is never heard"
-        );
-        assert!(names(Change::Chat(f.into(), 7, "Jules".into())).is_empty());
         assert!(names(Change::Presence(f.into())).is_empty());
         assert!(names(Change::Waits(f.into())).is_empty());
         assert!(names(Change::Usage).is_empty());
@@ -2372,7 +2360,7 @@ mod tests {
         );
         assert_eq!(told(&env, "acme-api"), None);
         assert_eq!(told(&bare, "acme-web"), None, "no source, no stream");
-        assert!(hints(&Change::Event(Box::new(env)), "acme-web", "jules").is_empty());
+        assert!(hints(&Change::Event(Box::new(env)), "acme-web").is_empty());
         assert_eq!(
             super::told(&Change::Queue("acme-web".into()), "acme-web"),
             None
@@ -2381,7 +2369,7 @@ mod tests {
 
     #[test]
     fn a_ticket_hint_names_the_ticket_and_nothing_else() {
-        let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web", "jules");
+        let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web");
         assert_eq!(got, vec![("ticket", json!({ "issue": 431 }))]);
     }
 }

@@ -154,3 +154,17 @@ async fn a_server_that_says_nothing_times_out() {
         .unwrap_err();
     assert_eq!(err, "mw-1 gave no answer in 1 s");
 }
+
+/// The client prints nothing, so neither the key nor an answer reaches a log
+/// from here.
+#[test]
+fn the_client_prints_nothing() {
+    for source in [
+        include_str!("../../src/lib.rs"),
+        include_str!("../../src/prompt.rs"),
+    ] {
+        for word in ["println!", "eprintln!", "dbg!"] {
+            assert!(!source.contains(word), "{word}");
+        }
+    }
+}

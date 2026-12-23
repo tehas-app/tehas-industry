@@ -701,6 +701,11 @@ pub const RELAY_HEADER: &str = "x-industry-relay";
 /// reads what the industry it calls serves.
 pub const APIS_HEADER: &str = "x-industry-apis";
 
+/// The header in which a press of one of industry's own pages names the
+/// person the page was drawn for. It is here beside the others since the
+/// names of these headers are constants of one module; no annex sends it.
+pub const LOGIN_HEADER: &str = "x-industry-login";
+
 /// The variable in industry's secrets holding the key of the annex named
 /// [NAME]: what [key_env] gives for it. It is the one variable of Obeya's
 /// key, read by the workshop and written for the plant (#2263).

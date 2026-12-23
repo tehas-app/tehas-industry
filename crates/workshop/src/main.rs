@@ -68,8 +68,9 @@ const USAGE: &str =
                      read from ($HOME/.local/share/millwright/memory.db);
                      a link in its place is not followed
           --gate     the SSH host of industry's gate (gate)
-          --relay    the relay's URL on this machine, for the assistant in
-                     the ticket chats; without it the chats answer nothing
+          --relay    the relay's URL on this machine. Nothing reads it since
+                     the assistant left the ticket's page in 2.3; pi has the
+                     relay's address from its own models.json
           --github-api  the code host's API root, for a
                      stand-in in tests; the adapter's app's reads are not
                      made yet (I-P26a), so it stands in for nothing until
@@ -131,7 +132,6 @@ struct Serve {
     /// the default under the workshop's own home.
     memory: Option<PathBuf>,
     gate: String,
-    relay: Option<String>,
     /// The rows file the hidden `--adapter-rows` gave, when a test's host
     /// named one: the sites then open over that file and its folder. It is
     /// cut in `main` before the verb parses, and stands in no help.
@@ -198,6 +198,9 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
             {
                 return Err(format!("--github-web {web:?} is not an http or https URL"));
             }
+            // The assistant that asked through the relay is gone: the flag
+            // stays so a unit of 2.2 that names it still starts, and is held
+            // to its shape.
             if let Some(relay) = flags.get("--relay")
                 && !relay_url(relay)
             {
@@ -218,7 +221,6 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 agent: flags.get("--agent").map(PathBuf::from),
                 memory: flags.get("--memory").map(PathBuf::from),
                 gate: flags.get("--gate").map_or("gate", |g| g).to_owned(),
-                relay: flags.get("--relay").map(|r| (*r).to_owned()),
                 rows,
             }))
         }
@@ -1156,31 +1158,6 @@ async fn serve(
             })
             .collect(),
     );
-    if let Some(relay) = &s.relay {
-        // An image attached in a ticket chat goes to the vision model when
-        // one is set, and to OCR after it (#970).
-        let vision = r.workshop.vision_model.as_deref().map(|m| {
-            let gw = workshop_sync::assistant::through_relay(relay, &r.workshop.pool, m)
-                .timeout(workshop::VISION_WAIT);
-            Box::new(workshop::Vision(gw)) as Box<dyn workshop::See>
-        });
-        app.keep_images(workshop::Images {
-            vision,
-            ocr: Box::new(workshop::Ocr::default()),
-        });
-        let ask =
-            workshop_sync::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
-        app.keep_assistant(
-            Arc::new(workshop_sync::assistant::Patient::new(ask)),
-            watched
-                .iter()
-                .map(|(w, _)| {
-                    let runs: Arc<dyn workshop_sync::assistant::Runs> = Arc::clone(&w.mcp) as _;
-                    (w.name.clone(), runs)
-                })
-                .collect(),
-        );
-    }
     app.set_known(r.known);
     app.keep_milestones(r.milestones.clone(), milestone_sites.clone());
     for setup in r.milestones {

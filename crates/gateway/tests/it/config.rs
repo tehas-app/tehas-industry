@@ -449,7 +449,6 @@ fn chat_alone_is_a_gateway_caller() {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".into(),
         pool: "main".into(),
-        vision_model: None,
         url: None,
         tickets: settings::Tickets::Labels,
         senders: Default::default(),

@@ -1997,6 +1997,36 @@ Remanufacture::	#3127
 # The step that only said where the pages are.
 cargo xtask web	#3276
 
+# The chat with the assistant on a ticket's page: its model's side, its
+# route, its files and what read them.
+\bkeep_assistant\b	#3129
+\bkeep_images\b	#3129
+\bwake_assistant\b	#3129
+\bticket_say\b	#3129
+\bSAY_MAX\b	#3129
+\bPageReads\b	#3129
+\bproposable\b	#3129
+\bchat_answer\b	#3129
+\bchat_turn\b	#3129
+\bchat_row\b	#3129
+\bthrough_relay\b	#3129
+\bsees_images\b	#3129
+\bread_document\b	#3129
+Change::Chat	#3129
+tesseract	#3129
+calamine	#3129
+pdf-extract	#3129
+quick-xml	#3129
+
+# The model client's chat with tools and images, which the ticket's chat
+# alone asked.
+\bUserContent\b	#3129
+\bUSAGE_MISSING\b	#3129
+\bCALLS_KEPT\b	#3129
+
+# A reader of a secret's file that nothing called.
+\bgroup_secret\b	#3129
+
 # The move of a factory's tag in a settings checkout, which only tests called.
 \bretag\b	#3232
 \bRetag\b	#3232

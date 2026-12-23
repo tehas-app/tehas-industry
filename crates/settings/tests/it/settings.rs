@@ -3599,7 +3599,6 @@ fn workshop_loads() {
             shift_context_tokens: 56000,
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            vision_model: None,
             url: None,
             tickets: settings::Tickets::Labels,
             senders: Default::default(),
@@ -4025,47 +4024,70 @@ fn workshop_keys_are_still_exact() {
 /// models.json with a model that sees images beside the workshop's.
 const VISION_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"seer","input":["text","image"]},{"id":"blind","input":["text"]}]}}}"#;
 
+/// The `input` of each model of `text`, a models.json, by its id.
+fn inputs(text: &str) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    v["providers"]["fleet"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["id"].as_str().unwrap().to_owned(), m["input"].clone()))
+        .collect()
+}
+
+/// A model of models.json that reads images says so in its `input`: the
+/// settings take it, and the copy a factory gets and the copy pi gets in the
+/// workshop both still say it. An `input` that is no list of words is
+/// refused.
 #[test]
-fn a_vision_model_must_see_images() {
+fn a_model_that_reads_images_says_so_wherever_models_json_goes() {
     let repo = workshop_repo();
     repo.write("models.json", VISION_MODELS);
-    rewrite_industry(
-        &repo,
-        "pool = \"main\"",
-        "pool = \"main\"\nvision_model = \"seer\"",
-    );
-    let w = repo.load().unwrap().workshop.unwrap();
-    assert_eq!(w.vision_model.as_deref(), Some("seer"));
-
-    rewrite_industry(&repo, "vision_model = \"seer\"", "vision_model = \"blind\"");
+    repo.factory("acme-api");
+    repo.remove("factories/acme-api/models.json");
+    let s = repo.load().unwrap();
+    for copy in [
+        settings::view::relay_models(VISION_MODELS, "http://127.0.0.1:9", "main").unwrap(),
+        settings::view::models(&s, &s.factories["acme-api"])
+            .unwrap()
+            .expect("industry's copy"),
+    ] {
+        let got = inputs(&copy);
+        assert_eq!(got["seer"], serde_json::json!(["text", "image"]), "{copy}");
+        assert_eq!(got["blind"], serde_json::json!(["text"]), "{copy}");
+    }
+    let wrong = VISION_MODELS.replace(r#"["text","image"]"#, r#""image""#);
+    assert_ne!(wrong, VISION_MODELS);
+    repo.write("models.json", &wrong);
     let problems = repo.load().unwrap_err();
-    assert_eq!(
-        problems,
-        vec!["industry.toml: workshop vision_model \"blind\" has no \"image\" in its input in models.json".to_owned()]
-    );
-
-    rewrite_industry(&repo, "vision_model = \"blind\"", "vision_model = \"gone\"");
-    let problems = repo.load().unwrap_err();
-    assert_eq!(
-        problems,
-        vec![
-            "industry.toml: workshop vision_model \"gone\" is not a model in models.json"
-                .to_owned()
-        ]
+    assert!(
+        problems.iter().any(|p| p.starts_with("models.json: ")),
+        "{problems:#?}"
     );
 }
 
+/// A host of 2.2 or before keeps its settings repository as it was: a
+/// `vision_model` loads with one note, whatever it holds. A model 2.2
+/// refused is no error any more, since nothing of the key is read.
+/// Deprecated: this tolerance is for removal in v3.0, when the key is
+/// refused as unknown.
 #[test]
-fn a_vision_model_is_optional() {
-    assert_eq!(
-        workshop_repo()
-            .load()
-            .unwrap()
-            .workshop
-            .unwrap()
-            .vision_model,
-        None
-    );
+fn a_2_2_vision_model_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
+                ticket; take it out of the settings repository once no host that shares it runs \
+                industry 2.2.x";
+    let without = workshop_repo().load().unwrap().workshop;
+    for held in ["\"seer\"", "\"gone\"", "\"\"", "7"] {
+        let repo = workshop_repo();
+        rewrite_industry(
+            &repo,
+            "pool = \"main\"",
+            &format!("pool = \"main\"\nvision_model = {held}"),
+        );
+        let s = repo.load().unwrap_or_else(|p| panic!("{held}: {p:#?}"));
+        assert_eq!(s.notes, [note], "{held}");
+        assert_eq!(s.workshop, without, "{held}: nothing of it is read");
+    }
 }
 
 #[test]

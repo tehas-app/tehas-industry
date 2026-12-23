@@ -57,11 +57,10 @@ use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
-use workshop_sync::assistant::{self, Ask, Runs};
+use workshop_sync::Floor;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::obeya::Admit;
 use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
-use workshop_sync::{Floor, Reads};
 
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Store};
@@ -71,6 +70,7 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod lender;
+mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
 /// one way in, as the module that owns it stays the workshop's own.
 pub fn people_lender(auth: Arc<Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
@@ -103,7 +103,7 @@ pub const BODY_MAX: usize = 64 << 10;
 /// "The route").
 pub const MESSAGE_MAX: usize = 8 << 10;
 /// The most text one "Add to logbook" posts, in characters: under
-/// GitHub's limit for a comment, and under `BODY_MAX` as JSON.
+/// GitHub's limit for a comment.
 pub const LOG_MAX: usize = 60_000;
 /// Why a signed-in person may not act in a factory's chat, and the fix.
 pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
@@ -267,8 +267,8 @@ impl std::ops::Deref for SignedIn {
 type PageView = (Value, queue::ticket::Ticket, Option<(u64, usize)>);
 
 /// How long an issue read for a ticket page is used again before it is read
-/// again, in seconds: behind the page for a view, before it for the
-/// assistant. A press reads it afresh.
+/// again, in seconds: behind the page for a view, before it for Obeya's
+/// reads of one entry. A press reads it afresh.
 const ISSUE_FRESH: i64 = 15;
 /// The most issues kept read for ticket pages.
 const ISSUES_KEPT: usize = 256;
@@ -346,47 +346,6 @@ impl Tickets {
             .get(f)
             .cloned()
             .ok_or_else(|| format!("no site holds {f}'s tickets"))
-    }
-}
-
-/// How many assistant turns run at once, across every chat.
-const ASSISTANT_PLACES: usize = 2;
-/// How many turns one person's chat about a ticket gets in a row, for
-/// messages sent while one ran. A message past them waits for the next.
-const ASSISTANT_TURNS: usize = 3;
-
-/// The assistant in the ticket chats: the model, each factory's status, and
-/// the chats it is answering now, by factory, ticket and person.
-struct Helper {
-    ask: Arc<dyn Ask>,
-    runs: BTreeMap<String, Arc<dyn Runs>>,
-    busy: Mutex<BTreeSet<(String, u64, String)>>,
-    places: tokio::sync::Semaphore,
-}
-
-/// What the assistant's tools reach for one page: its factory's tickets,
-/// read as the App reads them, its status, and its tokens. Reads only.
-struct PageReads<'a> {
-    app: &'a App,
-    t: &'a Tickets,
-    setup: &'a TicketSetup,
-    runs: Option<&'a Arc<dyn Runs>>,
-}
-
-impl Reads for PageReads<'_> {
-    fn ticket(&self, n: u64) -> Fut<'_, Option<WorkItem>> {
-        Box::pin(self.app.read_issue(self.t, self.setup, n, Age::Recent))
-    }
-
-    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
-        match self.runs {
-            Some(r) => r.status(),
-            None => Box::pin(async { Err("no status for this factory".to_owned()) }),
-        }
-    }
-
-    fn tokens(&self, n: u64) -> Option<(u64, u64)> {
-        self.app.tokens_of(&self.setup.factory, n)
     }
 }
 
@@ -483,12 +442,6 @@ pub struct App {
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
-    /// The assistant in their chats, once `serve` sets it. Without it the
-    /// chats keep messages and answer nothing.
-    assistant: OnceLock<Helper>,
-    /// How the ticket chats read an attached image, once `serve` sets it.
-    /// Without it an image is refused; documents are read all the same.
-    images: OnceLock<crate::attach::Images>,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
     /// The factories' own reads for the progress line, once `serve` sets
@@ -504,7 +457,7 @@ pub struct App {
     /// factory), within the last `MESSAGE_WINDOW`.
     sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
     /// The token panel's reads as the pages draw them.
-    pub(crate) drawn: ui::Kept,
+    drawn: ui::Kept,
     /// The moment the landing and factory pages are drawn at when a test
     /// names one ([`App::draw_at`]), else the clock's.
     drawn_at: OnceLock<i64>,
@@ -1835,7 +1788,7 @@ fn auth_router() -> Router<Arc<App>> {
 /// read gate of #2943 is next: the one that asks GitHub whether a factory's
 /// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
-    match app.gate_check(&req) {
+    match app.gate_check(&req).or_else(|| app.check_named(&req)) {
         Some(r) => r,
         // The millwright's own queue read keeps its door: a program with
         // no session, which the gate's table already exempted (#2943).
@@ -2336,8 +2289,6 @@ impl App {
             relay: relay::Kept::default(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
-            assistant: OnceLock::new(),
-            images: OnceLock::new(),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
             consoles: OnceLock::new(),
@@ -2380,22 +2331,6 @@ impl App {
     /// again behind the page, in seconds. Tests shorten it.
     pub fn issues_fresh_for(&self, secs: i64) {
         self.issue_fresh.store(secs, Ordering::Relaxed);
-    }
-
-    /// The assistant in the ticket chats: the model, and each factory's
-    /// status through its MCP server.
-    pub fn keep_assistant(&self, ask: Arc<dyn Ask>, runs: BTreeMap<String, Arc<dyn Runs>>) {
-        let _ = self.assistant.set(Helper {
-            ask,
-            runs,
-            busy: Mutex::new(BTreeSet::new()),
-            places: tokio::sync::Semaphore::new(ASSISTANT_PLACES),
-        });
-    }
-
-    /// How the ticket chats read attached images: a vision model, then OCR.
-    pub fn keep_images(&self, images: crate::attach::Images) {
-        let _ = self.images.set(images);
     }
 
     /// The factories' own reads for the ticket pages' progress line: their
@@ -2687,6 +2622,16 @@ impl App {
 
     fn milestone_setup(&self, factory: &str) -> Option<&Setup> {
         self.milestones.get()?.setups.get(factory)
+    }
+
+    /// The factories with a Milestones view, by name.
+    pub(crate) fn milestone_factories(&self) -> Vec<String> {
+        let setups = self.milestones.get().map(|m| &m.setups);
+        setups
+            .into_iter()
+            .flatten()
+            .map(|(f, _)| f.clone())
+            .collect()
     }
 
     /// The sites `factory`'s milestones are written through.
@@ -3537,7 +3482,10 @@ impl App {
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
-    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
+    pub(crate) fn usage_view<T>(
+        &self,
+        then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T,
+    ) -> T {
         let k = lock(&self.board.usage);
         match (&k.last, self.drawn.usage()) {
             (Some((read, at)), Some(drawn)) => {
@@ -4102,7 +4050,6 @@ impl App {
     {
         match (method, rest) {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
-            (&Method::POST, "say") => self.ticket_say(f, n, req).await,
             (&Method::POST, "act") => self.ticket_act(f, n, req).await,
             _ => not_found(),
         }
@@ -4157,6 +4104,44 @@ impl App {
         } else {
             Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
         }
+    }
+
+    /// Refuses a press that was made as another person than the one signed
+    /// in now. A page names whom it was drawn for in
+    /// [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER); the cookie is
+    /// the browser's of the moment, so after a change of person in another
+    /// tab it would write as somebody else. Asked once, at the door,
+    /// for every request that is no read, so no press can be without it. The
+    /// header is no proof of anything and gives nobody a right: a press
+    /// without it, a program's among them, goes on as before. The sign-in's
+    /// own routes are no presses, and a call under `/annex/` comes from an
+    /// annex, whose person is in its session and not in a cookie. Nothing
+    /// else reads the header or sends it on: who somebody is, the session
+    /// says alone. Under the relay the answer is said as the relay's
+    /// `refused`, or the view would take it for the annex's own.
+    fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
+        let path = req.uri().path();
+        if matches!(*req.method(), Method::GET | Method::HEAD)
+            || path.starts_with("/auth/")
+            || path.starts_with("/annex/")
+        {
+            return None;
+        }
+        let named = req.headers().get(settings::view::annex::LOGIN_HEADER)?;
+        let login = self.login(req)?;
+        let same = named
+            .to_str()
+            .is_ok_and(|n| queue::login::same_login(n.trim(), &login));
+        (!same).then(|| {
+            let why = format!(
+                "You are signed in as {login} now, so nothing was posted. \
+                 Load the page again to go on as {login}."
+            );
+            if relay_route(path) {
+                return relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why);
+            }
+            error(StatusCode::CONFLICT, &why)
+        })
     }
 
     /// The landing site's origin, which names each factory's own site,
@@ -4475,11 +4460,6 @@ impl App {
             own: &own,
             presses: &presses,
             history: &history,
-            assistant: self.assistant.get().is_some(),
-            thinking: self
-                .assistant
-                .get()
-                .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
             has_answer: self.answer_of(f),
             asked,
         });
@@ -4579,6 +4559,21 @@ impl App {
         Ok(Asker { person })
     }
 
+    /// [`App::view_for`] after a press of `a` was written: a view that
+    /// cannot be built is then no refusal of the press.
+    async fn shown_after(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        a: &Asker,
+    ) -> Result<Value, Box<Response<Out>>> {
+        match self.view_for(t, setup, n, a).await {
+            Ok(v) => Ok(v),
+            Err(r) => Err(logbook::after_writing(r).await),
+        }
+    }
+
     /// The ticket page's JSON for `a`.
     async fn view_for(
         &self,
@@ -4642,312 +4637,19 @@ impl App {
         Ok(r.body)
     }
 
-    /// A message in the person's own chat about the ticket. It stays there
-    /// until they press "Add to logbook" on it.
-    async fn ticket_say<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        if let Err(r) = self.ticket_of(f, n) {
-            return *r;
-        }
-        let a = match self.asker(f, &req) {
-            Ok(a) => a,
-            Err(r) => return *r,
-        };
-        if let Err(r) = self.check_origin(&req) {
-            return *r;
-        }
-        let body = match read_body_up_to(req, SAY_BODY_MAX).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        match self.say_as(f, n, &a, &body).await {
-            Ok(v) => pressed(v),
-            Err(r) => *r,
-        }
-    }
-
-    /// [`App::ticket_say`] once the asker and the body are known.
-    async fn say_as(
-        self: &Arc<Self>,
-        f: &str,
-        n: &str,
-        a: &Asker,
-        body: &[u8],
-    ) -> Result<Value, Box<Response<Out>>> {
-        let (t, setup, n) = self.ticket_of(f, n)?;
-        let person = &a.person;
-        let v = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
-        let text = v["text"].as_str().map(str::trim).unwrap_or("").to_owned();
-        let sent = v["files"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        if text.is_empty() && sent.is_empty() {
-            return Err(refuse(StatusCode::BAD_REQUEST, "the message has no text"));
-        }
-        if text.chars().count() > ticket_chat::SAY_MAX {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
-            ));
-        }
-        if !sent.is_empty() && self.assistant.get().is_none() {
-            return Err(refuse(
-                StatusCode::BAD_REQUEST,
-                "files are read for the assistant, and it does not answer here",
-            ));
-        }
-        let files = match self.read_files(sent).await {
-            Ok(f) => f,
-            Err(e) => return Err(refuse(StatusCode::BAD_REQUEST, &e)),
-        };
-        match self.read_issue(t, setup, n, Age::Any).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
-        }
-        let at = now();
-        for file in &files {
-            if let Err(e) = self
-                .store
-                .chat_add(f, n, &person.login, at, ChatKind::File, file)
-            {
-                return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &e));
-            }
-        }
-        if !text.is_empty()
-            && let Err(e) = self
-                .store
-                .chat_add(f, n, &person.login, at, ChatKind::Say, &text)
-        {
-            return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &e));
-        }
-        self.wake_assistant(f, n, &person.login);
-        let _ = self
-            .board
-            .changes
-            .send(Change::Chat(f.to_owned(), n, person.login.clone()));
-        self.view_for(t, setup, n, a).await
-    }
-
-    /// The files of a message, each read to the text of its chat row, or
-    /// why one cannot be: every file is read before any is kept.
-    async fn read_files(&self, sent: &[Value]) -> Result<Vec<String>, String> {
-        use crate::attach::{self, Format};
-        use base64::Engine as _;
-        if sent.len() > attach::FILES_MAX {
-            return Err(format!(
-                "at most {} files on one message",
-                attach::FILES_MAX
-            ));
-        }
-        let mut total = 0usize;
-        let mut out = Vec::new();
-        for file in sent {
-            let raw_name = file["name"].as_str().unwrap_or("");
-            let Some(name) = attach::clean_name(raw_name) else {
-                return Err("a file has no name".to_owned());
-            };
-            let Some(format) = attach::format_of(&name) else {
-                return Err(format!("{name}: this kind of file is not taken"));
-            };
-            let bytes = file["data"]
-                .as_str()
-                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-                .ok_or_else(|| format!("{name}: the file did not arrive whole"))?;
-            if bytes.len() > attach::FILE_MAX {
-                return Err(format!(
-                    "{name}: a file is at most {} MB",
-                    attach::FILE_MAX >> 20
-                ));
-            }
-            total += bytes.len();
-            if total > attach::FILES_TOTAL {
-                return Err(format!(
-                    "the files of one message are at most {} MB",
-                    attach::FILES_TOTAL >> 20
-                ));
-            }
-            let (text, how) = match format {
-                Format::Image(mime) => {
-                    if !attach::image_matches(mime, &bytes) {
-                        return Err(format!("{name}: is not the image its name says"));
-                    }
-                    let Some(images) = self.images.get() else {
-                        return Err(format!("{name}: images cannot be read here"));
-                    };
-                    images
-                        .read(mime, &bytes)
-                        .await
-                        .map_err(|e| format!("{name}: {e}"))?
-                }
-                _ => {
-                    let read = bytes.clone();
-                    let text =
-                        tokio::task::spawn_blocking(move || attach::read_document(format, &read))
-                            .await
-                            .map_err(|_| format!("{name}: could not be read"))?
-                            .map_err(|e| format!("{name}: {e}"))?;
-                    (text, "read")
-                }
-            };
-            out.push(attach::row_text(&name, format, bytes.len(), how, &text));
-        }
-        Ok(out)
-    }
-
-    /// Starts the assistant on `login`'s chat about `n`, unless it is
-    /// answering there already: then that run sees the new message when its
-    /// turn ends.
-    fn wake_assistant(self: &Arc<Self>, f: &str, n: u64, login: &str) {
-        let Some(h) = self.assistant.get() else {
-            return;
-        };
-        let key = (f.to_owned(), n, login.to_owned());
-        if !lock(&h.busy).insert(key.clone()) {
-            return;
-        }
-        let app = Arc::clone(self);
-        tokio::spawn(async move { app.assistant_turns(key).await });
-    }
-
-    /// The newest message `login` wrote in their chat about `n`.
-    fn newest_say(&self, f: &str, n: u64, login: &str) -> Option<i64> {
-        let rows = self.store.chat(f, n, login).ok()?;
-        rows.iter()
-            .filter(|r| matches!(r.kind, ChatKind::Say | ChatKind::File))
-            .map(|r| r.id)
-            .max()
-    }
-
-    /// The assistant's turns in one chat: one, and another for a message
-    /// sent while it ran, up to [`ASSISTANT_TURNS`]. The chat is let go
-    /// under the same lock a new message takes, so none is missed.
-    async fn assistant_turns(self: Arc<Self>, key: (String, u64, String)) {
-        let Some(h) = self.assistant.get() else {
-            return;
-        };
-        let (f, n, login) = (key.0.as_str(), key.1, key.2.as_str());
-        for _ in 0..ASSISTANT_TURNS {
-            let answered = self.newest_say(f, n, login);
-            self.assistant_turn(h, f, n, login).await;
-            let mut busy = lock(&h.busy);
-            if self.newest_say(f, n, login) == answered {
-                busy.remove(&key);
-                drop(busy);
-                let _ = self
-                    .board
-                    .changes
-                    .send(Change::Chat(key.0.clone(), n, key.2.clone()));
-                return;
-            }
-            drop(busy);
-            let _ = self
-                .board
-                .changes
-                .send(Change::Chat(key.0.clone(), n, key.2.clone()));
-        }
-        lock(&h.busy).remove(&key);
-        let _ = self
-            .board
-            .changes
-            .send(Change::Chat(key.0.clone(), n, key.2.clone()));
-    }
-
-    /// One turn of the assistant, kept as rows of the person's own chat:
-    /// its answer and the presses it proposed. Nothing else is written.
-    async fn assistant_turn(&self, h: &Helper, f: &str, n: u64, login: &str) {
-        let Ok(_place) = h.places.acquire().await else {
-            return;
-        };
-        let Some(t) = self.tickets.get() else {
-            return;
-        };
-        let Some(setup) = t.setups.get(f) else {
-            return;
-        };
-        // A turn never fails for want of its skills: without them, it runs
-        // on the assistant's own rules.
-        let shaping = match self.floor_skills(f, factory_api::ChatHost::Assistant).await {
-            Ok(s) => s.shaping(assistant::SKILL_BYTES),
-            Err(e) => {
-                eprintln!("industry-workshop: {f}: #{n}: no plugin skills this turn: {e}");
-                factory_api::Shaping::default()
-            }
-        };
-        let (shaped, labels) = match self.store.chat(f, n, login) {
-            Ok(rows) => assistant::shaped(&shaping, &rows),
-            // A chat that cannot be read may hold shaped rows.
-            Err(_) => (true, vec![assistant::SOME_PLUGIN.to_owned()]),
-        };
-        let reply = match self.ticket_view(t, setup, n, login, Age::Recent).await {
-            Ok((mut view, i, _)) => {
-                // The ticket's whole text, so a proposed change starts from it.
-                view["text"] = json!(issue_text(&i));
-                let reads = PageReads {
-                    app: self,
-                    t,
-                    setup,
-                    runs: h.runs.get(f),
-                };
-                let scope = assistant::Scope {
-                    number: n,
-                    now: now(),
-                };
-                assistant::turn(&*h.ask, &reads, &scope, &view, &shaping.section, shaped).await
-            }
-            Err(_) => Err("the ticket could not be read".to_owned()),
-        };
-        let reply = reply.unwrap_or_else(|e| {
-            eprintln!("industry-workshop: {f}: #{n}: assistant: {e}");
-            assistant::Reply {
-                text: assistant::NO_ANSWER.to_owned(),
-                proposals: Vec::new(),
-                edit: None,
-            }
-        });
-        let at = now();
-        let mut kept = Ok(0);
-        if !reply.text.is_empty() {
-            kept = self.store.chat_answer(f, n, login, at, &reply.text, shaped);
-        }
-        for a in &reply.proposals {
-            let Ok(json) = serde_json::to_string(a) else {
-                continue;
-            };
-            kept = kept.and_then(|_| {
-                self.store
-                    .chat_turn(f, n, login, at, ChatKind::Propose, &json, shaped)
-            });
-        }
-        if let Some(edit) = reply.edit
-            && let Ok(json) = serde_json::to_string(&assistant::KeptEdit {
-                edit,
-                shaped_with: labels,
-            })
-        {
-            kept = kept.and_then(|_| {
-                self.store
-                    .chat_turn(f, n, login, at, ChatKind::Propose, &json, shaped)
-            });
-        }
-        if let Err(e) = kept {
-            eprintln!("industry-workshop: {f}: #{n}: assistant: {e}");
-        }
-    }
-
     /// A press on the ticket page: written to GitHub as the person who
     /// pressed, once the server has read the ticket afresh and found the
     /// press may be made. A ticket that is worked on, waits, or changed since
     /// the page was drawn is refused with the page's own words.
-    async fn ticket_act<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    async fn ticket_act<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Err(r) = self.ticket_of(f, n) {
-            return *r;
-        }
+        let number = match self.ticket_of(f, n) {
+            Ok((_, _, number)) => number,
+            Err(r) => return *r,
+        };
         let a = match self.asker(f, &req) {
             Ok(a) => a,
             Err(r) => return *r,
@@ -4955,14 +4657,22 @@ impl App {
         if let Err(r) = self.check_origin(&req) {
             return *r;
         }
-        let body = match read_body(req).await {
+        let body = match read_body_up_to(req, logbook::ACT_BODY_MAX).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
         let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a press");
         };
-        match self.act_as(f, n, &a, asked).await {
+        let done = if asked["kind"] == "log" {
+            self.press_logbook(f, number, a, &asked).await
+        } else if body.len() > BODY_MAX {
+            // Only the logbook's text is longer than any other body.
+            Err(refuse(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG))
+        } else {
+            self.act_as(f, n, &a, asked).await
+        };
+        match done {
             Ok(v) => pressed(v),
             Err(r) => *r,
         }
@@ -4978,7 +4688,6 @@ impl App {
     ) -> Result<Value, Box<Response<Out>>> {
         let (t, setup, n) = self.ticket_of(f, n)?;
         let person = &a.person;
-        let login = person.login.as_str();
         if asked.get("by").is_some() {
             let ask = serde_json::from_value::<ticket_chat::AnswerBody>(asked)
                 .map_err(|_| refuse(StatusCode::BAD_REQUEST, "the body is not a press"))
@@ -4987,85 +4696,28 @@ impl App {
                         .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
                 })?;
             self.answer_routed(t, setup, n, person, &ask).await?;
-            return self.view_for(t, setup, n, a).await;
+            return self.shown_after(t, setup, n, a).await;
         }
-        // "Add to logbook" names a message of the person's own chat: one
-        // they wrote or an answer of the assistant. The page shows it in a
-        // dialog first, and the text posted is what the person left there,
-        // as theirs. Without text of its own the press posts the row as kept.
-        let mut logs = None;
-        let action = if asked["kind"] == "log" {
-            let Some(id) = asked["row"].as_i64() else {
-                return Err(refuse(
-                    StatusCode::BAD_REQUEST,
-                    "the press names no message",
-                ));
-            };
-            let edited = match &asked["text"] {
-                Value::Null => None,
-                Value::String(t) if t.chars().count() <= LOG_MAX => Some(t.clone()),
-                Value::String(_) => {
-                    return Err(refuse(
-                        StatusCode::BAD_REQUEST,
-                        &format!(
-                            "That is too long for one comment on {}.",
-                            port_site::entry::label()
-                        ),
-                    ));
-                }
-                _ => return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press")),
-            };
-            match self.store.chat_row(f, n, login, id) {
-                Ok(Some(r)) if r.logged.is_none() && r.shaped => {
-                    return Err(refuse(StatusCode::CONFLICT, ticket_parts::SHAPED_NO_LOG));
-                }
-                Ok(Some(r))
-                    if r.logged.is_none()
-                        && (r.kind == ChatKind::Say
-                            || (r.kind == ChatKind::Assistant
-                                && r.text != workshop_sync::assistant::NO_ANSWER)) =>
-                {
-                    logs = Some(r.id);
-                    queue::ticket::Action::Log {
-                        text: edited.unwrap_or(r.text),
-                    }
-                }
-                Ok(Some(r)) if r.logged.is_none() => {
-                    return Err(refuse(
-                        StatusCode::CONFLICT,
-                        "That message cannot be posted.",
-                    ));
-                }
-                Ok(Some(_)) => {
-                    return Err(refuse(
-                        StatusCode::CONFLICT,
-                        "That message is in the logbook already.",
-                    ));
-                }
-                Ok(None) => return Err(Box::new(not_found())),
-                Err(e) => return Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, &e)),
+        // An answer is the press with `by`, above: `{"kind": "answer"}`
+        // alone names no word and is no press. The logbook's has its own
+        // path, [`App::press_logbook`].
+        let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
+            Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
+            | Err(_) => {
+                return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press"));
             }
-        } else {
-            // An answer is the press with `by`, above: `{"kind": "answer"}`
-            // alone names no word and is no press.
-            match serde_json::from_value::<queue::ticket::Action>(asked) {
-                Ok(queue::ticket::Action::Log { .. } | queue::ticket::Action::Answer { .. })
-                | Err(_) => {
-                    return Err(refuse(StatusCode::BAD_REQUEST, "the body is not a press"));
-                }
-                Ok(a) => a,
-            }
+            Ok(a) => a,
         };
         // The page's press reads the cut itself, as the ticket page does.
-        self.press_on(t, setup, n, person, &action, logs, None, |_| Ok(()))
+        self.press_on(t, setup, n, person, &action, None, |_| Ok(()))
             .await?;
-        self.view_for(t, setup, n, a).await
+        self.shown_after(t, setup, n, a).await
     }
 
     /// `action` on ticket `n` as `person`, with every check the ticket page
     /// makes, written to GitHub with their token: the one path of a press,
     /// so the millwright and every page see an ordinary person's press,
-    /// whoever sent it. `logs` is the chat row a logbook press posts.
+    /// whoever sent it.
     /// `check` sees the issue as just read, before anything is decided from
     /// it. `gate_cut` is the cut this press was let through on where a
     /// route read it already: Some says that read binds this press, and the
@@ -5079,7 +4731,6 @@ impl App {
         n: u64,
         person: &auth::Person,
         action: &queue::ticket::Action,
-        logs: Option<i64>,
         gate_cut: Option<Option<ticket_chat::Cut>>,
         check: impl FnOnce(&WorkItem) -> Result<(), Box<Response<Out>>>,
     ) -> Result<String, Box<Response<Out>>> {
@@ -5109,10 +4760,9 @@ impl App {
             None => self.cut_of(f, n, login, action)?,
         };
         if let Some(cut) = cut {
-            self.take_cut(f, n, login, &cut)?;
-            return self
-                .finish_cut(t, setup, n, person, &cut, &issue, logs)
-                .await;
+            self.take_cut(f, n, login, &cut)
+                .map_err(logbook::may_be_posted)?;
+            return self.finish_cut(t, setup, n, person, &cut, &issue).await;
         }
         let step = self.state_refusal(f, n, setup, &issue, action, login)?;
         if let queue::ticket::Action::Top = action
@@ -5120,7 +4770,7 @@ impl App {
         {
             return Err(r);
         }
-        self.write_press(t, setup, n, person, action, &step, None, logs)
+        self.write_press(t, setup, n, person, action, &step, None)
             .await
     }
 
@@ -5281,7 +4931,7 @@ impl App {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
         }
-        self.keep_press(t, f, n, login, &action, None, None);
+        self.keep_press(t, f, n, login, &action, None);
         Ok(())
     }
 
@@ -5313,9 +4963,7 @@ impl App {
         // by the one press that takes its cut.
         if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
             self.take_cut(f, n, &person.login, &cut)?;
-            let url = self
-                .finish_cut(t, setup, n, person, &cut, &issue, None)
-                .await?;
+            let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
             return Ok((url, ticket_chat::pressed(action, &person.login)));
         }
         // Whether the number a duplicate names is a ticket, read only when
@@ -5347,7 +4995,7 @@ impl App {
         )
         .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
         let url = self
-            .write_press(t, setup, n, person, action, &closed.step, *of, None)
+            .write_press(t, setup, n, person, action, &closed.step, *of)
             .await?;
         Ok((url, closed.said))
     }
@@ -5398,7 +5046,6 @@ impl App {
         action: &queue::ticket::Action,
         step: &queue::ticket::Step,
         of: Option<u64>,
-        logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
         let Some(step) = ticket_chat::port_step(step, of) else {
             return Err(refuse(
@@ -5406,7 +5053,7 @@ impl App {
                 "the press names a label or a ticket the workshop cannot write",
             ));
         };
-        self.send_press(t, setup, n, person, action, step, None, logs)
+        self.send_press(t, setup, n, person, action, step, None)
             .await
     }
 
@@ -5462,7 +5109,6 @@ impl App {
     /// again whole. Neither the state nor the rule is asked again: the
     /// press was decided when it was first pressed, and the half-applied
     /// state it left must not refuse its end.
-    #[allow(clippy::too_many_arguments)]
     async fn finish_cut(
         &self,
         t: &Tickets,
@@ -5471,15 +5117,13 @@ impl App {
         person: &auth::Person,
         cut: &ticket_chat::Cut,
         issue: &WorkItem,
-        logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
-        let step = if cut.noted(issue, &person.login) {
-            cut.finish()
-        } else {
-            cut.again()
-        };
-        self.send_press(t, setup, n, person, &cut.action, step, Some(cut), logs)
-            .await
+        let noted = cut.noted(issue, &person.login);
+        let step = if noted { cut.finish() } else { cut.again() };
+        let done = self
+            .send_press(t, setup, n, person, &cut.action, step, Some(cut))
+            .await;
+        done.map_err(|r| if noted { logbook::may_be_posted(r) } else { r })
     }
 
     /// Sends `step` of `action` as `person` and keeps what came of it: a
@@ -5498,7 +5142,6 @@ impl App {
         action: &queue::ticket::Action,
         step: tehas_ports::Step,
         base: Option<&ticket_chat::Cut>,
-        logs: Option<i64>,
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
@@ -5532,7 +5175,7 @@ impl App {
             ticket_port::Pressed::Unsure(o) => {
                 keep(ticket_chat::Cut::of(action, &step, &[], None, started));
                 t.read.forget(&(f.to_owned(), n));
-                return Err(failed(
+                return Err(logbook::may_be_posted(failed(
                     &o,
                     format!(
                         "{} {} did not say whether the note was posted. Press it again: \
@@ -5540,7 +5183,7 @@ impl App {
                         ticket_port::says(&o),
                         port_site::entry::label()
                     ),
-                ));
+                )));
             }
             ticket_port::Pressed::Cut {
                 link,
@@ -5549,8 +5192,8 @@ impl App {
                 why,
             } => {
                 keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
-                self.keep_cut(t, (f, n), login, action, link.as_deref(), logs);
-                return Err(failed(
+                self.keep_cut(t, (f, n), login, action, link.as_deref());
+                return Err(logbook::may_be_posted(failed(
                     &why,
                     format!(
                         "{} took part of the press and stopped: {} Press it again to \
@@ -5558,7 +5201,7 @@ impl App {
                         port_site::entry::label(),
                         ticket_port::says(&why)
                     ),
-                ));
+                )));
             }
         };
         if let Err(e) = self.store.clear_cut(f, n, login) {
@@ -5571,7 +5214,6 @@ impl App {
             login,
             action,
             Some(url.as_str()).filter(|u| !u.is_empty()),
-            logs,
         );
         Ok(url)
     }
@@ -5586,17 +5228,12 @@ impl App {
         login: &str,
         action: &queue::ticket::Action,
         url: Option<&str>,
-        logs: Option<i64>,
     ) {
         let words = format!("{} (cut short)", ticket_chat::pressed(action, login));
         let kept = self
             .store
             .chat_add(f, n, login, now(), ChatKind::Press, &words)
-            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
-            .and_then(|()| match (logs, url) {
-                (Some(id), Some(u)) => self.store.chat_logged(id, u),
-                _ => Ok(()),
-            });
+            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)));
         if let Err(e) = kept {
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
@@ -5609,7 +5246,7 @@ impl App {
 
     /// The tail of every press once the factory or GitHub has it: the press
     /// in the chats about ticket `n`, logged at `url` when it posted a
-    /// comment (and the chat row `logs` with it), what now waits, and every
+    /// comment, what now waits, and every
     /// page told.
     #[allow(clippy::too_many_arguments)]
     fn keep_press(
@@ -5620,18 +5257,13 @@ impl App {
         login: &str,
         action: &queue::ticket::Action,
         url: Option<&str>,
-        logs: Option<i64>,
     ) {
         let at = now();
         let words = ticket_chat::pressed(action, login);
         let kept = self
             .store
             .chat_add(f, n, login, at, ChatKind::Press, &words)
-            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)))
-            .and_then(|()| match (logs, url) {
-                (Some(id), Some(u)) => self.store.chat_logged(id, u),
-                _ => Ok(()),
-            });
+            .and_then(|id| url.map_or(Ok(()), |u| self.store.chat_logged(id, u)));
         if let Err(e) = kept {
             // The press is made; only the chat's copy of it is lost.
             eprintln!("industry-workshop: {f}: #{n}: {e}");
@@ -5768,7 +5400,6 @@ impl App {
                     () = tx.closed() => return,
                     r = changes.recv() => match r {
                         Ok(Change::Ticket(g, m)) => g == f && m == n,
-                        Ok(Change::Chat(g, m, who)) => g == f && m == n && who == login,
                         Ok(Change::Queue(g)) => g == f,
                         Ok(_) => false,
                         Err(broadcast::error::RecvError::Lagged(_)) => true,
@@ -5831,8 +5462,6 @@ impl App {
             domain: domain.map(str::to_owned),
             usage: self.usage_view(|view, _| usage::section(view)),
             activity,
-            // The pinned Interface still takes the panel, which is gone.
-            achievements: String::new(),
             login: login.clone(),
             line: status.as_ref().map(|s| ui::line_rows(s, at)),
             obeya: self.obeya.get().map(|o| ui::ObeyaLinks {
@@ -5863,8 +5492,6 @@ impl App {
             pages::factory(
                 name,
                 &self.factory_view(name, usage::section),
-                // The achievements, which the pinned Interface still takes.
-                "",
                 self.milestone_setup(name).is_some(),
                 Some(&shell),
             ),
@@ -6594,16 +6221,15 @@ where
     read_body_up_to(req, BODY_MAX).await
 }
 
-/// A message of the ticket chat with its files, base64 in JSON: the files'
-/// bytes and a third more, and room for the text.
-pub(crate) const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
+/// What a body over its bound is told.
+const TOO_BIG: &str = "the request is too big";
 
 async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
 where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
+    let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG);
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)

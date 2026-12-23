@@ -2327,7 +2327,7 @@ fn the_unit_runs_serve_as_millwright() {
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
              --keys /var/lib/industry-workshop-keys --user millwright \
-             --pi /usr/local/bin/pi --gate gate --relay http://127.0.0.1:47810 \
+             --pi /usr/local/bin/pi --gate gate \
              --agent /run/industry-agent.sock \
              --memory /var/lib/industry-workshop-agent/memory/memory.db\n"
         ),

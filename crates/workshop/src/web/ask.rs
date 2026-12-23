@@ -298,6 +298,137 @@ pub(crate) fn fault_said(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The workshop with `jules` signed in and an annex behind it whose door
+    /// keeps what it hears.
+    struct Named {
+        app: std::sync::Arc<crate::web::App>,
+        id: String,
+        heard: std::sync::Arc<Mutex<Vec<String>>>,
+        _dir: testing::TestDir,
+    }
+
+    impl Named {
+        async fn new() -> Named {
+            use crate::web::{App, ViewListAnnexes};
+            use std::sync::Arc;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let door = listener.local_addr().unwrap();
+            let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+            let keep = Arc::clone(&heard);
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = listener.accept().await {
+                    let (mut head, mut some) = (Vec::new(), [0u8; 512]);
+                    while !head.ends_with(b"{}") {
+                        match s.read(&mut some).await {
+                            Ok(n) if n > 0 => head.extend_from_slice(&some[..n]),
+                            _ => break,
+                        }
+                    }
+                    lock(&keep).push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                              Content-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                }
+            });
+
+            let dir = testing::TestDir::new("workshop-named");
+            let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+            let (notify, _) = tokio::sync::broadcast::channel(16);
+            let app = App::new(Arc::new(store), notify, Vec::new());
+            let auth = Arc::new(workshop_auth::Auth::new(workshop_auth::Sites {
+                origin: "http://industry.tehas".to_owned(),
+            }));
+            app.sign_in_with(Arc::clone(&auth));
+            app.obeya_with(
+                ObeyaAccess::new("https://plant.example.org".to_owned(), "key".to_owned())
+                    .with_door(door),
+            );
+            app.view_list_annexes(ViewListAnnexes::serving(&[(
+                settings::view::annex::NAME,
+                "v2.0.0",
+            )]));
+            let jules = workshop_auth::Person::new("jules".into(), "tok-jules".into());
+            let id = auth.session_for(jules, net::now()).unwrap();
+            Named {
+                app,
+                id,
+                heard,
+                _dir: dir,
+            }
+        }
+
+        /// A press at `path` that names `person`, or nobody: its status and
+        /// what it says for the relay.
+        async fn press(&self, path: &str, person: Option<&str>) -> (u16, Option<String>) {
+            use settings::view::annex::{LOGIN_HEADER, RELAY_HEADER};
+            let mut req = Request::post(path)
+                .header(header::HOST, "industry.tehas")
+                .header(header::ORIGIN, "http://industry.tehas")
+                .header(
+                    header::COOKIE,
+                    format!("{}={}", workshop_auth::COOKIE, self.id),
+                )
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(RELAY_HEADER, "call")
+                .header(super::super::relay::METHOD_HEADER, "POST");
+            if let Some(person) = person {
+                req = req.header(LOGIN_HEADER, person);
+            }
+            let req = req.body(axum::body::Body::from("{}")).unwrap();
+            let got = std::sync::Arc::clone(&self.app).ask_door(req).await;
+            let word = got.headers().get(RELAY_HEADER);
+            let word = word.map(|w| w.to_str().unwrap().to_owned());
+            (got.status().as_u16(), word)
+        }
+    }
+
+    const DRAFTS: &str = "/relay/obeya/f/acme-web/drafts";
+
+    /// A call through the relay that names nobody goes on as it did before
+    /// there was such a header: the annex knows the person from the session.
+    #[tokio::test]
+    async fn a_relayed_press_that_names_nobody_reaches_the_annex() {
+        let r = Named::new().await;
+        assert_eq!(r.press(DRAFTS, None).await, (200, None));
+        let heard = lock(&r.heard).clone();
+        assert_eq!(heard.len(), 1);
+        assert!(heard[0].starts_with("post /api/f/acme-web/drafts "));
+        let session = format!("\r\n{}: ", crate::web::SESSION_HEADER);
+        assert!(heard[0].contains(&session));
+    }
+
+    /// A relayed press for another person is refused in the relay's own
+    /// word, so the view does not take the 409 for the annex's, and the
+    /// annex is asked nothing. Outside the relay the 409 has no such word.
+    #[tokio::test]
+    async fn a_relayed_press_for_another_person_is_the_relays_refusal() {
+        let r = Named::new().await;
+        let refused = Some("refused".to_owned());
+        assert_eq!(r.press(DRAFTS, Some("teammate")).await, (409, refused));
+        let act = "/api/acme-web/ticket/1/act";
+        assert_eq!(r.press(act, Some("teammate")).await, (409, None));
+        assert!(lock(&r.heard).is_empty());
+    }
+
+    /// The header in which a page's press names its person stays at the
+    /// workshop's door: a relayed write goes on to the annex without it.
+    #[tokio::test]
+    async fn the_named_person_of_a_press_does_not_reach_the_annex() {
+        let r = Named::new().await;
+        assert_eq!(r.press(DRAFTS, Some("JuLes")).await, (200, None));
+        let heard = lock(&r.heard).clone();
+        assert_eq!(heard.len(), 1);
+        for gone in [settings::view::annex::LOGIN_HEADER, "jules"] {
+            assert!(!heard[0].contains(gone), "{gone}: {}", heard[0]);
+        }
+    }
     use crate::web::asker;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -151,9 +151,6 @@
 //!                                # that window must be at least 49491
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
-//! vision_model = "qwen3.8-vl"    # optional, a model of models.json whose input
-//!                                # has "image": it reads images attached in the
-//!                                # ticket chats; unset, OCR reads them alone
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
@@ -951,9 +948,6 @@ pub struct Workshop {
     pub shift_context_tokens: u64,
     pub model: String,
     pub pool: String,
-    /// The model that reads an image attached in a ticket chat, through
-    /// `pool`, when set. OCR reads it when this is unset or does not answer.
-    pub vision_model: Option<String>,
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
@@ -1599,7 +1593,8 @@ pub(crate) struct Model {
     #[serde(rename = "contextWindow")]
     pub context_window: Option<u64>,
     /// What the model reads, as pi names it: "text", and "image" for one
-    /// that sees images. Unset is text only.
+    /// that sees images. Unset is text only. Industry decides nothing by it:
+    /// it is held to its shape, a list of words, and passed on as written.
     #[serde(default)]
     pub input: Vec<String>,
 }
@@ -1618,17 +1613,6 @@ impl Models {
         self.providers
             .values()
             .any(|p| p.models.iter().any(|m| m.id == id))
-    }
-
-    /// Whether `id` reads images under every provider that has it.
-    pub(crate) fn sees_images(&self, id: &str) -> bool {
-        let mut found = self
-            .providers
-            .values()
-            .flat_map(|p| p.models.iter())
-            .filter(|m| m.id == id)
-            .peekable();
-        found.peek().is_some() && found.all(|m| m.input.iter().any(|i| i == "image"))
     }
 
     /// The `contextWindow` of a model. An id under several providers gives
@@ -2607,7 +2591,11 @@ struct WorkshopFile {
     shift_context_tokens: Option<u64>,
     model: String,
     pool: String,
-    vision_model: Option<String>,
+    /// The model that read an image attached in a ticket chat, up to 2.2
+    /// (#3129). Deprecated: ignored through 2.x, for removal in v3.0.
+    #[serde(rename = "vision_model")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_vision_model: Gone,
     url: Option<String>,
     tickets: Option<String>,
     /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
@@ -2632,7 +2620,7 @@ struct WorkshopFile {
 }
 
 /// `WorkshopFile`'s ignored keys.
-const WORKSHOP_FILE_GONE: [Ignored; 3] = [
+const WORKSHOP_FILE_GONE: [Ignored; 4] = [
     (
         "host_label",
         "every factory's host site is <factory>-host.<suffix>",
@@ -2643,6 +2631,11 @@ const WORKSHOP_FILE_GONE: [Ignored; 3] = [
         "2.0 has no terminal chat; where it was true, no terminal signs in to a factory's site \
          any more",
         IGNORED_TAIL,
+    ),
+    (
+        "vision_model",
+        "2.3 has no chat about a ticket",
+        IGNORED_TAIL_2_2,
     ),
     ("wizard", WIZARD_WHY, IGNORED_TAIL_2_0),
 ];
@@ -4747,9 +4740,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         let mut uses: Vec<(&str, &str, &str)> = Vec::new();
         if let Some(w) = &workshop {
             uses.push(("workshop model", &w.pool, &w.model));
-            if let Some(v) = &w.vision_model {
-                uses.push(("workshop vision_model", &w.pool, v));
-            }
         }
         if let Some(m) = &millwright {
             uses.push(("millwright model", &m.pool, &m.model));
@@ -6559,17 +6549,6 @@ fn workshop(
                     c.pool
                 ));
             }
-            if let (Some(v), Some(m)) = (&c.vision_model, &g.catalog) {
-                if !m.has(v) {
-                    problems.push(format!(
-                        "industry.toml: workshop vision_model {v:?} is not a model in {MODELS}"
-                    ));
-                } else if !m.sees_images(v) {
-                    problems.push(format!(
-                        "industry.toml: workshop vision_model {v:?} has no \"image\" in its input in {MODELS}"
-                    ));
-                }
-            }
             // Without a catalog, models.json's own problem is the only one.
             match &g.catalog {
                 None => {}
@@ -6666,7 +6645,6 @@ fn workshop(
         shift_context_tokens,
         model: c.model,
         pool: c.pool,
-        vision_model: c.vision_model,
         url: c.url,
         tickets,
         annexes: c.annexes,

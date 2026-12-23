@@ -1,0 +1,259 @@
+//! "Add to logbook" on the ticket page: the text of the logbook's box,
+//! posted on the ticket as the person who pressed (tehas-app/tehas-industry#3129).
+//!
+//! The box says "not posted" for an answer below 500, and the person then
+//! posts again. So once a comment is written, or may be, no answer of this
+//! press is below 500 but its success, and a press sent again under the same
+//! key posts nothing more.
+
+use super::*;
+use workshop_sync::CommentKey;
+
+/// The body of a press: a text of [`LOG_MAX`] characters as JSON, each at
+/// most a pair of `\uXXXX`, and [`BODY_MAX`] for the rest of it.
+pub(super) const ACT_BODY_MAX: usize = LOG_MAX * 12 + BODY_MAX;
+
+/// What a press of the page before 2.3 is told, which names a message of the
+/// ticket chat that has gone.
+const OLD_PAGE: &str = "This page is from before an update. Load it again, then write to the \
+     logbook in its box.";
+/// What a press is told whose comment may still be on its way.
+const ON_ITS_WAY: &str = "The comment is still on its way.";
+/// What a press is told whose comment is on the ticket, when the ticket
+/// cannot be shown after it.
+const POSTED_UNSEEN: &str = "The comment is posted, but the ticket could not be shown again.";
+
+/// Marks the answer of a press whose note may be on the ticket although the
+/// press failed. It stays in the server.
+#[derive(Clone, Copy)]
+struct MayBePosted;
+
+/// `r`, the refusal of a press whose note may be on the ticket.
+pub(super) fn may_be_posted(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
+    r.extensions_mut().insert(MayBePosted);
+    r
+}
+
+/// The refusal `r` as said after something was written: never below 500, for
+/// a page reads that as "nothing was posted".
+pub(super) async fn after_writing(r: Box<Response<Out>>) -> Box<Response<Out>> {
+    if !r.status().is_client_error() {
+        return r;
+    }
+    let why = refusal(*r).await;
+    let why = why["error"].as_str().unwrap_or(POSTED_UNSEEN);
+    refuse(StatusCode::BAD_GATEWAY, why)
+}
+
+/// The box's text and its key, read from the press.
+struct Comment {
+    text: String,
+    /// The key as [`Store::claim`] keeps it.
+    key: Option<String>,
+}
+
+/// `key` of the box as the store keeps it, beside the keys of Obeya's
+/// comments. It begins with a space, which a key of Obeya's never does, since
+/// those are trimmed: neither can be taken for the other. The text is part of
+/// it, so another text under the same key is another comment.
+fn kept_key(key: &str, text: &str) -> String {
+    use sha2::Digest;
+    let text = sha2::Sha256::digest(text.as_bytes());
+    let text: String = text.iter().map(|b| format!("{b:02x}")).collect();
+    format!(" logbook {key} {text}")
+}
+
+impl Comment {
+    fn read(asked: &Value) -> Result<Comment, Box<Response<Out>>> {
+        let bad = |why: &str| refuse(StatusCode::BAD_REQUEST, why);
+        if asked.get("row").is_some() {
+            return Err(bad(OLD_PAGE));
+        }
+        let Some(text) = asked["text"].as_str().map(str::trim) else {
+            return Err(bad("the body is not a press"));
+        };
+        if text.is_empty() {
+            return Err(bad("There is nothing to add to the logbook."));
+        }
+        if text.chars().count() > LOG_MAX {
+            return Err(bad(&format!(
+                "That is too long for one comment on {}.",
+                port_site::entry::label()
+            )));
+        }
+        let key = match asked.get("key") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(k)) => match k.trim() {
+                "" => return Err(bad("The comment key is empty.")),
+                k if k.len() > obeya::COMMENT_KEY_MAX => {
+                    return Err(bad("That is too long for one comment key."));
+                }
+                k => Some(kept_key(k, text)),
+            },
+            Some(_) => return Err(bad("The comment key is not a word.")),
+        };
+        Ok(Comment {
+            text: text.to_owned(),
+            key,
+        })
+    }
+}
+
+impl App {
+    /// The press of the logbook's box, `{"kind": "log", "text", "key"?}`, on
+    /// ticket `n` of `f` as `a`. It runs to its end whatever becomes of the
+    /// connection, so a comment that was posted is known under its key when
+    /// the person, who saw no answer, presses again.
+    pub(super) async fn press_logbook(
+        self: Arc<Self>,
+        f: &str,
+        n: u64,
+        a: Asker,
+        asked: &Value,
+    ) -> Result<Value, Box<Response<Out>>> {
+        let comment = Comment::read(asked)?;
+        let f = f.to_owned();
+        let press = async move { self.log_whole(&f, n, &a, comment).await };
+        tokio::spawn(press).await.unwrap_or_else(|_| {
+            // The panic's own words may hold the person's text.
+            eprintln!("industry-workshop: a press of the logbook's box ended early");
+            Err(refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The press was cut short.",
+            ))
+        })
+    }
+
+    async fn log_whole(
+        &self,
+        f: &str,
+        n: u64,
+        a: &Asker,
+        c: Comment,
+    ) -> Result<Value, Box<Response<Out>>> {
+        let (t, setup, n) = self.ticket_of(f, &n.to_string())?;
+        let f = setup.factory.as_str();
+        let login = a.person.login.as_str();
+        // A key that posted is answered from what was kept, whatever has
+        // become of the ticket since, and posts nothing more.
+        let posted = match &c.key {
+            Some(key) => matches!(
+                self.key_claim(f, n, login, key, true).await?,
+                CommentKey::Posted(_)
+            ),
+            None => false,
+        };
+        // The page shows the ticket to those who may read its repository,
+        // and so does the answer of a press.
+        if let Some(r) = self.press_gate(&a.person, f).await {
+            let r = Box::new(r);
+            return Err(if posted { after_writing(r).await } else { r });
+        }
+        if !posted {
+            self.log_once(t, setup, n, &a.person, &c).await?;
+        }
+        match self.view_for(t, setup, n, a).await {
+            Ok(v) => Ok(v),
+            Err(r) => {
+                eprintln!(
+                    "industry-workshop: {f}: #{n}: read after a comment: {}",
+                    r.status()
+                );
+                Err(refuse(StatusCode::BAD_GATEWAY, POSTED_UNSEEN))
+            }
+        }
+    }
+
+    /// Posts `c` on `n`, once for its key. A press that wrote nothing leaves
+    /// the key free for the next. One that may have written keeps it, and the
+    /// next press of the same text looks for the note on the ticket first
+    /// ([`ticket_chat::Cut::noted`]). A press that ended without any word,
+    /// as when the workshop was stopped, holds its key for
+    /// [`ticket_chat::PENDING_STALE`]; after that the same key posts.
+    async fn log_once(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        c: &Comment,
+    ) -> Result<(), Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let login = person.login.as_str();
+        let action = queue::ticket::Action::Log {
+            text: c.text.clone(),
+        };
+        let cut = self.cut_of(f, n, login, &action)?;
+        if let Some(key) = &c.key {
+            match self.key_claim(f, n, login, key, false).await? {
+                CommentKey::Posted(_) => return Ok(()),
+                CommentKey::Pending if cut.is_none() => {
+                    return Err(refuse(StatusCode::SERVICE_UNAVAILABLE, ON_ITS_WAY));
+                }
+                CommentKey::Pending | CommentKey::Claimed => {}
+            }
+        }
+        let done = self
+            .press_on(t, setup, n, person, &action, Some(cut), |_| Ok(()))
+            .await;
+        let kept = |done: Result<(), String>| {
+            if let Err(e) = done {
+                eprintln!("industry-workshop: {f}: #{n}: the comment key: {e}");
+            }
+        };
+        match done {
+            Ok(url) => {
+                if let Some(key) = &c.key {
+                    kept(self.store.record(f, n, login, key, &url));
+                }
+                Ok(())
+            }
+            Err(r)
+                if r.extensions().get::<MayBePosted>().is_some()
+                    || self.cut_of(f, n, login, &action)?.is_some() =>
+            {
+                Err(after_writing(r).await)
+            }
+            Err(r) => {
+                if let Some(key) = &c.key {
+                    kept(self.store.release(f, n, login, key));
+                }
+                Err(r)
+            }
+        }
+    }
+
+    /// [`Store::claim`] on a thread of its own, since it can wait for the
+    /// write lock.
+    async fn key_claim(
+        &self,
+        f: &str,
+        n: u64,
+        login: &str,
+        key: &str,
+        peek: bool,
+    ) -> Result<CommentKey, Box<Response<Out>>> {
+        let store = Arc::clone(&self.store);
+        let (f, login, key) = (f.to_owned(), login.to_owned(), key.to_owned());
+        tokio::task::spawn_blocking(move || store.claim(&f, n, &login, &key, now(), peek))
+            .await
+            .unwrap_or_else(|_| Err("store: the comment key was not read".to_owned()))
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Obeya's keys are trimmed before they are kept, so none is a key of
+    /// the box, and one key with two texts is two comments.
+    #[test]
+    fn a_key_of_the_box_is_never_one_of_obeyas() {
+        let kept = kept_key("log-1", "One");
+        assert_ne!(kept.trim(), kept);
+        assert_ne!(kept, kept_key("log-1", "Two"));
+        assert_eq!(kept, kept_key("log-1", "One"));
+        assert!(!kept.contains("One"), "{kept}");
+    }
+}

@@ -353,7 +353,7 @@ fn planning_a_question_waits() {
     assert_eq!(what(&v), "Waiting on an answer.");
     let text = v["detail"].to_string();
     assert!(
-        text.contains("The plan has one open question, in the chat below."),
+        text.contains("The plan has one open question. Answer it."),
         "{text}"
     );
 }
@@ -587,9 +587,7 @@ fn stopped_in_production() {
         "history gives no round limit, so none is guessed"
     );
     assert!(
-        v["detail"]
-            .to_string()
-            .contains("retry or change it from the chat"),
+        v["detail"].to_string().contains("retry or change it"),
         "{v}"
     );
     assert_eq!(v["detail"]["ticks"], Value::Null, "no tick row");

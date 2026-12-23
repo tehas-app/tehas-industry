@@ -741,6 +741,7 @@ header x-industry-annex
 header x-industry-annex-key
 header x-industry-apis
 header x-industry-framed
+header x-industry-login
 header x-industry-method
 header x-industry-relay
 header x-industry-session
@@ -1346,7 +1347,6 @@ setting industry.toml [workshop] shift_context_tokens
 setting industry.toml [workshop] shift_hours
 setting industry.toml [workshop] tickets
 setting industry.toml [workshop] url
-setting industry.toml [workshop] vision_model
 value factory.toml [alerts] freeze_after off
 value factory.toml [alerts] pause_after off
 value factory.toml [release] roll off

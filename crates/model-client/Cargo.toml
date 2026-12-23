@@ -1,7 +1,7 @@
 [package]
 name = "model-client"
 version = "0.1.0"
-description = "The one client of industry's model gateway: a chat with tools, or one prompt"
+description = "The one client of industry's model gateway: one prompt"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

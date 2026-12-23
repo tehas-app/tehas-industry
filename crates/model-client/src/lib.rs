@@ -1,11 +1,10 @@
 //! The one client of industry's model gateway. A caller asks under its own
 //! key, so its calls are counted with the rest of the model traffic.
 //!
-//! [`chat`] is a conversation with tools, for the bots a visitor or a person
-//! talks to: it takes typed [`chat::Message`]s and [`chat::Tool`]s, so no
-//! caller builds the chat-completions wire. [`prompt`] is one question
-//! answered with text, for the services that read what they are given and
-//! decide.
+//! [`Prompt`] is one question answered with text, for the services that read
+//! what they are given and decide, so no caller builds the chat-completions
+//! wire. The chat with tools and images went with the chat about a ticket
+//! in 2.3.
 //!
 //! The key goes in one header, marked sensitive, and in no error.
 
@@ -20,10 +19,8 @@ use hyper_util::rt::TokioExecutor;
 use redact::Secret;
 use serde_json::Value;
 
-pub mod chat;
 mod prompt;
 
-pub use chat::{Answer, CALLS_KEPT, Call, Failure, Message, Model, Part, Tool, USAGE_MISSING};
 pub use prompt::{Prompt, Reply};
 
 /// How long a question waits unless the caller sets its own bound.

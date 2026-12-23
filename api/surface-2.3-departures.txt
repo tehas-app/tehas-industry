@@ -25,3 +25,9 @@ flag industry remanufacture sent --repo	#3127
 flag industry remanufacture sent --state	#3127
 section factory.toml [remanufacture]	#3127
 setting factory.toml [remanufacture] depth	#3127
+
+# The chat about a ticket is removed (#3129), and the setting of the model
+# that read images for its assistant with it. docs/contract.md, "The chat
+# about a ticket is removed", says its readers. A vision_model loads ignored
+# with a note, deprecated for removal in v3.0.
+setting industry.toml [workshop] vision_model	#3129

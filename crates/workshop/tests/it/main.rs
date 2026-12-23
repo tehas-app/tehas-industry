@@ -8,7 +8,6 @@ mod alerts;
 mod annex_door;
 mod ask_readers;
 mod ask_tool;
-mod attach;
 mod chat_callers;
 mod config;
 mod fragment;

@@ -95,7 +95,7 @@ scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it"
   check("the box asks about the factory", p.d.querySelector(".compose textarea").placeholder === "Message millwright about " + p.d.querySelector(".tab[aria-selected=true]").dataset.factory);
 });
 
-scenario("a ticket draws its head, progress, chat and logbook, the queue being its way in", async (p, check) => {
+scenario("a ticket draws its head, progress, activity and logbook, the queue being its way in", async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
   // The issue at work is in the working factory's queue: press its tab,
@@ -106,7 +106,8 @@ scenario("a ticket draws its head, progress, chat and logbook, the queue being i
   await p.find(".tk-head h1", "Add the snapshot");
   check("the head names the ticket and its state", p.d.querySelector(".tk-head h1").textContent === "#1 Add the snapshot" && p.d.querySelector(".tk-state").textContent === "In tehas:p-production"); // #2285: the raw word the build says
   check("the progress has six stages, Production now", texts(p, ".tk-st b").join(",") === "Idea,In line,Blueprint,Production,Review,Shipped" && p.d.querySelector(".tk-sn[aria-current=step] b").textContent === "Production");
-  check("the chat is headed for #1", !!p.byText(".tk-chat h2", "Your chat about #1"));
+  check("the activity is headed for #1", !!p.byText(".tk-chat h2", "Activity on #1"));
+  check("the one box adds to the logbook", p.all("#ticket textarea").length === 1 && !!p.byText(".tk-logbook button", "Add to logbook"));
   check("the logbook has its three entries", !!p.byText(".tk-logbook h2", "Logbook") && p.all(".tk-book > li").length === 3);
   check("the switch counts the logbook", !!p.byText(".tk-switch button", "Logbook (3)"));
   await p.press(".tk-hide", "Show status");

@@ -86,7 +86,7 @@ impl Said {
 
 /// The route's own answer: a problem of `status` saying `why`, with the
 /// outcome's word in [`RELAY_HEADER`].
-fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
+pub(super) fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
     let mut r = error(status, why);
     r.headers_mut()
         .insert(RELAY_HEADER, HeaderValue::from_static(said.word()));
@@ -1262,7 +1262,7 @@ mod tests {
 
     /// A read that names the person its page was drawn for, as a press does.
     async fn read(r: &Rig, path: &str) -> Response<Out> {
-        let named = call(r, Method::GET, path).header("x-industry-login", "jules");
+        let named = call(r, Method::GET, path).header(settings::view::annex::LOGIN_HEADER, "jules");
         ask(r, named, Vec::new()).await
     }
 
@@ -1293,7 +1293,11 @@ mod tests {
             assert_eq!(header_in(head, "host").as_deref(), Some(host));
             assert_eq!(header_in(head, key).as_deref(), Some(its));
             // The person is the session's alone: no annex is told a login.
-            assert_eq!(header_in(head, "x-industry-login"), None, "{head}");
+            assert_eq!(
+                header_in(head, settings::view::annex::LOGIN_HEADER),
+                None,
+                "{head}"
+            );
         }
         // A press that names its person hands the annex nothing of it either,
         // however the browser writes the header.
