@@ -472,14 +472,14 @@ mod tests {
     #[test]
     fn a_marker_quoted_in_code_is_told_as_a_marker() {
         let site = |text: &str| {
-            text.match_indices("<!--")
+            text.match_indices("Park(7)")
                 .any(|(at, _)| !text[..at].contains(['`', '~']))
         };
         for text in [
-            "<!-- tehas:x -->",
-            "```\n<!-- tehas:x -->\n```\n",
-            "~~~\n<!-- tehas:x -->\n~~~\n",
-            "see `<!-- tehas:x -->` there",
+            "Park(7)",
+            "```\nPark(7)\n```\n",
+            "~~~\nPark(7)\n~~~\n",
+            "see `Park(7)` there",
         ] {
             assert_eq!(super::told(site, text), super::Marked::Yes, "{text}");
         }
