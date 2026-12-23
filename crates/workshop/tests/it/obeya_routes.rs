@@ -49,6 +49,7 @@ use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded
 
 mod logbook;
 mod named;
+mod socket_headers;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = crate::ports_fake::USER_TOKEN;
@@ -5261,13 +5262,16 @@ async fn the_millwrights_activity_on_one_ticket_newest_first() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     assert_eq!(status, 503, "unread, never an empty list: {body}");
-    r.app.board().set_activity(vec![
-        act(1, 100, FACTORY, 431, "label"),
-        act(2, 200, FACTORY, 431, "note"),
-        act(3, 300, FACTORY, 432, "comment"),
-        act(4, 400, OFF, 431, "label"),
-        act(5, 500, FACTORY, 431, "retry"),
-    ]);
+    r.app.board().set_activity(
+        vec![
+            act(1, 100, FACTORY, 431, "label"),
+            act(2, 200, FACTORY, 431, "note"),
+            act(3, 300, FACTORY, 432, "comment"),
+            act(4, 400, OFF, 431, "label"),
+            act(5, 500, FACTORY, 431, "retry"),
+        ],
+        600,
+    );
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
@@ -6151,9 +6155,10 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("withdraw.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.unread.json", answer(status, body));
-    r.app
-        .board()
-        .set_activity(vec![act(1, 1_763_460_000, FACTORY, 431, "label")]);
+    r.app.board().set_activity(
+        vec![act(1, 1_763_460_000, FACTORY, 431, "label")],
+        1_763_460_060,
+    );
     let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
     samples::check("activity.json", answer(status, body));
 

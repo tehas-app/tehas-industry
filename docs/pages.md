@@ -21,6 +21,7 @@ Interface worktree, from the root of the industry one:
 [patch."https://github.com/tehas-app/tehas-interface"]
 tehas-interface-a2ui = { path = "../interface/crates/a2ui" }
 tehas-interface-auth = { path = "../interface/crates/auth" }
+tehas-interface-inside = { path = "../interface/crates/inside" }
 tehas-interface-model = { path = "../interface/crates/model" }
 tehas-interface-pages = { path = "../interface/crates/pages" }
 tehas-interface-program = { path = "../interface/crates/program" }

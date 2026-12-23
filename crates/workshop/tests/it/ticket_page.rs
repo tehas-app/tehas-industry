@@ -51,7 +51,7 @@ fn comment(who: &str, body: &str) -> Value {
     })
 }
 
-fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
+pub(crate) fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
     json!({
         "__typename": "Issue",
         "number": n,
@@ -2271,8 +2271,10 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(
         js.contains("import { stream } from \"../../../vendor/tehas/host/fun/kit/stream.js\";")
     );
-    assert!(js.contains(
-        "import { PressError, press } from \"../../../vendor/tehas/host/fun/kit/press.js\";"
+    // A press goes through the pages' own, which names who the page is of.
+    assert!(js.contains("import { PressError, press } from \"./page-press.wire.js\";"));
+    assert!(page_file("page-press.wire.js").contains(
+        "import { PressError, press as kitPress } from \"../../../vendor/tehas/host/fun/kit/press.js\";"
     ));
     assert!(js.contains("import { Kit } from \"./kit.js\";"));
     let page = pages::ticket(MANAGED, 398, None, None);
@@ -3281,7 +3283,7 @@ async fn signed_in_the_shell_serves_a_ticket_page() {
     assert!(cookies(&h).is_empty(), "{h:?}");
     for want in [
         "<title>#398 · acme-web</title>",
-        "<header class=\"shell-bar\">",
+        "<header class=\"shell-bar\" data-login=\"jules\">",
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-login=\"jules\"",

@@ -637,6 +637,40 @@ impl Served {
     }
 }
 
+/// The page says of which kind a failed read is, and sends the reader to the
+/// log for the rest: there each of the two reads writes its error's text.
+#[tokio::test]
+async fn the_log_has_the_text_of_a_read_that_failed() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    // This gate prints something for the token use that is no answer.
+    s.fakes();
+    let memory = s.d.path().join("no-memory.db");
+    std::fs::write(&memory, "no database at all. ".repeat(100)).unwrap();
+    let secrets = s.secrets();
+    let mut served = s
+        .serve_by(|| {
+            let mut c = s.command(&secrets);
+            c.arg("--memory").arg(&memory);
+            c
+        })
+        .await;
+    let of_memory = format!("millwright activity: {}: ", memory.display());
+    let want = [
+        "token use: the gate's usage is not an answer the workshop reads",
+        of_memory.as_str(),
+    ];
+    let mut said = std::mem::take(&mut served.said);
+    let both = async {
+        while !want.iter().all(|w| said.contains(w)) {
+            let line = served.lines.next_line().await.unwrap();
+            said.push_str(&line.expect("serve runs"));
+            said.push('\n');
+        }
+    };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    assert!(both.is_ok(), "{want:?} not in the log: {said}");
+}
+
 #[tokio::test]
 async fn without_chat_is_78() {
     let s = setup("http://127.0.0.1:9/mcp");

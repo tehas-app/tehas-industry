@@ -352,7 +352,7 @@ fn feed(s: &Server, text: &str) {
 }
 
 /// A report that names two waits, as the skill teaches the model to write it.
-fn report() -> &'static str {
+pub(crate) fn report() -> &'static str {
     "2 pushes, 1 merged.\n\nWhat waits:\n\n\
      - #1260 https://github.com/o/r/pull/1260 Read and merge, or restart? choices: Read and merge | Leave it\n\
      - #1207 https://github.com/o/r/issues/1207 Name the findings backlog. choices:\n\n\
@@ -1442,7 +1442,7 @@ impl Server {
     }
 }
 
-fn milestone_view(release: bool) -> workshop_sync::milestones::View {
+pub(crate) fn milestone_view(release: bool) -> workshop_sync::milestones::View {
     let m = |number, title: &str| workshop_sync::milestones::Milestone {
         number,
         title: title.to_owned(),
@@ -2479,7 +2479,7 @@ async fn the_landing_site_serves_the_shells_pages() {
     );
     let (status, _, page) = shell_get(&s, LANDING, "/room", "").await;
     assert_eq!(status, 200, "{page}");
-    assert!(page.contains("Obeya's room"), "{page}");
+    assert!(page.contains("An annex keeps the room."), "{page}");
     assert!(
         page.contains("aria-current=\"page\" href=\"/room\">Room</a>"),
         "{page}"

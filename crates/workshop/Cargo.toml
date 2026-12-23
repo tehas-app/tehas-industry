@@ -79,8 +79,10 @@ chrono.workspace = true
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
 # The Interface's program, started beside a real App, and the seam its test
-# sign-in stands in for (tests/it/inside.rs).
+# sign-in stands in for (tests/it/inside.rs). Its client of the socket reads
+# the real answers (tests/it/inside_reads.rs).
 interface-auth.workspace = true
+interface-inside.workspace = true
 interface-program.workspace = true
 millwright = { path = "../millwright" }
 # The serve laws boot the program over the seam's test host, whose rows
@@ -94,6 +96,7 @@ service-containers = { path = "../service-containers" }
 # The prototype's oracle kit is checked against its hash list.
 sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
+tokio = { workspace = true, features = ["test-util"] }
 # The gated-route test reads the surface's own route table, the one owner
 # of the route list (#2189).
 xtask = { path = "../xtask" }

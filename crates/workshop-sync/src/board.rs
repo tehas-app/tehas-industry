@@ -15,6 +15,7 @@ use wire::View as Status;
 use wire::{Answer, LIVE_SECONDS, LiveLine};
 
 use crate::activity;
+use crate::failure::Failure;
 use crate::store::Store;
 use net::now;
 use workshop_auth::presence::Presence;
@@ -206,22 +207,22 @@ impl Board {
         lock(&self.known).factories.clone()
     }
 
-    /// What millwright's memory held of its actions, read just now.
-    pub fn set_activity(&self, acts: Vec<activity::Act>) {
+    /// What millwright's memory held of its actions, read at `at`.
+    pub fn set_activity(&self, acts: Vec<activity::Act>, at: i64) {
         *lock(&self.activity) = activity::Kept {
-            acts: Some(acts),
+            last: Some((acts, at)),
             failed: None,
         };
     }
 
-    /// The memory did not read this time: the last read stays, with why.
-    pub fn activity_failed(&self, why: String) {
-        lock(&self.activity).failed = Some(why);
+    /// The memory did not read this time: the last read stays.
+    pub fn activity_failed(&self, failure: Failure) {
+        lock(&self.activity).failed = Some(failure);
     }
 
     /// The gate gave no answer this time: the last one stays.
-    pub fn usage_failed(&self) {
-        lock(&self.usage).failed = true;
+    pub fn usage_failed(&self, failure: Failure) {
+        lock(&self.usage).failed = Some(failure);
     }
 
     /// A sync of `factory` went through, kept in `store`: the order is put in step with
@@ -533,8 +534,8 @@ impl Usage {
 pub struct KeptUsage {
     /// The gate's answer as read, and when, by the server's clock.
     pub last: Option<(Usage, i64)>,
-    /// Whether the last time the gate was asked it gave no answer.
-    pub failed: bool,
+    /// The last time the gate was asked, when it gave no answer that reads.
+    pub failed: Option<Failure>,
     pub book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
     /// Shared, so a reader can tell the line it has from a newer one.

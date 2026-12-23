@@ -20,6 +20,7 @@ pub mod ticket_chat;
 
 mod activity;
 mod board;
+mod failure;
 mod fields;
 mod flow;
 mod liveness;
@@ -34,6 +35,7 @@ pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, re
 pub use board::{
     Board, Book, Change as BoardChange, Known, Lines as BoardLines, Tab, Usage, read_live,
 };
+pub use failure::{Failure, FailureKind, ReadError};
 pub use fields::{
     Org, Report, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org, place, plan,
     seen,

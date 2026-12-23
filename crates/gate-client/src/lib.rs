@@ -87,28 +87,34 @@ pub const LIVE: &str = "live --json";
 /// code is the only thing the gate says of a read that went wrong, so the
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
-async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
+async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, Unanswered> {
     ask_ok(gate, words, &[OK]).await
 }
 
 /// The same, treating the codes in `ok` as an answer rather than a failure.
-async fn ask_ok(gate: &Gate, words: &[&str], ok: &[i32]) -> Result<Answer, String> {
-    asked(gate, words, ok, TIMEOUT, None)
-        .await
-        .map_err(|e| match e {
-            Unanswered::Late => LATE.to_owned(),
-            Unanswered::Failed(why) => why,
-        })
+async fn ask_ok(gate: &Gate, words: &[&str], ok: &[i32]) -> Result<Answer, Unanswered> {
+    asked(gate, words, ok, TIMEOUT, None).await
 }
 
-/// What [`ask_ok`] says of a gate that did not answer in time.
+/// What an [`Unanswered`] says of a gate that did not answer in time.
 const LATE: &str = "the gate did not answer in time";
 
 /// Why a request got no answer: none in time, which may have done what it
-/// asked, or a failure.
+/// asked, a failure, or something printed that is not JSON.
 enum Unanswered {
     Late,
     Failed(String),
+    Unreadable(String),
+}
+
+/// The reason alone, for a read whose caller tells no kinds apart.
+impl From<Unanswered> for String {
+    fn from(e: Unanswered) -> String {
+        match e {
+            Unanswered::Late => LATE.to_owned(),
+            Unanswered::Failed(why) | Unanswered::Unreadable(why) => why,
+        }
+    }
 }
 
 async fn asked(
@@ -151,7 +157,10 @@ async fn asked(
         Some(c) => return Err(failed(format!("the gate's {asked} exited {c}"))),
         None => return Err(failed(format!("the gate's {asked} was killed"))),
     }
-    let not_json = || failed(format!("the gate's {asked} is not JSON"));
+    if out.stdout.trim_ascii().is_empty() {
+        return Err(failed(format!("the gate's {asked} printed nothing")));
+    }
+    let not_json = || Unanswered::Unreadable(format!("the gate's {asked} is not JSON"));
     let text = String::from_utf8(out.stdout).map_err(|_| not_json())?;
     serde_json::from_str::<IgnoredAny>(&text).map_err(|_| not_json())?;
     Ok(Answer(text))
@@ -223,15 +232,34 @@ pub async fn industry_status(gate: &Gate) -> Result<wire::View, String> {
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
+/// Why the token use was not read: the page says which of the two it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageFault {
+    /// The gate gave nothing, or not in time.
+    NoAnswer(String),
+    /// The gate printed something that is no answer.
+    Unreadable(String),
+}
+
+impl From<Unanswered> for UsageFault {
+    fn from(e: Unanswered) -> UsageFault {
+        match e {
+            Unanswered::Unreadable(why) => UsageFault::Unreadable(why),
+            Unanswered::Late | Unanswered::Failed(_) => UsageFault::NoAnswer(e.into()),
+        }
+    }
+}
+
 /// The token use of one factory, as the gate's `usage --json <project>`
 /// prints it, which is the form the gate allows. The factory is named
 /// because the verb answers for one factory's settings only, so the gate
 /// cannot print a factory the caller was not asking about. An older gate
 /// refuses the form, which is a failed read like any other.
-pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::Answer, String> {
+pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::Answer, UsageFault> {
     let v = ask(gate, &["usage", "--json", project]).await?;
-    v.read()
-        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
+    v.read().map_err(|_| {
+        UsageFault::Unreadable("the gate's usage is not an answer the workshop reads".to_owned())
+    })
 }
 
 /// Why an answer sent through the gate has no outcome.
@@ -292,7 +320,7 @@ async fn answer_within(
         .await
         .map_err(|e| match e {
             Unanswered::Late => AnswerFault::Unknown,
-            Unanswered::Failed(why) => AnswerFault::Failed(why),
+            Unanswered::Failed(why) | Unanswered::Unreadable(why) => AnswerFault::Failed(why),
         })?;
     answer.read().map_err(|_| {
         AnswerFault::Failed(
@@ -382,5 +410,22 @@ mod tests {
         };
         let got = answer_within(&slow, "tehas", &ask, Duration::from_millis(100)).await;
         assert_eq!(got, Err(AnswerFault::Unknown));
+    }
+
+    /// A gate too late for a read of the token use gave nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_late_gate_is_no_answer_of_the_token_use() {
+        let slow = Gate {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 5".into()],
+        };
+        let limit = Duration::from_millis(100);
+        let Err(late) = asked(&slow, &["usage"], &[OK], limit, None).await else {
+            panic!("it answered");
+        };
+        assert_eq!(
+            UsageFault::from(late),
+            UsageFault::NoAnswer(LATE.to_owned())
+        );
     }
 }

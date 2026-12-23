@@ -733,7 +733,8 @@ fn answer_sockets(app: &Arc<App>, sockets: workshop::HandedSockets, listen: Sock
     if let Some(program) = sockets.program {
         let app = Arc::clone(app);
         tokio::spawn(async move {
-            if let Err(e) = workshop::serve_program(app, program, listen).await {
+            let handles = workshop::handles_of(app.people());
+            if let Err(e) = workshop::serve_program(app, program, listen, handles).await {
                 eprintln!("industry-workshop: the program's socket: {e}");
             }
         });
@@ -746,6 +747,13 @@ fn answer_sockets(app: &Arc<App>, sockets: workshop::HandedSockets, listen: Sock
             }
         });
     }
+}
+
+/// Whose tokens the sites are lent: of the people signed in on the web and of
+/// those of the program, whose ended sign-ins are freed from now on.
+fn people_of(app: &Arc<App>, auth: &Arc<auth::Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    tokio::spawn(Arc::clone(app).keep_people());
+    web::people_lender(Arc::clone(auth), app.people())
 }
 
 async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSockets) -> ExitCode {
@@ -1000,7 +1008,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
             .with_factories(page_sites)
             .with_host_sites(r.workshop.url.is_some()),
     );
-    sites.lend_people(web::people_lender(Arc::clone(&auth)));
+    sites.lend_people(people_of(&app, &auth));
     app.sign_in_with(auth);
     app.sign_in_via(r.client_id);
     // Where industry has no row yet, the opener's refusal answers the one
@@ -1378,13 +1386,14 @@ async fn stop_signal() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_sockets, gone_flag_notices, serve_refusal};
+    use super::{answer_sockets, gone_flag_notices, people_of, serve_refusal};
     use std::collections::BTreeMap;
 
     /// A socket that was handed over is answered, each as its own. The whole
     /// program cannot show it here: it serves two users a test is not.
     #[tokio::test]
     async fn a_handed_socket_is_served() {
+        use interface_inside::{Call, Error, Inside, PersonHandle};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let dir = testing::TestDir::new("main-program");
@@ -1419,6 +1428,51 @@ mod tests {
             end.await.expect("an answer").unwrap();
             assert!(got.contains(says), "{name}: {got}");
         }
+
+        // A handle of the App's own people names its person.
+        let inside = Inside::new(dir.path().join("ui.sock"));
+        let (people, now) = (app.people(), workshop::Moment::now());
+        let handle = people.open(a_person(now.wall + 3600), now).unwrap();
+        let call = Call::none().person(PersonHandle::new(handle.expose()));
+        inside.factories(&call).await.expect("an answer");
+        people.end(handle.expose());
+        let got = inside.factories(&call).await;
+        assert!(matches!(got, Err(Error::SignedOut { .. })));
+    }
+
+    fn a_person(ends: i64) -> workshop_auth::Person {
+        let (login, account) = ("person-1".to_owned(), "7".to_owned());
+        workshop_auth::Person::signed_in(login, account, "made-up".to_owned(), ends)
+    }
+
+    /// The sites are lent the tokens of the App's own people, and what a
+    /// sign-in past its time holds is freed within a minute.
+    #[tokio::test(start_paused = true)]
+    async fn the_app_s_people_are_lent_from_and_swept() {
+        let dir = testing::TestDir::new("main-people");
+        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
+        let origin = "https://industry.example.org".to_owned();
+        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin });
+        let lender = people_of(&app, &std::sync::Arc::new(auth));
+
+        let (people, now) = (app.people(), workshop::Moment::now());
+        let lives = a_person(now.wall + 3600);
+        let key = tehas_ports::PersonKey::new(lives.key().to_owned());
+        people.open(lives, now).unwrap();
+        assert!(lender.person(&key).is_some());
+
+        // Signed in two hours ago, with a token that ended an hour ago.
+        let before = workshop::Moment {
+            wall: now.wall - 7200,
+            ..now
+        };
+        people.open(a_person(now.wall - 3600), before).unwrap();
+        assert_eq!(people.count(), 2);
+        tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+        assert_eq!(people.count(), 1);
+        assert!(lender.person(&key).is_some());
     }
 
     /// A start that names a flag that goes says that flag with the carry

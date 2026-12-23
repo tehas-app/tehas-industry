@@ -67,7 +67,7 @@ impl Hub for Hubbed {
         let read = Usage::read(answer)?;
         let mut k = self.board.usage.lock().unwrap();
         k.last = Some((read, at));
-        k.failed = false;
+        k.failed = None;
         drop(k);
         let _ = self.board.changes.send(Change::Usage);
         Ok(())

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 use testing::TestDir;
-use workshop_sync::LATEST;
+use workshop_sync::{FailureKind, LATEST};
 
 fn dir() -> TestDir {
     TestDir::new("chat-activity")
@@ -129,6 +129,62 @@ fn the_activity_follows_no_link_in_the_memorys_place() {
     drop(db);
     let path = d.path().join("memory.db");
     std::os::unix::fs::symlink(&other, &path).unwrap();
-    let got = workshop_sync::read(&path, &names(&["web"]));
-    assert!(got.is_err(), "{got:?}");
+    assert_eq!(kind_of(&path), FailureKind::Other);
+}
+
+fn kind_of(path: &Path) -> FailureKind {
+    let got = workshop_sync::read(path, &names(&["web"]));
+    got.expect_err("it does not read").kind
+}
+
+/// What the page says of a memory that did not read is true of it: only
+/// content that is no memory "does not read".
+#[test]
+fn a_memory_that_does_not_read_says_of_which_kind_that_is() {
+    let d = dir();
+    let garbage = d.path().join("garbage.db");
+    std::fs::write(&garbage, "no database at all. ".repeat(100)).unwrap();
+    assert_eq!(kind_of(&garbage), FailureKind::Unreadable);
+
+    let form = d.path().join("form.db");
+    let db = Connection::open(&form).unwrap();
+    db.execute_batch("CREATE TABLE actions (id INTEGER);")
+        .unwrap();
+    assert_eq!(kind_of(&form), FailureKind::Unreadable, "another form");
+
+    let value = d.path().join("value.db");
+    let db = memory(&value);
+    act(&db, "2026-11-01T10:00:00Z", "web", 1, "label", "x");
+    db.execute("UPDATE actions SET detail = x'ff00'", [])
+        .unwrap();
+    assert_eq!(kind_of(&value), FailureKind::Unreadable, "no text");
+
+    // A memory whose first page is whole and the rest is not.
+    let corrupt = d.path().join("corrupt.db");
+    let db = memory(&corrupt);
+    act(&db, "2026-11-01T10:00:00Z", "web", 1, "label", "x");
+    let page: i64 = db.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    let page = usize::try_from(page).unwrap();
+    drop(db);
+    let mut bytes = std::fs::read(&corrupt).unwrap();
+    assert!(bytes.len() > page, "one page alone");
+    bytes[page..].fill(0xff);
+    std::fs::write(&corrupt, bytes).unwrap();
+    assert_eq!(kind_of(&corrupt), FailureKind::Unreadable, "corrupt");
+
+    // A folder is no file, whatever is in it.
+    assert_eq!(kind_of(d.path()), FailureKind::Other);
+}
+
+/// `mw-mem` holds the memory while it writes: a read that waited its time
+/// for it says that, and works once it is free.
+#[test]
+fn a_memory_somebody_holds_is_locked() {
+    let d = dir();
+    let path = d.path().join("memory.db");
+    let db = memory(&path);
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert_eq!(kind_of(&path), FailureKind::Locked);
+    db.execute_batch("COMMIT").unwrap();
+    assert!(workshop_sync::read(&path, &names(&["web"])).is_ok());
 }

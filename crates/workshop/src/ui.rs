@@ -12,12 +12,15 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use interface_model::reading;
 use interface_model::status::View;
 use interface_model::usage::{LiveLine, Usage};
 use interface_model::{Endpoint, Known, LineRows, activity as acts};
 
-use workshop_sync::ActivityKept;
+use workshop_sync::{ActivityKept, FailureKind};
 
+pub use interface_model::reading::NOT_READ_YET;
+pub use interface_model::usage::Sent as UsageSent;
 pub use interface_model::{ObeyaLinks, TicketLinks, hello};
 pub use interface_pages::{ASSETS_DIR, activity_panel, assets, pages, ticket_parts, usage};
 
@@ -133,7 +136,22 @@ pub fn ticket_links(landing: Option<String>, known: &workshop_sync::Known) -> Ti
     }
 }
 
-/// What millwright did, as its memory was last read.
+/// The failure of a read as the pages and the Interface's program take it:
+/// its kind and its time, as no more of it is kept.
+pub fn failure(f: workshop_sync::Failure) -> reading::Failure {
+    reading::Failure {
+        kind: match f.kind {
+            FailureKind::NoAnswer => reading::FailureKind::NoAnswer,
+            FailureKind::Unreadable => reading::FailureKind::Unreadable,
+            FailureKind::Locked => reading::FailureKind::Locked,
+            FailureKind::Other => reading::FailureKind::Other,
+        },
+        at: Some(f.at),
+    }
+}
+
+/// What millwright did, as its memory was last read. A read that failed is
+/// said by its kind, in the pages' own words.
 pub fn activity(k: &ActivityKept) -> acts::Kept {
     let act = |a: &workshop_sync::Act| acts::Act {
         seq: a.seq,
@@ -144,8 +162,13 @@ pub fn activity(k: &ActivityKept) -> acts::Kept {
         detail: a.detail.clone(),
     };
     acts::Kept {
-        acts: k.acts.as_ref().map(|acts| acts.iter().map(act).collect()),
-        failed: k.failed.clone(),
+        acts: k
+            .last
+            .as_ref()
+            .map(|(acts, _)| acts.iter().map(act).collect()),
+        failed: k
+            .failed
+            .map(|f| activity_panel::why(failure(f).kind).to_owned()),
     }
 }
 

@@ -48,12 +48,13 @@ exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
 # the pages and their models, and only crates/site the page layer it passes
 # on; the A2UI reader is for xtask's tests, and the program with its sign-in
 # is for the workshop's, which hold its first page to the workshop's own.
-a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7" }
-interface-auth = { package = "tehas-interface-auth", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7", features = ["unstable-routes"] }
-interface-model = { package = "tehas-interface-model", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7" }
-interface-pages = { package = "tehas-interface-pages", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7" }
-interface-program = { package = "tehas-interface-program", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7" }
-interface-site = { package = "tehas-interface-site", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.7" }
+a2ui = { package = "tehas-interface-a2ui", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8" }
+interface-auth = { package = "tehas-interface-auth", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8", features = ["unstable-routes"] }
+interface-inside = { package = "tehas-interface-inside", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8", features = ["unstable-routes"] }
+interface-model = { package = "tehas-interface-model", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8" }
+interface-pages = { package = "tehas-interface-pages", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8" }
+interface-program = { package = "tehas-interface-program", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8" }
+interface-site = { package = "tehas-interface-site", git = "https://github.com/tehas-app/tehas-interface", tag = "v2.3.0-alpha.8" }
 # The axum move (#2091): the union of the feature sets the workshop and the
 # gateway ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

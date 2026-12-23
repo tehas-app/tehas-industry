@@ -184,8 +184,23 @@ impl Pins {
         }
     }
 
+    /// These, with `between` done just after each read of the clone.
+    #[cfg(test)]
+    pub(crate) fn with_between(self, between: impl Fn() + Send + Sync + 'static) -> Pins {
+        Pins {
+            between: Some(Box::new(between)),
+            ..self
+        }
+    }
+
     /// The tag the settings clone pins `annex` at now, or None when it
-    /// pins none or cannot be read.
+    /// pins none or cannot be read ([`Pins::all`]).
+    pub(crate) fn now(&self, annex: &str) -> Option<String> {
+        self.all().remove(annex)
+    }
+
+    /// The tag the settings clone pins each annex at now, by its name: all
+    /// of one moment. Empty when the clone cannot be read.
     ///
     /// The clone's `industry.toml` is read once, and the tags kept are
     /// parsed from those very bytes ([`settings::view::annex::pins`]), so
@@ -196,9 +211,13 @@ impl Pins {
     /// handler and the lock is a blocking one, so it is held only to
     /// compare the bytes and to keep the new tags; the read and the parse
     /// of the one small file run outside it.
-    pub(crate) fn now(&self, annex: &str) -> Option<String> {
+    pub(crate) fn all(&self) -> Tags {
+        self.read().unwrap_or_default()
+    }
+
+    fn read(&self) -> Option<Tags> {
         let Some(repo) = &self.repo else {
-            return super::lock(&self.kept).as_ref()?.1.get(annex).cloned();
+            return super::lock(&self.kept).as_ref().map(|k| k.1.clone());
         };
         // The industry file alone, as settings names and reads it.
         let bytes = settings::workshop_files(repo, std::iter::empty::<(&str, &Path)>())
@@ -213,12 +232,11 @@ impl Pins {
         if let Some((was, tags)) = super::lock(&self.kept).as_ref()
             && *was == bytes
         {
-            return tags.get(annex).cloned();
+            return Some(tags.clone());
         }
         let tags = settings::view::annex::pins(std::str::from_utf8(&bytes).ok()?).ok()?;
-        let tag = tags.get(annex).cloned();
-        *super::lock(&self.kept) = Some((bytes, tags));
-        tag
+        *super::lock(&self.kept) = Some((bytes, tags.clone()));
+        Some(tags)
     }
 }
 
@@ -1280,12 +1298,9 @@ mod tests {
         let views = d.path().join("views");
         copy_in(&views);
         let at = d.path().to_path_buf();
-        let pins = Pins {
-            between: Some(Box::new(move || {
-                clone_pinning(&at, PINNED);
-            })),
-            ..Pins::of(repo.clone())
-        };
+        let pins = Pins::of(repo.clone()).with_between(move || {
+            clone_pinning(&at, PINNED);
+        });
         let serve = |pins: &Pins| {
             let tag = pins.now(ANNEX);
             answer(

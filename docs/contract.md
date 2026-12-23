@@ -2726,8 +2726,8 @@ close and a logbook entry are written with `TicketWrites::apply` as the
 person who pressed (`Actor::Person`), their user token held for them by
 the site; whether the number a duplicate names is a ticket is
 `Tickets::what_is`. main.rs builds one site a factory
-(`github_client::ports::person_site`), its people held once for all
-(`People`). What going through the ports changes:
+(`github_client::ports::person_site`), and the workshop lends it the
+person's token (`web/lender.rs`). What going through the ports changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -2806,8 +2806,8 @@ number and its `checks`, merged with `merge` as a merge commit, closed with
 the factory's account through the factory's queue site; a person's press
 (the Milestones view's, Obeya's Prepare, Release, move, apply and a filed
 ticket's release) writes as the person (`Actor::Person`), their user
-token held by the workshop's `People`, through the ticket pages' site, as
-the ticket page's press does. The epics are read through the queue's site
+token lent by the workshop (`web/lender.rs`), through the ticket pages'
+site, as the ticket page's press does. The epics are read through the queue's site
 as the sync reads them, under `workshop.sync`, so the pass may take the
 sync's kept read. The frozen rules of [Milestones](#milestones) do not
 change: the titles, the three slots, the roll, the two presses of a
@@ -2844,8 +2844,8 @@ The ticket wizard's routes (`/wizard/who`, `file`, `withdraw`, `change`)
 and the Obeya routes that use them (`/obeya/who`, a ticket's `withdraw`,
 `change` and `text`, `/obeya/f/<f>/file`), and Obeya's debug output and
 its report, read and write GitHub through tehas's ports (I4 slice 20b), as
-the person (`Actor::Person`), their user token held by the workshop's
-`People`, through the factory's ticket pages' site, under the caller
+the person (`Actor::Person`), their user token lent by the workshop
+(`web/lender.rs`), through the factory's ticket pages' site, under the caller
 `workshop.wizard`: who a person is to a repository is `CodeHost::facts`
 and `Identity::me` as them and `Identity::standing` as the App; a ticket
 is the board's `work_item` as them, `Tickets::what_is` when it is none; a

@@ -46,6 +46,7 @@ use tower_service::Service;
 use crate::annex_door::{self, AnnexAccess};
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
+use crate::people::{Moment, People};
 use crate::ticket_acts;
 use crate::ui::usage::{self, Panel};
 use crate::ui::{self, activity_panel, pages, ticket_parts};
@@ -60,7 +61,9 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Floor;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::obeya::Admit;
-use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
+use workshop_sync::{
+    Board, BoardChange as Change, BoardLines as Lines, Book, Failure, Known, Tab, Usage,
+};
 
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Store};
@@ -73,10 +76,14 @@ mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
 /// one way in, as the module that owns it stays the workshop's own.
-pub fn people_lender(auth: Arc<Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
-    lender::Sessions::new(auth)
+pub fn people_lender(
+    auth: Arc<Auth>,
+    people: Arc<People>,
+) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::Sessions::new(auth, people)
 }
 mod obeya;
+mod passed_on;
 mod reader;
 mod relay;
 mod view_page;
@@ -187,6 +194,25 @@ impl ViewListAnnexes {
                     .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
                     .collect(),
             )),
+        )
+    }
+
+    /// The annexes `names`, none served, pinned by the settings clone at
+    /// `repo`, with `between` done just after each read of it.
+    #[cfg(test)]
+    pub(crate) fn read_from(
+        repo: &std::path::Path,
+        names: &[&str],
+        between: impl Fn() + Send + Sync + 'static,
+    ) -> ViewListAnnexes {
+        let annex = |name: &&str| view_lists::Annex {
+            name: (*name).to_owned(),
+            origin: Some(format!("http://{name}.example.org")),
+        };
+        ViewListAnnexes(
+            names.iter().map(annex).collect(),
+            BTreeSet::new(),
+            Some(annex_view::Pins::of(repo.to_path_buf()).with_between(between)),
         )
     }
 
@@ -386,6 +412,8 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     pub(crate) auth: OnceLock<SignedIn>,
+    /// The people signed in through the Interface's program.
+    people: Arc<People>,
     /// The client id the sign-in's link names, once boot read it: what
     /// the sign-in starts and finishes with (I-P15b).
     sign_in: OnceLock<SignIn>,
@@ -425,7 +453,7 @@ pub struct App {
     fragment_faults: Mutex<BTreeMap<String, String>>,
     /// Each part's last good view list, which the list poll keeps until
     /// the shell (#2098) draws views from it.
-    view_lists: view_lists::Kept,
+    pub(crate) view_lists: view_lists::Kept,
     /// The folder of the annexes' view copies when a test names one, else
     /// [`annex_view::FOLDER`], the annexes whose view site is served, set
     /// at boot, and the settings clone's pins, read at serve time (#2528).
@@ -486,8 +514,8 @@ enum Who {
 }
 
 /// Who asks about a ticket: the person the page's cookie signs in.
-struct Asker {
-    person: auth::Person,
+pub(crate) struct Asker {
+    pub(crate) person: auth::Person,
 }
 
 /// Which site a `Host` header names.
@@ -923,7 +951,7 @@ const NOTHING_HERE: &str = "There is nothing here by that name.";
 
 /// The plain 404 as a route a program calls answers it: a problem that
 /// says [`NOTHING_HERE`] (#2093). A page keeps its plain "Not found.".
-fn as_problem(r: Response<Out>) -> Response<Out> {
+pub(crate) fn as_problem(r: Response<Out>) -> Response<Out> {
     let plain = r
         .headers()
         .get(header::CONTENT_TYPE)
@@ -1001,6 +1029,14 @@ fn lower_first(s: &str) -> String {
         Some(f) => f.to_lowercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// The reads of the token use that a [`Panel`] is made of.
+pub(crate) struct UsageRead<'a> {
+    /// The last that went well, and how many seconds ago it was.
+    pub(crate) last: Option<(&'a Usage, i64)>,
+    /// The last, when it failed.
+    pub(crate) failed: Option<Failure>,
 }
 
 /// An SSE body fed from a channel: the stream's task writes, hyper reads.
@@ -2276,6 +2312,7 @@ impl App {
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
             auth: OnceLock::new(),
+            people: Arc::default(),
             sign_in: OnceLock::new(),
             credential: OnceLock::new(),
             obeya: OnceLock::new(),
@@ -2652,6 +2689,30 @@ impl App {
         tehas_ports::PersonKey::new(person.key().to_owned())
     }
 
+    /// The people signed in through the Interface's program.
+    pub fn people(&self) -> Arc<People> {
+        Arc::clone(&self.people)
+    }
+
+    /// Frees, each minute, what sign-ins past their time still hold.
+    pub async fn keep_people(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            self.people.sweep(Moment::now());
+        }
+    }
+
+    /// The code host takes `person`'s token no more. A handle that holds it
+    /// ends, and one that has ended already leaves nothing to do. Else the
+    /// sessions of the web end.
+    fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
+        if person.by_handle() {
+            self.people.end_by_key(person.key());
+        } else {
+            auth.end_login(&person.login);
+        }
+    }
+
     /// Where the factory's dashboard frames the Releases view, and that
     /// dashboard's origin: only for a factory with milestones, under a
     /// sign-in that names both sites.
@@ -2690,7 +2751,7 @@ impl App {
     }
 
     /// What the Releases view draws: [`milestones::public`] of the last read.
-    fn releases_json(&self, name: &str) -> Response<Out> {
+    pub(crate) fn releases_json(&self, name: &str) -> Response<Out> {
         if self.releases_frame(name).is_none() {
             return not_found();
         }
@@ -3105,7 +3166,7 @@ impl App {
                 };
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, &person);
                 }
                 if r.status == 200
                     && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
@@ -3476,18 +3537,17 @@ impl App {
         // Under the board's lock, so no page draws one with the other's age.
         self.drawn.set_usage(drawn);
         k.last = Some((read, at));
-        k.failed = false;
+        k.failed = None;
         drop(k);
         let _ = self.board.changes.send(Change::Usage);
         Ok(())
     }
 
-    /// `then`, on the panel as it stands, with the kept answer and its age.
-    pub(crate) fn usage_view<T>(
-        &self,
-        then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T,
-    ) -> T {
+    /// `then`, on the panel as it stands, with the reads it is made of.
+    pub(crate) fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, UsageRead<'_>) -> T) -> T {
         let k = lock(&self.board.usage);
+        let failed = k.failed;
+        let none = UsageRead { last: None, failed };
         match (&k.last, self.drawn.usage()) {
             (Some((read, at)), Some(drawn)) => {
                 let age = self.drawing_at().saturating_sub(*at).max(0);
@@ -3496,13 +3556,14 @@ impl App {
                     usage: &drawn,
                     book: &k.book,
                     age,
-                    failed: k.failed,
+                    failed: failed.is_some(),
                     live: live.as_deref(),
                 };
-                then(&view, Some((read, age)))
+                let last = Some((read, age));
+                then(&view, UsageRead { last, failed })
             }
-            _ if k.failed => then(&Panel::Unavailable, None),
-            _ => then(&Panel::Unread, None),
+            _ if failed.is_some() => then(&Panel::Unavailable, none),
+            _ => then(&Panel::Unread, none),
         }
     }
 
@@ -3514,7 +3575,7 @@ impl App {
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let k = lock(&self.board.usage);
         let (Some((_, at)), Some(drawn)) = (&k.last, self.drawn.usage()) else {
-            return then(if k.failed {
+            return then(if k.failed.is_some() {
                 &Panel::Unavailable
             } else {
                 &Panel::Unread
@@ -3529,7 +3590,7 @@ impl App {
             usage: &read,
             book: &book,
             age: self.drawing_at().saturating_sub(*at).max(0),
-            failed: k.failed,
+            failed: k.failed.is_some(),
             live: live.as_ref(),
         })
     }
@@ -3543,14 +3604,17 @@ impl App {
     pub fn usage_json(&self) -> Value {
         self.usage_view(|view, kept| {
             let mut out = serde_json::Map::new();
-            if let Some((u, _)) = kept {
+            if let Some((u, _)) = kept.last {
                 let a = u.answer();
                 out.insert("at".to_owned(), json!(a.at));
                 out.insert("live_at".to_owned(), json!(a.live_at));
                 out.insert("behind_bytes".to_owned(), json!(a.behind_bytes));
                 out.insert("unreadable".to_owned(), json!(a.unreadable));
             }
-            out.insert("age_seconds".to_owned(), json!(kept.map(|(_, age)| age)));
+            out.insert(
+                "age_seconds".to_owned(),
+                json!(kept.last.map(|(_, age)| age)),
+            );
             out.insert("panel".to_owned(), json!(usage::body(view)));
             Value::Object(out)
         })
@@ -3888,14 +3952,13 @@ impl App {
                 };
                 let f = (*f).to_owned();
                 match (method, *rest) {
-                    (&Method::GET, "lines") => self.lines(&f, query),
-                    (&Method::GET, "events") => Arc::clone(&self).events(&f, query, &req),
+                    (&Method::GET, "lines") => self.lines(&f, query, "after"),
+                    (&Method::GET, "events") => {
+                        let viewer = param(query, "viewer");
+                        Arc::clone(&self).events(&f, viewer, query, req.headers())
+                    }
                     (&Method::GET, "queue") => self.queue_answer(&f),
-                    (&Method::GET, "waits") => match self.waits_json(&f) {
-                        Ok(Some(v)) => json_answer(StatusCode::OK, &v),
-                        Ok(None) => not_found(),
-                        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-                    },
+                    (&Method::GET, "waits") => self.waits_answer(&f),
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
                     (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
                     (&Method::POST, "queue") => {
@@ -4050,7 +4113,10 @@ impl App {
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         match (method, rest) {
-            (&Method::GET, "events") => self.ticket_events(f, n, &req),
+            (&Method::GET, "events") => {
+                let asker = self.asker(f, &req);
+                self.ticket_events(f, n, asker)
+            }
             (&Method::POST, "act") => self.ticket_act(f, n, req).await,
             _ => not_found(),
         }
@@ -4538,11 +4604,23 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        let asker = self.asker(f, &req);
+        self.ticket_for(f, n, asker).await
+    }
+
+    /// Ticket `n` of `f` as JSON for `asker`, or the refusal of who asks,
+    /// which comes after that of a ticket that is none.
+    pub(crate) async fn ticket_for(
+        &self,
+        f: &str,
+        n: &str,
+        asker: Result<Asker, Box<Response<Out>>>,
+    ) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let a = match self.asker(f, &req) {
+        let a = match asker {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -4621,7 +4699,7 @@ impl App {
         let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
-                walk.auth.end_login(&person.login);
+                self.refused_by_provider(walk.auth, person);
             }
             return Err(Box::new(replied(
                 r.status,
@@ -5154,7 +5232,7 @@ impl App {
             if *o == tehas_ports::Outcome::SignedOut
                 && let Some(auth) = self.auth.get()
             {
-                auth.end_login(login);
+                self.refused_by_provider(auth, person);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
             refuse(StatusCode::BAD_GATEWAY, &says)
@@ -5323,12 +5401,17 @@ impl App {
     /// that moves the progress line re-sends that part alone. The first view is the page's only read
     /// of it, so while none was sent a failed read is sent as `failed`, with
     /// the status and the error the JSON route would answer.
-    fn ticket_events<B>(self: Arc<Self>, f: &str, n: &str, req: &Request<B>) -> Response<Out> {
+    pub(crate) fn ticket_events(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        asker: Result<Asker, Box<Response<Out>>>,
+    ) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
             Err(r) => return *r,
         };
-        let a = match self.asker(f, req) {
+        let a = match asker {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -5500,7 +5583,7 @@ impl App {
     }
 
     /// `name`'s Milestones view as its pass read it last.
-    fn milestones_json(&self, name: &str) -> Response<Out> {
+    pub(crate) fn milestones_json(&self, name: &str) -> Response<Out> {
         let Some(m) = self
             .milestones
             .get()
@@ -5572,7 +5655,7 @@ impl App {
             // Obeya's with them, as the ticket page's presses do.
             Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                auth.end_login(&person.login);
+                self.refused_by_provider(auth, &person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Refused::Failed(why)) => {
@@ -5604,38 +5687,60 @@ impl App {
     /// per second each time a live line comes, and a comment when none has for a while, so a
     /// proxy does not close a quiet stream.
     fn live_stream(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
+        self.each_second(move |app| {
+            let (flight, graph) = app.second_block(factory.as_deref())?;
+            let blocks = json!({ "flight": flight, "html": graph });
+            Some(event("second", None, &blocks))
+        })
+    }
+
+    /// The gate's live lines as they come, each as the pages read it, or
+    /// with the rows of `factory` alone.
+    pub(crate) fn live_lines(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
+        self.each_second(move |app| {
+            let line = lock(&app.board.usage).live().cloned()?;
+            let line = app.drawn.live(&line)?;
+            let said = match &factory {
+                Some(f) => serde_json::to_string(&usage::live_of(&line, f)),
+                None => serde_json::to_string(&*line),
+            };
+            Some(event("second", None, &said.ok()?))
+        })
+    }
+
+    /// A stream of what `block` makes of the board: now, and each time a
+    /// live line comes. A comment stands for a block there is none of.
+    fn each_second(
+        self: Arc<Self>,
+        block: impl Fn(&App) -> Option<Bytes> + Send + Sync + 'static,
+    ) -> Response<Out> {
         let mut lines = self.board.live.subscribe();
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
-            let send = |block: Option<(String, String)>| {
+            let send = |block: Option<Bytes>| {
                 let tx = tx.clone();
                 async move {
-                    let b = match block {
-                        Some((flight, graph)) => {
-                            event("second", None, &json!({ "flight": flight, "html": graph }))
-                        }
-                        None => Bytes::from_static(b": keep\n\n"),
-                    };
+                    let b = block.unwrap_or(Bytes::from_static(b": keep\n\n"));
                     tx.send(b).await.is_ok()
                 }
             };
-            if !send(self.second_block(factory.as_deref())).await {
+            if !send(block(&self)).await {
                 return;
             }
             loop {
-                let block = tokio::select! {
+                let next = tokio::select! {
                     () = tx.closed() => return,
                     r = tokio::time::timeout(STREAM_TICK, lines.recv()) => match r {
                         Err(_) => None,
                         Ok(Err(broadcast::error::RecvError::Closed)) => return,
-                        Ok(_) => self.second_block(factory.as_deref()),
+                        Ok(_) => block(&self),
                     },
                 };
                 // A slow page skips a second rather than holding the rest.
                 if tx.capacity() == 0 {
                     continue;
                 }
-                if !send(block).await {
+                if !send(next).await {
                     return;
                 }
             }
@@ -5663,7 +5768,7 @@ impl App {
         )
     }
 
-    fn factories(&self) -> Response<Out> {
+    pub(crate) fn factories(&self) -> Response<Out> {
         let mut out = Vec::new();
         for f in self.board.tabs.keys() {
             let waiting = match self.store.waits_for_admin(f) {
@@ -5681,11 +5786,18 @@ impl App {
         json_answer(StatusCode::OK, &Value::Array(out))
     }
 
-    fn lines(&self, f: &str, query: &str) -> Response<Out> {
-        let after = match param(query, "after").map(str::parse::<i64>) {
+    /// `f`'s lines after the one the field `from` of `query` numbers, or
+    /// from the first.
+    pub(crate) fn lines(&self, f: &str, query: &str, from: &str) -> Response<Out> {
+        if !self.board.tabs.contains_key(f) {
+            return not_found();
+        }
+        let after = match param(query, from).map(str::parse::<i64>) {
             None => 0,
             Some(Ok(n)) => n,
-            Some(Err(_)) => return error(StatusCode::BAD_REQUEST, "after is not a number"),
+            Some(Err(_)) => {
+                return error(StatusCode::BAD_REQUEST, &format!("{from} is not a number"));
+            }
         };
         match self.store.since(f, after, LINES_MAX) {
             Ok(lines) => json_answer(
@@ -5697,6 +5809,26 @@ impl App {
                         .collect(),
                 ),
             ),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// [`App::queue_json`] as an answer.
+    pub(crate) fn queue_answer(&self, f: &str) -> Response<Out> {
+        if !self.board.tabs.contains_key(f) {
+            return not_found();
+        }
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// [`App::waits_json`] as an answer.
+    pub(crate) fn waits_answer(&self, f: &str) -> Response<Out> {
+        match self.waits_json(f) {
+            Ok(Some(v)) => json_answer(StatusCode::OK, &v),
+            Ok(None) => not_found(),
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         }
     }
@@ -5728,13 +5860,6 @@ impl App {
             "generatedAt": generated,
             "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
         }))
-    }
-
-    fn queue_answer(&self, f: &str) -> Response<Out> {
-        match self.queue_json(f) {
-            Ok(v) => json_answer(StatusCode::OK, &v),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-        }
     }
 
     /// Millwright asks on a socket of its own from now on, so a request at
@@ -6163,16 +6288,23 @@ impl App {
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
-    fn events<B>(self: Arc<Self>, f: &str, query: &str, req: &Request<B>) -> Response<Out> {
-        let Some(viewer) = param(query, "viewer").filter(|v| is_viewer(v)) else {
+    /// The stream of `f`'s chat for the window `viewer`, which is here for
+    /// as long as it is open: from where `headers` or `query` say.
+    pub(crate) fn events(
+        self: Arc<Self>,
+        f: &str,
+        viewer: Option<&str>,
+        query: &str,
+        headers: &HeaderMap,
+    ) -> Response<Out> {
+        let Some(viewer) = viewer.filter(|v| is_viewer(v)) else {
             return error(
                 StatusCode::BAD_REQUEST,
                 "viewer is missing or not a viewer id",
             );
         };
         // A reconnecting EventSource says where it got to.
-        let after = req
-            .headers()
+        let after = headers
             .get("last-event-id")
             .and_then(|v| v.to_str().ok())
             .or_else(|| param(query, "after"))
@@ -7239,6 +7371,29 @@ mod tests {
             assert!(!landing_asked_of_table(&get, path), "{path}");
         }
         assert!(!landing_asked_of_table(&Method::POST, "/chat"));
+    }
+
+    /// A page's live stream hears of a line that comes while its first block
+    /// is made.
+    #[tokio::test]
+    async fn a_line_that_comes_with_the_first_block_is_sent() {
+        let dir = testing::TestDir::new("each-second");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let app = App::new(store, broadcast::channel(1).0, Vec::new());
+        let made = std::sync::atomic::AtomicU32::new(0);
+        let r = app.each_second(move |app| {
+            let n = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                app.board.live.send(()).ok();
+            }
+            Some(Bytes::from(n.to_string()))
+        });
+        let mut body = r.into_body();
+        for want in ["0", "1"] {
+            let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await;
+            let frame = frame.expect("a block in time").unwrap().unwrap();
+            assert_eq!(frame.into_data().unwrap(), want);
+        }
     }
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
