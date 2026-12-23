@@ -255,6 +255,7 @@ is removed"), the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
+Achievements are removed in 2.3: see "The achievements panel is removed".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -1599,7 +1600,7 @@ it has a name for the case:
 | 0 | Done |
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`, the gate's reads). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -4343,6 +4344,26 @@ what was sent before.
 | `industry remanufacture`, with any words, answers that it was removed and exits 1 | behaviour, deprecated | Operators and scripts of a host that ran 2.2 or before |
 | A `[remanufacture]` in a `factory.toml` loads ignored with a note | behaviour, deprecated | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
 | `remanufacture-<project>.json` is left where it is | state | The plugin that takes remanufacture's place, and operators who clean up a host by hand |
+
+### The achievements panel is removed
+
+The owner dropped the achievements panel on 2026-12-20
+(tehas-app/tehas-industry#3128). It is not moved to a plugin. No name of
+the public surface goes: the pages, `/factory/<name>/*` and the gate's own
+words are internal ("What is internal"). Every field of `usage --json`
+stays, `by_issue` and `issue` among them: the workshop's queue shows the
+tokens of the work that is going on from `by_issue`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
+| `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
+| The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows one failed read of the achievements, until the upgrade restarts it |
+| The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
+| `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
+
+No `factory-api` item changes, so the end-to-end tests are not affected.
 
 ## Contract changes by date
 

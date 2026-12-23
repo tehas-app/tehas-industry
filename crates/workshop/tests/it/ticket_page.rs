@@ -4449,8 +4449,6 @@ fn in_process(
             gate,
             project: MANAGED.into(),
         })),
-        index: 0,
-        of: 1,
     };
     (watched, log, mcp_fake)
 }

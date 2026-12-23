@@ -32,9 +32,8 @@ use workshop::{ProgramSocket, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::{Act, Closed, Known as Settings, Store};
+use workshop_sync::{Act, Known as Settings, Store};
 
-use crate::ports_fake::closed_items;
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, item};
 
@@ -144,13 +143,6 @@ impl Workshop {
             "seconds": null});
         let live = serde_json::from_value(live).unwrap();
         app.board().set_live(live, net::now());
-        let closed = closed_items(&[json!({"__typename": "Issue", "number": 7,
-            "title": "Draw the map", "state": "CLOSED", "stateReason": "COMPLETED",
-            "closedAt": "2026-10-31T12:00:00Z", "body": "The map is drawn.",
-            "labels": {"nodes": []}, "subIssues": {"nodes": []},
-            "closedByPullRequestsReferences": {"nodes": []}})]);
-        app.board()
-            .closed_read(FACTORY, Closed::read(closed, NOW - 86_400 * 8), NOW - 60);
         let person = Person::new(PERSON.into(), "made-up".into());
         let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{}={id}", auth.names(&origin).0);
@@ -439,11 +431,14 @@ struct Known {
 const KNOWN: &[Known] = &[
     Known {
         name: "the achievements",
-        why: "the panel leaves the landing page, so the socket has no call for \
-              it, and the program draws one that was not read",
+        why: "the workshop draws no such panel and has no menu item for it, \
+              and the pinned program still draws both",
         undo: |ours, theirs| {
-            let panel = ["<section class=\"panel achievements\"", "</section>"];
-            ours.cut(panel) != theirs.cut(panel)
+            let item = ["<a class=\"tab\" href=\"#achievements\"", "</a>"];
+            let panel = ["<section class=\"panel achievements\"", "</section>\n"];
+            let none_here = ours.cut(item).is_none() && ours.cut(panel).is_none();
+            let both_there = theirs.cut(item).is_some() && theirs.cut(panel).is_some();
+            none_here && both_there
         },
     },
     Known {

@@ -17,12 +17,11 @@ use crate::Seconds;
 use provision::layout::Layout;
 
 /// The lock's file in the fleet state directory. Beside `loop.lock`,
-/// `archive.lock`, `millwright.lock` and `history.lock`, and named apart
-/// from them.
+/// `archive.lock` and `millwright.lock`, and named apart from them.
 pub const LOCK: &str = "fleet.lock";
 
 /// The exit code of a run refused because another holds the lock: 75,
-/// `EX_TEMPFAIL`, try again later. `industry history` returns the same on
+/// `EX_TEMPFAIL`, try again later. `industry factory archive` returns the same on
 /// its held lock.
 pub const HELD: u8 = 75;
 

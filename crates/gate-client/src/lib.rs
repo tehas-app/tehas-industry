@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer};
 
 /// How to reach the gate.
 #[derive(Debug, Clone)]
@@ -89,21 +88,12 @@ pub const LIVE: &str = "live --json";
 /// reason names the verb and the code, never what it printed: a line of the
 /// gate's could hold what a person typed on the machine.
 async fn ask(gate: &Gate, words: &[&str]) -> Result<Answer, String> {
-    ask_ok(gate, words, &[OK], &[]).await
+    ask_ok(gate, words, &[OK]).await
 }
 
 /// The same, treating the codes in `ok` as an answer rather than a failure.
-///
-/// `busy` names the codes of a read that was refused rather than broken, each
-/// with the reason the caller keeps: only a read that holds a lock passes
-/// one, so a verb that holds none never reports a lock it never took.
-async fn ask_ok(
-    gate: &Gate,
-    words: &[&str],
-    ok: &[i32],
-    busy: &[(i32, &str)],
-) -> Result<Answer, String> {
-    asked(gate, words, ok, busy, TIMEOUT, None)
+async fn ask_ok(gate: &Gate, words: &[&str], ok: &[i32]) -> Result<Answer, String> {
+    asked(gate, words, ok, TIMEOUT, None)
         .await
         .map_err(|e| match e {
             Unanswered::Late => LATE.to_owned(),
@@ -125,7 +115,6 @@ async fn asked(
     gate: &Gate,
     words: &[&str],
     ok: &[i32],
-    busy: &[(i32, &str)],
     limit: Duration,
     input: Option<&[u8]>,
 ) -> Result<Answer, Unanswered> {
@@ -159,12 +148,7 @@ async fn asked(
     let asked = words.join(" ");
     match out.status.code() {
         Some(c) if ok.contains(&c) => {}
-        // A refused read is asked again on the next pass, which is what a
-        // failure does anyway.
-        Some(c) => match busy.iter().find(|(code, _)| *code == c) {
-            Some((_, why)) => return Err(failed((*why).to_owned())),
-            None => return Err(failed(format!("the gate's {asked} exited {c}"))),
-        },
+        Some(c) => return Err(failed(format!("the gate's {asked} exited {c}"))),
         None => return Err(failed(format!("the gate's {asked} was killed"))),
     }
     let not_json = || failed(format!("the gate's {asked} is not JSON"));
@@ -179,13 +163,7 @@ async fn asked(
 /// The gate passes the code on, so that is an answer; the status's own `state` and
 /// `stale` say the rest.
 pub async fn factory_status(gate: &Gate, project: &str) -> Result<factory_api::Status, String> {
-    let v = ask_ok(
-        gate,
-        &["factory", "status", project],
-        &[OK, STATUS_FAILING],
-        &[],
-    )
-    .await?;
+    let v = ask_ok(gate, &["factory", "status", project], &[OK, STATUS_FAILING]).await?;
     v.read()
         .map_err(|_| "the gate's factory status is not a status".to_owned())
 }
@@ -256,94 +234,6 @@ pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::Answer, 
         .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
-/// The exit codes of the gate's `factory history <p>`: 1 when the factory
-/// gave no lines, 75 when another read of the project holds its lock.
-const HISTORY_NO_LINES: i32 = 1;
-const HISTORY_BUSY: i32 = 75;
-/// What a history read the gate refused because another read of the same
-/// project holds its lock says. The only verb that answers 75, and the only
-/// read that holds a lock.
-const HISTORY_BUSY_WHY: &str = "another history read of this factory is running";
-
-/// The API version the gate's `factory history <p>` names on its answer:
-/// [`factory_api::API`], which is what industry's `gate_history` prints.
-/// Read and never trusted: an answer that names another is not this answer,
-/// so a wrapper, an older gate or a host fault that prints `lines: null` on
-/// exit 1 reads as a failed read and not as a factory that finished nothing.
-const HISTORY_API: u64 = factory_api::API;
-
-/// What the gate's `factory history <p>` printed: the factory's lines of
-/// tehas history, each read as a [`factory_api::Cycle`], or that it has no
-/// history at all (`none`), which a reader shows in place of hours. An
-/// empty window is not `none`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GateHistory {
-    pub cycles: Vec<factory_api::Cycle>,
-    /// The lines that did not read as a cycle: counted, not kept.
-    pub unreadable: usize,
-    pub none: bool,
-}
-
-/// The gate's history answer on the wire. Both keys are asked for by name:
-/// `lines` must be there, null or a list, since a key left out is not a
-/// factory with no history.
-#[derive(Deserialize)]
-struct HistoryWire {
-    api: u64,
-    #[serde(deserialize_with = "history_lines")]
-    lines: Option<Vec<Option<factory_api::Cycle>>>,
-}
-
-/// `lines`: null, or a list whose items are each a cycle or not.
-fn history_lines<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<Option<Vec<Option<factory_api::Cycle>>>, D::Error> {
-    /// One line: a cycle, or a line that does not read as one.
-    struct Line(Option<factory_api::Cycle>);
-    impl<'de> Deserialize<'de> for Line {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            let v = serde_json::Value::deserialize(d)?;
-            Ok(Line(serde_json::from_value(v).ok()))
-        }
-    }
-    let lines = Option::<Vec<Line>>::deserialize(d)?;
-    Ok(lines.map(|l| l.into_iter().map(|Line(c)| c).collect()))
-}
-
-/// One factory's history, as the gate's `factory history <p>` prints it.
-/// An answer of another API version, a `lines` that is neither null nor a
-/// list, and any other exit is a failed read; the reason names the read and
-/// never what the gate printed.
-pub async fn factory_history(gate: &Gate, project: &str) -> Result<GateHistory, String> {
-    let answer = ask_ok(
-        gate,
-        &["factory", "history", project],
-        &[OK, HISTORY_NO_LINES],
-        &[(HISTORY_BUSY, HISTORY_BUSY_WHY)],
-    )
-    .await?;
-    let unread = || "the gate's factory history is not an answer the workshop reads".to_owned();
-    let wire: HistoryWire = answer.read().map_err(|_| unread())?;
-    if wire.api != HISTORY_API {
-        return Err(unread());
-    }
-    Ok(match wire.lines {
-        None => GateHistory {
-            none: true,
-            ..GateHistory::default()
-        },
-        Some(lines) => {
-            let all = lines.len();
-            let cycles: Vec<factory_api::Cycle> = lines.into_iter().flatten().collect();
-            GateHistory {
-                unreadable: all - cycles.len(),
-                cycles,
-                none: false,
-            }
-        }
-    })
-}
-
 /// Why an answer sent through the gate has no outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswerFault {
@@ -398,7 +288,7 @@ async fn answer_within(
         ),
         (_, None) => return Err(AnswerFault::Failed("a choice with no word".to_owned())),
     };
-    let answer = asked(gate, &words, &[OK], &[], limit, input)
+    let answer = asked(gate, &words, &[OK], limit, input)
         .await
         .map_err(|e| match e {
             Unanswered::Late => AnswerFault::Unknown,
