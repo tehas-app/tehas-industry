@@ -793,7 +793,7 @@ generator's `NOT_PUBLIC` as building.
   seconds; one that has not answered by then gave no answer. A redirect is
   not followed and is no answer either: write the repository's own address,
   which on GitLab ends in `.git`. An address with an empty, `.` or `..` part
-  is refused by the load. The check,
+  is refused by the load; one slash at its end may stay. The check,
   `industry factory create` and `industry factory upgrade` refuse with 78,
   `industry upgrade` with 1. The record is
   `/var/lib/industry-plugins/confirmed.json`: root writes it and anyone reads
