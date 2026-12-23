@@ -778,9 +778,10 @@ generator's `NOT_PUBLIC` as building.
   `industry plugin list` says what industry.toml lists and where each is on.
   `industry plugin disable` takes factories out of an entry's `factories`,
   in a clone of the settings, and leaves the rest of the entry. The plugin
-  goes off with the factory's next push: a create, with the factory drained,
-  or an upgrade to another tag without `--no-drain`. An upgrade of a factory
-  that is at its tag pushes nothing, unless one before it failed after its
+  is out of the factory's settings with its next push, which writes only
+  the plugins that are on for the factory (#3224): a create, with the
+  factory drained, or an upgrade to another tag without `--no-drain`. An
+  upgrade of a factory that is at its tag pushes nothing, unless one before it failed after its
   drain: then it makes that push. While this release gives no factory a
   plugin, both commands say that it gives none.
   An entry with a `version` is held to its repository's tag `v<version>`,
@@ -825,9 +826,10 @@ generator's `NOT_PUBLIC` as building.
   value. The push writes plugin lines only when the vendored kit's
   feature words list `plugin-fleet`; the v2.1.0-beta.3 kit's do not, so it
   writes none. A factory's
-  `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
-  `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
-  industry writes them from the list (#1760). The list stays building until
+  `instance.env` may not name `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
+  `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`,
+  but in a comment line: the list says what is on (#1760). The list stays
+  building until
   the industry release candidate that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
 - The gateway's adapter listener (#1773), the factories' route to their

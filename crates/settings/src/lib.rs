@@ -331,8 +331,7 @@
 //! repository, its pin and its ceiling, the most it may be granted. A
 //! person's yes is in the entry too (#3232): `grants`, what they agreed to
 //! for that commit, `version`, what the commit was then, and `factories`,
-//! where the plugin is on. A listed plugin reaches every other factory off
-//! and ungranted. The load reads
+//! where the plugin is on. It reaches no other factory. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
 //! place in the list and the key, never a value. Each entry holds the
 //! address and the name the factory's own `plugins` rule takes at its load,
@@ -346,8 +345,8 @@
 //! library, and its tests read the vendored rows for the rule names and
 //! the default (#1760). A factory's
 //! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
-//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
-//! industry's to write from the list (#1760). A ceiling's
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: the list
+//! says what is on (#1760). A ceiling's
 //! words have a grant word's shape, so none can run or quote anything in
 //! the sourced `instance.env` they are to go into.
 //!
@@ -666,8 +665,9 @@ pub struct Settings {
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
     /// The plugins industry offers, in the order `[[plugin]]` names them;
-    /// [`plugin_list`] checked each at the load, and the push writes them
-    /// into each factory's `instance.env` ([`Settings::plugin_lines`]).
+    /// [`plugin_list`] checked each at the load, and the push writes those
+    /// that are on for a factory into its `instance.env`
+    /// ([`Settings::plugin_lines`]).
     pub plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
@@ -4558,7 +4558,11 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             models: &models,
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
-            plugins: file.plugins.len(),
+            plugins: file
+                .plugins
+                .iter()
+                .filter(|p| p.factories.contains(&name))
+                .count(),
         };
         match factory(&name, &at, &path, &given) {
             Ok((f, ignored)) => {
@@ -5082,17 +5086,41 @@ pub struct PluginState {
 }
 
 /// Whether `name`, set in a factory's `instance.env`, is one of the plugin
-/// lines that are industry's to write from its list
+/// lines that are not a factory's to set, as industry's list says what is on
 /// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
 /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
 /// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
-/// push writes them (`Settings::plugin_lines`); a line written by hand
+/// push writes all but the second (`Settings::plugin_lines`); one by hand
 /// has no person's yes in the settings, so it is refused.
 fn is_plugin_line(name: &str) -> bool {
     ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
         || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
             .iter()
             .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
+}
+
+/// The names of [`is_plugin_line`] that `text`, a factory's `instance.env`,
+/// holds, each once: those the shell's reader finds set (#2029), and those
+/// that stand anywhere in the text in a plain spelling, as the adapter's
+/// names are looked for. A line that is a comment may name them.
+fn plugin_lines_in(text: &str) -> BTreeSet<String> {
+    let set: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let plain = view::plain_text(&set.join("\n"));
+    let named = plain.match_indices("TEHAS_PLUGIN").map(|(at, _)| {
+        plain[at..]
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let set = env_assignments(text).into_iter().map(|(name, _)| name);
+    named
+        .chain(set)
+        .filter(|name| is_plugin_line(name))
+        .collect()
 }
 
 /// Whether `s` is a plugin's name by the manifest's rule: a lower-case
@@ -5355,8 +5383,8 @@ struct Given<'a> {
     catalog: Option<&'a Models>,
     /// Industry's `[adapter]`.
     github: Option<AdapterApp>,
-    /// How many plugins `[[plugin]]` offers: the factory's
-    /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
+    /// How many plugins are on for the factory: its
+    /// `TEHAS_PLUGINS_MAX` bounds what its push may carry.
     plugins: usize,
 }
 
@@ -5440,21 +5468,14 @@ fn factory(
                 )
             });
         }
-        // Read by the shell grammar's reader, as every instance.env read
-        // is (#2029), each name said once however often it is set.
-        let plugin_lines: BTreeSet<String> = env_assignments(env)
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| is_plugin_line(name))
-            .collect();
-        for name in plugin_lines {
+        for name in plugin_lines_in(env) {
             problems.push(format!(
-                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list; take it out"
+                "{at}/instance.env: {name} is not a factory's to set: industry.toml's [[plugin]] entries say what is on; take it out"
             ));
         }
-        // The list is industry's, its size the factory's bound: tehas
+        // What is on is industry's to say, how much the factory's: tehas
         // loads `TEHAS_PLUGINS` only up to its own `TEHAS_PLUGINS_MAX`,
-        // so the check refuses a longer list before anything is pushed
+        // so the check refuses more before anything is pushed
         // and the cap comes as no surprise at the factory's load (spec
         // `2026-12-07-plugin-page.md`, "What each factory runs"). The
         // setting's shape is the factory's rule `count` as tehas's load
@@ -5475,7 +5496,7 @@ fn factory(
             && given.plugins > max
         {
             problems.push(format!(
-                "{at}/instance.env: industry's [[plugin]] list holds {} plugins, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take some out of the list or raise the setting",
+                "{at}/instance.env: industry.toml turns {} plugins on here, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take the factory out of some entries' factories or raise the setting",
                 given.plugins
             ));
         }
@@ -5989,10 +6010,10 @@ impl Settings {
     /// The `instance.env` lines industry adds for factory `f` from its
     /// `[[plugin]]` list and what is on there ([`PluginState`]), as the push
     /// writes them (spec `2026-12-07-plugin-page.md`, "What each factory
-    /// runs"): `TEHAS_PLUGINS` is the whole available list, each entry
+    /// runs"). A factory's settings name its own plugins, and with none on
+    /// there is no line. `TEHAS_PLUGINS` is what is on, each entry
     /// `<name>=<url>@<commit>` one space apart (tehas's `plugins` rule);
-    /// `TEHAS_PLUGINS_OFF` names the list minus what this factory turns
-    /// on; then, for each plugin whose grants or origins `state` holds
+    /// then, for each of them whose grants or origins `state` holds
     /// at its pin, the commit and the words, and the origins. With no
     /// origins the line is not written and the factory's own rule
     /// holds (plugin spec v2, 5.1). The values reach a file the shell
@@ -6004,14 +6025,10 @@ impl Settings {
         f: &Factory,
         state: &PluginState,
     ) -> Result<Vec<(String, String)>, String> {
-        if self.plugins.is_empty() {
-            return Ok(Vec::new());
-        }
         let at = format!("factory {}", f.name);
         let mut entries = Vec::new();
-        let mut off = Vec::new();
         let mut lines = Vec::new();
-        for p in &self.plugins {
+        for p in self.plugins.iter().filter(|p| state.on.contains(&p.name)) {
             for (what, v) in [("name", &p.name), ("repo", &p.repo), ("commit", &p.commit)] {
                 if !is_env_word(v) {
                     return Err(format!(
@@ -6021,9 +6038,6 @@ impl Settings {
                 }
             }
             entries.push(format!("{}={}@{}", p.name, p.repo, p.commit));
-            if !state.on.contains(&p.name) {
-                off.push(p.name.clone());
-            }
             if let Some(words) = state.grants.get(&p.name) {
                 for w in words {
                     if !is_grant_word(w) {
@@ -6060,12 +6074,10 @@ impl Settings {
                 ));
             }
         }
-        let mut out = vec![("TEHAS_PLUGINS".to_owned(), entries.join(" "))];
-        if !off.is_empty() {
-            out.push(("TEHAS_PLUGINS_OFF".to_owned(), off.join(" ")));
+        if !entries.is_empty() {
+            lines.insert(0, ("TEHAS_PLUGINS".to_owned(), entries.join(" ")));
         }
-        out.extend(lines);
-        Ok(out)
+        Ok(lines)
     }
 }
 

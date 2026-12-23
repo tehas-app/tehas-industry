@@ -34,8 +34,14 @@ fn with_a_plugin(yes: &str) -> (testing::TestDir, settings::Settings) {
     (root, s)
 }
 
-fn push(words: &[&str]) -> Vec<(String, String)> {
-    let (_root, s) = with_a_plugin("");
+/// The lines pushed for `words` to a factory that the entry names, or does not.
+fn push(words: &[&str], on: bool) -> Vec<(String, String)> {
+    let (root, mut s) = with_a_plugin("");
+    if on {
+        let name = s.factories.keys().next().unwrap().clone();
+        drop(root);
+        s = with_a_plugin(&format!("grants = \"view\"\nfactories = [{name:?}]\n")).1;
+    }
     let f = s.factories.values().next().unwrap();
     provision::create::plugin_push(&s, f, words).unwrap()
 }
@@ -49,47 +55,36 @@ fn a_factory_of_the_kit_s_words_gets_no_plugin_line() {
     )
     .unwrap();
     api.check_manageable().unwrap();
-    assert_eq!(push(&words), Vec::<(String, String)>::new());
+    assert_eq!(push(&words, true), Vec::<(String, String)>::new());
     // The install, the upgrade and the config check push for the kit's
     // words, and no vendored kit lists the fleet word yet: a kit that does
-    // turns this red, and every factory then gets the plugin lines.
+    // turns this red, and a factory then gets the lines of what is on for it.
     assert!(!words.contains(&factory_api::PLUGIN_FLEET));
 }
 
-/// A factory that also lists the plugin words gets the lines as the
-/// settings write them.
+/// The push reads the yes from the settings (#3232): a factory of the fleet
+/// word that the entry names gets the plugin's lines, and one it doesn't name
+/// gets none.
 #[test]
-fn a_factory_of_the_plugin_fleet_gets_the_plugin_lines() {
+fn a_factory_the_entry_names_gets_its_lines_and_another_none() {
     let mut words = kit_words();
     words.extend(factory_api::PLUGIN_WORDS);
-    let (_root, s) = with_a_plugin("");
-    let f = s.factories.values().next().unwrap();
-    let want = s
-        .plugin_lines(f, &settings::PluginState::default())
-        .unwrap();
-    assert!(!want.is_empty());
-    assert_eq!(push(&words), want);
-    assert_eq!(
-        want.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-        ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"]
-    );
-}
-
-/// The push reads the yes from the settings: a factory the entry names gets
-/// the grants, and nothing is off (#3232).
-#[test]
-fn a_factory_the_entry_names_gets_its_grants() {
-    let mut words = kit_words();
-    words.extend(factory_api::PLUGIN_WORDS);
+    assert_eq!(push(&words, false), Vec::<(String, String)>::new());
     let (_root, s) = with_a_plugin("");
     let name = s.factories.keys().next().unwrap();
     let (_root, s) = with_a_plugin(&format!("grants = \"view\"\nfactories = [{name:?}]\n"));
     let lines = provision::create::plugin_push(&s, &s.factories[name], &words).unwrap();
     assert_eq!(
-        lines[1..],
-        [(
-            "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
-            format!("{C1} view")
-        )]
+        lines,
+        [
+            (
+                "TEHAS_PLUGINS".to_owned(),
+                format!("review=https://github.com/tehas-app/tehas-plugin-review@{C1}")
+            ),
+            (
+                "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+                format!("{C1} view")
+            )
+        ]
     );
 }

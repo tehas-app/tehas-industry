@@ -43,7 +43,7 @@ pub use reach::{Named, Place, Row, RowId, credential_row, row_id, rows};
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub(crate) use upstream::is_host_name;
-pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
+pub(crate) use upstream::{Names as ServerNames, plain_text, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 pub(crate) use upstream::{client_files_as, open_client_file, open_client_under, open_under};

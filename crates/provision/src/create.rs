@@ -4411,14 +4411,13 @@ pub fn create<R: Runner>(
         say,
     )?;
     // Last, once the factory stands: what a person can still turn on there.
-    if let Some(f) = settings.factories.get(name)
-        && let Some((_, off)) = plugin_push(settings, f, &runner.kit_words())?
-            .iter()
-            .find(|(n, _)| n == "TEHAS_PLUGINS_OFF")
-    {
+    let on = settings.plugin_state(name).on;
+    let listed = settings.plugins.iter().map(|p| p.name.as_str());
+    let off: Vec<&str> = listed.filter(|p| !on.contains(*p)).collect();
+    if !off.is_empty() && runner.kit_words().contains(&factory_api::PLUGIN_FLEET) {
         say(&format!(
             "plugins off on {name}: {}; one is on once its [[plugin]] entry in industry.toml names {name} under factories",
-            off.replace(' ', ", ")
+            off.join(", ")
         ));
     }
     Ok(())
