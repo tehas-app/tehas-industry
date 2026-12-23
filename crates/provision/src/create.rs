@@ -3064,18 +3064,22 @@ pub const FOLLOW_UPS: &str = "run the follow-ups of the install (tehas update --
 
 /// What [`FOLLOW_UPS`] ending 75 means: tehas asks to be run again, as
 /// when no adapter host answers it yet. A factory before tehas 2.2.1 ends
-/// 75 for a mint its adapter host refused too, which its line then names
+/// 75 for a mint its adapter host refused too, with the same last line, the
+/// one a step keeps: only the lines above it tell the two apart
 /// (tehas-app/tehas-factory#5725).
 pub const FOLLOW_UPS_AGAIN: &str = "75 is the factory's word to run it again, as when no adapter \
      host answers it yet: run the command again once one does. A factory before tehas 2.2.1 \
-     says so for a mint its adapter host refused too: when its line names a refusal, fix that first";
+     ends with the same line for a mint its adapter host refused, and the line does not tell \
+     which: when it ends so again, run tehas update --pending as the factory's user and read \
+     the lines above the last";
 
 /// What [`FOLLOW_UPS`] ending 78 means: tehas refused, as for a mint its
 /// adapter host refused, and running it again changes nothing until that
-/// is fixed (tehas-app/tehas-factory#5725).
+/// is fixed. Its last line points to the refusal above it, which a step
+/// does not keep (tehas-app/tehas-factory#5725).
 pub const FOLLOW_UPS_REFUSED: &str = "78 is the factory's refusal, such as a mint its adapter \
-     host refused: fix what its line names, then run the command again; run again as it is, it \
-     ends the same way";
+     host refused: run tehas update --pending as the factory's user, fix what the lines above \
+     the last name, then run the command again; run again as it is, it ends the same way";
 
 /// `try-restart` alone fails on a tehas with no such unit.
 const RESTART_MCP_SH: &str = "systemctl --user is-active --quiet tehas-mcp.service || exit 0; \

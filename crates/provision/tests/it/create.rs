@@ -6344,19 +6344,25 @@ fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
 
 /// `tehas update --pending` ending 78 is the factory's refusal, such as a
 /// mint its adapter host refused: the create stops with the factory's own
-/// line and says to fix it first. 75 alone says to run it again, and says
-/// too that a factory before tehas 2.2.1 ended 75 for such a refusal, so
-/// a create over one still reads right (tehas-app/tehas-factory#5725).
+/// line and says to fix it first. 75 alone says to run it again. A factory
+/// before tehas 2.2.1 ends 75 with this one line for a refused mint and for
+/// a host that is not there, so the words say where the two are told apart
+/// (tehas-app/tehas-factory#5725).
 #[test]
 fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
-    const REFUSED: &str =
-        "tehas update: the adapter host refused the mint: the app is not installed on acme/web";
-    const WAITS: &str = "tehas update: no adapter host answers yet; run it again";
+    // The factory's own last lines: tehas 2.2.1's for a refused mint, and
+    // the one of every tehas 2.2 for ids that are still owed.
+    const REFUSED: &str = "tehas update: no token was minted through the upstream: the mint was \
+                           refused, so the ids of the accounts were not recorded and nothing \
+                           moved: fix what the refusal above names, then run tehas update \
+                           --pending again";
+    const OWED: &str = "tehas update: the ids of the accounts are still owed: no token was minted \
+                        through the upstream, so nothing was recorded and no follow-up ran; once \
+                        the adapter host answers, run tehas update --pending again";
     let d = Dirs::new();
     for (code, why, means) in [
         (78, REFUSED, FOLLOW_UPS_REFUSED),
-        (75, WAITS, FOLLOW_UPS_AGAIN),
-        (75, REFUSED, FOLLOW_UPS_AGAIN),
+        (75, OWED, FOLLOW_UPS_AGAIN),
     ] {
         let fake = fresh_release_machine();
         fake.exits(PENDING, code, why);
@@ -6365,10 +6371,14 @@ fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
         let calls = fake.calls();
         assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
     }
-    assert!(FOLLOW_UPS_REFUSED.contains("fix what its line names"));
+    for means in [FOLLOW_UPS_REFUSED, FOLLOW_UPS_AGAIN] {
+        assert!(means.contains("run tehas update --pending as the factory's user"));
+        assert!(means.contains("the lines above the last"));
+    }
     assert!(!FOLLOW_UPS_REFUSED.contains("once one does"));
     assert!(FOLLOW_UPS_AGAIN.contains("run the command again once one does"));
     assert!(FOLLOW_UPS_AGAIN.contains("before tehas 2.2.1"));
+    assert!(FOLLOW_UPS_AGAIN.contains("the line does not tell which"));
 }
 
 /// A factory that is up owes nothing: the create asks once, and tehas

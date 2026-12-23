@@ -64,8 +64,9 @@ pub const ROAD_SCOPE: Scope = Scope::Read;
 /// Why a call to the code host or the adapter host gave nothing: the words
 /// a person is told, and, where the failure is one that passes by itself,
 /// what was asked and the cause, so that [`FirstReads`] can ask again.
-/// A refusal, a fault of a key or a certificate, a spent budget and a
-/// fault of this host carry no such mark (tehas-app/tehas-industry#3214).
+/// A spent budget, a fault of this host, and a refusal or a fault of a key
+/// or a certificate that the adapter host names as one carry no such mark;
+/// what it can only call an upstream error does (tehas-app/tehas-industry#3214).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Unanswered {
     said: String,

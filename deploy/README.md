@@ -1709,11 +1709,13 @@ there: run `tehas update --pending` as the factory's user, then `create`
 again.
 
 The step's exit says which. 78 is a refusal to fix first, such as a token the
-adapter host refused to mint: the line tehas printed names it, and running
-`create` again before it is fixed stops the same way. 75 asks to be run
-again, as when no adapter host answers yet: run `create` again once it
-answers. A factory before tehas 2.2.1 ends 75 for a refused mint too; then the
-line names the refusal, and it is fixed first as for 78.
+adapter host refused to mint, and running `create` again before it is fixed
+stops the same way. 75 asks to be run again, as when no adapter host answers
+yet: run `create` again once it answers. A factory before tehas 2.2.1 ends 75
+for a refused mint too, with the same last line, so the line does not tell
+which it is. `create` shows the last line alone: to see what stopped it, run
+`tehas update --pending` as the factory's user and read the lines above the
+last.
 
 **A `create` waits at its first reads.** Before it touches the factory's
 machine, `sudo industry factory create <project>` asks the code host about the
@@ -1721,8 +1723,10 @@ adapter's app and reads the factory's release. When one of these reads fails
 for a cause that passes, such as `upstream busy`, it says the cause, waits and
 asks again: `trying again in 30s (2 of 4)`. The waits are 30, 60 and 90
 seconds, shared by all these reads. When the last try fails too, it stops with
-the cause: run the command again later. A refusal is not asked again, and
-neither is anything after the first change on the machine.
+the cause: run the command again later. A refusal the adapter host names as
+one is not asked again. It cannot name every refusal: one that it calls
+`upstream error` is asked again like any other. Nothing is asked again after
+the first change on the machine.
 
 **A `create` or `upgrade` stops on the code host's budget.** Industry reads
 the release of a public tehas repository without a token, so the read draws
