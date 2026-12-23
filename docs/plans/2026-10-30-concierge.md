@@ -694,3 +694,5 @@ These are for the tehas repository, in its own style and under its own AGENTS.md
 - [ ] **Step 2: Implement** the scope on the key, the `DASHBOARD` const with its test, and `hold` on `factory_status`.
 - [ ] **Step 3: Run tehas's gate.**
 - [ ] **Step 4: Open the pull request**, and stop.
+
+<!-- Trial run 14 of the test machines. -->
