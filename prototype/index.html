@@ -25,7 +25,8 @@
      own foot is the shell's here: they all say the same.
 
      A sample world is chosen with ?sample=<name>, read in one place
-     ("Samples"): default, signed-out, empty-chat, unread, part-350. -->
+     ("Samples"): default, signed-out, empty-chat, unread, part-350,
+     not-a-reader. -->
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style id="css-shell">
 /* Obeya's tokens and base. The tokens are beesknees26's, as the views'. */
@@ -1035,7 +1036,7 @@ a.mark { color: inherit; text-decoration: none; }
 const NOW = 1793280000;
 const VERSION = "2.0.0-rc.1";
 const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html";
-const SAMPLES = ["default", "signed-out", "empty-chat", "unread", "part-350"];
+const SAMPLES = ["default", "signed-out", "empty-chat", "unread", "part-350", "not-a-reader"];
 const SAMPLE = (() => {
   const m = /[?&]sample=([^&#]*)/.exec(location.search);
   let name = "default";
@@ -1173,6 +1174,8 @@ function world(sample) {
     ],
   };
   if (sample === "signed-out") w.login = null;
+  // The factories whose repository the person may not read (#2943).
+  w.hidden = sample === "not-a-reader" ? ["acme-api"] : [];
   if (sample === "empty-chat") {
     for (const f of w.chat) f.waiting = false;
     w.queues["acme-web"] = { order: { priority: [], epics: [], loose: [] }, view: { epics: {}, loose: {} }, next: [], held: {}, paused: null };
@@ -1823,6 +1826,13 @@ function drawMissing(root) {
   root.innerHTML = "<main class=\"landing\"><p class=\"lede\">Not found.</p></main>";
 }
 
+// What the server answers for a factory whose repository the person may not
+// read: the refusal alone, and nothing of the factory (#2943).
+function drawRefused(root) {
+  document.title = "Not a reader";
+  root.innerHTML = "<main class=\"landing\"><p class=\"lede\">Your account cannot read this factory's repository.</p></main>";
+}
+
 // ---- Addresses ----
 // As in Obeya's prototype: the address always names the view on screen, so
 // a copied link, a reload or the back button lands on the same view. On the
@@ -1879,10 +1889,10 @@ const PER_FACTORY = ["factory", "releases"];
 const SHEETS = {
   landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
   ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
-  releases: ["pages", "industry", "chat"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"],
+  releases: ["pages", "industry", "chat"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"], refused: ["pages", "industry", "chat"],
 };
 const DRAW = { landing: drawLanding, signin: drawSignin, chat: drawChat, ticket: drawTicket, factory: drawFactory,
-  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), room: drawRoom, missing: drawMissing };
+  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), room: drawRoom, missing: drawMissing, refused: drawRefused };
 // A new view is a step in the history.
 function go(href) {
   try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
@@ -1921,7 +1931,7 @@ function applyRoute(r) {
   const root = $("view");
   // The chat opens the tab it had open, else the first: its address names it.
   if (r.view === "chat" && !r.factory && W.chat.length) r.factory = chatState.current || W.chat[0].name;
-  const shown = !W.login && r.view !== "room" ? "signin" : r.view;
+  const shown = !W.login && r.view !== "room" ? "signin" : W.hidden.includes(r.factory) ? "refused" : r.view;
   root.dataset.view = shown;
   drawShell(r);
   DRAW[shown](root, r);
@@ -1982,7 +1992,6 @@ document.addEventListener("click", (e) => {
       b.textContent = d.hidden ? "Show status" : "Hide status";
       return;
     }
-  }
   }
 });
 document.addEventListener("submit", (e) => {

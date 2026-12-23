@@ -215,7 +215,8 @@ scenario("walk: the chat, another tab, then a ticket at work", async (p, check) 
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
   // The first tab of the read is open: the alphabetical one (#2285).
-  check("the chat's address names its open tab", p.route() === "/chat/acme-api");
+  // The built page writes it once the tabs are read, a beat after the panel.
+  check("the chat's address names its open tab", await p.until(() => p.route() === "/chat/acme-api"));
   await p.press(".topbar .tabs .tab", "acme-web");
   check("a tab is an address of its own", p.route() === "/chat/acme-web");
   await traverse(p, () => p.back());
@@ -242,6 +243,23 @@ scenario("walk: signed out, every page is sign-in until you sign in", async (p, 
   await p.press(".signin-button", "Sign in with GitHub");
   await p.quiet();
   check("signing in carries the person onto the page", !!(await p.find("main h2", "Pool main")) && p.d.getElementById("shell-user").textContent.includes("snap-person"));
+  // The session is a real one: it opens a page of a private repository.
+  await p.press(".shell-nav a", "acme-web");
+  check("the person who signed in reads a factory's page", !!(await p.find("h1.factory-name", "acme-web")));
+});
+
+// The repositories of the sample are private, and a page is shown only to a
+// person who may read its repository (#2943). Here acme-api's is hidden from
+// the signed-in person; acme-web's page, in the same world and session,
+// shows that the refusal is the repository's and not a sign-out.
+scenario("a page of a repository the person may not read is refused", async (p, check) => {
+  for (const route of ["/factory/acme-api", "/chat/acme-api", "/f/acme-api/t/1"]) {
+    await p.goto(route, "not-a-reader");
+    check(route + " says the person may not read it", p.d.body.textContent.includes("Your account cannot read this factory's repository."));
+    check(route + " shows nothing of the factory", !p.d.querySelector("h1.factory-name, .panel.chat, .tk-head"));
+  }
+  await p.goto("/factory/acme-web");
+  check("a repository they may read is still shown", !!(await p.find("h1.factory-name", "acme-web")));
 });
 
 designed("walk: the landing page links Obeya on its own site", "Obeya is another service: this fixture does not stand it, so the walk into Obeya's own pages waits (#2098: the landing links there, and the room's stub is the shell's Room entry)", async (p, check) => {

@@ -9,12 +9,19 @@
 //! and the factory's pages the landing's, and the queue's ticket links
 //! (`/host/ticket/<n>`) reach the chat site's ticket page. Every request
 //! carries the seeded session, so the pages render signed-in without
-//! GitHub; the "signed-out" sample carries none, and its sign-in is
-//! refused: the fixture lends no person's token, and it keeps a cookie
-//! jar per world (fixture book).
+//! GitHub; the "signed-out" sample carries none, and signs in by the
+//! workshop's own road: the fixture stands in for the code host's page and
+//! for the home row's credential port, and keeps a cookie jar per world
+//! (fixture book).
+//! The sample's repositories are private, and the made-up site knows the
+//! signed-in person as a reader of them, so each page passes the workshop's
+//! read gate as it does for a real person. In the "not-a-reader" sample the
+//! site hides acme-api's repository from that person, and the gate refuses
+//! its pages.
 //! `POST /__oracle/reset` builds the next world in `<scratch-dir>`
 //! and every following request answers from it; the body may name a
-//! sample: "default", "empty-chat", "unread", "signed-out".
+//! sample: "default", "empty-chat", "unread", "signed-out",
+//! "not-a-reader".
 //! `GET /__oracle/scripts` says where the pages' scripts are on disk, the
 //! folder of the Interface crate this program is built with, which it also
 //! prints as it starts: the oracle runs those files.
@@ -37,9 +44,13 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{Actor, At, Caller, Scope, Site};
+use tehas_ports::{
+    AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
+    Credentials, Got, Identity, Mark, MeterRow, Named, Outcome, Realm, Scope, Site, SitePage,
+    Standing, TicketWrites, Tickets, WebLink,
+};
 use workshop::ASSETS_DIR;
-use workshop::web::{App, ViewListAnnexes};
+use workshop::web::{App, CredentialOpener, ViewListAnnexes};
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Keep as _, Line, Sink, WaitRow, Waits};
 use workshop_sync::Known;
@@ -63,6 +74,14 @@ const LOGIN: &str = "snap-person";
 const DOMAIN: &str = "example.org";
 const INDUSTRY_LABEL: &str = "industry.example.org";
 const CHAT_LABEL: &str = "chat.example.org";
+/// The code the stand-in for the code host's sign-in page hands back, good
+/// once in each world, and the client id the workshop's link names.
+const SIGN_IN_CODE: &str = "snap-code";
+const CLIENT_ID: &str = "oracle-client";
+/// The fixture's own step that stands in for the code host's sign-in page.
+const SIGN_IN_STEP: &str = "/sign-in";
+/// The sample whose person may not read acme-api's repository.
+const NOT_A_READER: &str = "not-a-reader";
 
 /// A sink that drops what it is handed: the fixture answers nobody back.
 struct Quiet;
@@ -86,6 +105,87 @@ struct Current {
     /// build).
     app: Arc<App>,
     sample: String,
+    /// The world's sessions and its made-up site, for a person who signs in.
+    auth: Arc<Auth>,
+    world: World,
+}
+
+/// The home row's credential port of the sample world: it trades the code
+/// of [`SIGN_IN_STEP`], once, for the sample's person.
+struct HomeRow(World);
+
+impl CredentialOpener for HomeRow {
+    fn open(&self) -> Result<Box<dyn Credentials>, String> {
+        Ok(Box::new(FakeSite::new(&self.0)))
+    }
+}
+
+/// From now on the made-up site acts for `person` by their session's key,
+/// as a host's site does through the workshop's lender. What they may read
+/// is the world's to say: a key alone gives no right.
+fn lend(world: &World, person: &Person) {
+    world.clone().person(person.key(), &person.login);
+}
+
+/// The site of acme-api in the [`NOT_A_READER`] sample: a private
+/// repository the signed-in person has no right to. A code host answers
+/// them that there is none; the factory's App still reads it.
+struct Hidden(Arc<dyn Site>);
+
+impl Hidden {
+    /// The site under it for whoever may see the repository.
+    fn seen(&self, by: &Actor) -> Got<&dyn Site> {
+        match by {
+            Actor::Person(_) => Err(Outcome::NotFound),
+            _ => Ok(self.0.as_ref()),
+        }
+    }
+}
+
+impl Site for Hidden {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.seen(by)?.tickets(by, caller)
+    }
+    fn ticket_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.seen(by)?.ticket_writes(by, caller)
+    }
+    fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.seen(by)?.blueprints(by, caller)
+    }
+    fn blueprint_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.seen(by)?.blueprint_writes(by, caller)
+    }
+    fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        self.seen(by)?.code_host(by, caller)
+    }
+    fn code_host_writes(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        self.seen(by)?.code_host_writes(by, caller)
+    }
+    /// Who a person is, the site still tells them.
+    fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(by, caller)
+    }
+    fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
+        self.seen(by)?.board(by, caller)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> Arc<dyn Site> {
+        Arc::new(Hidden(self.0.until(until)))
+    }
 }
 
 /// Seconds since the epoch, as the board's clock reads it.
@@ -414,10 +514,21 @@ async fn build(
         app.note(ACME_WEB, "hello from the snapshot");
     }
 
-    let world = World::new();
+    // The repositories are private, so a page is shown only to a person the
+    // site says may read them.
+    let world = World::new()
+        .private()
+        .with_account(LOGIN, AccountKind::Person, Standing::Read)
+        .with_code(SIGN_IN_CODE, LOGIN);
     world.set_now(At::new(now()));
     put_issue(&world);
-    let site: Arc<dyn tehas_ports::Site> = Arc::new(FakeSite::new(&world));
+    let person = Person::new(LOGIN.to_owned(), "tok-oracle".to_owned());
+    let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let api_site: Arc<dyn Site> = if sample == NOT_A_READER {
+        Arc::new(Hidden(Arc::clone(&site)))
+    } else {
+        Arc::clone(&site)
+    };
     let markers: BTreeSet<String> = [LOGIN.to_owned(), "jules".to_owned()].into_iter().collect();
     app.keep_tickets(
         vec![
@@ -436,13 +547,7 @@ async fn build(
                 machine: Machine::default(),
             },
         ],
-        BTreeMap::from([
-            (
-                ACME_WEB.to_owned(),
-                Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
-            ),
-            (ACME_API.to_owned(), Arc::clone(&site)),
-        ]),
+        BTreeMap::from([(ACME_WEB.to_owned(), site), (ACME_API.to_owned(), api_site)]),
     );
 
     let setup = milestone_setup();
@@ -469,20 +574,14 @@ async fn build(
     let cookie = if sample == "signed-out" {
         String::new()
     } else {
-        format!(
-            "{COOKIE}={}",
-            auth.open_session(
-                Person::new(LOGIN.to_owned(), "tok-oracle".to_owned()),
-                now()
-            )?
-        )
+        lend(&world, &person);
+        format!("{COOKIE}={}", auth.open_session(person, now())?)
     };
-    app.sign_in_with(auth);
-    // No sign-in sites are armed and no code is dealt: the fixture lends
-    // no person's token, so the walk that signs in is cut and the
-    // fixture's own `/sign-in` step refuses it (fixture book). The
-    // signed-in samples ride the seeded session and never needed the
-    // walk; the workshop's own callback refuses a stranger's as its own.
+    app.sign_in_with(Arc::clone(&auth));
+    // The workshop's own sign-in: its link, its state and nonce, and its
+    // trade of the code on the home row's port.
+    app.sign_in_via(CLIENT_ID.to_owned());
+    app.credential_via(Arc::new(HomeRow(world.clone())));
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -500,6 +599,8 @@ async fn build(
         jar: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         app: serving,
         sample: sample.to_owned(),
+        auth,
+        world,
     })
 }
 
@@ -575,7 +676,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
                 let counter = Arc::clone(&counter);
                 let obeya_url = Arc::clone(&obeya_url);
                 async move {
-                    let (addr, cookie, jar, deck_app, deck_sample) = {
+                    let (addr, cookie, jar, deck_app, deck_sample, auth, world) = {
                         match app.read() {
                             Ok(guard) => (
                                 guard.addr,
@@ -583,6 +684,8 @@ async fn serve(dir: &Path) -> Result<(), String> {
                                 Arc::clone(&guard.jar),
                                 Arc::clone(&guard.app),
                                 guard.sample.clone(),
+                                Arc::clone(&guard.auth),
+                                guard.world.clone(),
                             ),
                             Err(_) => {
                                 return Ok::<_, std::io::Error>(answer(error(
@@ -636,16 +739,11 @@ async fn serve(dir: &Path) -> Result<(), String> {
                         let said = json!({"dir": ASSETS_DIR}).to_string();
                         return Ok(answer(json_answer(StatusCode::OK, &said)));
                     }
-                    if path == "/sign-in" {
-                        // Fail closed: the fixture holds no lent person's
-                        // token, so the step that once handed the walk to
-                        // the callback refuses it instead.
-                        return Ok(answer(error(
-                            StatusCode::NOT_FOUND,
-                            "no sign-in here: the fixture lends no person's token",
-                        )));
+                    if path == SIGN_IN_STEP {
+                        return Ok(answer(signed_in_there(query.as_deref())));
                     }
                     let (label, inner) = route(&path);
+                    let starts_sign_in = inner == "/auth/signin";
                     // A page's islands mount a beat after its first
                     // bytes, and the deck sent when the world was built
                     // can land while they are still loading: the queue
@@ -748,7 +846,13 @@ async fn serve(dir: &Path) -> Result<(), String> {
                                 .headers()
                                 .get(hyper::header::LOCATION)
                                 .and_then(|l| l.to_str().ok())
-                                .and_then(|l| on_the_fixture(l, public))
+                                .and_then(|l| {
+                                    if starts_sign_in {
+                                        to_the_stand_in(l, public)
+                                    } else {
+                                        on_the_fixture(l, public)
+                                    }
+                                })
                                 && let Ok(v) = to.parse()
                             {
                                 r.headers_mut().insert(hyper::header::LOCATION, v);
@@ -756,6 +860,12 @@ async fn serve(dir: &Path) -> Result<(), String> {
                             for c in r.headers().get_all(hyper::header::SET_COOKIE) {
                                 if let Ok(v) = c.to_str() {
                                     let pair = v.split(';').next().unwrap_or("");
+                                    // A session the workshop just opened:
+                                    // the site acts for its person from
+                                    // here on.
+                                    if let Some(person) = auth.person(Some(pair), now()) {
+                                        lend(&world, &person);
+                                    }
                                     if let Some((k, val)) = pair.split_once('=')
                                         && let Ok(mut j) = jar.lock()
                                     {
@@ -848,6 +958,36 @@ fn on_the_fixture(location: &str, public: u16) -> Option<String> {
     })
 }
 
+/// The workshop's link to the code host's sign-in page, as the fixture's own
+/// step that stands in for it, with the link's query. No one who follows it
+/// leaves the fixture.
+fn to_the_stand_in(location: &str, public: u16) -> Option<String> {
+    let (_, query) = location.split_once('?')?;
+    Some(format!("http://127.0.0.1:{public}{SIGN_IN_STEP}?{query}"))
+}
+
+/// What the code host's sign-in page does once the person agrees: it sends
+/// the browser to the workshop's callback with the code and the state the
+/// link carried. A link with no state is no sign-in of the workshop's.
+fn signed_in_there(query: Option<&str>) -> Response<Full<Bytes>> {
+    let state = query
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("state="))
+        .filter(|s| !s.is_empty());
+    let Some(state) = state else {
+        return error(StatusCode::BAD_REQUEST, "a sign-in with no state");
+    };
+    Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(
+            hyper::header::LOCATION,
+            format!("/auth/callback?code={SIGN_IN_CODE}&state={state}"),
+        )
+        .body(Full::new(Bytes::new()))
+        .expect("a redirect of the fixture's own making")
+}
+
 /// The window a stream's query names (`viewer=<id>`), as the page made it.
 fn viewer_of(query: &str) -> Option<&str> {
     query
@@ -923,7 +1063,7 @@ fn json_answer(code: StatusCode, body: &str) -> Response<Full<Bytes>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{control_said, on_the_fixture, viewer_of};
+    use super::{control_said, on_the_fixture, signed_in_there, to_the_stand_in, viewer_of};
     use hyper::StatusCode;
 
     #[test]
@@ -953,6 +1093,23 @@ mod tests {
             "https://elsewhere.example.net/login",
         ] {
             assert_eq!(on_the_fixture(l, 4100), None, "{l}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_stays_on_the_fixture_and_brings_its_state_back() {
+        assert_eq!(
+            to_the_stand_in("https://codehost.example.net/authorize?a=b&state=s1", 4100).as_deref(),
+            Some("http://127.0.0.1:4100/sign-in?a=b&state=s1")
+        );
+        let r = signed_in_there(Some("a=b&state=s1"));
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            r.headers()[hyper::header::LOCATION],
+            "/auth/callback?code=snap-code&state=s1"
+        );
+        for q in [None, Some("a=b"), Some("state=")] {
+            assert_eq!(signed_in_there(q).status(), StatusCode::BAD_REQUEST);
         }
     }
 
