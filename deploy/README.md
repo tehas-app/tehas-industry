@@ -1363,13 +1363,46 @@ one step of the path that does run there: from a release that takes the
 upstream it goes with the direct word and the factory's repository, and
 it carries no pin, client file or upstream line of the path with it.
 
-To rotate a client certificate: add the new key's pin to `adapter_spki`
-beside the old one (at most two), point the two settings at the new files,
-push the factory again, then drop the old pin. To push it, run `sudo
-industry factory upgrade <project>` when its tag moves; at the tag it runs,
-an upgrade does nothing, so drain it, run `sudo industry factory create
-<project>`, then undrain it. Industry does not push the files again on its
-own when they change.
+To rotate a client certificate: add the new key's pin to `adapter_spki` beside
+the old one (at most two), wait for the settings pull, and run `sudo systemctl
+restart industry-gateway`, since the gateway reads these pins only when it
+starts. Then point the two settings at the new files, wait for the pull, push
+the factory again, drop the old pin, wait for the pull, and restart the
+gateway once more. To push it, run `sudo industry factory upgrade <project>`
+when its tag moves; at the tag it runs, an upgrade does nothing, so drain it,
+run `sudo industry factory create <project>`, then undrain it. Industry does
+not push the files again on its own when they change.
+
+### Taking a factory off the gateway
+
+A factory leaves the gateway for the app's key in this order. If all three
+settings of step 2 are out already and the two files still lie in the folder,
+do step 4 first, then steps 1, 3 and 5.
+
+1. Move `client.pem` and `client.key` out of
+   `/etc/industry/upstream/<project>/` to a safe place. Files left there count
+   as industry's own once the settings no longer name them: industry can
+   replace the certificate, and it deletes the whole folder, the key with it,
+   at the first settings pull after the factory's tag goes below v2.2.0, or
+   after the factory leaves the settings or gets an app of its own.
+2. Take `adapter_client_cert`, `adapter_client_key` and `adapter_spki` out of
+   its `factory.toml`, all three in one commit. With `adapter_spki` left
+   behind, every settings pull fails with `a pin stands in one place`.
+3. Wait for two settings pulls that end well. One comes every five minutes:
+   `journalctl -u industry-pull`.
+4. Bring the factory onto the app's key. When its tag moves, `sudo industry
+   factory upgrade <project>` does it. At the tag it runs, an upgrade does
+   nothing: drain it with `sudo industry factory drain <project>`, wait until
+   no cycle runs, run `sudo industry factory create <project>`, and undrain it
+   with `sudo industry factory undrain <project>`. Do not leave out the drain:
+   create does not always stop for a factory at work.
+5. Run `sudo systemctl restart industry-gateway`. The gateway reads the pins
+   of the settings only when it starts, so this takes the old key out of use.
+   `sudo industry upgrade` restarts it too. A factory still behind the gateway
+   with the old key cannot reach the code host from then on, so do step 4
+   before either.
+
+To keep a factory behind the gateway, change its key instead, as above.
 
 ## Upgrading Incus
 
@@ -2007,6 +2040,22 @@ industry-gateway -u industry-loop` shows why it failed.
 Look at the checkout as its owner, with `sudo -u industry git -C
 /var/lib/industry/settings log -1`. As root, git refuses it for dubious
 ownership. Do not add a `safe.directory` exception.
+
+When it says `Your local changes to the following files would be overwritten
+by merge`, an upgrade has written a factory's new tag into the checkout. Once
+that tag is merged in the settings repository, and not before, look at the
+change:
+
+```
+sudo -u industry git -C /var/lib/industry/settings diff
+```
+
+When it shows the one tag line and nothing else, put the file back and pull:
+
+```
+sudo -u industry git -C /var/lib/industry/settings checkout -- factories/<project>/factory.toml
+sudo systemctl start industry-pull.service
+```
 
 `industry doctor` checks everything again and changes nothing.
 
