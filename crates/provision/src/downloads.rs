@@ -106,12 +106,14 @@ pub fn download<R: Runner + ?Sized>(
         bodies.push((n, body));
     }
     for (n, body) in bodies {
-        write_whole(&dir.join(n), &body)?;
+        write_whole(&dir.join(n), &body, None)?;
     }
     Ok(())
 }
 
-fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
+/// Writes `path` whole or not at all, with the permission bits `mode`, or
+/// those the process gives a new file.
+pub(crate) fn write_whole(path: &Path, body: &[u8], mode: Option<u32>) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = std::path::PathBuf::from(part);
@@ -127,6 +129,9 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
             .write(true)
             .create_new(true)
             .open(&part)?;
+        if let Some(bits) = mode {
+            f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(bits))?;
+        }
         f.write_all(body)?;
         f.sync_all()?;
         std::fs::rename(&part, path)

@@ -766,6 +766,38 @@ generator's `NOT_PUBLIC` as building.
   asks for none. Left out, the plugin is on nowhere, so a new factory has
   a plugin off unless an entry names it. The yes is for the entry's
   `commit`: whoever moves the commit gives it again, for the new one.
+  An entry with a `version` is held to its repository's tag `v<version>`,
+  which git is asked for over https with no account. The settings check asks
+  for every entry, and `industry factory create` and `upgrade` for those that
+  are on for the factory, before they touch anything, an upgrade also when it
+  then finds the factory at its tag already. An upgrade that writes a new tag
+  reads the settings again, and asks again before its drain when their plugins
+  are others by then. `industry upgrade` runs the check. All judge alike: a
+  tag at another commit or no such tag refuses the entry. With no answer it
+  passes, with a note, when the host's record has this version of this
+  repository at this commit; else it is refused, and the refusal names the
+  command that confirms it. The repositories are asked at once and get 10
+  seconds; one that has not answered by then gave no answer. The check,
+  `industry factory create` and `industry factory upgrade` refuse with 78,
+  `industry upgrade` with 1. The record is
+  `/var/lib/industry-plugins/confirmed.json`: root writes it and anyone reads
+  it. `industry settings check` run as root, and so `industry upgrade`, writes
+  it when a repository answers: a version at its commit is put in, in place of
+  the same version at another commit, and a wrong one taken out. A push runs
+  as the `industry` user and changes nothing in it, so a plugin is confirmed
+  for later by a check run as root, or by running `industry upgrade` again
+  where the program on the host is older than the one that refuses. An upgrade
+  that failed after its drain asks again when it is run again: if the
+  repository is down by then and no check run as root confirmed the version,
+  it is refused and the factory stays drained. The refusal names both ways
+  out: the check to run as root once the repository answers, and if the
+  factory is right as it is, `industry factory undrain`. That takes the
+  upgrade's mark off as well, so a later upgrade to the same tag does not
+  finish the one that failed. A record that does not parse confirms nothing
+  and is left as it is, which is said: move it away to start anew. An entry
+  without a `version` is held by its `commit` alone, which the check says. A
+  private repository tells a stranger nothing, so an entry of one is written
+  without a `version`.
   Industry does not yet compare `grants` with what the plugin asks for, so
   write there only what it asks. The
   settings check and the push (install, upgrade and the config check) read

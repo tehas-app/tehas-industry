@@ -357,16 +357,32 @@ pub trait Runner {
     /// this process reaches it, only those of `env`, since one of them can
     /// carry configuration and so a header. It is read as
     /// [`Runner::ask_capped`] reads, so the reader of the answer checks
-    /// `cap`. A fake that runs no git keeps `ask_env`.
+    /// `cap`, for `bound` at the most. A fake that runs no git keeps
+    /// `ask_env`.
     fn ask_git(
         &self,
         program: &str,
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
-        let _ = cap;
+        let _ = (cap, bound);
         self.ask_env(program, args, env)
+    }
+    /// `ask_git` of each of `asks`, at once: all of them take `bound` at the
+    /// most. A fake, whose git takes no time, asks one after another.
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        asks.iter()
+            .map(|args| self.ask_git(program, args, env, cap, bound))
+            .collect()
     }
     /// Run quietly with `stdin` on its standard input, the way a secret
     /// reaches a command, and return what it printed.
@@ -405,6 +421,11 @@ pub trait Runner {
     /// [`crate::downloads::ROOT`]. A test gives its own.
     fn downloads_root(&self) -> String {
         crate::downloads::ROOT.to_owned()
+    }
+    /// Where the plugins' confirmed versions are kept:
+    /// [`crate::layout::Layout::plugin_records`]. A test gives its own.
+    fn plugin_records(&self) -> std::path::PathBuf {
+        crate::layout::Layout::system().plugin_records()
     }
     /// GET `url` with no credential, as [`crate::downloads::fetch`]: its
     /// body, or None when there is nothing there. A test gives its own.
@@ -561,8 +582,20 @@ impl Runner for OnProject {
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
-        System.ask_git(program, args, env, cap)
+        System.ask_git(program, args, env, cap, bound)
+    }
+
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        System.ask_gits(program, asks, env, cap, bound)
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -723,6 +756,7 @@ impl Runner for System {
         args: &[String],
         env: &[(String, String)],
         cap: usize,
+        bound: Duration,
     ) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
@@ -732,7 +766,30 @@ impl Runner for System {
             }
         }
         command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        asked_capped(program, command, None, ASK_BOUND, cap)
+        asked_capped(program, command, None, bound, cap)
+    }
+
+    fn ask_gits(
+        &self,
+        program: &str,
+        asks: &[Vec<String>],
+        env: &[(String, String)],
+        cap: usize,
+        bound: Duration,
+    ) -> Vec<io::Result<Output>> {
+        std::thread::scope(|s| {
+            let asked: Vec<_> = asks
+                .iter()
+                .map(|args| s.spawn(move || self.ask_git(program, args, env, cap, bound)))
+                .collect();
+            asked
+                .into_iter()
+                .map(|a| {
+                    a.join()
+                        .unwrap_or_else(|_| Err(io::Error::other("the question broke off")))
+                })
+                .collect()
+        })
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
@@ -5515,6 +5572,8 @@ pub fn install<R: Runner>(
     // its entry names the factory. The push is held to the vendored kit's
     // words, as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
+    // Their versions are held to their commits by the command, a create's or
+    // an upgrade's, before it asks for a drain or makes one.
     let words = runner.kit_words();
     let plugin_lines = plugin_push(settings, f, &words)?;
     // The upstream, held to the same words: with the word open and no
