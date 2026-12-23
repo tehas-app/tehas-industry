@@ -52,7 +52,7 @@ async fn start_placed() -> (Fake, Running) {
 }
 
 /// The raw mint route of version 2 asking `scope`.
-fn raw(scope: &str) -> String {
+pub(super) fn raw(scope: &str) -> String {
     format!(
         "POST /v2/mint/{scope} HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: req-m\r\n\
          Tehas-Deadline: {FAR}\r\nConnection: close\r\n\r\n"
@@ -71,13 +71,13 @@ fn cycle_of_the_session() -> String {
 
 /// Nothing was asked of the supplier, neither a mint nor a forward.
 #[track_caller]
-fn nothing_left(sup: &Fake, what: &str) {
+pub(super) fn nothing_left(sup: &Fake, what: &str) {
     assert!(sup.got.lock().unwrap().is_empty(), "{what}: a request left");
 }
 
 /// `got` is a `403` of the word `word` with no token in it.
 #[track_caller]
-fn refused_with(got: &str, word: &str, what: &str) {
+pub(super) fn refused_with(got: &str, word: &str, what: &str) {
     assert_eq!(status_of(got), 403, "{what}: {got}");
     assert_eq!(header_of(got, UPSTREAM_ERROR), Some(word), "{what}: {got}");
     holds_no_secret(what, got, true);
@@ -463,14 +463,14 @@ async fn the_workshop_is_served_what_the_settings_show_now() {
 
 /// acme-web's `millwright.env` in the settings `conf`, naming `lines` after
 /// its own.
-fn millwright_says(conf: &std::path::Path, lines: &str) {
+pub(super) fn millwright_says(conf: &std::path::Path, lines: &str) {
     let at = conf.join("factories/acme-web/millwright.env");
     std::fs::write(at, format!("MW_FACTORY=acme-web\n{lines}")).unwrap();
 }
 
 /// A backlog and a component of acme-web, the factory's own repository
 /// named once more, and a component with none.
-const NAMED: &str =
+pub(super) const NAMED: &str =
     "MW_BACKLOG=acme/backlog\nMW_COMPONENTS=\"web=acme/web parts=Acme/Parts host=-\"\n";
 const BACKLOG: Placed = ("c", "workshop", "0000beef", "acme/backlog");
 const PARTS: Placed = ("d", "workshop", "0000feed", "acme/parts");
