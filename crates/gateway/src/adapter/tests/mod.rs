@@ -297,9 +297,11 @@ struct Seen {
     cause: Option<String>,
 }
 
-/// The adapter records once they hold `n` lines, each with its text.
+/// The adapter records once they hold `n` lines, each with its text. The
+/// listener answers first and writes the line after it, so a test that reads
+/// the file for a line waits for it here.
 async fn lines(path: &Path, n: usize) -> Vec<(Seen, String)> {
-    for _ in 0..200 {
+    for _ in 0..1500 {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         if text.lines().count() >= n {
             return text
@@ -783,6 +785,8 @@ async fn one_request_per_connection() {
         "{got}"
     );
     assert!(closed, "the connection stayed open");
+    lines(&run.records, 1).await;
+    // Time for the line of a second request, which must not come.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 1, "{text}");
