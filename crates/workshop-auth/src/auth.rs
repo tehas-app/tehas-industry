@@ -780,10 +780,7 @@ impl Auth {
             codes.get(code).filter(|c| c.seat == seat.name())?;
             codes.remove(code)?
         };
-        if now - c.at > HANDOFF_TTL
-            || !is_verifier(verifier)
-            || !same(challenge(verifier).as_bytes(), c.challenge.as_bytes())
-        {
+        if now - c.at > HANDOFF_TTL || !answers(verifier, &c.challenge) {
             return None;
         }
         let id = self.ids.next_id().ok()?;
@@ -1006,6 +1003,11 @@ fn is_verifier(v: &str) -> bool {
 /// PKCE's S256 makes it.
 pub fn challenge(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// Whether `verifier` is one, and the one `asked` is the [`challenge`] of.
+pub fn answers(verifier: &str, asked: &str) -> bool {
+    is_verifier(verifier) && same(challenge(verifier).as_bytes(), asked.as_bytes())
 }
 
 /// Whether `v` could be a challenge: 32 bytes in base64url, unpadded.

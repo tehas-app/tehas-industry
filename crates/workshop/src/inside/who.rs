@@ -28,20 +28,30 @@ pub fn handles_of(people: Arc<People>) -> Handles {
 
 /// What a call that wants a person says to nobody, and one of a factory
 /// that is not open to anyone, there or not: the two read the same.
-fn sign_in() -> Box<Response> {
+pub(super) fn sign_in() -> Box<Response> {
     Box::new(refuse(StatusCode::UNAUTHORIZED, "sign in first"))
+}
+
+/// The handle a call names, or None for nobody. One that is no text is
+/// refused, and never taken for nobody, and so are two.
+pub(super) fn handle(headers: &HeaderMap) -> Result<Option<&str>, Box<Response>> {
+    let mut handles = headers.get_all(PERSON).iter();
+    let handle = match (handles.next(), handles.next()) {
+        (None, _) => return Ok(None),
+        (Some(h), None) => h.to_str().ok(),
+        (Some(_), Some(_)) => None,
+    };
+    handle.map(Some).ok_or_else(|| Box::new(signed_out()))
 }
 
 impl Inside {
     /// The person of a call, or None for nobody. A handle the workshop does
-    /// not know is refused, and never taken for nobody, and so are two.
+    /// not know is refused, and never taken for nobody.
     fn asker(&self, headers: &HeaderMap) -> Result<Option<Person>, Box<Response>> {
-        let mut handles = headers.get_all(PERSON).iter();
-        let person = match (handles.next(), handles.next()) {
-            (None, _) => return Ok(None),
-            (Some(h), None) => h.to_str().ok().and_then(|h| (self.handles)(h)),
-            (Some(_), Some(_)) => None,
+        let Some(handle) = handle(headers)? else {
+            return Ok(None);
         };
+        let person = (self.handles)(handle);
         person.map(Some).ok_or_else(|| Box::new(signed_out()))
     }
 

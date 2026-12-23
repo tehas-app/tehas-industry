@@ -44,6 +44,7 @@ const REFUSED: &str = "The annex's key is missing or wrong.";
 struct Rig {
     _dir: TestDir,
     addr: SocketAddr,
+    app: Arc<App>,
     cookie: String,
 }
 
@@ -106,10 +107,11 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
     let id = auth.session_for(jules, now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
+    tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
         addr,
+        app,
         cookie: format!("industry_session={id}"),
     }
 }
@@ -229,6 +231,57 @@ async fn each_annex_signs_a_person_in_and_out_at_its_own_door() {
             assert_eq!(r.who(name, &session).await.0, 401);
         }
     }
+}
+
+/// The door asks for the annex's name, its key and its grant before it looks at
+/// a code: what it refuses there leaves the code good. A verifier of a wrong
+/// shape comes after them and uses it up.
+#[tokio::test]
+async fn a_code_is_looked_at_after_the_annexs_name_key_and_grant() {
+    let moment = || workshop::Moment {
+        wall: now(),
+        steady: std::time::Instant::now(),
+    };
+    let code_of = |r: &Rig| {
+        let people = r.app.people();
+        let person = Person::signed_in("jules".into(), "1".into(), "t".into(), now() + 3600);
+        let handle = people.open(person, moment()).unwrap();
+        let code = people.frame_code(handle.expose(), "memo", &challenge(VERIFIER), moment());
+        code.unwrap().expose().to_owned()
+    };
+    let route = ("POST", "take");
+    let r = rig().await;
+    let code = code_of(&r);
+    let good = json!({"code": code, "verifier": VERIFIER});
+    for (at, named) in [
+        ("memo", ("memo", "plans-key")),
+        ("memo", ("plans", "plans-key")),
+        ("memo", ("memo", "")),
+        ("plans", ("memo", "memo-key")),
+        // A door of its own, and a code that is another annex's.
+        ("plans", ("plans", "plans-key")),
+    ] {
+        let (status, body) = r.ask(at, named, route, None, good.clone()).await;
+        assert_eq!(status, 401, "{at} {named:?}: {body}");
+    }
+    let no_verifier = json!({"code": code});
+    assert_eq!(r.own("memo", route, None, no_verifier).await.0, 400);
+    assert_eq!(r.own("memo", route, None, good.clone()).await.0, 200);
+    assert_eq!(r.own("memo", route, None, good).await.0, 401);
+
+    let code = code_of(&r);
+    for (verifier, want) in [(&VERIFIER[..42], 401), (VERIFIER, 401)] {
+        let body = json!({"code": code, "verifier": verifier});
+        assert_eq!(r.own("memo", route, None, body).await.0, want);
+    }
+
+    let r = rig_with(true, &[]).await;
+    let code = code_of(&r);
+    let body = json!({"code": code, "verifier": VERIFIER});
+    assert_eq!(r.own("memo", route, None, body).await.0, 403);
+    let people = r.app.people();
+    let took = people.frame_take("memo", &code, VERIFIER, moment());
+    assert!(took.is_some(), "the code is still good");
 }
 
 #[tokio::test]

@@ -234,7 +234,7 @@ fn nothing_is_traded_for_a_code_of_another_shape_or_a_state_not_ours() {
 
 // --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
 
-use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, challenge};
+use workshop_auth::{Auth, HANDOFF_TTL, Person, Seat, answers, challenge};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
@@ -253,6 +253,23 @@ fn a_challenge_is_the_base64url_sha256_of_its_verifier() {
         challenge(VERIFIER),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
+}
+
+/// A verifier answers its own challenge alone, and one of another shape none.
+#[test]
+fn a_verifier_answers_its_own_challenge() {
+    for (length, is_one) in [(42, false), (43, true), (128, true), (129, false)] {
+        let verifier = "a".repeat(length);
+        assert_eq!(
+            answers(&verifier, &challenge(&verifier)),
+            is_one,
+            "{length}"
+        );
+    }
+    let odd = VERIFIER.replace('-', "+");
+    assert!(!answers(&odd, &challenge(&odd)));
+    assert!(!answers(VERIFIER, &challenge(&"a".repeat(43))));
+    assert!(!answers(VERIFIER, VERIFIER) && !answers(VERIFIER, ""));
 }
 
 #[test]

@@ -15,6 +15,7 @@ mod host_bridge;
 mod inside;
 mod inside_annexes;
 mod inside_calls;
+mod inside_frame;
 mod inside_public;
 mod inside_reads;
 mod issues_kept;

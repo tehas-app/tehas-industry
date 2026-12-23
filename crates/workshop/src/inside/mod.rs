@@ -12,18 +12,20 @@
 //! release, and nothing outside it may lean on these paths.
 //!
 //! No call writes anything, but for the public addresses that are passed on
-//! ([`public`]): those do what they do at the people's address. The chat's
-//! stream has its window here while it is held, and a ticket is read from the
-//! code host when what is kept of it is old. A sign-in whose token the code
-//! host takes no more, or whose time is over, ends with the call that finds
-//! it out. A call that is for a person, or of one factory's repository, asks
-//! first who may read it ([`who`]).
+//! ([`public`]): those do what they do at the people's address. The code for
+//! an annex's page is kept in memory alone ([`frame`]). The chat's stream has
+//! its window here while it is held, and a ticket is read from the code host
+//! when what is kept of it is old. A sign-in whose token the code host takes no
+//! more, or whose time is over, ends with the call that finds it out. A call
+//! that is for a person, or of one factory's repository, asks first who may
+//! read it ([`who`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
 
 mod annexes;
 mod chat;
+mod frame;
 mod handed;
 mod live;
 mod mill;
@@ -42,7 +44,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use serde::Serialize;
 
 pub use handed::{
@@ -56,7 +58,7 @@ use workshop_sync::Failure;
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
-use crate::web::{App, as_problem, lock};
+use crate::web::{App, as_problem, host_name, lock};
 
 /// The version of these calls. The program stops on another than its own.
 const API: u32 = 1;
@@ -96,6 +98,7 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/annexes", get(annexes::h_annexes))
         .route("/v1/public/{*rest}", any(public::h_public))
         .route("/v1/factories", get(chat::h_factories))
+        .route("/v1/people/frame", post(frame::h_frame))
         .route("/v1/f/{f}/milestones", get(plans::h_milestones))
         .route("/v1/f/{f}/releases", get(plans::h_releases))
         .route("/v1/f/{f}/ticket/{n}", get(tickets::h_ticket))
@@ -203,6 +206,18 @@ fn as_browser(origin: &str) -> Option<(String, String)> {
         _ => String::new(),
     };
     Some((format!("{scheme}://{host}{port}"), host))
+}
+
+/// Whether `host`, a `Host` header, is the whole name of a site `hello` names.
+/// The port is left out, as the program does.
+fn is_a_site(app: &App, host: &str) -> bool {
+    let Some(landing) = app.landing_site() else {
+        return false;
+    };
+    let factories: Vec<String> = app.board().tabs.keys().cloned().collect();
+    let name = host_name(host);
+    let sites = origins(app, &landing, &factories);
+    sites.iter().any(|o| o.host.eq_ignore_ascii_case(name))
 }
 
 /// Every site of the people's address: its host's name and its whole origin.

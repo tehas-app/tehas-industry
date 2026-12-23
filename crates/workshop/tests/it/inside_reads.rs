@@ -316,11 +316,11 @@ async fn a_handle_names_its_person_until_it_ends() {
     assert!(handles(handle.expose()).is_none());
 }
 
-/// A read that the code host refuses for the person's token ends the handle it
-/// came with. That is all: their other handle and their session on the web go
-/// on, also when a call that was under way with the ended one is refused.
+/// A read that the code host refuses for the person's token ends every handle
+/// of theirs. That is all: their session on the web goes on, and so does a
+/// later sign-in when a call that was under way with an ended one is refused.
 #[tokio::test]
-async fn a_refused_read_ends_its_own_handle() {
+async fn a_refused_read_ends_the_handles_of_its_person() {
     let r = rig(false).await;
     let (people, now) = (r.w.app.people(), workshop::Moment::now());
     let open = || {
@@ -332,10 +332,13 @@ async fn a_refused_read_ends_its_own_handle() {
     let lives = |handle: &redact::Secret| people.person(handle.expose(), now);
     let asked = lives(&gone).unwrap();
     r.w.people.lock().unwrap().insert("asked".into(), asked);
+    let mut later = Vec::new();
     for _ in 0..2 {
         let queue = r.inside.queue(FACTORY, &of("asked")).await;
         assert_eq!(said(queue), "signed-out");
-        assert!(lives(&gone).is_none() && lives(&other).is_some());
+        assert!(lives(&gone).is_none() && lives(&other).is_none());
+        assert!(later.iter().all(|handle| lives(handle).is_some()));
+        later.push(open());
         let cookie = [("cookie", r.cookie.as_str())];
         let (status, _, _) = raw(r.w.addr, "GET", CHAT, "/api/factories", &cookie, None).await;
         assert_eq!(status, 200);

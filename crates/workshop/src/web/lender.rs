@@ -128,8 +128,37 @@ mod tests {
         assert!(web.is_in());
     }
 
+    /// Whoever holds the person of a frame is lent a token for as long as the
+    /// sign-in the frame came from lasts, and none after it, however it ended.
     #[test]
-    fn a_refused_token_ends_the_sign_in_that_holds_it() {
+    fn a_frame_s_person_is_lent_nothing_once_the_handle_has_ended() {
+        type End = fn(&People, &str, &str);
+        let ends: [End; 2] = [
+            |people, handle, _| people.end(handle),
+            |people, _, key| {
+                people.end_by_key(key, Moment::now());
+            },
+        ];
+        for end in ends {
+            let (auth, people) = (auth(), Arc::<People>::default());
+            let lender = Sessions::new(auth, Arc::clone(&people));
+            let now = Moment::now();
+            let handle = people.open(person("of-one"), now).unwrap();
+            let verifier = "a".repeat(43);
+            let asked = workshop_auth::challenge(&verifier);
+            let code = people.frame_code(handle.expose(), "crane", &asked, now);
+            let id = people.frame_take("crane", code.unwrap().expose(), &verifier, now);
+            let id = id.unwrap();
+            let held = people.frame_person("crane", id.expose(), now).unwrap();
+            assert_eq!(token_of(&lender, held.key()).as_deref(), Some("of-one"));
+            end(&people, handle.expose(), held.key());
+            assert_eq!(token_of(&lender, held.key()), None);
+            assert!(people.frame_person("crane", id.expose(), now).is_none());
+        }
+    }
+
+    #[test]
+    fn a_refused_token_ends_the_sign_ins_of_its_person() {
         let dir = testing::TestDir::new("lender-refused");
         let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
         let (notify, _) = tokio::sync::broadcast::channel(1);
@@ -141,7 +170,10 @@ mod tests {
             people.person(handle.expose(), now).is_some()
         };
         let (one, two) = (person("of-one"), person("of-two"));
+        let ends = net::now() + 3600;
+        let other = Person::signed_in("person-2".into(), "8".into(), "of-other".into(), ends);
         let (first, second) = (handle_of(&one), handle_of(&two));
+        let others = handle_of(&other);
         let web = Web::of(&auth, "of-the-web");
 
         // As a call has the person, by the handle.
@@ -152,16 +184,19 @@ mod tests {
         let (of_first, given_back) = (asked(&first), handle_of(&person("of-three")));
         let of_given_back = asked(&given_back);
 
-        app.refused_by_provider(&auth, &of_first);
-        assert!(!lives(&first) && lives(&second) && web.is_in());
-        // Two calls of one handle are refused, and one of a handle that was
-        // given back meanwhile: an ended handle does nothing else.
+        // A call of a handle that was given back meanwhile is refused.
         people.end(given_back.expose());
-        for over in [&of_first, &of_given_back] {
-            app.refused_by_provider(&auth, over);
-            assert!(lives(&second) && web.is_in());
-        }
+        app.refused_by_provider(&auth, &of_given_back);
+        assert!(lives(&first) && lives(&second) && web.is_in());
+        app.refused_by_provider(&auth, &of_first);
+        assert!(!lives(&first) && !lives(&second));
+        assert!(lives(&others) && web.is_in());
+        // Its second refused call comes after the person signed in again: an
+        // ended handle does nothing else.
+        let again = handle_of(&person("of-four"));
+        app.refused_by_provider(&auth, &of_first);
+        assert!(lives(&again) && lives(&others) && web.is_in());
         app.refused_by_provider(&auth, &web.person);
-        assert!(!web.is_in() && lives(&second));
+        assert!(!web.is_in() && lives(&others));
     }
 }
