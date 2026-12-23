@@ -6,9 +6,11 @@
 //! is the minting one ([`github`]), which hears each forwarded request
 //! before it answers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::mint_laws::{
-    API, Goes, MINTED, app, as_app, forwarded, github, holds_no_secret, key_went_nowhere, mints,
-    send_as, start_minting, user_path, written,
+    API, Goes, MINTED, adapter_v2, app, as_app, forwarded, github, holds_no_secret,
+    key_went_nowhere, mints, send_as, start_minting, user_path, written,
 };
 use super::*;
 use crate::adapter::app::installation_path;
@@ -206,6 +208,41 @@ async fn a_401_forgets_the_token_it_answers_and_no_other() {
     }
     assert_eq!(mints(&sup).len(), 4, "each kept its own");
     assert_eq!(carried(&sup)[5..], [minted(2), minted(3), minted(4)]);
+}
+
+/// Each word of a factory's supervisor forgets its own token alone: all four
+/// are kept when GitHub turns one away, and the other three stay.
+#[tokio::test]
+async fn a_401_to_a_supervisors_word_forgets_that_words_token_alone() {
+    let words = ["session", "full", "cycle-lend", "cycle-issues"];
+    let path = installation_path("acme/web").unwrap();
+    let target = format!("{API}{}", path.replace("/installation", "/issues"));
+    for away in [2, 3] {
+        let (gone, turned) = (minted(away + 1), Arc::new(AtomicBool::new(false)));
+        let now = Arc::clone(&turned);
+        let says = move |got: &Got| {
+            let hit = got.header("authorization") == Some(&gone);
+            (hit && now.load(Ordering::SeqCst)).then_some((401, None))
+        };
+        let sup = refusing(Duration::ZERO, Arc::new(says)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let ask = async |word: &str| {
+            let got = send_a(&run, &adapter_v2(&target, word, FAR)).await;
+            status_of(&got)
+        };
+        for word in words {
+            assert_eq!(ask(word).await, 200, "{word}");
+        }
+        turned.store(true, Ordering::SeqCst);
+        assert_eq!(ask(words[away]).await, 401, "{}", words[away]);
+        for word in words {
+            assert_eq!(ask(word).await, 200, "{word} after {}", words[away]);
+        }
+        let mut want: Vec<Vec<u8>> = (1..=4).map(minted).collect();
+        want[away] = minted(5);
+        assert_eq!(carried(&sup)[5..], want, "{} alone is new", words[away]);
+        assert_eq!(mints(&sup).len(), 5, "{}", words[away]);
+    }
 }
 
 /// The requests that find no token together wait for one mint.

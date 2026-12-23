@@ -167,13 +167,17 @@ async fn h_status(State(s): State<Arc<Inside>>) -> Response {
     }
 }
 
-/// The gate's last answer of the token use, whole: the program draws the
-/// panel from it and shows no row of it. `Age` says how many seconds ago the
-/// workshop read it, which the panel tells the person.
+/// The gate's last answer of the token use, without `first_error`: its text
+/// can come from any line of the records, and no page draws it. The rows of
+/// each person are in it, as the panel is worked out from them, so what a
+/// page may show of them is the program's to filter. `Age` says how many
+/// seconds ago the workshop read it, which the panel tells the person.
 async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
     s.app.usage_view(|panel, _| match panel {
         Panel::Read { usage, age, .. } => {
-            let mut r = answer(usage);
+            let mut usage = usage.answer().clone();
+            usage.first_error = None;
+            let mut r = answer(&usage);
             r.headers_mut().insert(header::AGE, HeaderValue::from(*age));
             r
         }

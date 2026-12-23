@@ -7,7 +7,9 @@
 # and release.yml runs it again before it builds a release. The one secret
 # it may use is GENERIC_NAMES, the private list of names for
 # scripts/check-generic.sh; a run without it checks addresses only and says
-# so. The tests run a script in Node, which a step here installs. The pages'
+# so. The tests run a script in Node, which a step here installs. The last
+# step runs the oracle, the scenarios of prototype/oracle, on the prototype
+# and on the built pages, with the npm packages its lock file names. The pages'
 # own tests, with the browser and the type checker they need, are the
 # Interface's.
 #
@@ -140,3 +142,88 @@ jobs:
       - name: remove the names list
         if: always()
         run: rm -f scripts/check-generic.names
+      - name: the oracle, on the prototype and on the built pages
+        # Measured: under a minute with nothing built, two on a busy machine.
+        timeout-minutes: 5
+        run: |
+          # The scenarios of prototype/oracle on the prototype and on the
+          # built pages, which `cargo xtask oracle-fixture` serves on a free
+          # port of 127.0.0.1. They run in jsdom, so no browser is needed.
+          # prototype/oracle/enforcement says what failed scenarios do:
+          # enforced fails this step, disabled (or no file) only reports
+          # them. So it is with an oracle that did not run to its end.
+          cd prototype/oracle
+          enforcement=disabled
+          if [ -e enforcement ]; then enforcement=$(cat enforcement); fi
+          case $enforcement in
+            enforced | disabled) ;;
+            *)
+              echo "::error::prototype/oracle/enforcement says neither enforced nor disabled: $enforcement"
+              exit 1
+              ;;
+          esac
+          missed() {
+            if [ "$enforcement" = enforced ]; then
+              echo "::error::the oracle did not run: $1"
+              exit 1
+            fi
+            echo "::warning::THE ORACLE DID NOT RUN, and disabled does not fail the job for it: $1"
+            exit 0
+          }
+          for tool in node npm cargo; do
+            command -v "$tool" >/dev/null || missed "it needs $tool, which is not on the PATH"
+          done
+
+          # The fixture's scratch folder goes here, and goes with the step.
+          export TMPDIR=$RUNNER_TEMP/oracle
+          rm -rf "$TMPDIR"
+          mkdir -p "$TMPDIR"
+          # Each command gets a process group of its own (set -m), and the
+          # shell waits for it, so a cancel or the time limit ends the
+          # command with all it started: npm, node, cargo and the fixture.
+          set -m
+          group=
+          end() {
+            if [ -n "$group" ]; then kill -KILL -- "-$group" 2>/dev/null || true; fi
+            rm -rf "$TMPDIR"
+          }
+          trap end EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          alone() {
+            local rc=0
+            "$@" </dev/null &
+            group=$!
+            wait "$group" || rc=$?
+            kill -KILL -- "-$group" 2>/dev/null || true
+            group=
+            return "$rc"
+          }
+
+          # npm checks each package against the sum in package-lock.json. A
+          # download may arrive damaged, so a failed install gets one more try.
+          install() { alone npm ci --ignore-scripts --no-audit --no-fund; }
+          from=$SECONDS
+          if ! install; then
+            echo "the install failed; once more"
+            install || missed "npm ci failed twice in prototype/oracle"
+          fi
+          installed=$SECONDS
+          rc=0
+          alone bash -o pipefail -c 'npm run test:both 2>&1 | tee "$TMPDIR/said"' || rc=$?
+          echo "the oracle: install $((installed - from)) s, scenarios with the fixture's build $((SECONDS - installed)) s, exit $rc, $enforcement"
+          if [ "$rc" = 0 ]; then
+            # The kit's own last line, so a run cut short or of no scenario
+            # is not taken for a good one.
+            grep -qE '^all [1-9][0-9]* scenarios pass(;|$)' "$TMPDIR/said" ||
+              missed "it ended without the line that says its scenarios pass, or it had none, or the kit words that line anew"
+            exit 0
+          fi
+          counted=$(grep -E '^[0-9]+ of [0-9]+ scenarios failed' "$TMPDIR/said") ||
+            missed "it stopped before its end, see the last lines above"
+          way="Cure the page. For a change of design, change the prototype and the pages together, or name the scenario with designed(name, reason, fn) in prototype/oracle/scenarios.js."
+          if [ "$enforcement" = enforced ]; then
+            echo "::error::the oracle: $counted. $way"
+            exit 1
+          fi
+          echo "::warning::the oracle, disabled and so not failing the job: $counted. $way"

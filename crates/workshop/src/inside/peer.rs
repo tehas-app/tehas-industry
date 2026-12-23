@@ -31,11 +31,11 @@ impl Vetted {
         })
     }
 
-    /// Whether `stream` is of the uid let in. A peer the kernel does not
+    /// Whether a peer of the uid the kernel gave is let in. One it does not
     /// name is not.
-    fn admits(&mut self, stream: &UnixStream) -> bool {
-        let uid = match stream.peer_cred() {
-            Ok(peer) => peer.uid(),
+    fn admits(&mut self, peer: io::Result<u32>) -> bool {
+        let uid = match peer {
+            Ok(uid) => uid,
             Err(e) => {
                 eprintln!("industry-workshop: the program's socket: a peer with no name: {e}");
                 return false;
@@ -60,7 +60,7 @@ impl Listener for Vetted {
             match self.listener.accept().await {
                 Ok((stream, _)) => {
                     // One refused is dropped unread, which closes it.
-                    if self.admits(&stream) {
+                    if self.admits(stream.peer_cred().map(|peer| peer.uid())) {
                         return (stream, ());
                     }
                 }
@@ -74,5 +74,24 @@ impl Listener for Vetted {
 
     fn local_addr(&self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule alone: a test has one uid, so no peer here is another.
+    #[tokio::test]
+    async fn one_uid_is_let_in_and_neither_root_nor_a_peer_with_no_name() {
+        let dir = testing::TestDir::new("inside-peer");
+        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("ui.sock")).unwrap();
+        let mut vetted = Vetted::new(ProgramSocket { listener, uid: 990 }).unwrap();
+        assert!(vetted.admits(Ok(990)));
+        for uid in [0, 989, 991, u32::MAX] {
+            assert!(!vetted.admits(Ok(uid)), "uid {uid}");
+        }
+        assert!(!vetted.admits(Err(io::ErrorKind::Other.into())), "no name");
+        assert!(vetted.admits(Ok(990)), "after the refusals");
     }
 }
