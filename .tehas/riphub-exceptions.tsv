@@ -4,6 +4,23 @@ package	count	ticket	why
 # counts above zero, with its count at this tree, the ticket that holds its
 # remaining names, and why they are still there. --gate refuses a row whose
 # count is not the measurement, and a counted package with no row.
+#
+# Fetches from GitHub that stay: public files, read without a token (ruled
+# 2026-12-23).
+# - crates/provision: git ls-remote of a public skills repository's tag, at the
+#   address of the vetted entry, and the probe of that entry's hosts
+#   (tehas-app/tehas-industry#3141)
+# - crates/service-containers: bun, held to a pinned sum, and pi-rukas, checked
+#   out at a pinned commit, for the workshop's container
+#   (tehas-app/tehas-industry#3142)
+# - crates/xtask: the release files, held to their sum and signature, and the
+#   factory's source at the commit its tag names, which has no signature of its
+#   own (tehas-app/tehas-industry#3143)
+# - scripts: the factory's package, held to its pinned sum and signature, and the
+#   tag of the tehas standard's line, which moves and is not pinned
+#   (tehas-app/tehas-industry#3144)
+# The gateway's own calls to GitHub are no such exception: they move into the
+# plugin (tehas-app/tehas-industry#3145, open).
 
 (root files)	230	tehas-app/tehas-industry#2814	retired.names lists the retired GitHub client's old names so the check can refuse them, AGENTS.md links the standard on github.com and names the gh commands agents may and may not run, and deny.toml reads the advisory database and the crates.io index from github.com.
 .tehas	120	tehas-app/tehas-industry#2814	The architecture limits name GitHub's REST paths, hosts and gh words to hold them to the adapter's one place, the allowlist and the ceiling name what they count, and tehas.toml and a schema template give the github.com URLs of the standard and the schemas.
