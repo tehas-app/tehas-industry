@@ -1682,6 +1682,31 @@ the app's page, set the key and run the upgrade again:
 base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
 ```
 
+### The millwright's memory on the way back
+
+2.1 reads the memory as it stood at the first upgrade to 2.2. To give it what
+was recorded on 2.2, do this once the industry is back on 2.1 and before you
+use the millwright there:
+
+```
+sudo incus exec workshop -- systemctl stop industry-workshop.service
+sudo incus exec workshop -- ls /var/lib/industry-workshop-agent/memory
+```
+
+If `memory.db-journal` stands there, a write was cut: start the service again
+and leave the memory as it is. Otherwise:
+
+```
+sudo incus exec workshop -- runuser -u millwright -- mkdir -p /home/millwright/.local/share/millwright
+sudo incus exec workshop -- sh -c 'set -e; cd /home/millwright/.local/share/millwright; [ ! -e memory.db.before ] || { echo "memory.db.before stands already: done before"; exit 1; }; for s in "" -journal; do [ ! -e "memory.db$s" ] || mv -T "memory.db$s" "memory.db.before$s"; done; install -o millwright -g millwright -m 644 /var/lib/industry-workshop-agent/memory/memory.db memory.db'
+sudo incus exec workshop -- systemctl start industry-workshop.service
+```
+
+The old file stays beside it as `memory.db.before`. This takes the place of
+what 2.1 had recorded, and it goes one way: what 2.1 records from then on does
+not reach 2.2 when you come up again. Approvals are not in this file and have
+to be given again.
+
 ### Skills from other repositories
 
 One `[[skills]]` table per repository in `industry.toml` (see
