@@ -284,7 +284,10 @@ impl Runner for Fake {
     /// the fake world's site instead. This law's world is shown to a
     /// stranger, so the site stands for the stranger's eye. Nothing of
     /// the fetch can tell the two apart.
-    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
+    fn release_site(
+        &self,
+        _repo: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, bool), provision::releases::Unanswered> {
         Ok((Arc::new(FakeSite::new(&self.code.0)), true))
     }
 
@@ -5273,8 +5276,8 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
     assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
     for env in &envs {
         assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
-        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
     }
+    names_the_app_as_each_push_is_read(&envs, [ADAPTER_APP_ID, ADAPTER_APP_ID]);
     let calls = f.calls();
     assert!(
         calls.iter().any(|c| c.contains("/bin/tehas setup ")
@@ -5373,12 +5376,32 @@ async fn upgrade_held(
         ],
     );
     let envs = pushed_envs(&f);
-    assert_eq!(envs.len(), 2, "{envs:#?}");
-    for env in &envs {
-        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
-    }
+    names_the_app_as_each_push_is_read(&envs, app_names(from, to));
     (envs, calls)
 }
+
+/// The name each tehas reads the app by, as the tags of these laws go:
+/// the 2.0 tags the 2.1 name, the made-up 2.30 and 2.31 tags tehas 2.2's.
+fn app_name(tag: &str) -> &'static str {
+    match tag {
+        "v2.0.0" | "v2.0.0-rc.1" => OLD_APP_ID,
+        "v2.30.0" | "v2.31.0" => ADAPTER_APP_ID,
+        other => panic!("no name is written down here for {other}"),
+    }
+}
+
+/// The names of the two pushes of an upgrade from `from` to `to`: the copy
+/// before `tehas update` takes tehas 2.2's name only when both tags read
+/// it, the install's copy the name `to` reads (tehas-app/tehas-industry#3181).
+fn app_names(from: &str, to: &str) -> [&'static str; 2] {
+    let both = app_name(from) == ADAPTER_APP_ID && app_name(to) == ADAPTER_APP_ID;
+    let before = if both { ADAPTER_APP_ID } else { OLD_APP_ID };
+    [before, app_name(to)]
+}
+
+/// The app's name tehas 2.2 reads, and the one 2.1 reads alone.
+const ADAPTER_APP_ID: &str = "TEHAS_ADAPTER_APP_ID";
+const OLD_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
 
 async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     upgrade_held(from, to, Some(upstream_open())).await
@@ -5711,7 +5734,7 @@ async fn the_push_before_the_update_writes_the_key_of_the_app_its_settings_name(
         "the machine is given the key of the App its settings name"
     );
     assert!(
-        u.envs[0].contains(&format!("TEHAS_GITHUB_APP_ID={OWN_APP_ID}")),
+        u.envs[0].contains(&format!("TEHAS_ADAPTER_APP_ID={OWN_APP_ID}")),
         "the instance beside the key names that App: {}",
         u.envs[0]
     );
@@ -5825,7 +5848,7 @@ async fn an_upgrade_from_a_checkout_asks_whose_key_it_is_once() {
     let envs = pushed_envs(&f);
     assert!(
         envs.iter()
-            .all(|e| e.contains(&format!("TEHAS_GITHUB_APP_ID={OWN_APP_ID}\n"))),
+            .all(|e| e.contains(&format!("TEHAS_ADAPTER_APP_ID={OWN_APP_ID}\n"))),
         "{envs:#?}"
     );
 }
@@ -7290,8 +7313,8 @@ async fn an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key() {
             !env.contains("TEHAS_ADAPTER_UPSTREAM"),
             "no upstream line is written: {env}"
         );
-        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
     }
+    names_the_app_as_each_push_is_read(&u.envs, [OLD_APP_ID, ADAPTER_APP_ID]);
     assert!(
         setup_of(&u.calls)
             .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
@@ -9926,8 +9949,8 @@ async fn an_upgrade_from_two_point_one_with_no_pair_keeps_the_app_key() {
             !env.contains("TEHAS_ADAPTER_UPSTREAM"),
             "no upstream line is written: {env}"
         );
-        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
     }
+    names_the_app_as_each_push_is_read(&u.envs, [OLD_APP_ID, ADAPTER_APP_ID]);
     assert!(
         setup_of(&u.calls)
             .ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
@@ -10266,6 +10289,120 @@ async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_a
     );
 }
 
+/// The two pushed copies of an upgrade, the one before `tehas update` and
+/// the install's after it, each naming the app 1 under its name of `names`
+/// alone (tehas-app/tehas-industry#3181).
+fn names_the_app_as_each_push_is_read(envs: &[String], names: [&str; 2]) {
+    assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
+    for (env, name) in envs.iter().zip(names) {
+        let line = format!("# Set by industry: the app it acts as.\n{name}=1\n");
+        assert!(env.contains(&line), "{name}: {env}");
+        let other = if name == OLD_APP_ID {
+            ADAPTER_APP_ID
+        } else {
+            OLD_APP_ID
+        };
+        assert!(!env.contains(other), "{name} alone: {env}");
+    }
+}
+
+/// The copy pushed before `tehas update` is read by the release it runs
+/// from and by the one it moves to, so it names the app tehas 2.2's way
+/// only when both read that name; the install after the update names it
+/// as the tag it moved to reads it. Up from 2.1 the first copy keeps the
+/// 2.1 name and the second takes 2.2's; on the way back to 2.1 both keep
+/// the 2.1 name, which a 2.1 release reads alone; between two 2.2
+/// releases both take 2.2's (tehas-app/tehas-industry#3181).
+#[tokio::test]
+async fn an_upgrade_names_the_app_as_each_release_that_reads_the_push_reads_it() {
+    for (from, to, names) in [
+        ("v2.1.3", "v2.2.1", [OLD_APP_ID, ADAPTER_APP_ID]),
+        ("v2.2.1", "v2.1.3", [OLD_APP_ID, OLD_APP_ID]),
+        ("v2.2.0", "v2.2.1", [ADAPTER_APP_ID, ADAPTER_APP_ID]),
+    ] {
+        let d = Dirs::release(to);
+        let f = upgradable(from, to);
+        publish(&f, to);
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap_or_else(|e| panic!("{from} to {to}: {e:?}\nsaid: {said:#?}"));
+        names_the_app_as_each_push_is_read(&pushed_envs(&f), names);
+    }
+}
+
+/// The pinned label table, the one every fixture release here carries
+/// unless a law gives it another.
+const PINNED: &str = include_str!("../../../../vendor/tehas/host/labels.tsv");
+
+/// An upgrade of an upstream factory to a release whose label table holds
+/// one more label than the pin's, its word one the pinned ports do not
+/// know, makes that label from the release's own row before the undrain,
+/// and the factory's `tehas labels` then finds every row it reads
+/// (tehas-app/tehas-industry#3186).
+#[tokio::test]
+async fn an_upstream_upgrade_makes_the_label_the_release_adds_to_the_pins_table() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (files, _key) = common::signed_release_with_labels("v2.31.0", &common::newer_labels());
+    give(&f, "v2.31.0", &files);
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("the upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let made = f.labels.ensured();
+    assert_eq!(made.len(), 1, "the one row the read lacked: {made:#?}");
+    assert_eq!(made[0].name.as_str(), "tehas:waiting");
+    assert_eq!(made[0].colour.as_ref().map(|c| c.as_str()), Some("fbca04"));
+    assert_eq!(
+        made[0].about.as_deref(),
+        Some("Tehas: waits on an outside answer")
+    );
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "github site acme/a as app 1",
+            "tehas@a limit clear",
+        ],
+    );
+    assert_eq!(f.labels.prepares(), 1, "{:#?}", f.labels.asks());
+}
+
+/// The pass over a release's table that holds one more label: the pin's
+/// labels are prepared, the row the read lacks is made from its own name,
+/// colour and text and read back, and a second pass over the repository
+/// that holds it makes nothing. A refusal of the make stops the pass in
+/// its words, naming the repository (tehas-app/tehas-industry#3186).
+#[test]
+fn the_labels_pass_makes_a_row_of_the_releases_table_the_pins_lacks() {
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let newer = common::newer_labels();
+    provision::releases::prepare_labels(&f, "acme/a", &newer).expect("the row is made");
+    let asks = f.labels.asks();
+    let made = asks.iter().position(|a| a == "ensure tehas:waiting");
+    let made = made.unwrap_or_else(|| panic!("the row is made: {asks:#?}"));
+    assert_eq!(
+        asks.iter().skip(made).filter(|a| *a == "marks").count(),
+        1,
+        "read back once it is made: {asks:#?}"
+    );
+    provision::releases::prepare_labels(&f, "acme/a", &newer).expect("held now");
+    assert_eq!(
+        f.labels.ensured().len(),
+        1,
+        "made once: {:#?}",
+        f.labels.asks()
+    );
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.labels.refuse_ensure(tehas_ports::Outcome::Forbidden);
+    let e = provision::releases::prepare_labels(&f, "acme/a", &newer).unwrap_err();
+    assert!(e.contains("the labels of acme/a"), "{e}");
+    assert!(
+        e.contains("the adapter's app may not make the labels of this repository"),
+        "{e}"
+    );
+}
+
 /// The labels pass driven itself over the scripted site, three answers
 /// of its own: the whole table held stands, a read that holds no row
 /// names it, and a refused write gets the pass's words — what stands and
@@ -10274,19 +10411,19 @@ async fn a_checkout_upgrade_on_the_upstream_makes_the_labels_after_the_install_a
 #[test]
 fn the_labels_pass_words_name_what_stands_and_the_command_that_goes_on() {
     let f = upgradable("v2.30.0", "v2.31.0");
-    provision::releases::prepare_labels(&f, "acme/a").expect("the whole table is held");
+    provision::releases::prepare_labels(&f, "acme/a", PINNED).expect("the whole table is held");
     let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
         .into_iter()
         .filter(|m| *m != tehas_ports::Mark::Epic)
         .collect();
     f.labels.hold(held);
-    let e = provision::releases::prepare_labels(&f, "acme/a").unwrap_err();
+    let e = provision::releases::prepare_labels(&f, "acme/a", PINNED).unwrap_err();
     assert!(
         e.contains("holds no") && e.contains("epic"),
         "the row is named: {e}"
     );
     f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
-    let e = provision::releases::prepare_labels(&f, "acme/a").unwrap_err();
+    let e = provision::releases::prepare_labels(&f, "acme/a", PINNED).unwrap_err();
     assert!(e.contains("the labels of acme/a"), "the what is named: {e}");
     assert!(
         e.contains("the adapter's app may not make the labels of this repository"),

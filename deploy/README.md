@@ -979,11 +979,20 @@ Sign-in stays on industry's app: adding a factory app never touches the
 client ID, the client secret or the callback URLs. The millwright still acts
 as industry's app on the factory's repositories, so `factory create` writes
 `TEHAS_MILLWRIGHT_APP=<industry's login>` into the factory's `instance.env`
-beside the factory's own `TEHAS_GITHUB_APP_ID`, and the factory takes the
+beside the factory's own app ID, and the factory takes the
 millwright's labels and answers from industry's app. Every tehas industry
 manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
 factory's own copy of `instance.env` is dropped; industry writes it. The
 settings refuse one on a line that sets another name too.
+
+The app ID goes in under the name the factory's tag reads:
+`TEHAS_ADAPTER_APP_ID` from tehas v2.2.0-alpha.10, and `TEHAS_GITHUB_APP_ID`
+before it, the only name tehas 2.1 reads. tehas 2.2 still reads the old name
+until 2.3, but warns on every call. The copy an upgrade pushes before
+`tehas update` is read by both releases, so it keeps the old name unless both
+read the new one; the install after the update writes the name of the tag it
+moved to. A line of the factory's own copy that sets either name is dropped
+as the millwright's line is, and refused on a line that sets another name too.
 
 To give a factory its own app, one factory at a time:
 
@@ -1255,7 +1264,10 @@ cycles, create it, then undrain it with `sudo industry factory undrain
 <project>`. A factory held by a limit a person set until cleared, or by
 one in a state industry does not know, is never drained by the create: it
 stops as `factory drain` does, and the limit stays. A create that restarts
-nothing, and a machine with no instance yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
+nothing, and a machine with no instance yet, are not asked about a drain.
+Nor is a machine that was stopped with `incus stop`, whose cycles the
+restart can end: start it and drain the factory first
+(tehas-app/tehas-industry#3219). `factory upgrade --no-drain` runs no root
 step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
@@ -1713,6 +1725,35 @@ name it. Fix that and run `create` again. Industry v2.1.0-rc.2 and older do
 not run the follow-ups, so the first `create` of a factory stops at the check
 there: run `tehas update --pending` as the factory's user, then `create`
 again.
+
+The step's exit says which. 78 is a refusal to fix first, such as a token the
+adapter host refused to mint, and running `create` again before it is fixed
+stops the same way. 75 asks to be run again, as when no adapter host answers
+yet: run `create` again once it answers. A factory before tehas 2.2.1 ends 75
+for a refused mint too, with the same last line, so the line does not tell
+which it is. `create` shows the last line alone: to see what stopped it, run
+`tehas update --pending` as the factory's user and read the lines above the
+last.
+
+**A `create` waits at its first reads.** Before it touches the factory's
+machine, `sudo industry factory create <project>` asks the code host about the
+adapter's app and reads the factory's release. When one of these reads fails
+for a cause that passes, such as `upstream busy`, it says the cause, waits and
+asks again: `trying again in 30s (2 of 4)`. The waits are 30, 60 and 90
+seconds, shared by all these reads. When the last try fails too, it stops with
+the cause: run the command again later. A refusal the adapter host names as
+one is not asked again. It cannot name every refusal: one that it calls
+`upstream error` is asked again like any other. Nothing is asked again after
+the first change on the machine.
+
+**A `create` or `upgrade` stops on the code host's budget.** Industry reads
+the release of a public tehas repository without a token, so the read draws
+on the code host's budget for reads without a token from the host's address
+(60 an hour on the public one), which every other program on that address
+shares. When it is spent, `sudo industry factory create <project>` and
+`sudo industry factory upgrade <project>` stop before anything is touched,
+naming that budget and the time it comes back. Nothing was changed: run the
+command again after that time.
 
 **A factory gave back a slot, and another factory waits a turn or more
 for it.** A slot a factory gives back is given in the same turn when the

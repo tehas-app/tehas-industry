@@ -986,7 +986,7 @@ fn finish<R: HostRunner>(
         // this host changes.
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), say, &mut |repo| {
             r.release_site(repo).map_err(|e| match back {
-                Rollback::Here => e,
+                Rollback::Here => String::from(e),
                 // The release before this one is still in place, and its
                 // gateway gives no token for a repository that is not public.
                 Rollback::CannotRead => format!(

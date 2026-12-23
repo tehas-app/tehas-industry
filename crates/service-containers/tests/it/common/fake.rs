@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use provision::Output;
 use provision::create::Runner;
+use provision::releases::Unanswered;
 use provision::{
     Call, Ended, FakeMachines, Files, GuestPath, How, IncusMachines, Keep, Line as Sent,
     MachineState, Machines, Nic, Owner, Presence, Ran, Run, Secret, Service, Target, Transport,
@@ -488,13 +489,13 @@ impl Runner for Fake {
     /// carries for `repo`: the facts read as a stranger name the eye. A
     /// shown repository answers on the stranger's eye and mints nothing; a
     /// hidden one on the lent child holding its one files token alone.
-    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), Unanswered> {
         let (given, world) = self
             .code
             .as_ref()
             .ok_or(format!("{repo}: this host has no code host to ask"))?;
         if *given != repo {
-            return Err(format!("{repo}: this host reads {given} alone"));
+            return Err(format!("{repo}: this host reads {given} alone").into());
         }
         let asked = FakeSite::new(world);
         let shown = match asked
@@ -504,7 +505,7 @@ impl Runner for Fake {
             Ok(facts) => facts.public,
             // A hidden repository answers a stranger as one it does not know.
             Err(ref o) if matches!(o, Outcome::NotFound) => false,
-            Err(o) => return Err(format!("the release repository {repo}: {}", o.line())),
+            Err(o) => return Err(format!("the release repository {repo}: {}", o.line()).into()),
         };
         let mut s = self.shared();
         s.eyes.push((repo.to_owned(), shown));
