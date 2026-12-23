@@ -47,6 +47,57 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path.join(name)).unwrap()).unwrap()
 }
 
+/// The status, with the line's records of the published sample in it, as if
+/// they were made now: one factory's 100 s ago, and no record of the other.
+fn status() -> Value {
+    let sample = include_str!("../../../../api/status.sample.json");
+    let sample: Value = serde_json::from_str(sample).unwrap();
+    let later = NOW - sample["at"].as_i64().unwrap();
+    let mut lines = sample["lines"].clone();
+    for at in ["/0/record/at", "/0/record/queue/read_at"] {
+        let at = lines.pointer_mut(at).unwrap();
+        *at = json!(at.as_i64().unwrap() + later);
+    }
+    let mut status = fixture("status.json");
+    status["lines"] = lines;
+    status
+}
+
+/// What the workshop has read when the two pages are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Everything, just now.
+    Read,
+    /// The gate was not asked for the token use yet.
+    UsageUnread,
+    /// The gate answered ten minutes ago and not since.
+    GateDown,
+    /// Millwright's memory was not read yet.
+    ActivityUnread,
+    /// Millwright's memory read once, and the last time it did not.
+    ActivityFailed,
+    /// Millwright's memory never read, and the last time it failed.
+    ActivityNeverRead,
+}
+
+impl State {
+    const ALL: &[State] = &[
+        State::Read,
+        State::UsageUnread,
+        State::GateDown,
+        State::ActivityUnread,
+        State::ActivityFailed,
+        State::ActivityNeverRead,
+    ];
+    /// Those with an answer of the token use that is new.
+    const USAGE_NEW: &[State] = &[
+        State::Read,
+        State::ActivityUnread,
+        State::ActivityFailed,
+        State::ActivityNeverRead,
+    ];
+}
+
 /// A workshop with its people's address and the program's socket.
 struct Workshop {
     _dir: TestDir,
@@ -91,9 +142,14 @@ impl Workshop {
         }
     }
 
-    /// One whose reads all came, as the route snapshots build it, with the
-    /// session cookie of [`PERSON`].
+    /// One whose reads all came.
     async fn read() -> (Workshop, String) {
+        Workshop::at(State::Read).await
+    }
+
+    /// One in `state`, else as the route snapshots build it, with the
+    /// session cookie of [`PERSON`].
+    async fn at(state: State) -> (Workshop, String) {
         let w = Workshop::bare(own_uid()).await;
         let app = &w.app;
         let mut view = queue::View::default();
@@ -121,24 +177,39 @@ impl Workshop {
             }],
         });
         keep_milestones(app);
-        app.set_status(serde_json::from_value(fixture("status.json")).unwrap());
-        let used = serde_json::from_value(fixture("usage.json")).unwrap();
-        app.set_usage(used, NOW - 20).unwrap();
-        app.board().set_activity(vec![Act {
-            seq: 1,
-            at: NOW - 90,
-            factory: FACTORY.to_owned(),
-            issue: 9,
-            verb: "start".to_owned(),
-            detail: "It was next.".to_owned(),
-        }]);
+        app.set_status(serde_json::from_value(status()).unwrap());
+        let used = || serde_json::from_value(fixture("usage.json")).unwrap();
+        match state {
+            State::UsageUnread => {}
+            State::GateDown => {
+                app.set_usage(used(), NOW - 600).unwrap();
+                app.board().usage_failed();
+            }
+            _ => app.set_usage(used(), NOW - 20).unwrap(),
+        }
+        if !matches!(state, State::ActivityUnread | State::ActivityNeverRead) {
+            app.board().set_activity(vec![Act {
+                seq: 1,
+                at: NOW - 90,
+                factory: FACTORY.to_owned(),
+                issue: 9,
+                verb: "start".to_owned(),
+                detail: "It was next.".to_owned(),
+            }]);
+        }
+        if matches!(state, State::ActivityFailed | State::ActivityNeverRead) {
+            app.board().activity_failed("it is locked".to_owned());
+        }
         // Two in flight now, where the answer above has its own count.
         let live = json!({"at": "2026-11-01T12:00:35Z", "live_at": "2026-11-01T12:00:35Z",
             "in_flight": [{"factory": FACTORY, "person": "-", "pool": "main",
                 "model": "m", "requests": 2}],
             "seconds": null});
         let live = serde_json::from_value(live).unwrap();
-        app.board().set_live(live, net::now());
+        // A gate that is down sends no seconds either.
+        if state != State::GateDown {
+            app.board().set_live(live, net::now());
+        }
         let person = Person::new(PERSON.into(), "made-up".into());
         let id = auth.session_for(person, net::now()).unwrap();
         let cookie = format!("{}={id}", auth.names(&origin).0);
@@ -218,7 +289,7 @@ async fn a_foreign_uid_is_refused_before_any_answer() {
 #[tokio::test]
 async fn each_call_answers_its_model() {
     let (w, _) = Workshop::read().await;
-    let want: status::View = serde_json::from_value(fixture("status.json")).unwrap();
+    let want: status::View = serde_json::from_value(status()).unwrap();
     assert_eq!(w.model::<status::View>("/v1/status").await, want);
 
     let want: usage::Answer = serde_json::from_value(fixture("usage.json")).unwrap();
@@ -236,11 +307,6 @@ async fn each_call_answers_its_model() {
     let act = |a: &activity::Act| (a.factory.clone(), a.issue, a.verb.clone());
     let got: Vec<_> = acts.iter().map(act).collect();
     assert_eq!(got, [(FACTORY.to_owned(), 9, "start".to_owned())]);
-
-    let line: LineRows = w.model("/v1/line").await;
-    let status = w.app.board().status().unwrap();
-    let factories: Vec<&str> = status.lines.iter().map(|l| l.factory.as_str()).collect();
-    assert_eq!(line.columns, factories);
 
     let hello: Hello = w.model("/v1/hello").await;
     assert_eq!(hello.listen, w.listen.to_string());
@@ -287,6 +353,53 @@ async fn hello_names_a_milestones_view_only_where_there_is_one() {
     let hello: Hello = w.model("/v1/hello").await;
     assert_eq!(hello.factories, ["acme-api", FACTORY]);
     assert_eq!(hello.milestones, [FACTORY]);
+}
+
+/// The line's table is drawn at the page's moment, not at the status's or
+/// the machine's: each age in it is counted from there, and what is stale.
+#[tokio::test]
+async fn the_line_s_rows_are_worked_out_at_the_page_s_moment() {
+    let (w, _) = Workshop::read().await;
+    let cell = |line: &LineRows, label: &str, at: usize| {
+        let row = line.rows.iter().find(|(l, _)| l == label);
+        row.unwrap_or_else(|| panic!("{label}: {line:?}")).1[at].clone()
+    };
+    let line: LineRows = w.model("/v1/line").await;
+    assert_eq!(line.columns, [FACTORY, OFF]);
+    assert_eq!(line.head, "0 stale, 1 missing");
+    assert_eq!(cell(&line, "Recorded", 0), ("100 s ago".to_owned(), false));
+    let queue = cell(&line, "Queue read", 0);
+    assert_eq!(queue, ("2 min ago".to_owned(), false));
+    assert_eq!(cell(&line, "Slots allowed", 0).0, "2 of 2");
+    let missing = "no record: no line record read yet".to_owned();
+    assert_eq!(cell(&line, "Recorded", 1), (missing, true));
+
+    // Older than the half hour its record is good for.
+    let mut old = status();
+    old["lines"][0]["record"]["at"] = json!(NOW - 1801);
+    w.app.set_status(serde_json::from_value(old).unwrap());
+    let line: LineRows = w.model("/v1/line").await;
+    assert_eq!(line.head, "1 stale, 1 missing");
+    let stale = ("30 min ago, stale".to_owned(), true);
+    assert_eq!(cell(&line, "Recorded", 0), stale);
+}
+
+/// The gate's error text can hold any line of the records, so it stays
+/// here. The count beside it, which the pages draw, and the rows go over.
+#[tokio::test]
+async fn the_token_use_goes_over_without_the_text_of_a_record() {
+    let (w, _) = Workshop::read().await;
+    let mut used = fixture("usage.json");
+    used["unreadable"] = json!(3);
+    used["first_error"] = json!("line 7: what somebody wrote");
+    let kept = serde_json::from_value(used.clone()).unwrap();
+    w.app.set_usage(kept, NOW).unwrap();
+    let (status, body) = w.call("GET", "/v1/usage").await;
+    assert_eq!(status, 200);
+    let got: usage::Answer = serde_json::from_slice(&body).unwrap();
+    used["first_error"] = Value::Null;
+    let want: usage::Answer = serde_json::from_value(used).unwrap();
+    assert_eq!(got, want);
 }
 
 /// The program stops on any tag but its own, so the tag `hello` names, the
@@ -467,21 +580,99 @@ impl Side {
 struct Known {
     name: &'static str,
     why: &'static str,
+    /// The issue that mends it.
+    mends: &'static str,
+    /// The states it shows in. In any other it is no known difference.
+    states: &'static [State],
     /// Takes the difference out of both, and says whether there was one.
     undo: fn(&mut Side, &mut Side) -> bool,
 }
 
-/// How the program's landing page may differ from the workshop's own. The
-/// list only gets shorter: a difference that is not here fails the test, and
-/// so does one here that is gone.
+/// The line of the activity panel that says a read failed, with why.
+const MEMORY_FAILED: [&str; 2] = [
+    "<p class=\"usage-note\">Millwright's memory did not read: ",
+    "</p>\n",
+];
+
+/// How the program's landing page may differ from the workshop's own, by
+/// what the workshop has read. Each names the issue that mends it. A
+/// difference that is not here fails the test, and so does one here that is
+/// gone.
 const KNOWN: &[Known] = &[
     Known {
         name: "Obeya's links",
-        why: "they belong to the sign-in inside a frame, which stays the \
-              workshop's, so the program gives its page none",
+        why: "they go with the sign-in inside a frame, which the program does \
+              not serve yet, so it gives its page none",
+        mends: "tehas-app/tehas-interface#112",
+        states: State::ALL,
         undo: |ours, theirs| {
             let link = ["<a href=\"http://obeya.tehas/f/acme-web/\"", "</a>"];
             ours.cut(link).is_some() && theirs.cut(link).is_none()
+        },
+    },
+    Known {
+        name: "the token use was not read yet",
+        why: "the call refuses it as it refuses all that is not read, so the \
+              program says that the gate gave no answer and to upgrade it",
+        mends: "tehas-app/tehas-interface#151",
+        states: &[State::UsageUnread],
+        undo: |ours, theirs| {
+            let said = ["<p class=\"lede pad\">Token use ", "</p>"];
+            let (ours, theirs) = (ours.cut(said), theirs.cut(said));
+            ours.is_some_and(|s| s.contains("has not been read yet"))
+                && theirs.is_some_and(|s| s.contains("The gate gave no usable"))
+        },
+    },
+    Known {
+        name: "the gate is down",
+        why: "the call gives the last answer with its age, and no word that \
+              the gate gave none since, so the program's note says how old \
+              the numbers are and not that the token use is not available",
+        mends: "tehas-app/tehas-interface#151",
+        states: &[State::GateDown],
+        undo: |ours, theirs| {
+            let note = ["<p class=\"usage-note\">", "</p>\n"];
+            let (ours, theirs) = (ours.cut(note), theirs.cut(note));
+            ours.is_some_and(|s| {
+                s.contains("Token use is not available. ") && s.contains("read 10 min ago")
+            }) && theirs.is_some_and(|s| s.contains(">The last numbers, read 10 min ago.<"))
+        },
+    },
+    Known {
+        name: "millwright's memory was not read yet",
+        why: "the call refuses it as not read (503), which the program draws \
+              as a read that failed, since industry is not answering",
+        mends: "tehas-app/tehas-interface#151",
+        states: &[State::ActivityUnread],
+        undo: |ours, theirs| {
+            ours.cut(MEMORY_FAILED).is_none()
+                && theirs
+                    .cut(MEMORY_FAILED)
+                    .is_some_and(|s| s.contains("industry is not answering"))
+        },
+    },
+    Known {
+        name: "millwright's memory failed after a good read",
+        why: "the call gives the last good read alone, so the program does \
+              not say that the last one failed, nor why",
+        mends: "tehas-app/tehas-interface#151",
+        states: &[State::ActivityFailed],
+        undo: |ours, theirs| {
+            ours.cut(MEMORY_FAILED)
+                .is_some_and(|s| s.contains("it is locked"))
+                && theirs.cut(MEMORY_FAILED).is_none()
+        },
+    },
+    Known {
+        name: "why millwright's memory never read",
+        why: "the call says that it was not read, and not why, so both pages \
+              say that it failed and the program's blames industry",
+        mends: "tehas-app/tehas-interface#151",
+        states: &[State::ActivityNeverRead],
+        undo: |ours, theirs| {
+            let (ours, theirs) = (ours.cut(MEMORY_FAILED), theirs.cut(MEMORY_FAILED));
+            ours.is_some_and(|s| s.contains("it is locked"))
+                && theirs.is_some_and(|s| s.contains("industry is not answering"))
         },
     },
     Known {
@@ -489,6 +680,8 @@ const KNOWN: &[Known] = &[
         why: "the workshop draws it from the gate's live stream, which the \
               socket does not carry yet; the program has the count of the \
               last answer",
+        mends: "tehas-app/tehas-interface#151",
+        states: State::USAGE_NEW,
         undo: |ours, theirs| {
             let split = ["id=\"usage-flight\"", "</ul>"];
             let now = ["<p class=\"usage-sub\">now, ", "</p>"];
@@ -500,6 +693,8 @@ const KNOWN: &[Known] = &[
         name: "a factory's own site",
         why: "the program hands the host bridge's request on to the \
               workshop, whose socket has no call for it yet",
+        mends: "tehas-app/tehas-interface#115",
+        states: State::ALL,
         undo: |ours, theirs| {
             let was = (ours.factory_site, theirs.factory_site);
             theirs.factory_site = ours.factory_site;
@@ -510,24 +705,31 @@ const KNOWN: &[Known] = &[
 
 #[tokio::test]
 async fn the_landing_page_is_the_same_from_both_but_for_the_list() {
-    let (w, cookie) = Workshop::read().await;
+    for state in State::ALL {
+        the_same_but_for_the_list(*state).await;
+    }
+}
+
+async fn the_same_but_for_the_list(state: State) {
+    let (w, cookie) = Workshop::at(state).await;
     let program = Program::start(&w).await;
     let mut ours = side(w.addr, &cookie).await;
     let mut theirs = side(program.addr, &program.sign_in().await).await;
     program.stop().await;
-    for k in KNOWN {
+    for k in KNOWN.iter().filter(|k| k.states.contains(&state)) {
         assert!(
             (k.undo)(&mut ours, &mut theirs),
-            "{:?} is gone: take it off the list ({})",
+            "{state:?}: {:?} is gone: take it off the list ({}; {})",
             k.name,
-            k.why
+            k.why,
+            k.mends
         );
     }
     assert_eq!(ours.headers, theirs.headers);
     assert_eq!(ours.factory_site, theirs.factory_site);
     let (a, b) = (ours.html.lines(), theirs.html.lines());
     for (at, (a, b)) in a.zip(b).enumerate() {
-        assert_eq!(a, b, "line {} of the page", at + 1);
+        assert_eq!(a, b, "{state:?}: line {} of the page", at + 1);
     }
-    assert_eq!(ours.html, theirs.html);
+    assert_eq!(ours.html, theirs.html, "{state:?}");
 }

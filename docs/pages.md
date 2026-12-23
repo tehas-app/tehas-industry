@@ -28,8 +28,8 @@ tehas-interface-site = { path = "../interface/crates/site" }
 ```
 
 `.cargo/config.toml` includes that file when it is there, so every cargo
-command uses your files. The first one without `--locked` takes the four
-sources out of `Cargo.lock`:
+command uses your files. The first one without `--locked` takes the
+Interface's sources out of `Cargo.lock`:
 
 ```sh
 cargo metadata --format-version 1 > /dev/null
@@ -54,9 +54,10 @@ refuses it, here and in CI, and with the file
 
 - a `[patch]` or a path in `Cargo.toml`, a branch or a commit in place of the
   tag, two tags, and two commits;
-- a build whose four crates are not cargo's own checkout of the pin, as
-  `cargo metadata` says, such as a `paths` in `.cargo/interface.toml` or in a
-  parent folder's `.cargo/config.toml`, which leaves `Cargo.lock` as it was;
+- a build with an Interface crate that is not cargo's own checkout of the
+  pin, as `cargo metadata` says, such as a `paths` in `.cargo/interface.toml`
+  or in a parent folder's `.cargo/config.toml`, which leaves `Cargo.lock` as
+  it was;
 - a commit in `Cargo.lock` that is not the tag's, as
   `cargo update --precise` writes.
 
@@ -74,7 +75,8 @@ A tag that industry pins is never moved or deleted.
 
 ## 4. Move the pin
 
-Write the new tag on the four lines of `Cargo.toml`, then:
+Write the new tag on every line of `Cargo.toml` that names the Interface,
+then:
 
 ```sh
 cargo metadata --format-version 1 > /dev/null       # moves Cargo.lock

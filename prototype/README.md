@@ -30,8 +30,15 @@ runs the scenarios in `oracle/scenarios.js` on the prototype, headless, in
 jsdom. `npm run test:built` runs them on the pages industry serves:
 `cargo xtask oracle-fixture` serves the workshop's own router with a sample
 world, and the scripts it runs are the Interface's, from the folder of the
-crate that fixture was built with (`docs/pages.md`). A scenario designed in
-the prototype only says why.
+crate that fixture was built with (`docs/pages.md`). `npm run test:both`
+runs them on both.
+
+CI now enforces the oracle on every pull request (`oracle/enforcement`): a
+scenario that fails, or differs between the prototype and the pages, fails
+the `verify` job. The way out is to cure the page. For a change of design,
+change the prototype and the pages together, or name the scenario with
+`designed(name, reason, fn)`, which runs on the prototype only and needs its
+reason.
 
 `oracle/kit/` is the oracle kit, vendored byte for byte from
 tehas-standard's `tools/oracle` at

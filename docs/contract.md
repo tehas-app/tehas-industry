@@ -980,7 +980,26 @@ generator's `NOT_PUBLIC` as building.
   it is refused over `agent`, a known issue
   (tehas-app/tehas-factory#5661). `edit-change` and `close-change`, refused
   on that route, are sent once more by the issues' route from the GitHub
-  plugin v2.0.1 on. The gateway judges each request of a row of the workshop by one reading of the
+  plugin v2.0.1 on. From 2.3 a factory's own certificate may ask two words
+  more in `adapter` in version 2, beside `full`, `session` and `read`, for
+  the calls its supervisor makes for its containers: `cycle-lend`, which
+  writes contents and pull requests and reads issues, actions, checks and
+  statuses, and `cycle-issues`, which writes issues and reads metadata
+  (tehas-app/tehas-industry#3290). By the issues' routes a token of
+  `cycle-issues` can comment on a pull request, label, retitle, change the
+  body, close and reopen it, as one of `agent` can; it can not push, merge,
+  or open or approve a pull request. The two are asked nowhere else: a row of
+  the rows file, of the host or of the workshop, is answered `403` with
+  `scope`, and so is `POST /v2/mint/<scope>` for either. A word the gateway
+  does not know is that `403` too, before anything is minted. Two answers
+  come before the word is judged: a factory with an App of its own is
+  answered `503` with `own-app`, and the read of a public file (above) goes
+  on with no token, unless a row of the workshop that is held to certain
+  words asks it by another. In
+  version 1 their lists are no bound, and are `403` with `permissions`. An
+  installation that does not grant a permission of the word at its level is
+  `403` with `permissions`, and no other token is minted in its place. The
+  gateway judges each request of a row of the workshop by one reading of the
   settings: a project, a repository those two settings name, or neither,
   which is held as the settings repository's row. The gateway reads that list
   while it runs, again when a settings file changed; while the settings do not load

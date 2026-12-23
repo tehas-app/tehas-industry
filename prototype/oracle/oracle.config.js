@@ -20,8 +20,10 @@ export default {
     fixture: {
       command: "cargo",
       args: ["run", "--quiet", "-p", "xtask", "--", "oracle-fixture", "{scratch}"],
-      // The first group is the address the fixture serves at.
-      ready: /oracle-fixture: listening on (http:\/\/[^\s]+)/,
+      // The first group is the address the fixture serves at. The kit reads
+      // the line as it arrives, in pieces, so the pattern waits for its end:
+      // a piece may stop before the port.
+      ready: /oracle-fixture: listening on (http:\/\/\S+)\r?\n/,
     },
     page: {
       module: "./built-page.js",
