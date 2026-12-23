@@ -145,13 +145,17 @@ async fn h_status(State(s): State<Arc<Inside>>) -> Response {
     }
 }
 
-/// The gate's last answer of the token use, whole: the program draws the
-/// panel from it and shows no row of it.
+/// The gate's last answer of the token use, without `first_error`: its text
+/// can come from any line of the records, and no page draws it. The rows of
+/// each person are in it, as the panel is worked out from them, so what a
+/// page may show of them is the program's to filter.
 async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
-    match s.app.drawn.usage() {
-        Some(usage) => answer(&*usage),
-        None => unread("The token use"),
-    }
+    let Some(usage) = s.app.drawn.usage() else {
+        return unread("The token use");
+    };
+    let mut usage = usage.answer().clone();
+    usage.first_error = None;
+    answer(&usage)
 }
 
 async fn h_known(State(s): State<Arc<Inside>>) -> Response {

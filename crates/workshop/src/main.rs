@@ -784,6 +784,19 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     })
 }
 
+/// Answers the Interface's program from now on, where systemd handed its
+/// socket over; else nothing asks.
+fn answer_program(app: &Arc<App>, program: Option<workshop::ProgramSocket>, listen: SocketAddr) {
+    if let Some(program) = program {
+        let app = Arc::clone(app);
+        tokio::spawn(async move {
+            if let Err(e) = workshop::serve_program(app, program, listen).await {
+                eprintln!("industry-workshop: the program's socket: {e}");
+            }
+        });
+    }
+}
+
 async fn serve(
     s: Serve,
     handed: Option<SignIn>,
@@ -1241,15 +1254,7 @@ async fn serve(
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
-    // Only where systemd handed its socket over; else nothing asks.
-    if let Some(program) = program {
-        let (app, listen) = (Arc::clone(&app), r.workshop.listen);
-        tokio::spawn(async move {
-            if let Err(e) = workshop::serve_program(app, program, listen).await {
-                eprintln!("industry-workshop: the program's socket: {e}");
-            }
-        });
-    }
+    answer_program(&app, program, r.workshop.listen);
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}
@@ -1459,8 +1464,34 @@ async fn stop_signal() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{gone_flag_notices, serve_refusal};
+    use super::{answer_program, gone_flag_notices, serve_refusal};
     use std::collections::BTreeMap;
+
+    /// A socket that was handed over is answered. The whole program cannot
+    /// show it here: it serves the user `interface`, which a test is not.
+    #[tokio::test]
+    async fn a_handed_socket_is_served() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = testing::TestDir::new("main-program");
+        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
+        let path = dir.path().join("ui.sock");
+        let program = workshop::ProgramSocket {
+            listener: std::os::unix::net::UnixListener::bind(&path).unwrap(),
+            uid: nix::unistd::getuid().as_raw(),
+        };
+        answer_program(&app, Some(program), ([127, 0, 0, 1], 1).into());
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let ask = b"GET /v1/known HTTP/1.1\r\nHost: ui.sock\r\nConnection: close\r\n\r\n";
+        stream.write_all(ask).await.unwrap();
+        let mut got = String::new();
+        let limit = std::time::Duration::from_secs(10);
+        let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
+        end.await.expect("an answer").unwrap();
+        assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+    }
 
     /// A start that names a flag that goes says that flag with the carry
     /// table's line: the flag, the release that reads it, the one that
