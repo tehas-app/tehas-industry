@@ -47,6 +47,10 @@ pub struct State {
     /// While it holds one, the next press of a note is answered as GitHub
     /// taking it only part of, or not answering it at all.
     pub lose: Mutex<Option<Loss>>,
+    /// While it is set, a person's next write sets `unread`.
+    pub unread_once_written: AtomicBool,
+    /// While it is set, no ticket reads for the workshop's pages.
+    pub unread: AtomicBool,
     /// While it is set, every press's apply waits there: the test releases
     /// it once the presses it wants interleaved have all arrived.
     pub holding: AtomicBool,
@@ -85,6 +89,8 @@ impl Shaped {
             debug: Mutex::default(),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
+            unread_once_written: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
             holding: AtomicBool::new(false),
             arrived: AtomicUsize::new(0),
             people: Mutex::default(),
@@ -119,6 +125,12 @@ impl Shaped {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
                 let inner = site.board(by, c)?;
+                if state.unread.load(Ordering::SeqCst) {
+                    return Err(Outcome::Unavailable {
+                        why: Passing::Server,
+                        sent: Sent::Maybe,
+                    });
+                }
                 if c != port_site::callers::WORKSHOP_REPORT {
                     return Ok(inner);
                 }
@@ -321,6 +333,10 @@ impl TicketWrites for ShapedWrites {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loss = self.state.lose.lock().unwrap().take();
+        let unread = &self.state.unread_once_written;
+        if unread.swap(false, Ordering::SeqCst) {
+            self.state.unread.store(true, Ordering::SeqCst);
+        }
         match loss {
             // GitHub took the note and its answer was lost, or answered
             // nothing: either way the press keeps its cut.

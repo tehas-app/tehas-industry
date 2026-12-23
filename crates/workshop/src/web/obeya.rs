@@ -42,7 +42,7 @@ const FILING_UNDER_WAY: &str =
 /// nothing. Past the window the claim is taken over and a press may go.
 pub const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
 /// How long an Obeya comment key may be, in bytes once trimmed.
-const COMMENT_KEY_MAX: usize = 200;
+pub(super) const COMMENT_KEY_MAX: usize = 200;
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -1468,7 +1468,7 @@ impl App {
             return self.obeya_ticket_saying(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
-            .press_on(t, setup, number, person, &action, None, None, |_| Ok(()))
+            .press_on(t, setup, number, person, &action, None, |_| Ok(()))
             .await
         {
             return *r;
@@ -1676,7 +1676,7 @@ impl App {
             _ => Ok(()),
         };
         match self
-            .press_on(t, setup, number, person, &action, None, gate_cut, guard)
+            .press_on(t, setup, number, person, &action, gate_cut, guard)
             .await
         {
             Ok(url) => {

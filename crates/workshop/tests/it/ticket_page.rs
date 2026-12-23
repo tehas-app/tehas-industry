@@ -726,10 +726,8 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
 async fn a_signed_out_press_ends_the_sessions_once() {
     let s = server().await;
     let ghost = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(s.ghost_key.clone()));
-    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
-    let (status, why) = s
-        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
-        .await;
+    let press = json!({"kind": "log", "text": "Noted."});
+    let (status, why) = s.act(&s.ghost, MANAGED, 398, press.clone()).await;
     assert_eq!(status, 401, "{why}");
     assert_eq!(why["title"], "sign in first");
     let sent = s.fake.world().sent_by(&ghost);
@@ -742,9 +740,7 @@ async fn a_signed_out_press_ends_the_sessions_once() {
         )
         .await;
     assert_eq!(status, 401, "the session ended");
-    let (status, _) = s
-        .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
-        .await;
+    let (status, _) = s.act(&s.ghost, MANAGED, 398, press.clone()).await;
     assert_eq!(status, 401);
     assert_eq!(s.fake.world().sent_by(&ghost), sent, "nothing sent again");
     assert!(s.fake.writes().is_empty());
@@ -890,13 +886,6 @@ async fn a_chat_is_seen_only_by_its_person() {
     // Their stream starts from their own view too.
     let mut stream = s.stream(&s.mate, 398).await;
     assert!(!stream.part("chat").await.contains("Only for me"));
-    // A row of someone else's chat cannot be logged by naming its id.
-    let id = mine["chat"][0]["id"].as_i64().unwrap();
-    let (status, _) = s
-        .act(&s.mate, MANAGED, 398, json!({"kind": "log", "row": id}))
-        .await;
-    assert_eq!(status, 404);
-    assert!(s.fake.writes().is_empty());
 }
 
 #[tokio::test]
@@ -1100,193 +1089,6 @@ async fn a_message_re_sends_the_chat_alone() {
 }
 
 #[tokio::test]
-async fn add_to_logbook_posts_one_comment_as_the_person() {
-    let s = server().await;
-    let v = s.say(&s.jules, 398, "Hold it until the spec merges.").await;
-    let id = v["chat"][0]["id"].as_i64().unwrap();
-    let (status, after) = s
-        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": id}))
-        .await;
-    assert_eq!(status, 200, "{after}");
-    let writes = s.fake.writes();
-    assert_eq!(writes.len(), 1);
-    let (n, step, token) = &writes[0];
-    assert_eq!((*n, token.as_str()), (398, "tok-jules"));
-    assert_eq!(step.comment, "Hold it until the spec merges.");
-    assert!(step.add.is_empty() && step.remove.is_empty());
-    let row = &after["chat"][0];
-    assert_eq!(row["id"], id);
-    assert!(row["logged"].as_str().unwrap().contains("/n/comment-"));
-    // The answer brings the page's parts too, which the page puts in place.
-    let chat = after["parts"]["chat"].as_str().unwrap();
-    // The World's link to the note is not GitHub's, so the page links no
-    // way out to it; the words are there.
-    assert!(chat.contains("In the logbook as jules"), "{chat}");
-    for part in workshop::PARTS {
-        assert!(after["parts"][part].is_string(), "{part}");
-    }
-    // The logbook has it, as jules's.
-    let last = after["logbook"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["who"], "jules");
-    assert_eq!(last["text"], "Hold it until the spec merges.");
-    // Pressed again, nothing more is posted.
-    let (again, _) = s
-        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": id}))
-        .await;
-    assert_eq!(again, 409);
-    assert_eq!(s.fake.writes().len(), 1);
-    // A press names a row of the person's chat; text alone posts nothing.
-    let (status, _) = s
-        .act(
-            &s.jules,
-            MANAGED,
-            398,
-            json!({"kind": "log", "text": "made up"}),
-        )
-        .await;
-    assert_eq!(status, 400);
-    assert_eq!(s.fake.writes().len(), 1);
-}
-
-#[tokio::test]
-async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
-    let s = server().await;
-    let id = s
-        .store
-        .chat_add(
-            MANAGED,
-            398,
-            "jules",
-            1,
-            ChatKind::Assistant,
-            "Four things are missing.",
-        )
-        .unwrap();
-    let v = s.view(&s.jules, MANAGED, 398).await;
-    let row = v["chat"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == id)
-        .unwrap()
-        .clone();
-    assert_eq!(
-        (row["kind"].as_str(), row["may_log"].as_bool()),
-        (Some("assistant"), Some(true))
-    );
-    let text = "Asked the assistant what is missing:\n\nFour things are missing.";
-    let (status, after) = s
-        .act(
-            &s.jules,
-            MANAGED,
-            398,
-            json!({"kind": "log", "row": id, "text": text}),
-        )
-        .await;
-    assert_eq!(status, 200, "{after}");
-    let writes = s.fake.writes();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(
-        (
-            writes[0].0,
-            writes[0].1.comment.as_str(),
-            writes[0].2.as_str()
-        ),
-        (398, text, "tok-jules")
-    );
-    let row = after["chat"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == id)
-        .unwrap()
-        .clone();
-    assert!(
-        row["logged"].as_str().unwrap().contains("/n/comment-"),
-        "{row}"
-    );
-    // Once posted it is not posted again, edited or not.
-    let (again, _) = s
-        .act(
-            &s.jules,
-            MANAGED,
-            398,
-            json!({"kind": "log", "row": id, "text": "again"}),
-        )
-        .await;
-    assert_eq!(again, 409);
-    // Another person cannot post this person's answer.
-    let other = s
-        .store
-        .chat_add(
-            MANAGED,
-            398,
-            "jules",
-            2,
-            ChatKind::Assistant,
-            "Another answer.",
-        )
-        .unwrap();
-    let (theirs, _) = s
-        .act(
-            &s.mate,
-            MANAGED,
-            398,
-            json!({"kind": "log", "row": other, "text": "x"}),
-        )
-        .await;
-    assert_eq!(theirs, 404);
-    // Blank, too long or not text: nothing posts.
-    for (body, want) in [
-        (json!({"kind": "log", "row": other, "text": "  \n "}), 409),
-        (
-            json!({"kind": "log", "row": other, "text": "x".repeat(web::LOG_MAX + 1)}),
-            400,
-        ),
-        (json!({"kind": "log", "row": other, "text": 7}), 400),
-    ] {
-        let (status, _) = s.act(&s.jules, MANAGED, 398, body.clone()).await;
-        assert_eq!(status, want, "{body}");
-    }
-    assert_eq!(s.fake.writes().len(), 1);
-}
-
-#[tokio::test]
-async fn a_failed_turn_is_not_offered_for_the_logbook() {
-    let s = server().await;
-    let id = s
-        .store
-        .chat_add(
-            MANAGED,
-            398,
-            "jules",
-            1,
-            ChatKind::Assistant,
-            assistant::NO_ANSWER,
-        )
-        .unwrap();
-    let v = s.view(&s.jules, MANAGED, 398).await;
-    let row = v["chat"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == id)
-        .unwrap()
-        .clone();
-    assert_eq!(row["may_log"], false);
-    let (status, _) = s
-        .act(
-            &s.jules,
-            MANAGED,
-            398,
-            json!({"kind": "log", "row": id, "text": "posted anyway"}),
-        )
-        .await;
-    assert_eq!(status, 409);
-    assert!(s.fake.writes().is_empty());
-}
-
-#[tokio::test]
 async fn a_press_on_a_locked_ticket_is_refused() {
     let s = server().await;
     let v = s.view(&s.jules, MANAGED, 400).await;
@@ -1307,10 +1109,8 @@ async fn a_press_on_a_locked_ticket_is_refused() {
         why["title"].as_str().unwrap().contains("until it stops"),
         "{why}"
     );
-    let row = s.say(&s.jules, 400, "Is it going well?").await["chat"][0]["id"].clone();
-    let (status, _) = s
-        .act(&s.jules, MANAGED, 400, json!({"kind": "log", "row": row}))
-        .await;
+    let log = json!({"kind": "log", "text": "Is it going well?"});
+    let (status, _) = s.act(&s.jules, MANAGED, 400, log).await;
     assert_eq!(status, 409);
     // A page drawn before the cycle started still offers Hold; the server
     // reads the ticket again when the press comes.
@@ -1353,10 +1153,8 @@ async fn a_waiting_part_cannot_be_started() {
     }
     assert!(s.fake.writes().is_empty());
     // The logbook stays open.
-    let row = s.say(&s.jules, 425, "Noted.").await["chat"][0]["id"].clone();
-    let (status, _) = s
-        .act(&s.jules, MANAGED, 425, json!({"kind": "log", "row": row}))
-        .await;
+    let log = json!({"kind": "log", "text": "Noted."});
+    let (status, _) = s.act(&s.jules, MANAGED, 425, log).await;
     assert_eq!(status, 200);
     // The first part waits on nothing, and nor does the second: an epic's
     // order only ranks.
@@ -1916,39 +1714,6 @@ async fn a_shaped_answers_links_are_text() {
         live.contains("<a href=\"https://docs.example.org/a\""),
         "{live}"
     );
-}
-
-/// An answer plugin skills shaped is not posted to the logbook: the press is
-/// refused, so nothing reaches GitHub, and the chat says why where the
-/// button would be. One the skills did not shape keeps its button.
-#[tokio::test]
-async fn a_shaped_answer_never_goes_to_the_logbook() {
-    let s = server().await;
-    let shaped = s
-        .store
-        .chat_answer(MANAGED, 398, "jules", 1, "Shaped words.", true)
-        .unwrap();
-    let plain = s
-        .store
-        .chat_answer(MANAGED, 398, "jules", 2, "Plain words.", false)
-        .unwrap();
-    for press in [
-        json!({"kind": "log", "row": shaped}),
-        json!({"kind": "log", "row": shaped, "text": "my own words"}),
-    ] {
-        let (status, said) = s.act(&s.jules, MANAGED, 398, press).await;
-        assert_eq!(status, 409, "{said}");
-    }
-    assert!(s.fake.writes().is_empty());
-    let (status, after) = s
-        .act(&s.jules, MANAGED, 398, json!({"kind": "log", "row": plain}))
-        .await;
-    assert_eq!(status, 200, "{after}");
-    assert_eq!(s.fake.writes().len(), 1);
-    let chat = after["parts"]["chat"].as_str().unwrap();
-    let reason = format!("<span class=\"tk-nolog\">{}</span>", web::SHAPED_NO_LOG);
-    assert!(chat.contains(&reason), "{chat}");
-    assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
 }
 
 #[test]
@@ -2923,51 +2688,6 @@ async fn the_assistant_reads_another_ticket_but_acts_only_on_this_one() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 398);
     assert_eq!(writes[0].2, "tok-jules");
-}
-
-/// A hold's reason posts with one press, so a turn plugin skills shaped
-/// proposes none: the model is told why and the page has no button. The same
-/// proposal in a turn the skills did not shape stands.
-#[tokio::test]
-async fn a_shaped_turn_proposes_no_hold() {
-    let hold = || {
-        calls(&[(
-            assistant::PROPOSE,
-            json!({"kind": "hold", "reason": "wait"}),
-        )])
-    };
-    for shaped in [true, false] {
-        let model = Script::new(vec![hold(), says("Noted.")]);
-        let s = server_with(Some((model.clone(), status()))).await;
-        if shaped {
-            *s.fake.skills.lock().unwrap() = Some(
-                serde_json::from_str(include_str!(
-                    "../../../factory-api/tests/fixtures/plugin-skills.json"
-                ))
-                .unwrap(),
-            );
-        }
-        s.fake.put(issue(398, &[], Vec::new()));
-        s.say(&s.jules, 398, "Should we wait?").await;
-        // The answer, and the proposal when there is one.
-        answered(&s, 398, "jules", if shaped { 1 } else { 2 }).await;
-        let result = &model.results()[0];
-        let view = s.view(&s.jules, MANAGED, 398).await;
-        let holds = view["chat"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["kind"] == "propose")
-            .count();
-        if shaped {
-            assert_eq!(result["error"], assistant::SHAPED_HOLD, "{result}");
-            assert_eq!(holds, 0, "{view}");
-        } else {
-            assert!(result.get("error").is_none(), "{result}");
-            assert_eq!(holds, 1, "{view}");
-        }
-        assert!(s.fake.writes().is_empty());
-    }
 }
 
 /// Shaping is sticky in a chat: a turn whose skills could not be read still
@@ -4767,14 +4487,14 @@ async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
     // A token GitHub no longer takes: 401, and the session is gone.
     let s = server().await;
     let ghost = format!("{COOKIE}={}", s.ghost);
-    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    let press = json!({"kind": "log", "text": "Noted."});
     let (status, _, body) = s
         .on(
             LANDING,
             "POST",
             &format!("{api}/act"),
             &[("cookie", &ghost), ("origin", LANDING_ORIGIN)],
-            Some(json!({"kind": "log", "row": row})),
+            Some(press),
         )
         .await;
     assert_eq!(status, 401, "{body}");

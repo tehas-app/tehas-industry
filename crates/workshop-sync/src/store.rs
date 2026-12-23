@@ -1218,6 +1218,21 @@ impl Store {
             .map_err(sqlerr)
     }
 
+    /// Frees `login`'s claimed `key` on `factory`'s `issue`, whose press
+    /// wrote nothing, so that the next press of it is made at once. A key
+    /// that posted is kept.
+    pub fn release(&self, factory: &str, issue: u64, login: &str, key: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM comment_keys
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3 AND key = ?4
+                   AND url IS NULL",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), key],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
     /// `issue` waits on no press any more.
     pub fn clear_pending(&self, factory: &str, issue: u64) -> Result<(), String> {
         self.db()

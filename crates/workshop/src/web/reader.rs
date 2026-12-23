@@ -209,7 +209,18 @@ impl App {
         // person it answers None for may not read, and its error of what
         // GitHub cannot tells is no page either, fail closed, as the
         // Obeya gate's.
-        match ticket_acts::triage(&env, &person, f).await {
+        self.reader_only(auth, &env, &person, f).await
+    }
+
+    /// Why `person` may not read `f`'s repository, or None when they may.
+    async fn reader_only(
+        &self,
+        auth: &Auth,
+        env: &ticket_acts::Env<'_>,
+        person: &auth::Person,
+        f: &str,
+    ) -> Option<Response<Out>> {
+        match ticket_acts::triage(env, person, f).await {
             Ok(Some(_)) => None,
             Ok(None) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
             Err(r) => {
@@ -219,5 +230,27 @@ impl App {
                 Some(replied(r.status, StatusCode::BAD_GATEWAY, &r.body))
             }
         }
+    }
+
+    /// [`App::page_gate`]'s rule for a press whose answer shows a ticket of
+    /// `f`: the refusal of a person who may not read its repository, None
+    /// for one who may, and for a factory whose repository the workshop has
+    /// not read yet, as the page's own read has it.
+    pub(super) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+        let auth = self.auth.get()?;
+        let known = lock(&self.board.known).clone();
+        if !known.repos.contains_key(f) {
+            return None;
+        }
+        let on = OnFor(known.factories);
+        let env = ticket_acts::Env {
+            kept: &self.obeya_kept,
+            store: &self.store,
+            repos: &known.repos,
+            sites: self.tickets.get().map(|t| &t.sites),
+            access: &on,
+            now: now(),
+        };
+        self.reader_only(auth, &env, person, f).await
     }
 }
