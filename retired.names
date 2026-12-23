@@ -1971,3 +1971,7 @@ Remanufacture::	#3127
 
 # The step that only said where the pages are.
 cargo xtask web	#3276
+
+# The move of a factory's tag in a settings checkout, which only tests called.
+\bretag\b	#3232
+\bRetag\b	#3232

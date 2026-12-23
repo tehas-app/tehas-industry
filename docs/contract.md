@@ -769,6 +769,14 @@ generator's `NOT_PUBLIC` as building.
   asks for none. Left out, the plugin is on nowhere, so a new factory has
   a plugin off unless an entry names it. The yes is for the entry's
   `commit`: whoever moves the commit gives it again, for the new one.
+  `industry plugin list` says what industry.toml lists and where each is on.
+  `industry plugin disable` takes factories out of an entry's `factories`,
+  in a clone of the settings, and leaves the rest of the entry. The plugin
+  goes off with the factory's next push: a create, with the factory drained,
+  or an upgrade to another tag without `--no-drain`. An upgrade of a factory
+  that is at its tag pushes nothing, unless one before it failed after its
+  drain: then it makes that push. Both commands say so while this release
+  gives no factory a plugin.
   An entry with a `version` is held to its repository's tag `v<version>`,
   which git is asked for over https with no account. The settings check asks
   for every entry, and `industry factory create` and `upgrade` for those that
@@ -3914,8 +3922,8 @@ at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `workshop create`, `annex apply` and every other
 command that takes `--repo` load only root's copy when root runs them, but
 the commands that edit the settings. Root still reads the checkout itself
-where a command edits it, as before: `factory add`, `factory set` and
-`pool set` write the settings in the checkout they are given and load it
+where a command edits it, as before: `factory add`, `factory set`,
+`pool set` and `plugin disable` write the settings in the checkout they are given and load it
 there before and after the edit (commands for a person's own checkout,
 not the host's), and `factory upgrade --tag` writes the new tag into the
 factory's `factory.toml` there the same way; and `workshop create` asks

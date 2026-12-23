@@ -1115,7 +1115,7 @@ image (tehas `host/docs/new-project.md`). `create` and `upgrade` push it into
 the instance with the other files, mode 600. It is the only file of its build
 that reaches the machine, so a `COPY` of a file beside it finds nothing.
 
-`industry factory add`, `factory set` and `pool set` write into a settings
+`industry factory add`, `factory set`, `pool set` and `plugin disable` write into a settings
 checkout. Commit the change there and open a pull request on the settings
 repository.
 

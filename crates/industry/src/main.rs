@@ -40,6 +40,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                 [--app-id N --app-slug SLUG | --no-app]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
                 [--tokens-per-day N | --tokens-per-month N | --no-budget]
+       industry plugin list --repo DIR
+       industry plugin disable <name> --repo DIR (--factory NAME... | --all)
        industry millwright --repo DIR --state DIR --secrets DIR
        industry om intake --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
@@ -306,6 +308,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
+  plugin list     the plugins industry.toml lists: the version, the start of
+                  the commit, and the factories each is on for
+  plugin disable  take a plugin off the factories named, or off all, in
+                  industry.toml in --repo, as the three above do. Its entry
+                  stays, with the commit and the grants a person said yes to.
+                  It says what takes the plugin off a factory that runs it,
+                  and which of those named had it off already
   --tokens-per-day N / --tokens-per-month N
                   the token budget of a factory (factory add or set) or a pool
                   (pool set): what it may spend of industry's models in a
@@ -360,6 +369,11 @@ enum Edit {
         max_wait: Option<i64>,
         budget: Option<Option<settings::Budget>>,
     },
+    /// Off for `factories`, or for every one with None.
+    PluginOff {
+        name: String,
+        factories: Option<Vec<String>>,
+    },
 }
 
 enum Args {
@@ -367,6 +381,9 @@ enum Args {
         edit: Edit,
         repo: PathBuf,
         change: settings::FactoryChange,
+    },
+    PluginList {
+        repo: PathBuf,
     },
     Loop {
         repo: PathBuf,
@@ -586,6 +603,7 @@ fn args() -> Option<Args> {
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
+        "plugin" => return plugin_args(it),
         "factory" => {
             let sub = it.next()?;
             if sub == "add" || sub == "set" {
@@ -665,6 +683,41 @@ fn args() -> Option<Args> {
 /// The `--secrets` given, or the credentials a unit was started with.
 fn credentials(flag: Option<PathBuf>) -> Option<PathBuf> {
     industry::secrets_dir(flag, |v| std::env::var(v).ok())
+}
+
+/// The arguments of `plugin list` and `plugin disable`.
+fn plugin_args(mut it: impl Iterator<Item = String>) -> Option<Args> {
+    let list = match it.next()?.as_str() {
+        "list" => true,
+        "disable" => false,
+        _ => return None,
+    };
+    let (mut repo, mut name, mut all, mut factories) = (None, None, false, Vec::new());
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repo" => repo = Some(PathBuf::from(it.next()?)),
+            "--factory" if !list => factories.push(it.next()?),
+            "--all" if !list => all = true,
+            _ if !list && name.is_none() && !a.starts_with('-') => name = Some(a),
+            _ => return None,
+        }
+    }
+    let repo = repo?;
+    if list {
+        return Some(Args::PluginList { repo });
+    }
+    // One of the two, so that where it goes off is always said.
+    if all != factories.is_empty() {
+        return None;
+    }
+    Some(Args::Edit {
+        edit: Edit::PluginOff {
+            name: name?,
+            factories: (!all).then_some(factories),
+        },
+        repo,
+        change: settings::FactoryChange::default(),
+    })
 }
 
 /// The arguments of `factory add`, `factory set` (`sub`) and `pool set`.
@@ -842,6 +895,7 @@ async fn main() -> ExitCode {
             state,
         } => usage_reconcile(from, tokens, &repo, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
+        Args::PluginList { repo } => plugin_list(&repo),
         Args::Factory {
             op,
             name,
@@ -2292,6 +2346,76 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
+/// Said while the vendored kit's words lack the fleet word, as the push then
+/// gives no factory a plugin ([`provision::create::plugin_push`]).
+const NO_PLUGINS_YET: &str = "this release of industry gives no factory a plugin yet";
+
+/// What a disable of plugin `name` changed: the factories `off` it was on
+/// for, and those of `named` that had it off already.
+fn off_for(name: &str, off: &[String], named: &[String]) -> Vec<String> {
+    let mut lines = vec![format!("plugin {name}: off for {}", off.join(", "))];
+    let mut already: Vec<&str> = named
+        .iter()
+        .filter(|f| !off.contains(f))
+        .map(String::as_str)
+        .collect();
+    already.sort_unstable();
+    already.dedup();
+    if !already.is_empty() {
+        lines.push(format!("off already for {}", already.join(", ")));
+    }
+    lines
+}
+
+/// What takes a plugin off the factories `off` once the settings have it so,
+/// by the kit's `words`.
+fn after_a_disable(off: &[String], words: &[&str]) -> Vec<String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return vec![format!(
+            "{NO_PLUGINS_YET}, so there is nothing to do on one"
+        )];
+    }
+    off.iter()
+        .map(|f| {
+            format!(
+                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+            )
+        })
+        .collect()
+}
+
+/// The plugins the settings list, and the factories each is on for.
+fn plugin_list(repo: &Path) -> ExitCode {
+    let loaded = match provision::layout::load_settings(&host(), repo) {
+        Ok(loaded) => loaded,
+        Err(problems) => {
+            problems.to_string().lines().for_each(log);
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let dash = || "-".to_owned();
+    let mut rows = vec![["NAME", "VERSION", "COMMIT", "ON FOR"].map(str::to_owned)];
+    rows.extend(loaded.settings.plugins.iter().map(|p| {
+        [
+            p.name.clone(),
+            p.version.clone().unwrap_or_else(dash),
+            p.commit.chars().take(12).collect(),
+            Some(p.factories.join(", "))
+                .filter(|on| !on.is_empty())
+                .unwrap_or_else(dash),
+        ]
+    }));
+    let wide = |i: usize| rows.iter().map(|r| r[i].len()).max().unwrap_or(0);
+    let (a, b, c) = (wide(0), wide(1), wide(2));
+    for [name, version, commit, on] in &rows {
+        println!("{name:a$}  {version:b$}  {commit:c$}  {on}");
+    }
+    if !factory_api::kit_words().contains(&factory_api::PLUGIN_FLEET) {
+        log(NO_PLUGINS_YET);
+    }
+    ExitCode::SUCCESS
+}
+
 fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> ExitCode {
     let done = match edit {
         Edit::Add { name, instance } => settings::add(repo, name, instance, change).map(|left| {
@@ -2314,6 +2438,22 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> 
             budget,
         } => settings::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
+        Edit::PluginOff { name, factories } => {
+            match settings::plugin_off(repo, name, factories.as_deref()) {
+                Ok(off) if off.is_empty() => {
+                    log(&format!("plugin {name}: off already; nothing changed"));
+                    return ExitCode::SUCCESS;
+                }
+                off => off.map(|off| {
+                    off_for(name, &off, factories.as_deref().unwrap_or_default())
+                        .iter()
+                        .for_each(|l| log(l));
+                    after_a_disable(&off, &factory_api::kit_words())
+                        .iter()
+                        .for_each(|l| log(l));
+                }),
+            }
+        }
     };
     match done {
         Ok(()) => {
@@ -2754,6 +2894,53 @@ mod tests {
     thread_local! {
         static HOST: RefCell<Option<provision::layout::Layout>> = const { RefCell::new(None) };
         static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A disable tells the factories it changed from those named that had the
+    /// plugin off already, each once.
+    #[test]
+    fn a_disable_names_the_factories_that_had_the_plugin_off() {
+        let names = |of: &[&str]| -> Vec<String> { of.iter().map(|f| (*f).to_owned()).collect() };
+        let off = names(&["acme-web"]);
+        assert_eq!(
+            off_for("memo", &off, &[]),
+            ["plugin memo: off for acme-web"]
+        );
+        assert_eq!(
+            off_for("memo", &off, &off),
+            ["plugin memo: off for acme-web"]
+        );
+        assert_eq!(
+            off_for(
+                "memo",
+                &off,
+                &names(&["shop", "acme-web", "acme-api", "shop"])
+            ),
+            [
+                "plugin memo: off for acme-web",
+                "off already for acme-api, shop"
+            ]
+        );
+    }
+
+    /// With the fleet word a push writes the plugins, and only a push: an
+    /// upgrade at the factory's tag makes none, so a drain, a create and an
+    /// undrain are named, for each factory. Without it no step is.
+    #[test]
+    fn a_disable_names_the_push_that_takes_the_plugin_off() {
+        let off = ["acme-api", "acme-web"].map(str::to_owned);
+        assert_eq!(
+            after_a_disable(&off, &[factory_api::PLUGIN_FLEET]),
+            ["acme-api", "acme-web"].map(|f| format!(
+                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+            ))
+        );
+        assert_eq!(
+            after_a_disable(&off, &["adapter-upstream"]),
+            [
+                "this release of industry gives no factory a plugin yet, so there is nothing to do on one"
+            ]
+        );
     }
 
     pub(super) fn host() -> Option<provision::layout::Layout> {
