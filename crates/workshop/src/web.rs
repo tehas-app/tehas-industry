@@ -835,7 +835,7 @@ fn served_apis() -> String {
 
 /// `POST /annex/obeya/take`: `seat`'s program trades a frame's code and its
 /// verifier for a frame session.
-async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
+async fn take<B>(auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -2937,7 +2937,7 @@ impl App {
     }
 
     /// The program whose origin `origin` is, of those this run serves.
-    fn seat_of(&self, origin: &str) -> Option<(Seat, &str)> {
+    fn seat_of(&self, origin: &str) -> Option<(Seat<'_>, &str)> {
         self.obeya
             .get()
             .filter(|o| o.origin == origin)
