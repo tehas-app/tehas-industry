@@ -198,7 +198,9 @@ says who is at the controls among the people who may act, and grants
 nothing. An administrator's line keeps the login of who sent it. Reading the
 chat, its lines, queue, waits and stream, still needs only a session.
 millwright's own move through `industry-workshop queue`, with no `X-Viewer`
-and from the loopback only, is not a person and is taken as before.
+and from the loopback only, is not a person and is taken as before. Since 2.3
+a workshop that systemd hands the agent's socket takes that move there alone
+(docs/contract.md, "The queue command asks on a socket of its own").
 
 The look is beesknees26: ink and muted green on a near-white ground, white
 panels with soft shadows, IBM Plex, no motion. Its tokens are copied from

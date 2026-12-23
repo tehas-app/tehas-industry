@@ -17,6 +17,7 @@ mod issues_kept;
 mod liveness;
 mod markdown_shown;
 mod masked;
+mod mill;
 mod obeya_api;
 mod obeya_routes;
 mod openapi_answers;

@@ -4,20 +4,15 @@
 //! `serve` reads the settings and the secrets, refuses to start with any
 //! missing or malformed (78), then runs one pi per factory of `[workshop]`, the
 //! watch, the queue's sync and the web server. `queue` is how millwright's
-//! pi reads and moves a factory's queue: it asks the server on this machine.
+//! pi reads and moves a factory's queue: it asks the server on this machine,
+//! on the socket for the agent's user (`queue_command`).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{Method, Request};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
 use nix::sys::prctl;
 use nix::unistd::{ROOT, getuid, setgid, setgroups, setuid};
 use tokio::sync::{broadcast, mpsc};
@@ -34,6 +29,9 @@ use workshop_sync::Store;
 use workshop_sync::{Gate, Watched};
 
 mod agent;
+mod queue_command;
+
+use queue_command::LISTEN_ENV;
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -85,8 +83,10 @@ const USAGE: &str =
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when the adapter was
           last read for it, and age, its seconds now (both null before the first
-          read). With a move, make it, then print the same. The server is at
-          INDUSTRY_WORKSHOP_LISTEN, which serve gives pi
+          read). With a move, make it, then print the same. It asks on
+          /run/industry/mill.sock, which answers the agent's user alone;
+          where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
+          serve gives pi
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
@@ -110,10 +110,6 @@ const MOVES: &str = r#"A move is one of
 
 /// The secret file of the gate's SSH key.
 const GATE_KEY: &str = "INDUSTRY_WORKSHOP_GATE_KEY";
-/// Where `queue` finds the server; serve puts it in pi's environment.
-const LISTEN_ENV: &str = "INDUSTRY_WORKSHOP_LISTEN";
-const QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
-const ANSWER_MAX: usize = 4 << 20;
 struct Serve {
     repo: PathBuf,
     state: PathBuf,
@@ -297,11 +293,18 @@ fn main() -> ExitCode {
         }
     };
     match command {
-        Command::Queue { factory, m } => run(|| queue_command(&factory, m)),
+        Command::Queue { factory, m } => {
+            run(|| async { ExitCode::from(queue_command::command(&factory, m).await) })
+        }
         Command::Serve(s) => {
             // First of all, while no program was started that could inherit
             // a descriptor systemd handed over.
-            let program = match workshop::program_socket(workshop::PROGRAM_USER) {
+            let sockets = workshop::handed_sockets(
+                workshop::PROGRAM_USER,
+                workshop::AGENT_USER,
+                s.user.as_deref(),
+            );
+            let sockets = match sockets {
                 Ok(h) => h,
                 Err(why) => {
                     eprintln!("industry-workshop: {why}");
@@ -315,7 +318,7 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            run(|| serve(s, handed, program))
+            run(|| serve(s, handed, sockets))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Relay(r) => run(|| relay_command(r)),
@@ -367,79 +370,6 @@ async fn relay_command(a: RelayArgs) -> ExitCode {
     eprintln!("industry-workshop: relay listening on {at}");
     relay.serve(listener).await;
     ExitCode::SUCCESS
-}
-
-// --- queue -------------------------------------------------------------------
-
-async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
-    let addr = std::env::var(LISTEN_ENV)
-        .ok()
-        .and_then(|a| a.parse::<SocketAddr>().ok());
-    let Some(addr) = addr else {
-        eprintln!("industry-workshop: {LISTEN_ENV} is not an address and port");
-        return ExitCode::from(78);
-    };
-    let (method, body) = match &m {
-        None => (Method::GET, String::new()),
-        Some(m) => match serde_json::to_string(m) {
-            Ok(b) => (Method::POST, b),
-            Err(e) => {
-                eprintln!("industry-workshop: {e}");
-                return ExitCode::from(1);
-            }
-        },
-    };
-    let req = Request::builder()
-        .method(method)
-        .uri(format!("http://{addr}/api/{factory}/queue"))
-        // The server answers the chat by the Host's first label.
-        .header(hyper::header::HOST, "chat.localhost")
-        .header(hyper::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(body)));
-    let req = match req {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("industry-workshop: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let client: Client<_, Full<Bytes>> =
-        Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
-    let answer = async {
-        let resp = client
-            .request(req)
-            .await
-            .map_err(|e| format!("industry-workshop at {addr} could not be reached: {e}"))?;
-        let status = resp.status();
-        let body = Limited::new(resp.into_body(), ANSWER_MAX)
-            .collect()
-            .await
-            .map_err(|_| "the answer could not be read".to_owned())?
-            .to_bytes();
-        Ok::<_, String>((status, body))
-    };
-    let (status, body) = match tokio::time::timeout(QUEUE_TIMEOUT, answer).await {
-        Ok(Ok(a)) => a,
-        Ok(Err(e)) => {
-            eprintln!("industry-workshop: {e}");
-            return ExitCode::from(1);
-        }
-        Err(_) => {
-            eprintln!("industry-workshop: industry-workshop at {addr} did not answer in time");
-            return ExitCode::from(1);
-        }
-    };
-    if status.is_success() {
-        println!("{}", String::from_utf8_lossy(&body));
-        return ExitCode::SUCCESS;
-    }
-    // A refusal says its sentence as its problem's title (#2093).
-    let why = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v["title"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("the server answered {status}"));
-    eprintln!("industry-workshop: {why}");
-    ExitCode::from(1)
 }
 
 // --- serve -------------------------------------------------------------------
@@ -797,10 +727,10 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     })
 }
 
-/// Answers the Interface's program from now on, where systemd handed its
-/// socket over; else nothing asks.
-fn answer_program(app: &Arc<App>, program: Option<workshop::ProgramSocket>, listen: SocketAddr) {
-    if let Some(program) = program {
+/// Answers the Interface's program and the agent from now on, each where
+/// systemd handed its socket over; else nothing asks there.
+fn answer_sockets(app: &Arc<App>, sockets: workshop::HandedSockets, listen: SocketAddr) {
+    if let Some(program) = sockets.program {
         let app = Arc::clone(app);
         tokio::spawn(async move {
             if let Err(e) = workshop::serve_program(app, program, listen).await {
@@ -808,13 +738,17 @@ fn answer_program(app: &Arc<App>, program: Option<workshop::ProgramSocket>, list
             }
         });
     }
+    if let Some(mill) = sockets.mill {
+        let serving = workshop::serve_mill(Arc::clone(app), mill);
+        tokio::spawn(async move {
+            if let Err(e) = serving.await {
+                eprintln!("industry-workshop: the queue's socket: {e}");
+            }
+        });
+    }
 }
 
-async fn serve(
-    s: Serve,
-    handed: Option<SignIn>,
-    program: Option<workshop::ProgramSocket>,
-) -> ExitCode {
+async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSockets) -> ExitCode {
     // The root start read the three as root before the drop; the plain
     // start reads them here, as the user it was started as.
     let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
@@ -1234,7 +1168,7 @@ async fn serve(
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
-    answer_program(&app, program, r.workshop.listen);
+    answer_sockets(&app, sockets, r.workshop.listen);
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}
@@ -1444,11 +1378,11 @@ async fn stop_signal() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_program, gone_flag_notices, serve_refusal};
+    use super::{answer_sockets, gone_flag_notices, serve_refusal};
     use std::collections::BTreeMap;
 
-    /// A socket that was handed over is answered. The whole program cannot
-    /// show it here: it serves the user `interface`, which a test is not.
+    /// A socket that was handed over is answered, each as its own. The whole
+    /// program cannot show it here: it serves two users a test is not.
     #[tokio::test]
     async fn a_handed_socket_is_served() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -1457,20 +1391,34 @@ mod tests {
         let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
         let (notify, _) = tokio::sync::broadcast::channel(1);
         let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
-        let path = dir.path().join("ui.sock");
-        let program = workshop::ProgramSocket {
-            listener: std::os::unix::net::UnixListener::bind(&path).unwrap(),
-            uid: nix::unistd::getuid().as_raw(),
+        let bind = |name| std::os::unix::net::UnixListener::bind(dir.path().join(name)).unwrap();
+        let uid = nix::unistd::getuid().as_raw();
+        let sockets = workshop::HandedSockets {
+            program: Some(workshop::ProgramSocket {
+                listener: bind("ui.sock"),
+                uid,
+            }),
+            mill: Some(workshop::MillSocket {
+                listener: bind("mill.sock"),
+                uid,
+            }),
         };
-        answer_program(&app, Some(program), ([127, 0, 0, 1], 1).into());
-        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-        let ask = b"GET /v1/known HTTP/1.1\r\nHost: ui.sock\r\nConnection: close\r\n\r\n";
-        stream.write_all(ask).await.unwrap();
-        let mut got = String::new();
-        let limit = std::time::Duration::from_secs(10);
-        let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
-        end.await.expect("an answer").unwrap();
-        assert!(got.starts_with("HTTP/1.1 200 "), "{got}");
+        answer_sockets(&app, sockets, ([127, 0, 0, 1], 1).into());
+        // No factory is here, which the queue's socket says in its own words.
+        for (name, path, says) in [
+            ("ui.sock", "/v1/known", "HTTP/1.1 200 "),
+            ("mill.sock", "/v1/f/x/queue", "nothing here by that name"),
+        ] {
+            let mut stream = tokio::net::UnixStream::connect(dir.path().join(name)).await;
+            let stream = stream.as_mut().unwrap();
+            let ask = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+            stream.write_all(ask.as_bytes()).await.unwrap();
+            let mut got = String::new();
+            let limit = std::time::Duration::from_secs(10);
+            let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
+            end.await.expect("an answer").unwrap();
+            assert!(got.contains(says), "{name}: {got}");
+        }
     }
 
     /// A start that names a flag that goes says that flag with the carry

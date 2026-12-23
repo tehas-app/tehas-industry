@@ -2,12 +2,11 @@
 //! kernel gives it (`SO_PEERCRED`), looked at before a byte is read.
 
 use std::io;
+use std::os::unix::net;
 use std::time::Duration;
 
 use axum::serve::Listener;
 use tokio::net::{UnixListener, UnixStream};
-
-use super::ProgramSocket;
 
 /// How long a failed accept waits before the next: a process with no
 /// descriptor left would else spin.
@@ -17,16 +16,23 @@ const PAUSE: Duration = Duration::from_secs(1);
 pub(super) struct Vetted {
     listener: UnixListener,
     uid: u32,
+    /// What the log calls the socket.
+    called: &'static str,
     /// The uid refused last, so one that keeps asking is logged once.
     refused: Option<u32>,
 }
 
 impl Vetted {
-    pub(super) fn new(socket: ProgramSocket) -> io::Result<Vetted> {
-        socket.listener.set_nonblocking(true)?;
+    pub(super) fn new(
+        listener: net::UnixListener,
+        uid: u32,
+        called: &'static str,
+    ) -> io::Result<Vetted> {
+        listener.set_nonblocking(true)?;
         Ok(Vetted {
-            listener: UnixListener::from_std(socket.listener)?,
-            uid: socket.uid,
+            listener: UnixListener::from_std(listener)?,
+            uid,
+            called,
             refused: None,
         })
     }
@@ -34,16 +40,17 @@ impl Vetted {
     /// Whether a peer of the uid the kernel gave is let in. One it does not
     /// name is not.
     fn admits(&mut self, peer: io::Result<u32>) -> bool {
+        let called = self.called;
         let uid = match peer {
             Ok(uid) => uid,
             Err(e) => {
-                eprintln!("industry-workshop: the program's socket: a peer with no name: {e}");
+                eprintln!("industry-workshop: {called}: a peer with no name: {e}");
                 return false;
             }
         };
         if uid != self.uid && self.refused.replace(uid) != Some(uid) {
             eprintln!(
-                "industry-workshop: the program's socket: refused uid {uid}: only {} may ask",
+                "industry-workshop: {called}: refused uid {uid}: only {} may ask",
                 self.uid
             );
         }
@@ -65,7 +72,7 @@ impl Listener for Vetted {
                     }
                 }
                 Err(e) => {
-                    eprintln!("industry-workshop: the program's socket: accept: {e}");
+                    eprintln!("industry-workshop: {}: accept: {e}", self.called);
                     tokio::time::sleep(PAUSE).await;
                 }
             }
@@ -85,8 +92,8 @@ mod tests {
     #[tokio::test]
     async fn one_uid_is_let_in_and_neither_root_nor_a_peer_with_no_name() {
         let dir = testing::TestDir::new("inside-peer");
-        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("ui.sock")).unwrap();
-        let mut vetted = Vetted::new(ProgramSocket { listener, uid: 990 }).unwrap();
+        let listener = net::UnixListener::bind(dir.path().join("ui.sock")).unwrap();
+        let mut vetted = Vetted::new(listener, 990, "the socket").unwrap();
         assert!(vetted.admits(Ok(990)));
         for uid in [0, 989, 991, u32::MAX] {
             assert!(!vetted.admits(Ok(uid)), "uid {uid}");

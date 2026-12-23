@@ -3,13 +3,15 @@
 # is the only way to change it: on each sync industry-workshop
 # sends its queue rule's ranking to the factory with
 # `tehas order set --issues <list> --only`, so a ready issue it leaves out
-# waits.
+# waits. industry-workshop asks on a socket for the agent's user alone, or at
+# the workshop's address where that socket is not there.
 #
 # Usage: MW_FACTORY=<name> queue               read the queue
 #        MW_FACTORY=<name> queue '<move json>'  make one move, then read it
 #        queue --help                          the forms and every move's shape
-# Exit: industry-workshop's; 64 an argument that is not a move; 78 settings
-# missing or industry-workshop not on PATH.
+# Exit: industry-workshop's, 1 for a refusal, the socket's among them; 64 an
+# argument that is not a move; 78 settings missing or industry-workshop not on
+# PATH.
 set -uo pipefail
 usage='usage: queue               read the queue: one line of JSON with order,
                             view, next (what the queue picks next, in order),

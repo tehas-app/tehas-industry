@@ -438,6 +438,9 @@ pub struct App {
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
+    /// Set once millwright asks for the queue on a socket of its own
+    /// (`inside::mill`): the people's address takes nobody for it then.
+    millwright_apart: OnceLock<()>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -475,7 +478,7 @@ pub struct Sender {
 }
 
 /// Who asks: a window, by its id, or millwright through `industry-workshop
-/// queue` on this machine.
+/// queue`.
 #[derive(Debug, PartialEq, Eq)]
 enum Who {
     Viewer(String),
@@ -608,8 +611,10 @@ fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
     }
 }
 
-/// Who moves the queue: a window, or, with no `X-Viewer` and only from
-/// this machine, millwright through `industry-workshop queue`. Windows reach
+/// Who moves the queue at the people's address where millwright has no
+/// socket of its own ([`App::mover`]): a window, or, with no `X-Viewer` and
+/// only from this machine, millwright through `industry-workshop queue`.
+/// This goes with the switch to the Interface's program. Windows reach
 /// the server through the host's proxy, never from the loopback, so a
 /// missing header from anywhere else is refused, not taken as millwright.
 fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
@@ -2287,6 +2292,7 @@ impl App {
             view_annexes: OnceLock::new(),
             annex_names: OnceLock::new(),
             relay: relay::Kept::default(),
+            millwright_apart: OnceLock::new(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             milestones: OnceLock::new(),
@@ -3147,12 +3153,7 @@ impl App {
         req.extensions()
             .get::<Peer>()
             .copied()
-            .is_some_and(|Peer(peer)| {
-                matches!(
-                    mover_of(req.headers().get("x-viewer"), peer.ip()),
-                    Ok(Who::Millwright)
-                )
-            })
+            .is_some_and(|Peer(peer)| matches!(self.mover(req, peer), Ok(Who::Millwright)))
     }
 
     /// The gate as the door's layer: the response when the request has no
@@ -3203,7 +3204,7 @@ impl App {
         }
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
-        // `mover_of` takes it; windows never come from the loopback. The
+        // `mover` takes it; windows never come from the loopback. The
         // accept loop puts the door's own address on the request. The
         // door's layer keeps the same word for the read gate (#2943).
         if self.millwright_queue(req) {
@@ -3889,10 +3890,7 @@ impl App {
                 match (method, *rest) {
                     (&Method::GET, "lines") => self.lines(&f, query),
                     (&Method::GET, "events") => Arc::clone(&self).events(&f, query, &req),
-                    (&Method::GET, "queue") => match self.queue_json(&f) {
-                        Ok(v) => json_answer(StatusCode::OK, &v),
-                        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-                    },
+                    (&Method::GET, "queue") => self.queue_answer(&f),
                     (&Method::GET, "waits") => match self.waits_json(&f) {
                         Ok(Some(v)) => json_answer(StatusCode::OK, &v),
                         Ok(None) => not_found(),
@@ -3906,7 +3904,10 @@ impl App {
                         let Some(&Peer(peer)) = req.extensions().get::<Peer>() else {
                             return not_found();
                         };
-                        self.move_queue(&f, tab, req, peer).await
+                        match self.mover(&req, peer) {
+                            Ok(who) => self.move_queue(&f, tab, req, who).await,
+                            Err(r) => *r,
+                        }
                     }
                     (&Method::POST, "control") => self.control(&f, tab, &req),
                     _ => not_found(),
@@ -5729,6 +5730,31 @@ impl App {
         }))
     }
 
+    fn queue_answer(&self, f: &str) -> Response<Out> {
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// Millwright asks on a socket of its own from now on, so a request at
+    /// the people's address that names no window is nobody's.
+    pub(crate) fn millwright_asks_apart(&self) {
+        let _ = self.millwright_apart.set(());
+    }
+
+    /// The queue of `f` for millwright, whom the caller knows by its socket:
+    /// read, or moved when `req` is a POST. No header says who asks here.
+    pub(crate) async fn queue_as_millwright(&self, f: &str, req: AxumRequest) -> Response<Out> {
+        let Some(tab) = self.board.tabs.get(f) else {
+            return error(StatusCode::NOT_FOUND, NOTHING_HERE);
+        };
+        if req.method() == Method::POST {
+            return self.move_queue(f, tab, req, Who::Millwright).await;
+        }
+        self.queue_answer(f)
+    }
+
     /// The tokens of each issue `f`'s queue shows as work going on, as the
     /// gate's `by_issue` counts them from the gateway's records, keyed by
     /// issue: `{"issues": {"31": {"input": 1200, "output": 300}, "32":
@@ -5786,7 +5812,12 @@ impl App {
         viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    fn mover<B>(req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+    /// Who moves the queue at the people's address: by [`mover_of`], or a
+    /// window alone once millwright has a socket of its own.
+    fn mover<B>(&self, req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+        if self.millwright_apart.get().is_some() {
+            return Self::viewer(req).map(Who::Viewer);
+        }
         mover_of(req.headers().get("x-viewer"), peer.ip())
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
@@ -6055,21 +6086,11 @@ impl App {
         }
     }
 
-    async fn move_queue<B>(
-        &self,
-        f: &str,
-        tab: &Tab,
-        req: Request<B>,
-        peer: SocketAddr,
-    ) -> Response<Out>
+    async fn move_queue<B>(&self, f: &str, tab: &Tab, req: Request<B>, who: Who) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let who = match Self::mover(&req, peer) {
-            Ok(w) => w,
-            Err(r) => return *r,
-        };
         if let Who::Viewer(_) = who
             && let Err(r) = self.operator(f, &req)
         {
@@ -6119,10 +6140,7 @@ impl App {
         }
         tab.sync.notify_one();
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
-        match self.queue_json(f) {
-            Ok(v) => json_answer(StatusCode::OK, &v),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-        }
+        self.queue_answer(f)
     }
 
     fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {

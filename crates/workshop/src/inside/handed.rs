@@ -1,5 +1,5 @@
-//! The socket systemd hands over: which descriptor it is, by the names of
-//! `sd_listen_fds_with_names(3)`, and the user it is for.
+//! The sockets systemd hands over: which descriptor each is, by the names of
+//! `sd_listen_fds_with_names(3)`, and the one user each is for.
 //!
 //! systemd says it in the environment of the process it starts, and to that
 //! process alone: `LISTEN_PID` is its pid, `LISTEN_FDS` how many descriptors
@@ -10,12 +10,18 @@
 use std::os::unix::net::UnixListener;
 
 use listenfd::ListenFd;
-use nix::unistd::{User, close};
+use nix::unistd::{User, close, getuid};
+pub use port_site::sites::AGENT_USER;
 
 use crate::user::user_named;
 
-/// The descriptor's name: `FileDescriptorName=` of the socket's unit.
+/// The name of the program's descriptor: `FileDescriptorName=` of the
+/// socket's unit.
 pub const PROGRAM_SOCKET: &str = "ui";
+
+/// The name of the descriptor of the agent's way to the queue. Its user is
+/// [`AGENT_USER`].
+pub const MILL_SOCKET: &str = "mill";
 
 /// The user the Interface's program runs as, the only one answered.
 pub const PROGRAM_USER: &str = "interface";
@@ -24,6 +30,20 @@ pub const PROGRAM_USER: &str = "interface";
 pub struct ProgramSocket {
     pub listener: UnixListener,
     pub uid: u32,
+}
+
+/// The socket of the agent's way to the queue, listening, and the uid that
+/// may ask on it. A type of its own, so neither is served for the other.
+pub struct MillSocket {
+    pub listener: UnixListener,
+    pub uid: u32,
+}
+
+/// What systemd handed this process: either socket, both or none.
+#[derive(Default)]
+pub struct HandedSockets {
+    pub program: Option<ProgramSocket>,
+    pub mill: Option<MillSocket>,
 }
 
 /// The names of the descriptors handed to process `pid`, in their order, as
@@ -57,54 +77,106 @@ fn names(pid: u32, var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, 
     Ok(names)
 }
 
-/// The socket named [`PROGRAM_SOCKET`], when systemd handed this process
-/// one, for `user`. A descriptor of another name is closed, and this one is
-/// marked, so no program the workshop starts inherits either. Err: what was
-/// handed over cannot be served, or not to `user` alone, and the start must
-/// stop.
+/// The sockets named [`PROGRAM_SOCKET`], for the user `program`, and
+/// [`MILL_SOCKET`], for the user `agent`, each when systemd handed this
+/// process one. A descriptor of another name is closed, and these are
+/// marked, so no program the workshop starts inherits any. Err: what was
+/// handed over cannot be served, or not to its user alone, and the start
+/// must stop.
+///
+/// `own` is the user the workshop becomes, or none where it stays who it is.
+/// It, `program` and `agent` are to be users apart: of two with one uid, each
+/// could ask as the other.
 ///
 /// Called first of all, while nothing else has a descriptor open.
-pub fn program_socket(user: &str) -> Result<Option<ProgramSocket>, String> {
+pub fn handed_sockets(
+    program: &str,
+    agent: &str,
+    own: Option<&str>,
+) -> Result<HandedSockets, String> {
     let names = names(std::process::id(), |k| std::env::var(k).ok())?;
     if names.is_empty() {
-        return Ok(None);
+        return Ok(HandedSockets::default());
     }
     let mut fds = ListenFd::from_env();
     if fds.len() != names.len() {
         return Err("the descriptors handed over cannot be read".to_owned());
     }
-    let mut found = None;
+    let (mut ui, mut mill) = (None, None);
     for (at, name) in names.iter().enumerate() {
-        if name != PROGRAM_SOCKET {
-            eprintln!("industry-workshop: closed the descriptor {name:?}: it is not for us");
-            if let Ok(Some(fd)) = fds.take_raw_fd(at) {
-                close(fd).map_err(|e| format!("the descriptor {name:?}: {e}"))?;
+        let found = match name.as_str() {
+            PROGRAM_SOCKET => &mut ui,
+            MILL_SOCKET => &mut mill,
+            _ => {
+                eprintln!("industry-workshop: closed the descriptor {name:?}: it is not for us");
+                if let Ok(Some(fd)) = fds.take_raw_fd(at) {
+                    close(fd).map_err(|e| format!("the descriptor {name:?}: {e}"))?;
+                }
+                continue;
             }
-            continue;
-        }
+        };
         let listener = fds
             .take_unix_listener(at)
-            .map_err(|e| format!("the descriptor {PROGRAM_SOCKET:?}: {e}"))?;
+            .map_err(|e| format!("the descriptor {name:?}: {e}"))?;
         if found.is_some() {
-            return Err(format!("two descriptors are called {PROGRAM_SOCKET:?}"));
+            return Err(format!("two descriptors are called {name:?}"));
         }
-        found = listener;
+        *found = listener;
     }
-    let Some(listener) = found else {
-        return Ok(None);
+    let uid = |socket, user| asker(socket, user, user_named(user));
+    let program = match ui {
+        Some(listener) => Some(ProgramSocket {
+            listener,
+            uid: uid(PROGRAM_SOCKET, program)?,
+        }),
+        None => None,
     };
-    let uid = asker(user, user_named(user))?;
-    Ok(Some(ProgramSocket { listener, uid }))
+    let mill = match mill {
+        Some(listener) => Some(MillSocket {
+            listener,
+            uid: uid(MILL_SOCKET, agent)?,
+        }),
+        None => None,
+    };
+    let handed = HandedSockets { program, mill };
+    apart(&handed, own)?;
+    Ok(handed)
 }
 
-/// The uid that may ask, of the system's answer for the name `user`. Err: why
-/// there is none, and the start must stop.
-fn asker(user: &str, found: nix::Result<Option<User>>) -> Result<u32, String> {
+/// Refuses two users of one uid among those of the sockets `handed` and the
+/// workshop's `own`.
+fn apart(handed: &HandedSockets, own: Option<&str>) -> Result<(), String> {
+    let program = handed.program.as_ref().map(|s| s.uid);
+    let mill = handed.mill.as_ref().map(|s| s.uid);
+    if let (Some(uid), true) = (program, program == mill) {
+        return Err(format!(
+            "the sockets {PROGRAM_SOCKET:?} and {MILL_SOCKET:?} are for one uid, {uid}"
+        ));
+    }
+    let own = match own.map(|name| (name, user_named(name))) {
+        None => getuid(),
+        Some((_, Ok(Some(user)))) => user.uid,
+        Some((name, Ok(None))) => return Err(format!("no user {name:?}")),
+        Some((name, Err(e))) => return Err(format!("the user {name:?}: {e}")),
+    };
+    for (socket, uid) in [(PROGRAM_SOCKET, program), (MILL_SOCKET, mill)] {
+        if uid == Some(own.as_raw()) {
+            return Err(format!(
+                "the socket {socket:?} is for uid {own}, the workshop's own"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The uid that may ask on `socket`, of the system's answer for the name
+/// `user`. Err: why there is none, and the start must stop.
+fn asker(socket: &str, user: &str, found: nix::Result<Option<User>>) -> Result<u32, String> {
     match found {
         Ok(Some(u)) if !u.uid.is_root() => Ok(u.uid.as_raw()),
         Ok(Some(_)) => Err(format!("the user {user:?} is root")),
         Ok(None) => Err(format!(
-            "the socket {PROGRAM_SOCKET:?} is for {user:?}, no user here"
+            "the socket {socket:?} is for {user:?}, no user here"
         )),
         Err(e) => Err(format!("the user {user:?}: {e}")),
     }
@@ -133,32 +205,45 @@ mod tests {
     }
 
     /// Set where a test below runs itself with descriptors handed over: the
-    /// user it asks the socket for.
+    /// users it asks the sockets for.
     const CHILD: &str = "INSIDE_HANDED_CHILD";
+
+    /// The user the workshop is said to become where a test's own user is one
+    /// that may ask. No machine is without it.
+    const WORKSHOP: Option<&str> = Some("root");
+
+    /// Another user every machine has, and no test runs as.
+    const OTHER: &str = "daemon";
 
     /// Runs the test `me` of this module again as systemd starts a service:
     /// `listener` on descriptor 4, `third` of the shell on 3, called
-    /// `named`, and [`CHILD`] for `user`. Gives back whether it passed, and
+    /// `named`, and [`CHILD`] for `users`. The shell has `other` as its 2,
+    /// where there is one. Gives back whether it passed, and
     /// all it said. It has 20 seconds: one that takes a wrong socket, or one
     /// it should refuse, may wait on it for ever.
     fn again(
         me: &str,
         listener: UnixListener,
+        other: Option<UnixListener>,
         third: &str,
         named: &str,
-        user: &str,
+        users: &str,
     ) -> (bool, String) {
-        let out = std::process::Command::new("timeout")
+        let mut child = std::process::Command::new("timeout");
+        if let Some(other) = other {
+            child.stderr(std::os::fd::OwnedFd::from(other));
+        }
+        let out = child
             .args(["-k", "1", "20", "sh", "-c"])
             .arg(format!(
-                "exec 4<&0 3<{third} </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
+                "exec 4<&0 3<{third} 2>&1 </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
                  exec \"$0\" --exact \"$1\" --nocapture"
             ))
             .arg(std::env::current_exe().unwrap())
             .arg(format!("inside::handed::tests::{me}"))
             .env("LISTEN_FDS", "2")
             .env("LISTEN_FDNAMES", named)
-            .env(CHILD, user)
+            .env(CHILD, users)
             .stdin(std::os::fd::OwnedFd::from(listener))
             .output()
             .unwrap();
@@ -189,7 +274,10 @@ mod tests {
         let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
         if std::env::var_os(CHILD).is_some() {
             assert_eq!((marked(3), marked(4)), (Some(false), Some(false)));
-            let got = program_socket(&own.name).unwrap().expect("the socket");
+            // The other socket's user is looked up only for its own.
+            let handed = handed_sockets(&own.name, "no-such-user-here", WORKSHOP).unwrap();
+            assert!(handed.mill.is_none());
+            let got = handed.program.expect("the socket");
             assert_eq!(got.uid, own.uid.as_raw());
             assert_eq!((marked(3), marked(4)), (None, Some(true)));
             got.listener.accept().unwrap();
@@ -203,37 +291,165 @@ mod tests {
         asks.set_read_timeout(Some(limit)).unwrap();
         let me = "the_socket_is_taken_by_its_name_and_kept_from_children";
         let named = format!("other:{PROGRAM_SOCKET}");
-        let (passed, said) = again(me, listener, "/dev/null", &named, &own.name);
+        let (passed, said) = again(me, listener, None, "/dev/null", &named, &own.name);
         assert!(passed, "{said}");
         // Taken in and let go by the child, not left waiting.
         assert_eq!(asks.read(&mut [0]).unwrap(), 0);
     }
 
+    /// Both at once, in the order the units do not promise: each is the
+    /// socket of its own name and for its own user, and both are kept from
+    /// children.
+    #[test]
+    fn both_sockets_are_told_apart_by_their_names() {
+        use std::os::unix::net::UnixStream;
+
+        let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
+        if std::env::var_os(CHILD).is_some() {
+            let got = handed_sockets(&own.name, OTHER, WORKSHOP).unwrap();
+            let (ui, mill) = (got.program.unwrap(), got.mill.unwrap());
+            let other = User::from_name(OTHER).unwrap().unwrap();
+            assert_eq!((ui.uid, mill.uid), (own.uid.as_raw(), other.uid.as_raw()));
+            let end = |l: &UnixListener| {
+                let at = l.local_addr().unwrap();
+                at.as_pathname().unwrap().file_name().unwrap().to_owned()
+            };
+            assert_eq!(
+                (end(&ui.listener), end(&mill.listener)),
+                ("ui.sock".into(), "mill.sock".into())
+            );
+            assert_eq!((marked(3), marked(4)), (Some(true), Some(true)));
+            mill.listener.accept().unwrap();
+            return;
+        }
+        let dir = testing::TestDir::new("inside-both");
+        let ui = UnixListener::bind(dir.path().join("ui.sock")).unwrap();
+        let mill = UnixListener::bind(dir.path().join("mill.sock")).unwrap();
+        let _asks = UnixStream::connect(dir.path().join("mill.sock")).unwrap();
+        let me = "both_sockets_are_told_apart_by_their_names";
+        let named = format!("{PROGRAM_SOCKET}:{MILL_SOCKET}");
+        let (passed, said) = again(me, mill, Some(ui), "&2", &named, &own.name);
+        assert!(passed, "{said}");
+    }
+
+    /// The child of a test of refusals: takes the sockets for the users in
+    /// [`CHILD`], the program's, the agent's and the workshop's own, the last
+    /// empty where it stays who it is, and says what came of it. False where
+    /// this process is no such child.
+    fn takes_as_told() -> bool {
+        let Ok(users) = std::env::var(CHILD) else {
+            return false;
+        };
+        let users: Vec<&str> = users.split(':').collect();
+        let own = Some(users[2]).filter(|own| !own.is_empty());
+        match handed_sockets(users[0], users[1], own) {
+            Ok(got) => println!(
+                "taken for uids {:?} {:?}",
+                got.program.map(|s| s.uid),
+                got.mill.map(|s| s.uid)
+            ),
+            Err(why) => println!("refused: {why}"),
+        }
+        true
+    }
+
+    /// That what a child of [`takes_as_told`] said is a refusal for `why`.
+    fn is_refused((passed, said): (bool, String), why: &str) {
+        assert!(passed, "{said}");
+        let refused = said.lines().find(|l| l.contains("refused: "));
+        assert!(refused.is_some_and(|l| l.contains(why)), "{why}: {said}");
+    }
+
     /// Root is on every machine, and no machine has the last user.
     #[test]
     fn a_socket_for_root_or_nobody_and_two_of_one_name_are_refused() {
-        if let Ok(user) = std::env::var(CHILD) {
-            match program_socket(&user) {
-                Ok(got) => println!("taken for uid {:?}", got.map(|s| s.uid)),
-                Err(why) => println!("refused: {why}"),
-            }
+        if takes_as_told() {
             return;
         }
         let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
         let one = format!("other:{PROGRAM_SOCKET}");
         let two = format!("{PROGRAM_SOCKET}:{PROGRAM_SOCKET}");
-        for (third, named, user, why) in [
-            ("/dev/null", &one, "root", "the user \"root\" is root"),
-            ("/dev/null", &one, "no-such-user-here", "no user here"),
-            ("&4", &two, &own.name, "two descriptors are called \"ui\""),
+        let mill = format!("other:{MILL_SOCKET}");
+        let mills = format!("{MILL_SOCKET}:{MILL_SOCKET}");
+        let (own, none) = (own.name.as_str(), "no-such-user-here");
+        let root = "the user \"root\" is root";
+        for (third, named, program, agent, why) in [
+            ("/dev/null", &one, "root", own, root),
+            ("/dev/null", &one, none, own, "no user here"),
+            ("&4", &two, own, own, "two descriptors are called \"ui\""),
+            ("/dev/null", &mill, own, "root", root),
+            ("/dev/null", &mill, own, none, "the socket \"mill\" is for"),
+            (
+                "&4",
+                &mills,
+                own,
+                own,
+                "two descriptors are called \"mill\"",
+            ),
         ] {
             let dir = testing::TestDir::new("inside-refused");
             let listener = UnixListener::bind(dir.path().join("ui.sock")).unwrap();
             let me = "a_socket_for_root_or_nobody_and_two_of_one_name_are_refused";
-            let (passed, said) = again(me, listener, third, named, user);
-            assert!(passed, "{said}");
-            let refused = said.lines().find(|l| l.contains("refused: "));
-            assert!(refused.is_some_and(|l| l.contains(why)), "{said}");
+            let users = format!("{program}:{agent}:root");
+            is_refused(again(me, listener, None, third, named, &users), why);
+        }
+    }
+
+    /// Two users with one uid: the two sockets', or a socket's and the
+    /// workshop's own, whether it is that user already or is to become it.
+    #[test]
+    fn users_that_are_not_apart_are_refused() {
+        if takes_as_told() {
+            return;
+        }
+        let own = User::from_uid(getuid()).unwrap().unwrap().name;
+        let both = format!("{PROGRAM_SOCKET}:{MILL_SOCKET}");
+        let ui = format!("other:{PROGRAM_SOCKET}");
+        let mill = format!("other:{MILL_SOCKET}");
+        let own_of = |socket| format!("the socket {socket:?} is for uid");
+        for (third, named, users, why) in [
+            (
+                "&2",
+                &both,
+                format!("{own}:{own}:root"),
+                "are for one uid".to_owned(),
+            ),
+            (
+                "/dev/null",
+                &ui,
+                format!("{own}:{OTHER}:"),
+                own_of(PROGRAM_SOCKET),
+            ),
+            (
+                "/dev/null",
+                &ui,
+                format!("{OTHER}:{own}:{OTHER}"),
+                own_of(PROGRAM_SOCKET),
+            ),
+            (
+                "/dev/null",
+                &mill,
+                format!("{OTHER}:{own}:"),
+                own_of(MILL_SOCKET),
+            ),
+            (
+                "/dev/null",
+                &mill,
+                format!("{own}:{OTHER}:{OTHER}"),
+                own_of(MILL_SOCKET),
+            ),
+            (
+                "/dev/null",
+                &mill,
+                format!("{own}:{OTHER}:no-such-user-here"),
+                "no user".to_owned(),
+            ),
+        ] {
+            let dir = testing::TestDir::new("inside-apart");
+            let bind = |name| UnixListener::bind(dir.path().join(name)).unwrap();
+            let (first, second) = (bind("first.sock"), bind("second.sock"));
+            let me = "users_that_are_not_apart_are_refused";
+            is_refused(again(me, second, Some(first), third, named, &users), &why);
         }
     }
 
@@ -249,7 +465,7 @@ mod tests {
             (Errno::EPERM, "EPERM"),
             (Errno::EIO, "EIO"),
         ] {
-            let refused = asker("someone", where_the_lookup_says(errno)).unwrap_err();
+            let refused = asker("ui", "someone", where_the_lookup_says(errno)).unwrap_err();
             assert!(refused.contains(why), "{refused}");
         }
     }
