@@ -523,8 +523,8 @@ pub fn run<R: HostRunner>(
             return Err(format!(
                 "{tag} does not read the settings in {}: the app's table is {new} in {}, and \
                  {tag} reads {old} alone: rename {new} to {old} in each, which this release \
-                 reads as well, merge that, wait for the settings pull (systemctl status \
-                 industry-pull.service), then run the upgrade again; nothing was changed",
+                 reads as well, and take out an old {old} beside it first, merge that, wait for \
+                 the settings pull (systemctl status industry-pull.service), then run the upgrade again; nothing was changed",
                 dir.display(),
                 held.join(", ")
             ));

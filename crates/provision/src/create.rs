@@ -3748,8 +3748,8 @@ pub fn put_app_key_back<R: Runner>(
 ) -> Result<(), String> {
     if pem.is_empty() {
         return Err(format!(
-            "{}: the older release reads its key from the machine, and this run holds no key of the adapter's app to put there: its settings left the gateway while it ran; run the command again",
-            m.name
+            "{}: the older release reads its key from the machine, and this run holds no key of the adapter's app to put there: its settings left the gateway while it ran; commit the older tag in the factory's file, then run sudo industry factory upgrade {} again with --tag and that tag, as without it the newest release may be taken",
+            m.name, m.name
         ));
     }
     let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
