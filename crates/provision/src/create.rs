@@ -5572,13 +5572,10 @@ pub fn install<R: Runner>(
     // its entry names the factory. The push is held to the vendored kit's
     // words, as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
+    // Their versions are held to their commits by the command, a create's or
+    // an upgrade's, before it asks for a drain or makes one.
     let words = runner.kit_words();
     let plugin_lines = plugin_push(settings, f, &words)?;
-    // An upgrade has asked before its drain, of these same entries: a
-    // refusal here would leave the factory drained.
-    if !upgrade {
-        crate::plugin_pins::hold(runner, (settings, repo), f, &words, say)?;
-    }
     // The upstream, held to the same words: with the word open and no
     // upstream to give, the create stops here, before anything is asked or
     // touched (AGENTS.md rule 2). The pair goes only to a factory whose tag

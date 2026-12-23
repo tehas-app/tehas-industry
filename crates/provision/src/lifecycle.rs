@@ -1034,7 +1034,9 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// adapter upstream the push must write and cannot
 /// ([`create::upstream_push`]). The install stops on the second too,
 /// before anything is asked or touched, but as a failure, exit 1: this
-/// check makes it the 78 of a setting. A create that will restart the
+/// check makes it the 78 of a setting. The plugins that are on for the
+/// factory are held to their versions after that, so that nobody drains a
+/// factory for a create that is then refused. A create that will restart the
 /// manager of the factory's user under a factory that is not drained stops
 /// next, before the machine is touched ([`restart_takes_a_drain`]).
 /// Everything else that stops the create is [`Stop::Failed`].
@@ -1052,8 +1054,11 @@ pub async fn create_factory<R: Runner, B: Backend>(
         industry_version,
     } = target;
     if let Some(f) = settings.factories.get(name) {
+        let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
-        create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+        create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
+        crate::plugin_pins::hold(runner, (settings, repo), f, &words, say)
+            .map_err(Stop::Settings)?;
         restart_takes_a_drain(runner, backend, settings, name)
             .await
             .map_err(Stop::Failed)?;

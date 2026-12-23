@@ -245,21 +245,20 @@ fn the_command_stands_before_what_git_said() {
         name: "twelve-chars".to_owned(),
         ..entry(C1)
     };
-    let within = |d: &Path| {
-        let (refused, _) = check(d, Err("x".repeat(500)), &p);
-        let line = format!("industry: {refused}");
-        let end = line.find("/ours`").unwrap() + "/ours`".len();
-        assert!(end <= 200, "{end}: {line}");
-        line
-    };
-    within(&d);
+    let (refused, _) = check(&d, Err("x".repeat(500)), &p);
+    let line = format!("industry: {refused}");
+    let end = line.find("/ours`").unwrap() + "/ours`".len();
+    assert!(end <= 200, "{end}: {line}");
     // Also when the record is what is wrong: that comes before git's words.
-    let records = Path::new("/tmp/twenty-four-characters");
-    std::fs::create_dir_all(records).unwrap();
-    std::fs::write(records.join("confirmed.json"), "{").unwrap();
-    let line = within(records);
-    std::fs::remove_dir_all(records).unwrap();
-    assert!(line.contains("move away /tmp/"), "{line}");
+    // The test's folder has another length than the host's, which stands in.
+    std::fs::write(d.join("confirmed.json"), "{").unwrap();
+    let (refused, _) = check(&d, Err("x".repeat(500)), &p);
+    let host = crate::layout::Layout::system().plugin_records();
+    let line = format!("industry: {refused}")
+        .replace(&d.display().to_string(), &host.display().to_string());
+    let end = line.find("/ours`").unwrap() + "/ours`".len();
+    assert!(end <= 200, "{end}: {line}");
+    assert!(line.contains("move away /var/lib/"), "{line}");
 }
 
 /// A second pair confirmed leaves the first one confirmed, and one confirmed
@@ -575,6 +574,28 @@ fn servers_that_say_nothing_are_given_up_together() {
     for n in &notes {
         assert!(n.contains("no answer in"), "{n}");
     }
+}
+
+/// Several questions at once are answered in the order they were given in,
+/// by the runner of a host and by that of a factory's project: the first
+/// takes longest, and together they take no longer than it.
+#[test]
+fn questions_asked_at_once_are_answered_in_their_order() {
+    fn answers(r: &impl Runner) -> Vec<String> {
+        let asks: Vec<Vec<String>> = ["3", "2", "1", "0"]
+            .map(|n| vec!["-c".to_owned(), format!("sleep {n}; echo {n}")])
+            .into();
+        let began = std::time::Instant::now();
+        let told = r.ask_gits("sh", &asks, &[], 100, Duration::from_secs(20));
+        // One after another they take 6.
+        assert!(began.elapsed() < Duration::from_millis(5500));
+        told.into_iter()
+            .map(|o| String::from_utf8(o.unwrap().stdout).unwrap())
+            .collect()
+    }
+    let order = ["3\n", "2\n", "1\n", "0\n"];
+    assert_eq!(answers(&crate::create::System), order);
+    assert_eq!(answers(&crate::create::OnProject::new(None)), order);
 }
 
 /// Root confirms, and another user reads that record by its real rights:
