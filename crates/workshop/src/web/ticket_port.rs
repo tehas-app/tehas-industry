@@ -132,7 +132,8 @@ pub enum Pressed {
         why: Outcome,
     },
     /// The note may have been posted: GitHub did not answer whether it was
-    /// (`Unavailable` once it may have been sent). Nothing after it was.
+    /// (`Unavailable` once it may have been sent), or its answer did not
+    /// read (`Unread`). Nothing after it was.
     Unsure(Outcome),
     /// Nothing was applied, for this outcome.
     Failed(Outcome),
@@ -174,6 +175,11 @@ fn of_applied((applied, posted): (Applied<StepPart>, Option<Posted<CommentId>>))
         Some((StepPart::Note, why @ Outcome::Unavailable { sent, .. }))
             if applied.done.is_empty() && sent != Sent::No =>
         {
+            Pressed::Unsure(why)
+        }
+        // An answer that does not read may be the answer to a note that was
+        // taken.
+        Some((StepPart::Note, why @ Outcome::Unread(_))) if applied.done.is_empty() => {
             Pressed::Unsure(why)
         }
         Some((_, why)) if applied.done.is_empty() => Pressed::Failed(why),

@@ -60,11 +60,16 @@ struct Workshop {
 impl Workshop {
     /// One with nothing set or read, whose socket answers `uid`.
     async fn bare(uid: u32) -> Workshop {
+        Workshop::bare_of(uid, &[FACTORY]).await
+    }
+
+    /// [`Workshop::bare`] with these factories.
+    async fn bare_of(uid: u32, factories: &[&str]) -> Workshop {
         let dir = TestDir::new("inside");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
-        let tab: (String, Arc<dyn Sink>) = (FACTORY.to_owned(), Arc::new(Quiet));
-        let app = App::new(store, notify, vec![tab]);
+        let tab = |f: &&str| -> (String, Arc<dyn Sink>) { ((*f).to_owned(), Arc::new(Quiet)) };
+        let app = App::new(store, notify, factories.iter().map(tab).collect());
         app.draw_at(NOW);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -115,16 +120,7 @@ impl Workshop {
                 models: vec!["small".into()],
             }],
         });
-        app.keep_milestones(
-            vec![workshop_sync::milestones::Setup {
-                factory: FACTORY.to_owned(),
-                repo: REPO.to_owned(),
-                release: None,
-                mode: settings::Milestones::Industry,
-                control: None,
-            }],
-            BTreeMap::new(),
-        );
+        keep_milestones(app);
         app.set_status(serde_json::from_value(fixture("status.json")).unwrap());
         let used = serde_json::from_value(fixture("usage.json")).unwrap();
         app.set_usage(used, NOW - 20).unwrap();
@@ -180,6 +176,20 @@ impl Workshop {
         assert_eq!(status, 200, "{path}");
         serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
+}
+
+/// Gives [`FACTORY`] a Milestones view, and no other factory.
+fn keep_milestones(app: &App) {
+    app.keep_milestones(
+        vec![workshop_sync::milestones::Setup {
+            factory: FACTORY.to_owned(),
+            repo: REPO.to_owned(),
+            release: None,
+            mode: settings::Milestones::Industry,
+            control: None,
+        }],
+        BTreeMap::new(),
+    );
 }
 
 fn own_uid() -> u32 {
@@ -263,6 +273,20 @@ async fn each_call_answers_its_model() {
     for o in &hello.origins {
         assert_eq!(o.origin, format!("https://{}", o.host));
     }
+}
+
+/// The program links a Milestones view for the factories named here, so one
+/// without the view is among the factories alone.
+#[tokio::test]
+async fn hello_names_a_milestones_view_only_where_there_is_one() {
+    let w = Workshop::bare_of(own_uid(), &[FACTORY, "acme-api"]).await;
+    let origin = format!("https://{LANDING}");
+    w.app
+        .sign_in_with(Arc::new(Auth::new(Sites { origin }).with_host_sites(true)));
+    keep_milestones(&w.app);
+    let hello: Hello = w.model("/v1/hello").await;
+    assert_eq!(hello.factories, ["acme-api", FACTORY]);
+    assert_eq!(hello.milestones, [FACTORY]);
 }
 
 /// The program stops on any tag but its own, so the tag `hello` names, the

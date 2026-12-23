@@ -19,11 +19,15 @@ use tehas_ports::{
     WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
-/// What GitHub did with a press's note when its answer is lost, once: the
-/// note was posted; the answer of it never came back.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What GitHub did with a press's note whose answer says nothing, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
+    /// The note was posted, and the answer never came back.
     Posted,
+    /// The note was posted, and the answer does not read.
+    PostedUnread,
+    /// The note was not posted, and the answer does not read.
+    Unread,
 }
 
 /// What a shaped site and its handles share.
@@ -185,17 +189,18 @@ impl Shaped {
     }
 }
 
-/// What GitHub answers when it took a note and its answer was lost: no
-/// part applied, the note's part stopped on an unreadable answer.
-fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+/// What a press hears of its note after `loss`: no part applied, the note's
+/// part stopped on an answer that is lost or does not read.
+fn no_answer(loss: Loss) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
     let mut applied = Applied::default();
-    applied.stopped = Some((
-        StepPart::Note,
-        Outcome::Unavailable {
+    let why = match loss {
+        Loss::Posted => Outcome::Unavailable {
             why: Passing::Server,
             sent: Sent::Maybe,
         },
-    ));
+        Loss::PostedUnread | Loss::Unread => Outcome::Unread(tehas_ports::Unread::Malformed),
+    };
+    applied.stopped = Some((StepPart::Note, why));
     (applied, None)
 }
 
@@ -338,11 +343,15 @@ impl TicketWrites for ShapedWrites {
             self.state.unread.store(true, Ordering::SeqCst);
         }
         match loss {
-            // GitHub took the note and its answer was lost, or answered
-            // nothing: either way the press keeps its cut.
-            Some(Loss::Posted) if step.note.is_some() => {
-                self.inner.apply(key, step);
-                lost_answer()
+            // The note alone: no part after it is tried without its answer.
+            Some(loss) if step.note.is_some() => {
+                if loss != Loss::Unread {
+                    let mut note = Step::default();
+                    note.note.clone_from(&step.note);
+                    note.markers.clone_from(&step.markers);
+                    self.inner.apply(key, &note);
+                }
+                no_answer(loss)
             }
             _ => self.inner.apply(key, step),
         }

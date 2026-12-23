@@ -1,8 +1,9 @@
 //! The stand-ins for what the workshop reaches outside itself: the
-//! factory's start order and its own reads through the gate. Each is a trait, so tests can stand in, and each
-//! is implemented beside its adapter (the gate). This is the one place I4
-//! swaps for tehas's ports (plan `docs/plans/2026-11-21-coding-standard-v2.md`,
-//! I7, "What waits for I4"). GitHub's web flow for a sign-in went to the
+//! factory's start order and its own reads through the gate. Each is a trait,
+//! so tests can stand in, and each is implemented beside its adapter (the
+//! gate). This is the one place I4 swaps for tehas's ports (plan
+//! `docs/plans/2026-11-21-coding-standard-v2.md`, I7, "What waits for I4").
+//! GitHub's web flow for a sign-in went to the
 //! GitHub adapter's identity port in I4 slice 20a, and the milestones'
 //! `Forge` to tehas's ports in slice 19 (`crate::milestones`).
 

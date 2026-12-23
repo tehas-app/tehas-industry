@@ -94,7 +94,8 @@ fn read_of(read_at: Option<i64>) -> (Value, Value) {
 }
 
 /// The events a change of the workshop makes on an Obeya stream of factory
-/// `f`: hints to read again. `queue` is filled in with the queue itself by the caller.
+/// `f`: hints to read again. `queue` is filled in with the queue itself by
+/// the caller.
 fn hints(c: &Change, f: &str) -> Vec<(&'static str, Value)> {
     match c {
         Change::Queue(g) if g == f => vec![

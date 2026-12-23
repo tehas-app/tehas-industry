@@ -4092,10 +4092,10 @@ impl App {
     /// header is no proof of anything and gives nobody a right: a press
     /// without it, a program's among them, goes on as before. The sign-in's
     /// own routes are no presses, and a call under `/annex/` comes from an
-    /// annex, whose person is in its session and not in a cookie. Nothing else reads the header or sends it
-    /// on: who somebody is, the session says alone. Under the relay the
-    /// answer is said as the relay's `refused`, or the view would take it for
-    /// the annex's own.
+    /// annex, whose person is in its session and not in a cookie. Nothing
+    /// else reads the header or sends it on: who somebody is, the session
+    /// says alone. Under the relay the answer is said as the relay's
+    /// `refused`, or the view would take it for the annex's own.
     fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
         let path = req.uri().path();
         if matches!(*req.method(), Method::GET | Method::HEAD)

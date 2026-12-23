@@ -4,6 +4,7 @@
 //! 500 as "not posted".
 
 use super::*;
+use crate::site_shaped::Loss;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop::web::LOG_MAX;
 use workshop_sync::CommentKey;
@@ -85,11 +86,11 @@ impl Rig {
         until(|| self.tracker.shaped.state.arrived.load(Ordering::SeqCst) > 0).await;
     }
 
-    /// GitHub takes the next note and its answer is lost. A lost note is
-    /// looked for by when it was posted, so the World's clock is ours.
-    fn lose_the_answer(&self) {
+    /// GitHub answers the next note as `loss` has it. A lost note is looked
+    /// for by when it was posted, so the World's clock is ours.
+    fn lose(&self, loss: Loss) {
         self.tracker.world.set_now(tehas_ports::At::new(now()));
-        *self.tracker.shaped.state.lose.lock().unwrap() = Some(crate::site_shaped::Loss::Posted);
+        *self.tracker.shaped.state.lose.lock().unwrap() = Some(loss);
     }
 
     /// GitHub answers every write of a person with `o`.
@@ -225,7 +226,7 @@ async fn a_press_after_a_lost_connection_posts_nothing_more() {
 #[tokio::test]
 async fn a_press_after_githubs_lost_answer_finds_the_comment() {
     let r = rig().await;
-    r.lose_the_answer();
+    r.lose(Loss::Posted);
     let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 502, "{body}");
     assert!(!body.to_string().contains("First line"), "{body}");
@@ -235,12 +236,73 @@ async fn a_press_after_githubs_lost_answer_finds_the_comment() {
     assert_eq!(r.posted(432, TEXT).len(), 1);
 }
 
+/// GitHub's answer to the comment does not read, whether it took the comment
+/// or not: the key is kept, and the next press posts only what is not there.
+#[tokio::test]
+async fn a_press_whose_answer_did_not_read_posts_one_comment() {
+    for (loss, there) in [(Loss::PostedUnread, 1), (Loss::Unread, 0)] {
+        let r = rig().await;
+        r.lose(loss);
+        let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+        assert_eq!(status, 502, "{loss:?}: {body}");
+        assert!(!body.to_string().contains("First line"), "{body}");
+        assert_eq!(r.posted(432, TEXT).len(), there, "{loss:?}");
+        assert_eq!(r.key_of(432, TEXT), CommentKey::Pending, "{loss:?}");
+        for _ in 0..2 {
+            whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+            assert_eq!(r.posted(432, TEXT).len(), 1, "{loss:?}");
+        }
+    }
+}
+
+/// So with every other press that writes a comment: pressed again, it writes
+/// the comment only when it is not there, and then what comes after it.
+#[tokio::test]
+async fn no_other_press_writes_its_comment_twice_after_an_answer_that_did_not_read() {
+    let keyed = json!({"text": TEXT, "answers_ask": true, "key": KEY});
+    let unkeyed = json!({"text": TEXT, "answers_ask": true});
+    let hold = json!({"kind": "hold", "reason": "Wait for the copy."});
+    let close = json!({"kind": "close", "reason": "not_planned", "note": "Not now."});
+    let withdraw = json!({"reason": "filed twice"});
+    for (path, body) in [
+        ("comment", keyed),
+        ("comment", unkeyed),
+        ("act", hold),
+        ("act", close),
+        ("withdraw", withdraw),
+    ] {
+        // What the press writes when nothing goes wrong.
+        let r = rig().await;
+        let session = r.session().await;
+        let path = format!("ticket/432/{path}");
+        let press = async |r: &Rig, session: &str| {
+            r.obeya(session, "POST", &path, Some(body.clone())).await
+        };
+        let (status, got) = press(&r, &session).await;
+        assert_eq!(status, 200, "{path} {body}: {got}");
+        let want = r.tracker.writes();
+        assert_eq!(want.len(), 1, "{want:?}");
+        for (loss, there) in [(Loss::PostedUnread, 1), (Loss::Unread, 0)] {
+            let r = rig().await;
+            let session = r.session().await;
+            r.lose(loss);
+            let (status, got) = press(&r, &session).await;
+            assert_eq!(status, 502, "{loss:?} {path} {body}: {got}");
+            assert_eq!(r.tracker.writes().len(), there, "{loss:?} {path} {body}");
+            let (status, got) = press(&r, &session).await;
+            assert_eq!(status, 200, "{loss:?} {path} {body}: {got}");
+            let wrote = r.tracker.writes();
+            assert_eq!(format!("{wrote:?}"), format!("{want:?}"), "{loss:?}");
+        }
+    }
+}
+
 /// The same, with a sign-in that has ended by the second press: that one
 /// must not read as "not posted" either.
 #[tokio::test]
 async fn an_ended_sign_in_after_a_lost_answer_is_no_refusal() {
     let r = rig().await;
-    r.lose_the_answer();
+    r.lose(Loss::Posted);
     assert_eq!(r.act(&r.cookie, 432, boxed(TEXT, KEY)).await.0, 502);
     r.refuse(Some(Outcome::SignedOut));
     let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
