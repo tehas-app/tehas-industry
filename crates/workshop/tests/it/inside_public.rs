@@ -27,19 +27,21 @@ use workshop_auth::challenge;
 
 use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
 use crate::route_snapshots::raw;
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys};
+use crate::support::{
+    FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys, person_grants,
+};
 
 const CHAT: &str = "chat.example.org";
 const HOST_SITE: &str = "acme-web-host.example.org";
 const VIEW_SITE: &str = "obeya-view.example.org";
 const SENDER_KEY: &str = "sender-key-made-up";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const KEY: [(&str, &str); 2] = [
+pub(crate) const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+pub(crate) const KEY: [(&str, &str); 2] = [
     ("x-industry-annex", "obeya"),
     ("x-industry-annex-key", OBEYA_KEY),
 ];
 /// The same of a second annex.
-const MEMO_KEY: [(&str, &str); 2] = [
+pub(crate) const MEMO_KEY: [(&str, &str); 2] = [
     ("x-industry-annex", "memo"),
     ("x-industry-annex-key", "memo-key-made-up"),
 ];
@@ -63,11 +65,12 @@ const KEPT: [(&str, &str); 5] = [
 
 /// A workshop whose public routes all have what they ask for, and the
 /// session cookie of [`PERSON`].
-async fn workshop() -> (Workshop, String) {
+pub(crate) async fn workshop() -> (Workshop, String) {
     let (w, cookie) = Workshop::read().await;
     let memo = MEMO_KEY[1].1.to_owned();
+    let keys = obeya_keys().with_key("memo".to_owned(), memo);
     w.app
-        .annex_keys_with(obeya_keys().with_key("memo".to_owned(), memo));
+        .annex_keys_with(keys.with_grants("memo".to_owned(), person_grants()));
     let access = AnnexAccess::new("http://memo.tehas".to_owned(), [FACTORY.to_owned()]);
     w.app
         .annexes_with(BTreeMap::from([("memo".to_owned(), access)]));
@@ -126,14 +129,14 @@ where
 
 /// An answer without the headers that tell the time or frame the bytes.
 #[derive(Debug, PartialEq)]
-struct Said {
-    status: u16,
-    headers: Vec<(String, Vec<u8>)>,
-    body: Bytes,
+pub(crate) struct Said {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, Vec<u8>)>,
+    pub(crate) body: Bytes,
 }
 
 impl Said {
-    fn of((status, headers, body): (u16, HeaderMap, Bytes)) -> Said {
+    pub(crate) fn of((status, headers, body): (u16, HeaderMap, Bytes)) -> Said {
         let mut headers: Vec<_> = headers
             .iter()
             .filter(|(k, _)| !["date", "content-length"].contains(&k.as_str()))
@@ -153,10 +156,15 @@ impl Said {
     }
 }
 
-type Ask<'a> = (&'a str, &'a str, &'a str);
+pub(crate) type Ask<'a> = (&'a str, &'a str, &'a str);
 
 /// `ask` as the program passes it on, on the socket.
-async fn passed(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &str) -> Said {
+pub(crate) async fn passed(
+    w: &Workshop,
+    ask: Ask<'_>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Said {
     let (method, host, path) = ask;
     let stream = UnixStream::connect(&w.socket).await.unwrap();
     let path = format!("/v1/public{path}");
@@ -399,6 +407,28 @@ async fn a_public_route_is_open_on_its_own_site_alone() {
             );
         }
     }
+    // A site is its whole name, in any case and at any port.
+    for (own, path) in [
+        (LANDING, "/annex/obeya/serves"),
+        (FACTORY_SITE, "/host/bridge.json"),
+        (CHAT, "/api/acme-web/messages/1"),
+    ] {
+        let (first, _) = own.split_once('.').unwrap();
+        for (host, is_it) in [
+            (own.to_uppercase(), true),
+            (format!("{own}:8443"), true),
+            (first.to_owned(), false),
+            (format!("{first}.elsewhere.example"), false),
+            (format!("{own}.elsewhere.example"), false),
+            (format!("{first}.{own}"), false),
+            (format!("{own}."), false),
+            (format!("{own}:x"), false),
+            (format!("person-1@{own}"), false),
+        ] {
+            let got = passed(&w, ("GET", &host, path), &with, "").await;
+            assert_eq!(!got.is_no_call(), is_it, "{host}{path}: {got:?}");
+        }
+    }
     for (method, host, path) in [
         ("POST", FACTORY_SITE, "/host/bridge.json"),
         ("DELETE", CHAT, "/api/acme-web/messages/1"),
@@ -451,6 +481,64 @@ async fn a_path_that_is_not_plain_is_refused() {
         assert_eq!(got.status, 400, "{path}: {got:?}");
         assert_eq!(got, at(w.addr, ask, &with, "").await, "{path}");
     }
+}
+
+/// Nothing is decoded twice, and a backslash and a `;` are letters of a name:
+/// none of these is a way to a route that is there.
+#[tokio::test]
+async fn an_odd_path_reaches_no_route() {
+    let (w, _) = workshop().await;
+    for rest in [
+        "%252e%252e/obeya/serves",
+        "..%5cobeya%5cserves",
+        "..\\obeya\\serves",
+        "..;/obeya/serves",
+        ".%2e/obeya/serves",
+        "serves%2f",
+        "serves;",
+        "%73erves",
+    ] {
+        let path = format!("/annex/obeya/{rest}");
+        let ask = ("GET", LANDING, path.as_str());
+        let got = passed(&w, ask, &KEY, "").await;
+        assert!(matches!(got.status, 400 | 401 | 404), "{path}: {got:?}");
+        assert_eq!(got, at(w.addr, ask, &KEY, "").await, "{path}");
+    }
+}
+
+/// No answer of an annex's door is a page, sets a cookie or sends anybody to
+/// another place, and each says that its type stands: asked with nothing, with
+/// the key, and with a session.
+#[tokio::test]
+async fn an_annex_s_door_answers_with_data_alone() {
+    let (w, cookie) = workshop().await;
+    let session = frame_session(&w, &cookie, w.addr).await;
+    let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
+    let (mut good, mut streams) = (0, 0);
+    for (line, method, host, path) in public_routes() {
+        // A sign-out would end the session that the rest is asked with.
+        if !path.starts_with("/annex/") || path.ends_with("/signout") {
+            continue;
+        }
+        for with in [&[][..], &KEY, &with] {
+            let stream = UnixStream::connect(&w.socket).await.unwrap();
+            let path = format!("/v1/public{path}");
+            let nothing = Full::new(Bytes::new());
+            let got = send(stream, (&method, host, &path), with, nothing).await;
+            let h = got.headers();
+            let kind = h["content-type"].to_str().unwrap();
+            let kinds = ["application/json", "application/problem+json"];
+            let stream = kind == "text/event-stream";
+            let plain = got.status() == 404 && kind.starts_with("text/plain");
+            assert!(kinds.contains(&kind) || stream || plain, "{line}: {kind}");
+            let sure = h.get("x-content-type-options");
+            assert_eq!(sure.unwrap(), "nosniff", "{line}: {got:?}");
+            assert!(!h.contains_key("set-cookie") && !h.contains_key("location"));
+            good += usize::from(got.status() == 200);
+            streams += usize::from(stream);
+        }
+    }
+    assert!(good > 3 && streams == 1, "{good} good, {streams} streams");
 }
 
 /// The senders' key, the factory it is for and the size of a body are held
@@ -582,7 +670,7 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
 }
 
 /// A body that is as long as somebody holds its other end.
-struct Pieces(tokio::sync::mpsc::UnboundedReceiver<Bytes>);
+pub(crate) struct Pieces(pub(crate) tokio::sync::mpsc::UnboundedReceiver<Bytes>);
 
 impl hyper::body::Body for Pieces {
     type Data = Bytes;

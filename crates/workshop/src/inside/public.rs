@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::COOKIE;
+use axum::http::header::{COOKIE, HOST};
 use axum::http::uri::PathAndQuery;
 use axum::http::{Extensions, Uri};
 use axum::response::Response;
 
-use super::{Inside, nothing};
+use super::{Inside, is_a_site, nothing};
 #[cfg(doc)]
 use crate::web::App;
 
@@ -20,6 +20,11 @@ const HEAD: &str = "/v1/public";
 
 pub(super) async fn h_public(State(s): State<Arc<Inside>>, req: Request) -> Response {
     let (mut parts, body) = req.into_parts();
+    // The site is its whole name, as `hello` gives it.
+    let host = parts.headers.get(HOST).and_then(|h| h.to_str().ok());
+    if !host.is_some_and(|h| is_a_site(&s.app, h)) {
+        return nothing().await;
+    }
     let path = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let path = path.strip_prefix(HEAD).unwrap_or_default();
     let Ok(path) = path.parse::<PathAndQuery>() else {

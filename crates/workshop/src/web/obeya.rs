@@ -2235,7 +2235,7 @@ impl App {
             let live = |app: &App| {
                 app.auth
                     .get()
-                    .is_some_and(|a| a.frame_alive(Seat::Obeya, &session, now()))
+                    .is_some_and(|a| app.frame_alive(a, Seat::Obeya, &session))
             };
             let send =
                 |app: Arc<App>, tx: mpsc::Sender<Bytes>, events: Vec<(&'static str, Value)>| {
@@ -2307,6 +2307,10 @@ impl App {
             HeaderValue::from_static("text/event-stream"),
         );
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
         r
     }
 }

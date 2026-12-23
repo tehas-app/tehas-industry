@@ -72,6 +72,8 @@ mod annex_view;
 mod ask;
 mod debug_output;
 mod fragments;
+mod framed;
+pub(crate) use framed::NoFrame;
 mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
@@ -535,7 +537,7 @@ enum Site {
 }
 
 /// `host` without its port.
-fn host_name(host: &str) -> &str {
+pub(crate) fn host_name(host: &str) -> &str {
     host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.bytes().all(|b| b.is_ascii_digit()) {
             h
@@ -831,7 +833,7 @@ fn served_apis() -> String {
 
 /// `POST /annex/<name>/take`: `seat`'s program trades a frame's code and its
 /// verifier for a frame session.
-async fn take<B>(auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
+async fn take<B>(app: &App, auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -849,7 +851,7 @@ where
             "the body needs a code and a verifier",
         );
     };
-    match auth.frame_take(seat, code, verifier, now()) {
+    match app.frame_trade(auth, seat, code, verifier) {
         Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
         None => error(
             StatusCode::UNAUTHORIZED,
@@ -2702,12 +2704,12 @@ impl App {
         }
     }
 
-    /// The code host takes `person`'s token no more. A handle that holds it
-    /// ends, and one that has ended already leaves nothing to do. Else the
-    /// sessions of the web end.
+    /// The code host takes `person`'s token no more. The handles of that person
+    /// end, and a refusal of one that has ended already leaves nothing to do.
+    /// Else the sessions of the web end.
     fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
         if person.by_handle() {
-            self.people.end_by_key(person.key());
+            self.people.end_by_key(person.key(), Moment::now());
         } else {
             auth.end_login(&person.login);
         }
@@ -3004,6 +3006,11 @@ impl App {
             })
     }
 
+    /// Whether any annex's door is open.
+    fn opens_a_door(&self) -> bool {
+        self.obeya.get().is_some() || self.annexes.get().is_some_and(|a| !a.is_empty())
+    }
+
     /// The door of the annex `name`: its seat and what it is on for. None
     /// for a name this run opens no door for.
     fn door(&self, name: &str) -> Option<Door<'_>> {
@@ -3033,7 +3040,7 @@ impl App {
     /// Anything but one of those origins and a challenge is refused before a
     /// session is looked at.
     fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        if self.obeya.get().is_none() && self.annexes.get().is_none_or(BTreeMap::is_empty) {
+        if !self.opens_a_door() {
             return not_found();
         }
         let origin = param(query, "origin").and_then(auth::unform);
@@ -3127,7 +3134,7 @@ impl App {
             Some(Admit::AsBefore | Admit::AsItself) | None => {}
         }
         if method == Method::POST && rest == "take" {
-            return take(auth, door.seat, req).await;
+            return take(&self, auth, door.seat, req).await;
         }
         if method == Method::GET && rest == "serves" {
             return json_answer(StatusCode::OK, &json!({ "factories": door.served }));
@@ -3135,7 +3142,7 @@ impl App {
         let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(person) = auth.frame_person(door.seat, &session, now()) else {
+        let Some(person) = self.frame_person(auth, door.seat, &session) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // The factory routes are Obeya's alone today. Another annex's `f/`
@@ -3150,7 +3157,7 @@ impl App {
         }
         match (method, rest) {
             (&Method::POST, "signout") => {
-                auth.frame_end(door.seat, &session);
+                self.frame_end(auth, door.seat, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
             (&Method::GET, "who") => {

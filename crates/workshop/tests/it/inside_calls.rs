@@ -33,7 +33,6 @@ const NOT_SERVED: &[(&str, &str)] = &[
     ("26 people exchange", "tehas-app/tehas-interface#115"),
     ("27 people reads", "tehas-app/tehas-interface#115"),
     ("28 people sign-out", "tehas-app/tehas-interface#115"),
-    ("29 people frame", "tehas-app/tehas-interface#115"),
 ];
 
 const HANDLE: &str = "handle-made-up";
