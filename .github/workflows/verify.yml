@@ -140,3 +140,75 @@ jobs:
       - name: remove the names list
         if: always()
         run: rm -f scripts/check-generic.names
+      - name: the oracle, on the prototype and on the built pages
+        # Measured: under a minute with nothing built, two on a busy machine.
+        timeout-minutes: 5
+        run: |
+          # The scenarios of prototype/oracle on the prototype and on the
+          # built pages, which `cargo xtask oracle-fixture` serves on a free
+          # port of 127.0.0.1. They run in jsdom, so no browser is needed.
+          # prototype/oracle/enforcement says what failed scenarios do:
+          # enforced fails this step, disabled (or no file) only reports
+          # them. A run that never came to count its scenarios fails in both.
+          cd prototype/oracle
+          enforcement=disabled
+          if [ -e enforcement ]; then enforcement=$(cat enforcement); fi
+          case $enforcement in
+            enforced | disabled) ;;
+            *)
+              echo "::error::prototype/oracle/enforcement says neither enforced nor disabled: $enforcement"
+              exit 1
+              ;;
+          esac
+          for tool in node npm cargo; do
+            command -v "$tool" >/dev/null || { echo "::error::the oracle needs $tool, which is not on the PATH"; exit 1; }
+          done
+
+          # The fixture's scratch folder goes here, and goes with the step.
+          export TMPDIR=$RUNNER_TEMP/oracle
+          rm -rf "$TMPDIR"
+          mkdir -p "$TMPDIR"
+          # Each command gets a process group of its own (set -m), and the
+          # shell waits for it, so a cancel or the time limit ends the
+          # command with all it started: npm, node, cargo and the fixture.
+          set -m
+          group=
+          end() {
+            if [ -n "$group" ]; then kill -KILL -- "-$group" 2>/dev/null || true; fi
+            rm -rf "$TMPDIR"
+          }
+          trap end EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          alone() {
+            local rc=0
+            "$@" </dev/null &
+            group=$!
+            wait "$group" || rc=$?
+            kill -KILL -- "-$group" 2>/dev/null || true
+            group=
+            return "$rc"
+          }
+
+          # npm checks each package against the sum in package-lock.json. A
+          # download may arrive damaged, so a failed install gets one more try.
+          install() { alone npm ci --ignore-scripts --no-audit --no-fund; }
+          from=$SECONDS
+          if ! install; then
+            echo "the install failed; once more"
+            install || { echo "::error::npm ci failed twice in prototype/oracle: the oracle did not run"; exit 1; }
+          fi
+          installed=$SECONDS
+          rc=0
+          alone bash -o pipefail -c 'npm run test:both 2>&1 | tee "$TMPDIR/said"' || rc=$?
+          echo "the oracle: install $((installed - from)) s, scenarios with the fixture's build $((SECONDS - installed)) s, exit $rc, $enforcement"
+          [ "$rc" != 0 ] || exit 0
+          counted=$(grep -E '^[0-9]+ of [0-9]+ scenarios failed' "$TMPDIR/said") || {
+            echo "::error::the oracle did not run to its end: see the last lines above"
+            exit 1
+          }
+          if [ "$enforcement" = enforced ]; then
+            echo "::error::the oracle: $counted"
+            exit 1
+          fi
+          echo "::warning::the oracle, disabled and so not failing the job: $counted"
