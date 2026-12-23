@@ -1202,7 +1202,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     }
     steps.push(patrol_left_on_host(c.bin));
     for p in PROGRAMS {
-        steps.push(machine::install(ON, c.bin, p)?);
+        steps.push(machine::install(ON, c.bin, p, p)?);
     }
     // The adapter hosts' own program, from the host's pinned folder, which
     // the digest above covers file by file: cleared first, so a release with

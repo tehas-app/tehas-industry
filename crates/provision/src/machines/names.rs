@@ -2,8 +2,11 @@
 //! what it cannot hold, so nothing past the port checks a name or a path
 //! again.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+use settings::view::annex::{Plant, Spec};
 
 /// Why a value was refused when it was built.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,18 +68,39 @@ impl MachineName {
     }
 }
 
-/// The two service containers, each named by the module that owns it.
-/// 2.0 has no concierge and 2.1 no ticket wizard, so the port names neither.
+/// A service container, named by the module that owns it: the workshop's,
+/// Obeya's, and one for each annex the settings register (#3224). 2.0 has no
+/// concierge and 2.1 no ticket wizard, so the port names neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Service {
     Workshop,
     Obeya,
+    Annex(RegisteredAnnex),
 }
+
+/// The name of an annex the settings register, made by [`Service::annex`]
+/// alone, from an entry of the registry. The settings check the name, and
+/// refuse one that a factory has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegisteredAnnex(&'static str);
 
 impl Service {
     const ALL: [Service; 2] = [Service::Workshop, Service::Obeya];
 
-    /// The service whose container is named `name`.
+    /// The container of the registry's entry `spec`: Obeya's own, and for one
+    /// the settings register the container of its name. None for an entry of
+    /// neither kind, and for the workshop's name, which is no annex's.
+    pub fn annex(spec: &Spec) -> Option<Service> {
+        match (Service::named(spec.name), spec.plant) {
+            (Some(Service::Obeya), Plant::Obeya) => Some(Service::Obeya),
+            (None, Plant::Own) => Some(Service::Annex(RegisteredAnnex(spec.name))),
+            _ => None,
+        }
+    }
+
+    /// The service whose container is named `name`, of the two industry's code
+    /// names. An annex the settings register is not found here: ask
+    /// [`Service::annex`] with its entry.
     pub fn named(name: &str) -> Option<Service> {
         Service::ALL.into_iter().find(|s| s.name() == name)
     }
@@ -85,23 +109,48 @@ impl Service {
         match self {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
             Service::Obeya => settings::view::annex::NAME,
+            Service::Annex(name) => name.0,
         }
     }
 }
 
-/// A machine the port acts on: a factory's, or a service container.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A machine the port acts on: a factory's, or a service container. The host
+/// has one machine of a name, so two of one name are equal, as Incus takes
+/// them. The fake and the tests compare them.
+#[derive(Clone, Debug)]
 pub enum Target {
     Factory(MachineName),
     Service(Service),
 }
 
+impl PartialEq for Target {
+    fn eq(&self, other: &Target) -> bool {
+        self.name() == other.name()
+    }
+}
+
+impl Eq for Target {}
+
+impl PartialOrd for Target {
+    fn partial_cmp(&self, other: &Target) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Target {
+    fn cmp(&self, other: &Target) -> Ordering {
+        self.name().cmp(other.name())
+    }
+}
+
 impl Target {
-    /// The machine named `name`. The variant follows the name: a service's
-    /// container's name is always that service, since the host has one
-    /// machine of a name, and any other valid name is a factory's machine.
-    /// A factory named as a service would be taken for its container; the
-    /// settings refuse the workshop's name, not Obeya's.
+    /// The machine named `name`: a service industry's code names, or else a
+    /// factory's. The container of an annex the settings register reads as a
+    /// factory's here, since a name alone does not say more; it is the same
+    /// machine, and the port acts on it by its name. So the kind is no way to
+    /// tell a factory from an annex. A factory named as a service would be
+    /// taken for its container: the settings refuse Obeya's name always, and
+    /// the workshop's where there is one.
     pub fn of(name: &str) -> Result<Target, Invalid> {
         match Service::named(name) {
             Some(s) => Ok(Target::Service(s)),

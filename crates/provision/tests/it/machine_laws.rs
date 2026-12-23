@@ -426,20 +426,50 @@ fn a_boot_is_scripted() {
 
 #[test]
 fn a_machine_is_found_by_its_name() {
-    assert_eq!(
-        Target::of(Service::Workshop.name()).unwrap(),
-        Target::Service(Service::Workshop)
-    );
-    assert_eq!(
-        Target::of(Service::Obeya.name()).unwrap(),
-        Target::Service(Service::Obeya)
-    );
-    assert_eq!(
-        Target::of("acme-web").unwrap(),
-        Target::Factory(MachineName::new("acme-web").unwrap())
-    );
+    // The kind too, which two targets are not compared by.
+    assert!(matches!(
+        Target::of(Service::Workshop.name()),
+        Ok(Target::Service(Service::Workshop))
+    ));
+    assert!(matches!(
+        Target::of(Service::Obeya.name()),
+        Ok(Target::Service(Service::Obeya))
+    ));
+    assert!(matches!(
+        Target::of("acme-web"),
+        Ok(Target::Factory(m)) if m == MachineName::new("acme-web").unwrap()
+    ));
     assert!(Target::of("Acme").is_err());
     assert_eq!(Service::named("concierge"), None);
+    // One the settings register is found by its entry alone.
+    assert_eq!(Service::named("sample"), None);
+}
+
+/// A step carries its machine's name, and a question asks the service: for an
+/// annex the settings register both reach the one machine of that name
+/// (#3224).
+#[test]
+fn an_annex_container_is_one_machine_however_it_is_named() {
+    let entry = settings::view::annex::Spec {
+        name: "sample",
+        plant: settings::view::annex::Plant::Own,
+        ..settings::view::annex::OBEYA
+    };
+    let asked = Target::Service(Service::annex(&entry).unwrap());
+    let stepped = Target::of("sample").unwrap();
+    assert_eq!(asked, stepped);
+    assert_eq!(asked.cmp(&stepped), std::cmp::Ordering::Equal);
+    assert_ne!(asked, Target::of("sample-two").unwrap());
+    // The two containers industry's code names are no such annex's.
+    for name in [Service::Workshop.name(), Service::Obeya.name()] {
+        assert_eq!(
+            Service::annex(&settings::view::annex::Spec { name, ..entry }),
+            None
+        );
+    }
+    let f = FakeMachines::arm(Scene::Unknown);
+    f.launch(&stepped, &spec()).unwrap();
+    assert_eq!(f.exists(&asked), Ok(true));
 }
 
 #[test]

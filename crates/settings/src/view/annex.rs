@@ -206,9 +206,8 @@ pub enum Plant {
 /// One annex of the registry, as data: what industry needs to run its
 /// plant, and the names, paths and words its container is built with
 /// (#2527 A2, epic #2155 item 3). The recipe of `industry annex apply`
-/// reads the entry: a second annex of the same dress needs its entry here,
-/// its plant's settings arm and its service name on the host's port, not a
-/// second recipe. Every path follows the
+/// reads the entry: a second annex of the same dress needs its entry here
+/// and its plant's settings arm, not a second recipe. Every path follows the
 /// dress of a plant industry runs: its state under `/var/lib`, its
 /// settings, config and secrets under `/etc`, its unit under
 /// `/etc/systemd/system`; each is written out rather than built from
