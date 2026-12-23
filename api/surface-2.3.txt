@@ -350,6 +350,7 @@ factory-api method Status::is_paused
 factory-api method Status::last_start
 factory-api method Status::parse
 factory-api method Status::read
+factory-api method Status::time
 factory-api method disk::Disk::lines
 factory-api method disk::Disk::parse
 factory-api method disk::Disk::read
@@ -396,6 +397,7 @@ factory-api method factory::Factory::status
 factory-api method factory::Factory::status_read
 factory-api method factory::Factory::status_read_any
 factory-api method factory::Factory::status_text
+factory-api method factory::Factory::wake
 factory-api method factory::Offered::choice
 factory-api method factory::Offered::label
 factory-api method factory::Output::answered
