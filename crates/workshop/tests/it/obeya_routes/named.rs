@@ -40,7 +40,7 @@ impl Rig {
 }
 
 /// Every press there is, on each site that has it.
-fn presses() -> Vec<(&'static str, String, Value)> {
+pub(super) fn presses() -> Vec<(&'static str, String, Value)> {
     let api = format!("/api/{FACTORY}");
     let act = format!("{api}/ticket/432/act");
     let log = json!({"kind": "log", "text": "Noted."});
@@ -166,22 +166,24 @@ async fn a_press_is_kept_as_the_session_s_person() {
     assert!(!presses[0].text.contains("JuLes"), "{}", presses[0].text);
 }
 
+/// The Rust files under `dir`, put into `out`.
+pub(super) fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
 /// The header is read in one place, the check that refuses, and no program
 /// here writes it: so it is in no log line and no record, and goes on to no
 /// annex, code host or gateway. xtask is left out: it lists the names of
 /// these headers and serves nobody.
 #[test]
 fn the_named_person_is_read_in_one_place() {
-    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                sources(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
     for krate in std::fs::read_dir(&crates).unwrap() {

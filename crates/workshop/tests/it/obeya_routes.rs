@@ -49,6 +49,7 @@ use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded
 
 mod logbook;
 mod named;
+mod socket_headers;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = crate::ports_fake::USER_TOKEN;

@@ -175,14 +175,7 @@ impl App {
             return None;
         }
         let on = OnFor(lock(&self.board.known).factories.clone());
-        let env = ticket_acts::Env {
-            kept: &self.obeya_kept,
-            store: &self.store,
-            repos: &repos,
-            sites: self.tickets.get().map(|t| &t.sites),
-            access: &on,
-            now: now(),
-        };
+        let env = self.read_env(&repos, &on);
         let here = self.tail_here(auth, &site);
         let cookie = headers.get(header::COOKIE).and_then(|c| c.to_str().ok());
         let Some(person) = here
@@ -212,6 +205,22 @@ impl App {
         self.reader_only(auth, &env, &person, f).await
     }
 
+    /// What the gate's questions of the code host are asked with.
+    fn read_env<'a>(
+        &'a self,
+        repos: &'a BTreeMap<String, String>,
+        on: &'a OnFor,
+    ) -> ticket_acts::Env<'a> {
+        ticket_acts::Env {
+            kept: &self.obeya_kept,
+            store: &self.store,
+            repos,
+            sites: self.tickets.get().map(|t| &t.sites),
+            access: on,
+            now: now(),
+        }
+    }
+
     /// Why `person` may not read `f`'s repository, or None when they may.
     async fn reader_only(
         &self,
@@ -232,25 +241,28 @@ impl App {
         }
     }
 
-    /// [`App::page_gate`]'s rule for a press whose answer shows a ticket of
-    /// `f`: the refusal of a person who may not read its repository, None
-    /// for one who may, and for a factory whose repository the workshop has
-    /// not read yet, as the page's own read has it.
-    pub(super) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+    /// Whether anybody may read `f`'s repository, signed in or not: only on
+    /// the code host's own word that it is public, and never for a name the
+    /// workshop knows no repository of.
+    pub(crate) async fn open_to_anyone(&self, f: &str) -> bool {
+        let known = lock(&self.board.known).clone();
+        let on = OnFor(known.factories);
+        let env = self.read_env(&known.repos, &on);
+        repo_public(&env, f).await == Some(true)
+    }
+
+    /// [`App::page_gate`]'s rule for a person whose page is known already,
+    /// as a press whose answer shows a ticket of `f` has it, or a call of
+    /// the Interface's program: the refusal of a person who may not read its
+    /// repository.
+    pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
         let auth = self.auth.get()?;
         let known = lock(&self.board.known).clone();
         if !known.repos.contains_key(f) {
             return None;
         }
         let on = OnFor(known.factories);
-        let env = ticket_acts::Env {
-            kept: &self.obeya_kept,
-            store: &self.store,
-            repos: &known.repos,
-            sites: self.tickets.get().map(|t| &t.sites),
-            access: &on,
-            now: now(),
-        };
+        let env = self.read_env(&known.repos, &on);
         self.reader_only(auth, &env, person, f).await
     }
 }

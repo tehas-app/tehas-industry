@@ -733,7 +733,9 @@ fn answer_sockets(app: &Arc<App>, sockets: workshop::HandedSockets, listen: Sock
     if let Some(program) = sockets.program {
         let app = Arc::clone(app);
         tokio::spawn(async move {
-            if let Err(e) = workshop::serve_program(app, program, listen).await {
+            // The people come with the calls that sign them in.
+            let handles = workshop::no_handles();
+            if let Err(e) = workshop::serve_program(app, program, listen, handles).await {
                 eprintln!("industry-workshop: the program's socket: {e}");
             }
         });

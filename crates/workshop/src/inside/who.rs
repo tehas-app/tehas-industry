@@ -1,0 +1,82 @@
+//! Who a call is for. The program says it with a handle, a word the
+//! workshop made for one sign-in, and never with a login; a call with none
+//! is for nobody signed in. What a person or nobody may read is asked of the
+//! same gate as the people's own address (`web/reader.rs`), and the
+//! program's own question before a page does not stand in for it.
+
+use std::sync::Arc;
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use workshop_auth::Person;
+
+use super::{Inside, refuse, signed_out};
+
+/// The person's handle.
+const PERSON: &str = "x-industry-person";
+/// The window's id: it names a window, never a person.
+pub(super) const VIEWER: &str = "x-industry-viewer";
+
+/// The person a handle was made for.
+pub type Handles = Arc<dyn Fn(&str) -> Option<Person> + Send + Sync>;
+
+/// Those of a workshop that made none: every handle is refused.
+pub fn no_handles() -> Handles {
+    Arc::new(|_| None)
+}
+
+/// What a call that wants a person says to nobody, and one of a factory
+/// that is not open to anyone, there or not: the two read the same.
+fn sign_in() -> Box<Response> {
+    Box::new(refuse(StatusCode::UNAUTHORIZED, "sign in first"))
+}
+
+impl Inside {
+    /// The person of a call, or None for nobody. A handle the workshop does
+    /// not know is refused, and never taken for nobody, and so are two.
+    fn asker(&self, headers: &HeaderMap) -> Result<Option<Person>, Box<Response>> {
+        let mut handles = headers.get_all(PERSON).iter();
+        let person = match (handles.next(), handles.next()) {
+            (None, _) => return Ok(None),
+            (Some(h), None) => h.to_str().ok().and_then(|h| (self.handles)(h)),
+            (Some(_), Some(_)) => None,
+        };
+        person.map(Some).ok_or_else(|| Box::new(signed_out()))
+    }
+
+    /// The person of a call that is for somebody signed in.
+    pub(super) fn person(&self, headers: &HeaderMap) -> Result<Person, Box<Response>> {
+        self.asker(headers)?.ok_or_else(sign_in)
+    }
+
+    /// Refuses a call for whoever may not read `f`'s repository. Nobody
+    /// signed in may read a public one.
+    pub(super) async fn may_read(&self, headers: &HeaderMap, f: &str) -> Result<(), Box<Response>> {
+        match self.asker(headers)? {
+            Some(person) => self.reads(&person, f).await,
+            None if self.app.open_to_anyone(f).await => Ok(()),
+            None => Err(sign_in()),
+        }
+    }
+
+    /// The person of a call that is for a reader of `f`'s repository.
+    pub(super) async fn reader(
+        &self,
+        headers: &HeaderMap,
+        f: &str,
+    ) -> Result<Person, Box<Response>> {
+        let person = self.person(headers)?;
+        self.reads(&person, f).await?;
+        Ok(person)
+    }
+
+    async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {
+        match self.app.press_gate(person, f).await {
+            // The code host takes their token no more, and their sessions
+            // here have ended with it.
+            Some(r) if r.status() == StatusCode::UNAUTHORIZED => Err(Box::new(signed_out())),
+            Some(refused) => Err(Box::new(refused)),
+            None => Ok(()),
+        }
+    }
+}

@@ -806,7 +806,7 @@ const SHARED: [(&str, &str, &str); 5] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 177] = [
+const NAMED: [(&str, u16, &str, &str, &str); 179] = [
     ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
      "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
     ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
@@ -845,6 +845,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 177] = [
      "chat_data -> message_answer; the sender may not message this factory, the handler itself answers FORBIDDEN"),
     ("GET /api/<factory>/messages/<id>", 404, SITE, "not_found",
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
+    ("GET /api/<factory>/messages/<id>", 500, WEB, "message_answer",
+     "chat_data -> message_answer; a store that cannot be read is INTERNAL_SERVER_ERROR in its own body"),
     ("GET /auth/frame", 400, WEB, "frame",
      "auth_router GET /auth/frame -> h_frame -> App::frame; an origin that is not Obeya's, or a challenge that is not one, is BAD_REQUEST in frame's own body"),
     ("GET /auth/frame", 404, SITE, "not_found",
@@ -1003,6 +1005,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 177] = [
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
     ("POST /api/<factory>/messages", 429, WEB, "post_message",
      "post_message -> take_message refusing past MESSAGES_PER_HOUR is TOO_MANY_REQUESTS in post_message's own body"),
+    ("POST /api/<factory>/messages", 500, WEB, "post_message",
+     "chat_data -> post_message; a message the store does not take is INTERNAL_SERVER_ERROR in its own body"),
     ("POST /annex/obeya/f/<factory>/file", 400, OBEYA, "obeya_file",
      "obeya_file answers BAD_REQUEST itself when rules::filing rejects the body"),
     ("POST /annex/obeya/f/<factory>/file", 403, OBEYA, "obeya_reader",

@@ -1,21 +1,33 @@
-//! What the Interface's program asks the workshop: its first calls, over a
-//! local socket that systemd makes and hands over (tehas-app/tehas-interface,
+//! What the Interface's program asks the workshop: its reads, over a local
+//! socket that systemd makes and hands over (tehas-app/tehas-interface,
 //! `docs/plans/2026-12-15-interface-program.md`, 2.1 to 2.4).
 //!
 //! The program is another process and another user of the same container. Only
-//! that user is answered ([`peer`]); there is no token and no port. Every
-//! answer is a page model of the Interface's, filled by [`crate::ui`], and
-//! every refusal is the one error shape. The socket is internal: both sides
-//! come of one release, and nothing outside it may lean on these paths.
+//! that user is answered ([`peer`]); there is no token and no port. An answer
+//! is a page model of the Interface's, filled by [`crate::ui`], or the JSON
+//! and the events a page's script reads, from the function that answers them
+//! on the people's address. Every refusal of its own is the one error
+//! shape; what the server under it refuses before a call is asked, as a path
+//! that is no text, is not. The socket is internal: both sides come of one
+//! release, and nothing outside it may lean on these paths.
 //!
-//! Each call reads what the App keeps and changes nothing.
+//! No call writes anything. The chat's stream has its window here while it is
+//! held, and a ticket is read from the code host when what is kept of it is
+//! old. A sign-in whose token the code host takes no more ends with the call
+//! that finds it out. A call that is for a person, or of one factory's
+//! repository, asks first who may read it ([`who`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
 
+mod chat;
 mod handed;
+mod live;
 mod mill;
 mod peer;
+mod plans;
+mod tickets;
+mod who;
 
 use std::io;
 use std::net::SocketAddr;
@@ -34,10 +46,11 @@ pub use handed::{
     ProgramSocket, handed_sockets,
 };
 pub use mill::{MILL_PATH, mill_queue, serve_mill};
+pub use who::{Handles, no_handles};
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
-use crate::web::{App, lock};
+use crate::web::{App, as_problem, lock};
 
 /// The version of these calls. The program stops on another than its own.
 const API: u32 = 1;
@@ -46,16 +59,23 @@ struct Inside {
     app: Arc<App>,
     /// `[workshop] listen`: the people's address, which the program binds.
     listen: SocketAddr,
+    handles: Handles,
 }
 
-/// Answers the program on `socket` for ever.
+/// Answers the program on `socket` for ever, for the people of `handles`.
 pub async fn serve_program(
     app: Arc<App>,
     socket: ProgramSocket,
     listen: SocketAddr,
+    handles: Handles,
 ) -> io::Result<()> {
     let listener = peer::Vetted::new(socket.listener, socket.uid, "the program's socket")?;
-    axum::serve(listener, router(Arc::new(Inside { app, listen }))).await
+    let state = Arc::new(Inside {
+        app,
+        listen,
+        handles,
+    });
+    axum::serve(listener, router(state)).await
 }
 
 fn router(state: Arc<Inside>) -> Router {
@@ -63,9 +83,19 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/hello", get(h_hello))
         .route("/v1/status", get(h_status))
         .route("/v1/usage", get(h_usage))
+        .route("/v1/live", get(live::h_live))
         .route("/v1/known", get(h_known))
         .route("/v1/activity", get(h_activity))
         .route("/v1/line", get(h_line))
+        .route("/v1/factories", get(chat::h_factories))
+        .route("/v1/f/{f}/milestones", get(plans::h_milestones))
+        .route("/v1/f/{f}/releases", get(plans::h_releases))
+        .route("/v1/f/{f}/ticket/{n}", get(tickets::h_ticket))
+        .route("/v1/f/{f}/ticket/{n}/events", get(tickets::h_events))
+        .route("/v1/f/{f}/lines", get(chat::h_lines))
+        .route("/v1/f/{f}/events", get(chat::h_events))
+        .route("/v1/f/{f}/queue", get(chat::h_queue))
+        .route("/v1/f/{f}/waits", get(chat::h_waits))
         .fallback(nothing)
         .method_not_allowed_fallback(nothing)
         .with_state(state)
@@ -77,6 +107,19 @@ fn answer(v: &impl Serialize) -> Response {
 
 fn refuse(status: StatusCode, title: &str) -> Response {
     site::problem(status, site::kind_of(status), title).map(Body::new)
+}
+
+/// The answer of a call that asked who it is for: the people's own, whose
+/// plain 404 is a problem here as on their call paths.
+fn said(answer: Result<Response, Box<Response>>) -> Response {
+    as_problem(answer.unwrap_or_else(|refused| *refused))
+}
+
+/// A handle that names nobody, or nobody any more: the program ends that
+/// sign-in's sessions.
+fn signed_out() -> Response {
+    let title = "Your sign-in has ended. Sign in again.";
+    site::problem(StatusCode::UNAUTHORIZED, "signed-out", title).map(Body::new)
 }
 
 async fn nothing() -> Response {

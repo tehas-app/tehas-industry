@@ -19,13 +19,15 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX};
 use workshop::{MillSocket, ProgramSocket, serve_mill, serve_program};
-use workshop_auth::{Auth, Sites};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Kind, Sink};
 use workshop_sync::Store;
 
 use crate::support::{Double, FACTORY, LANDING, item};
 
 const CHAT: &str = "chat.example.org";
+/// A handle that is good on the program's socket.
+const HANDLE: &str = "handle-1";
 
 /// A workshop at the people's address, and at each socket it was handed.
 struct Workshop {
@@ -59,7 +61,14 @@ impl Workshop {
             let listener = bind("ui.sock");
             let socket = ProgramSocket { listener, uid };
             let listen = ([127, 0, 0, 1], 1).into();
-            tokio::spawn(serve_program(Arc::clone(&app), socket, listen));
+            tokio::spawn(serve_program(
+                Arc::clone(&app),
+                socket,
+                listen,
+                Arc::new(|handle| {
+                    (handle == HANDLE).then(|| Person::new("person-1".into(), "made-up".into()))
+                }),
+            ));
         }
         if let Some(uid) = agent {
             let listener = bind("mill.sock");
@@ -233,29 +242,39 @@ async fn the_socket_answers_as_the_people_s_address_did() {
     }
 }
 
-/// The agent's socket has the queue and nothing else, and the program's has
-/// nothing of the queue.
+/// The agent's socket has the queue and nothing else. The program's reads
+/// the queue for a person, as the chat draws it, and moves nothing.
 #[tokio::test]
-async fn neither_socket_has_a_call_of_the_other_s() {
+async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_moves_nothing() {
     let w = Workshop::with(Some(own_uid()), Some(own_uid())).await;
     let queue = workshop::mill_queue(FACTORY);
     let people = format!("/api/{FACTORY}/queue");
     let say = format!("/v1/f/{FACTORY}/say");
-    for (socket, method, path) in [
-        ("mill.sock", "GET", "/v1/hello"),
-        ("mill.sock", "GET", "/v1/status"),
-        ("mill.sock", "GET", "/v1/known"),
+    let theirs = ["hello", "status", "usage", "live", "known", "activity"];
+    let theirs = theirs.iter().chain(&["line", "factories"]);
+    let of_one = ["milestones", "releases", "ticket/9", "ticket/9/events"];
+    let of_one = of_one.iter().chain(&["lines", "events", "waits"]);
+    let of_one = of_one.map(|p| format!("/v1/f/{FACTORY}/{p}"));
+    let theirs: Vec<String> = theirs.map(|p| format!("/v1/{p}")).chain(of_one).collect();
+    let theirs = theirs.iter().map(|p| ("mill.sock", "GET", p.as_str()));
+    for (socket, method, path) in theirs.chain([
         ("mill.sock", "POST", say.as_str()),
         ("mill.sock", "GET", &people),
         ("mill.sock", "PUT", &queue),
         ("mill.sock", "DELETE", &queue),
         ("ui.sock", "POST", &queue),
+        ("ui.sock", "PUT", &queue),
+        ("ui.sock", "DELETE", &queue),
         ("ui.sock", "POST", &people),
-    ] {
-        let headers = [("host", CHAT)];
+    ]) {
+        let headers = [("host", CHAT), ("x-industry-person", HANDLE)];
         let (status, body) = w.on(socket, method, path, &headers, &pin(10)).await;
         assert_eq!(status, 404, "{socket} {method} {path}: {body}");
     }
+    let headers = [("host", "x"), ("x-industry-person", HANDLE)];
+    let read = w.on("ui.sock", "GET", &queue, &headers, "").await;
+    assert_eq!(read.0, 200, "{read:?}");
+    assert_eq!(read, w.agent(FACTORY, "GET", "").await);
     assert!(w.priority().is_empty());
     assert!(w.notes().is_empty());
 }

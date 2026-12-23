@@ -13,6 +13,7 @@ mod config;
 mod fragment;
 mod host_bridge;
 mod inside;
+mod inside_reads;
 mod issues_kept;
 mod liveness;
 mod markdown_shown;

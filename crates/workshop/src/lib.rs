@@ -35,8 +35,8 @@ pub use config::{
 };
 pub use console::{CHUNK, Consoles, clean};
 pub use inside::{
-    AGENT_USER, HandedSockets, MILL_PATH, MILL_SOCKET, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
-    ProgramSocket, handed_sockets, mill_queue, serve_mill, serve_program,
+    AGENT_USER, HandedSockets, Handles, MILL_PATH, MILL_SOCKET, MillSocket, PROGRAM_SOCKET,
+    PROGRAM_USER, ProgramSocket, handed_sockets, mill_queue, no_handles, serve_mill, serve_program,
 };
 pub use issues_kept::IssuesKept;
 pub use ticket_acts::{
