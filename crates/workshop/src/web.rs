@@ -1902,7 +1902,7 @@ async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
     redirect(&format!("{here}/"), &[auth::clear_cookie(&here)])
 }
 
-/// `/auth/frame`: the landing site's one-use code for Obeya's page, on the
+/// `/auth/frame`: the landing site's one-use code for an annex's page, on the
 /// landing site alone; the tail answers another
 /// site, as the old gate did.
 async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -2961,8 +2961,8 @@ impl App {
         })
     }
 
-    /// The landing site's `/auth/frame`: a one-use code for Obeya's page,
-    /// posted to that program's origin alone.
+    /// The landing site's `/auth/frame`: a one-use code for the page of the
+    /// annex whose origin asks, posted to that origin alone.
     /// Anything but one of those origins and a challenge is refused before a
     /// session is looked at.
     fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {

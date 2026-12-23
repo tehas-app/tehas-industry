@@ -3298,8 +3298,10 @@ mod vouched_tests {
         let (status, js) = ask(&on, "plant-b-view.tehas", file, &cookie).await;
         assert_eq!((status, js.as_str()), (StatusCode::OK, "export {};\n"));
         let (shut, cookie) = app(false, "shut.db");
-        let (status, _) = ask(&shut, "industry.tehas", page, &cookie).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        for gone in [page, "/v/plant-b/room"] {
+            let (status, _) = ask(&shut, "industry.tehas", gone, &cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        }
         assert_eq!(linked(&shut), [""; 0]);
     }
 
