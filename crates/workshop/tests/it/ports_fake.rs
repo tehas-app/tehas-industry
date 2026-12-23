@@ -19,8 +19,8 @@ use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
     Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got,
-    Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, QuestionKind,
-    Realm, Report, Reports, Site, TicketKey, WorkItem,
+    Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, Outcome,
+    Passing, QuestionKind, Realm, Report, Reports, Sent, Site, TicketKey, WorkItem,
 };
 
 /// The user token string the laws give a person when they sign a session.
@@ -34,6 +34,8 @@ struct Shared {
     reads: Mutex<BTreeMap<u64, u32>>,
     slow: Mutex<Duration>,
     held: Mutex<bool>,
+    /// The ticket whose next read waits, and what lets it go on.
+    next: Mutex<Option<(u64, std::sync::mpsc::Receiver<()>)>>,
     /// The id a test gave a comment, by the World's id of it.
     names: Mutex<BTreeMap<String, String>>,
 }
@@ -110,6 +112,14 @@ impl Counted {
         *self.shared.held.lock().unwrap() = held;
     }
 
+    /// Holds the next read of ticket `n` alone, until the answer is sent to.
+    /// Dropped, that read has no answer in time.
+    pub fn hold_next(&self, n: u64) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel();
+        *self.shared.next.lock().unwrap() = Some((n, wait));
+        go
+    }
+
     /// Reads comment `world_id` as `id`, the number a test gave it.
     pub fn name(&self, named: &[(CommentId, String)]) {
         let mut names = self.shared.names.lock().unwrap();
@@ -126,7 +136,14 @@ fn counted(
 ) -> impl FnMut(&mut (dyn Board + Send), &TicketKey, &BoardAsk) -> Got<WorkItem> + Send {
     move |inner, key, ask| {
         if let TicketKey::Number(n) = key {
+            let next = shared.next.lock().unwrap().take_if(|(m, _)| *m == n.get());
             *shared.reads.lock().unwrap().entry(n.get()).or_default() += 1;
+            if let Some((_, go)) = next {
+                go.recv().map_err(|_| Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::Maybe,
+                })?;
+            }
         }
         let slow = *shared.slow.lock().unwrap();
         std::thread::sleep(slow);

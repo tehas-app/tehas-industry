@@ -4309,6 +4309,193 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
 
+impl Server {
+    /// A message of jules on ticket `n` of `f`, and the press that adds it
+    /// to the logbook.
+    fn message(&self, f: &str, n: u64) -> Value {
+        let row = self
+            .store
+            .chat_add(f, n, "jules", 1, ChatKind::Say, "One word.")
+            .unwrap();
+        json!({"kind": "log", "row": row})
+    }
+
+    /// Presses on ticket 398 and holds that press while it reads the
+    /// ticket; `meanwhile` runs, then it goes on. What it was answered.
+    async fn held_press(&self, press: Value, meanwhile: impl Future<Output = ()>) -> (u16, Value) {
+        let go = self.fake.site.hold_next(398);
+        let then = async {
+            self.fake.read_times(398, 1).await;
+            meanwhile.await;
+            go.send(()).unwrap();
+        };
+        let both = async { tokio::join!(self.act(&self.jules, MANAGED, 398, press), then).0 };
+        tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("both presses end")
+    }
+}
+
+type Told = (u16, Value);
+
+impl Server {
+    /// Presses `first` as jules on ticket 398 and, while that one reads the
+    /// ticket, `second` as `who`. The read ends `well`, or has no answer in
+    /// time. What each of the two was answered.
+    async fn press_behind(
+        &self,
+        first: Value,
+        (who, second): (&str, Value),
+        well: bool,
+    ) -> (Told, Told) {
+        let go = self.fake.site.hold_next(398);
+        let behind = async {
+            self.fake.read_times(398, 1).await;
+            let end = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if well {
+                    go.send(()).unwrap();
+                }
+                drop(go);
+            };
+            tokio::join!(self.act(who, MANAGED, 398, second), end).0
+        };
+        let both = async { tokio::join!(self.act(&self.jules, MANAGED, 398, first), behind) };
+        tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("both presses end")
+    }
+}
+
+/// A browser sends a press again by itself when its connection breaks. The
+/// second waits for the first, is not made and has the first one's answer:
+/// one comment in all, also for "To the top", which nothing else refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_equal_presses_at_once_post_one_comment() {
+    for kind in ["log", "top"] {
+        let s = server().await;
+        let press = match kind {
+            "log" => s.message(MANAGED, 398),
+            _ => json!({"kind": kind}),
+        };
+        let (first, second) = s.press_behind(press.clone(), (&s.jules, press), true).await;
+        assert_eq!(first.0, 200, "{kind}: {}", first.1);
+        assert_eq!(first, second, "{kind}");
+        assert_eq!(s.fake.writes().len(), 1, "{kind}: one comment");
+    }
+}
+
+/// A press behind an equal one that did not end well is made: it is never
+/// told that it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_behind_an_equal_one_that_failed_is_made() {
+    let s = server().await;
+    let top = json!({"kind": "top"});
+    let (first, second) = s.press_behind(top.clone(), (&s.jules, top), false).await;
+    assert_eq!((first.0, second.0), (502, 200), "{first:?} {second:?}");
+    assert_eq!(s.fake.writes().len(), 1);
+}
+
+/// A press behind one of another content, or of another person, is judged
+/// for itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_behind_another_one_is_judged_for_itself() {
+    let s = server().await;
+    let (one, two) = (s.message(MANAGED, 398), s.message(MANAGED, 398));
+    let (first, second) = s.press_behind(one, (&s.jules, two), true).await;
+    assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
+    assert_eq!(s.fake.writes().len(), 2, "two messages");
+
+    let s = server().await;
+    let top = json!({"kind": "top"});
+    let (first, second) = s.press_behind(top.clone(), (&s.mate, top), true).await;
+    assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 2, "two people");
+    assert_ne!(writes[0].2, writes[1].2, "each as themselves");
+}
+
+/// An equal press is made when the first has ended before it, and when it
+/// is on another ticket.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_equal_press_later_or_on_another_ticket_is_made() {
+    let s = server().await;
+    let top = json!({"kind": "top"});
+    let (status, body) = s
+        .held_press(top.clone(), async {
+            let (status, body) = s.act(&s.jules, MANAGED, 399, top.clone()).await;
+            assert_eq!(status, 200, "{body}");
+        })
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.act(&s.jules, MANAGED, 398, top).await;
+    assert_eq!(status, 200, "{body}");
+    let on: Vec<u64> = s.fake.writes().iter().map(|w| w.0).collect();
+    assert_eq!(on, [399, 398, 398]);
+}
+
+/// A press waits for the one before it for a while only, and is told that
+/// one is still under way. That one goes on to its end, and the next press
+/// has its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_behind_one_that_hangs_waits_for_a_while_only() {
+    let s = server().await;
+    s.app.presses_wait_for(200);
+    let first = s.message(MANAGED, 398);
+    let (status, body) = s
+        .held_press(first.clone(), async {
+            let (status, body) = s.act(&s.jules, MANAGED, 398, first.clone()).await;
+            assert_eq!(
+                (status, &body["title"]),
+                (504, &json!(web::TURN_TAKEN)),
+                "{body}"
+            );
+            assert!(s.fake.writes().is_empty());
+        })
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(s.fake.writes().len(), 1);
+    let next = s.message(MANAGED, 398);
+    let (status, body) = s.act(&s.jules, MANAGED, 398, next).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A press waits for no press on another ticket, nor for one on the same
+/// number in another factory.
+#[tokio::test(flavor = "multi_thread")]
+async fn presses_on_two_tickets_do_not_wait_for_each_other() {
+    let s = server().await;
+    s.app.presses_wait_for(200);
+    let (status, body) = s
+        .held_press(s.message(MANAGED, 398), async {
+            for (f, n) in [(MANAGED, 399), (LABELS, 398)] {
+                let (status, body) = s.act(&s.jules, f, n, s.message(f, n)).await;
+                assert_eq!(status, 200, "{f} #{n}: {body}");
+            }
+        })
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// A press whose connection goes away while it waits for its turn is not
+/// made later, when nobody looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_whose_person_leaves_while_it_waits_is_not_made() {
+    let s = server().await;
+    let (status, body) = s
+        .held_press(s.message(MANAGED, 398), async {
+            let other = s.act(&s.mate, MANAGED, 398, json!({"kind": "top"}));
+            let left = tokio::time::timeout(Duration::from_millis(200), other).await;
+            assert!(left.is_err(), "it waits: {left:?}");
+            // The server has the time to see that the connection is gone.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        })
+        .await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.fake.writes().len(), 1);
+}
+
 /// A cut press whose end is refused again stays cut: the press after it
 /// still knows the note, and posts no second one (#3246).
 #[tokio::test]
