@@ -626,18 +626,16 @@ const KNOWN: &[Known] = &[
     Known {
         name: "the gate is down",
         why: "the call gives the last answer with its age, and no word that \
-              the gate gave none since, so the program draws the numbers \
-              without the note that says so",
+              the gate gave none since, so the program's note says how old \
+              the numbers are and not that the token use is not available",
         mends: "tehas-app/tehas-interface#151",
         states: &[State::GateDown],
         undo: |ours, theirs| {
-            let note = [
-                "<p class=\"usage-note\">Token use is not available. ",
-                "</p>\n",
-            ];
-            ours.cut(note)
-                .is_some_and(|s| s.contains("read 10 min ago"))
-                && theirs.cut(note).is_none()
+            let note = ["<p class=\"usage-note\">", "</p>\n"];
+            let (ours, theirs) = (ours.cut(note), theirs.cut(note));
+            ours.is_some_and(|s| {
+                s.contains("Token use is not available. ") && s.contains("read 10 min ago")
+            }) && theirs.is_some_and(|s| s.contains(">The last numbers, read 10 min ago.<"))
         },
     },
     Known {
