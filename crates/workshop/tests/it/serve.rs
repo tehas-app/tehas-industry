@@ -1037,9 +1037,14 @@ async fn pi_s_settings_are_written_under_serve_s_home() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // The program names itself with every link followed, and cargo names it
+    // as the build folder was given: the same file, not always the same text.
+    let real = |p: &str| {
+        std::fs::canonicalize(p).unwrap_or_else(|e| panic!("{p:?}: {e}: {}", settings.display()))
+    };
     assert_eq!(
-        doc["shellPath"],
-        env!("CARGO_BIN_EXE_industry-workshop"),
+        real(doc["shellPath"].as_str().unwrap_or_default()),
+        real(env!("CARGO_BIN_EXE_industry-workshop")),
         "{}: {doc}",
         settings.display()
     );
