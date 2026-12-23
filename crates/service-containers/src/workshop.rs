@@ -276,6 +276,11 @@ pub fn skill_names() -> impl Iterator<Item = &'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
 
+/// The skills an earlier release put in the container and this one does not
+/// ship: no record there names them, so they are cleared by name. 2.3
+/// dropped remanufacture's (#3127). Deprecated: for removal in v3.0.
+const SKILLS_GONE: [&str; 1] = ["millwright-remanufacture"];
+
 /// The skills from other repositories on the host, beside the release's,
 /// from `installed`, the repositories `industry upgrade` recorded: installed
 /// in the container beside [`skill_names`], and read only to industry (spec
@@ -1259,6 +1264,13 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     {
         steps.push(exec(
             &format!("clear the skill {s} of before"),
+            &create::clear_cmd(&skills, s),
+        )?);
+    }
+    // Before a repository's own are put there, one of the same name too.
+    for s in SKILLS_GONE {
+        steps.push(exec(
+            &format!("clear the skill {s} of an earlier release"),
             &create::clear_cmd(&skills, s),
         )?);
     }

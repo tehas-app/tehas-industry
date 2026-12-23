@@ -156,7 +156,9 @@ const MUST: &str = "INDUSTRY_TEST_PIN";
 #[test]
 fn this_build_s_interface_is_the_tag_s_commit() {
     let crates = resolved();
-    assert_eq!(crates.len(), 4, "{crates:?}");
+    // The four that industry is built of, and the program with the five it
+    // brings, which the workshop's tests start.
+    assert_eq!(crates.len(), 10, "{crates:?}");
     let source = format!("git+{URL}?tag=");
     for (name, from, folder) in &crates {
         assert!(

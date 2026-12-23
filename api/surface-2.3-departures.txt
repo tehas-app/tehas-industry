@@ -1,0 +1,27 @@
+# The public names of industry 2.2 (api/surface-2.2.txt) that 2.3 removes:
+# one per line, the name as that list has it, a tab, the issue that
+# removes it. Written by hand; docs/contract.md, "Changed in 2.3", says
+# each one's readers. crates/xtask/tests/it/surface.rs fails when a 2.2
+# name is gone from the code without its line here, and when a name here
+# is still in the code.
+
+# Remanufacture is removed (#3127), to come back as a plugin (#658), an
+# exception to the add only rule by the owner's decision of 2026-12-20: its
+# commands and flags, the exit status only it ended with, and its setting.
+# docs/contract.md, "Remanufacture is removed", says each one's readers.
+# Two leftovers stay, each deprecated for removal in v3.0: industry
+# remanufacture, whatever follows it, answers that it was removed and exits
+# 1, and a [remanufacture] loads ignored with a note.
+command industry remanufacture	#3127
+command industry remanufacture count	#3127
+command industry remanufacture sent	#3127
+exit industry 3	#3127
+flag industry remanufacture count --clone	#3127
+flag industry remanufacture count --json	#3127
+flag industry remanufacture count --repo	#3127
+flag industry remanufacture count --state	#3127
+flag industry remanufacture sent --clone	#3127
+flag industry remanufacture sent --repo	#3127
+flag industry remanufacture sent --state	#3127
+section factory.toml [remanufacture]	#3127
+setting factory.toml [remanufacture] depth	#3127

@@ -57,6 +57,8 @@ hyper-util.workspace = true
 # The pages and what they are drawn from; only src/ui.rs names these two.
 interface-model.workspace = true
 interface-pages.workspace = true
+# The socket systemd hands over for the Interface's program (src/inside/).
+listenfd.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
 serde.workspace = true
@@ -81,6 +83,10 @@ chrono.workspace = true
 # The route snapshots decode a gzip answer to its plain bytes.
 flate2.workspace = true
 gate-client = { path = "../gate-client" }
+# The Interface's program, started beside a real App, and the seam its test
+# sign-in stands in for (tests/it/inside.rs).
+interface-auth.workspace = true
+interface-program.workspace = true
 millwright = { path = "../millwright" }
 # The serve laws boot the program over the seam's test host, whose rows
 # file and sockets the hidden `--adapter-rows` names.

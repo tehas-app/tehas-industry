@@ -144,6 +144,43 @@ pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view
     }
 }
 
+/// `annexes` with what the running workshop wrote of the doors it keeps
+/// shut (#3225), read as [`load_view_lists`] reads its file. No file says
+/// nothing: a workshop that never started, or one from before the file. One
+/// that does not read is said for every annex whose door can be shut, which
+/// is each but Obeya: without its key the workshop does not start. Settings
+/// that name no workshop ask nothing, as there.
+pub fn with_doors<R: Runner>(
+    r: &R,
+    s: Option<&Settings>,
+    mut annexes: Vec<wire::Annex>,
+) -> Vec<wire::Annex> {
+    let other = |a: &wire::Annex| a.name != settings::view::annex::NAME;
+    if s.is_none_or(|s| s.workshop.is_none()) || !annexes.iter().any(other) {
+        return annexes;
+    }
+    let dir = service_containers::workshop::STATE;
+    let read = GuestPath::new(&format!("{dir}/{}", wire::SHUT_DOORS_FILE))
+        .ok()
+        .and_then(|at| {
+            r.machines()
+                .read(&Target::Service(Service::Workshop), &at)
+                .ok()
+        });
+    let shut = match read {
+        Some(None) => return annexes,
+        Some(Some(bytes)) => wire::shut_doors(&bytes),
+        None => None,
+    };
+    for a in annexes.iter_mut().filter(|a| other(a)) {
+        a.door_fault = match &shut {
+            Some(shut) => shut.get(&a.name).cloned(),
+            None => Some("not known, the workshop's file on it can't be read".to_owned()),
+        };
+    }
+    annexes
+}
+
 /// Each registered annex as `industry status` lists it (#2272, epic
 /// #2155 item 9): the factories it is on for and the release industry
 /// runs of it, from the settings, its embedded plugins as the command
@@ -180,6 +217,7 @@ pub fn annexes(
                 fault: entry.and_then(|e| e.fault.clone()),
                 plugins,
                 plugins_fault,
+                door_fault: None,
             }
         })
         .collect()

@@ -4597,6 +4597,39 @@ fn a_2_0_wizard_loads_ignored_with_a_note() {
     assert!(!s.features().contains(&"wizard"), "{:?}", s.features());
 }
 
+// --- 2.2's remanufacture, which 2.3 ignores (#3127) ---------------------------
+
+/// A host of 2.2 or before keeps its settings repository as it was: a
+/// `[remanufacture]` loads with one note, whatever it holds. A depth 2.2
+/// refused is no error any more, since nothing of the table is read.
+/// Deprecated: this tolerance is for removal in v3.0, when the key is
+/// refused as unknown.
+#[test]
+fn a_2_2_remanufacture_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "factories/acme-web/factory.toml: [remanufacture] is ignored, since 2.3 has no \
+                remanufacture; take it out of the settings repository once no host that shares \
+                it runs industry 2.2.x";
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let without = repo.load().unwrap();
+    for held in [
+        "depth = 2\n",
+        "depth = 9\n",
+        "depth = \"x\"\n",
+        "other = 1\n",
+        "",
+    ] {
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[remanufacture]\n{held}"),
+        );
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{held:?}: {p:#?}"));
+        assert_eq!(s.notes, [note], "{held:?}");
+        s.notes.clear();
+        assert_eq!(s, without, "{held:?}: nothing of it is read");
+    }
+}
+
 #[test]
 fn the_front_reads_its_settings_beside_a_1_0_concierge() {
     let repo = front_repo();

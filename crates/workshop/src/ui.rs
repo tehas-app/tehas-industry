@@ -19,7 +19,7 @@ use interface_model::{Endpoint, Known, LineRows, activity as acts};
 
 use workshop_sync::{AchievementsKept, ActivityKept, Card, Cards, Head, Mark, Tokens};
 
-pub use interface_model::{ObeyaLinks, TicketLinks};
+pub use interface_model::{ObeyaLinks, TicketLinks, hello};
 pub use interface_pages::{
     ASSETS_DIR, achievements_panel, activity_panel, assets, pages, ticket_parts, usage,
 };
@@ -34,6 +34,10 @@ pub fn name_release() {
     pages::set_version(env!("INDUSTRY_VERSION"));
     pages::set_adapter(port_site::entry::label(), port_site::entry::web_host());
 }
+
+/// The tag the Interface's crates are pinned at. `build.rs` reads it from the
+/// root's `Cargo.toml`, the one place that names it.
+pub const INTERFACE_TAG: &str = env!("INTERFACE_TAG");
 
 /// `from` as the page model that reads the same JSON document, or why it is
 /// not one.
