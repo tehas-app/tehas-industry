@@ -3625,13 +3625,21 @@ pub fn already_done(what: &str) -> String {
 /// run's install starts the units of the older release
 /// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
 /// own, never in an argument, a log or an error. A push that fails stops
-/// the caller with its words.
+/// the caller with its words, and so does an empty `pem`: the run read the
+/// factory as behind the gateway, which holds no key, and its settings have
+/// left the gateway since.
 pub fn put_app_key_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     pem: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    if pem.is_empty() {
+        return Err(format!(
+            "{}: the older release reads its key from the machine, and this run holds no key of the adapter's app to put there: its settings left the gateway while it ran; run the command again",
+            m.name
+        ));
+    }
     let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let file = work.0.join("app-key.pem");
     write_private(&file, pem.as_bytes())?;

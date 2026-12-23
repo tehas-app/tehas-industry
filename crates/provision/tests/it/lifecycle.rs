@@ -7573,6 +7573,111 @@ async fn the_way_back_from_the_gateway_leaves_the_key_where_two_one_reads_it() {
     );
 }
 
+/// After the update of a way back whose second push of the key did not go
+/// up: the factory stays drained under the upgrade's mark, and neither the
+/// install nor a unit of the older release starts.
+fn stopped_at_the_key(calls: &[String]) {
+    let update = *at_each(calls, &update_cmd(BACK_TO_TWO_ONE))
+        .last()
+        .expect("the update ran");
+    for never in [
+        "/bin/tehas setup",
+        "systemctl",
+        "tehas@a limit clear",
+        "port clear note a Drain",
+    ] {
+        assert!(
+            !calls[update..].iter().any(|c| c.contains(never)),
+            "{never} after the update: {calls:#?}"
+        );
+    }
+}
+
+/// The push of the key after the update fails (tehas-app/tehas-industry#3191):
+/// the command stops with its reason, keeps the drain and the mark, and
+/// starts no unit of the older release, which would find no key.
+#[tokio::test]
+async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
+    let way_back = async |fails_after: Option<usize>| {
+        upgraded_with_the_pair_taken_out(
+            ON_TWO_TWO,
+            BACK_TO_TWO_ONE,
+            Some(&upstream_block()),
+            |f| {
+                update_takes_the_key_away(f, BACK_TO_TWO_ONE);
+                if let Some(n) = fails_after {
+                    f.port().fail(
+                        Op::Push,
+                        Times::Nth(n),
+                        Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
+                    );
+                }
+            },
+            |_| {},
+        )
+        .await
+    };
+    // The pushes before the update, as a run that works makes them: the next
+    // one is the key's.
+    let works = way_back(None).await;
+    assert_eq!(works.code, 0, "{}", works.e);
+    let update = at_each(&works.calls, &update_cmd(BACK_TO_TWO_ONE))[0];
+    let before = at_each(&works.calls[..update], "port push ").len();
+
+    let u = way_back(Some(before)).await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains("push the app's key under the name the older release reads"),
+        "{}",
+        u.e
+    );
+    assert!(u.e.contains("the disk is full"), "{}", u.e);
+    assert!(
+        u.e.contains("the factory stays drained until an upgrade succeeds"),
+        "{}",
+        u.e
+    );
+    stopped_at_the_key(&u.calls);
+    assert!(u.marked);
+    assert_eq!(u.key, None);
+}
+
+/// The client pair leaves the settings between the run's two reads of them:
+/// the first read took the factory as behind the gateway and holds no key,
+/// the second owes one. The way back pushes no empty key after the update:
+/// it stops with its reason and keeps the drain and the mark.
+#[tokio::test]
+async fn a_way_back_that_holds_no_key_to_put_back_stays_drained() {
+    let f = upgradable(ON_TWO_TWO, BACK_TO_TWO_ONE);
+    publish(&f, BACK_TO_TWO_ONE);
+    let mut d = Dirs::release(ON_TWO_TWO);
+    // The pair stands in the settings as first read, and not on disk, where
+    // the bump reads them again.
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let (r, _) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    let calls = f.calls();
+    stopped_at_the_key(&calls);
+    let update = at_each(&calls, &update_cmd(BACK_TO_TWO_ONE))[0];
+    assert_eq!(
+        at_each(&calls[update..], APP_KEY),
+        Vec::<usize>::new(),
+        "no empty key goes up: {calls:#?}"
+    );
+    assert!(
+        e.contains("this run holds no key of the adapter's app"),
+        "{e}"
+    );
+    assert!(
+        e.contains("the factory stays drained until an upgrade succeeds"),
+        "{e}"
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+}
+
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose
 /// signature does not hold against the vendored key, stops the upgrade
 /// before the drain and every push: the release is fetched and checked
