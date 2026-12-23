@@ -191,8 +191,6 @@ pub(crate) async fn pass_over(
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         queue,
         ordering,
-        index: 0,
-        of: 1,
     };
     workshop_sync::queue_pass(app, store, &watched)
         .await

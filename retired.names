@@ -1946,6 +1946,31 @@ Reach::GitHub	#2932
 # back (Site::project_of).
 \brepo_of_remote\b	#2889
 
+# The achievements panel: its reads, their pass and its caller's name, what
+# the board kept, its drawing, and the gate's read of a factory's whole
+# history, which was made for it alone.
+\bkeep_achievements\b	#3128
+\bachievements_pass\b	#3128
+\bachievements_view\b	#3128
+\bachievements_kept\b	#3128
+\bachievements_read\b	#3128
+\bachievements_panel\b	#3128
+\bAchievementsKept\b	#3128
+\bAchievementsLines\b	#3128
+\bACHIEVEMENTS_EVERY\b	#3128
+\bWORKSHOP_ACHIEVEMENTS\b	#3128
+workshop.achievements	#3128
+\bhistory_off\b	#3128
+workshop_sync::read_tokens	#3128
+\bfactory_history\b	#3128
+\bGateHistory\b	#3128
+\bgate_history\b	#3128
+Gated::History	#3128
+\bhistory_answer_of\b	#3128
+\bhistory_lock\b	#3128
+provision::history_read	#3128
+\blines_cursor_path\b	#3128
+
 # The annex registry's two lists in the code: the settings carry it as a value.
 annex::KNOWN	#3223
 \bREGISTRY\b	#3223

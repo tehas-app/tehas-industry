@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "body": {
+    "type": "urn:tehas:industry:bad-request",
+    "title": "the body needs a code and a verifier",
+    "status": 400
+  }
+}

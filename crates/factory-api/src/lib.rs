@@ -1183,8 +1183,7 @@ pub fn cursor_seq(cursor: &str) -> Option<u64> {
 }
 
 /// The arguments after `tehas` for `tehas history --json --after <cursor>`,
-/// the read of the factory's finished cycles (spec
-/// `2026-11-03-achievements.md`, "Gate: `factory history <p>`"). The cursor is
+/// the read of the factory's finished cycles. The cursor is
 /// checked by [`cursor_shaped`] here rather than handed down: tehas reads it as
 /// the start of the range it is asked for, so a word that is not one is not a
 /// question worth running the factory's tool for. None when `cursor` is not

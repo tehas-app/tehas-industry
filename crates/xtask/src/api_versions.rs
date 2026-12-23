@@ -1,7 +1,7 @@
 //! The served APIs' records (docs/specs/2026-12-01-ui-layer.md, section 11,
-//! #2226). Each served API, `obeya`, `view-list`, `a2ui` and `gateway`, has
-//! a version `major.minor`, named in `api/versions.toml` and compiled into
-//! `wire::SERVED_APIS`, and one record per version,
+//! #2226). Each served API, `obeya`, `view-list`, `a2ui`, `gateway` and
+//! `door`, has a version `major.minor`, named in `api/versions.toml` and
+//! compiled into `wire::SERVED_APIS`, and one record per version,
 //! `api/versions/<api>/<major>.<minor>.txt`: one item per line, sorted,
 //! plain text, written by `cargo xtask api-versions` from the code, the
 //! recorded samples and the schemas, never by hand. Each record's sha256 is
@@ -117,6 +117,9 @@ const SHELL: &str = "crates/workshop/src/web.rs";
 /// names it; the module is private to the workshop crate, so the sentence
 /// is read from its source the way the shell's table is.
 const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
+
+/// The answers of the door of an annex beside Obeya, `{status, body}` each.
+const DOOR_SAMPLES: &str = "crates/workshop/tests/samples/door";
 
 /// The relay of an annex's framed views, whose `METHOD_HEADER` names the
 /// header a relayed write says its method in. The page sends it to
@@ -573,6 +576,7 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         &type_prefix,
         &key_on_way,
     )?);
+    let door = door_lines(root, &obeya)?;
     let mut gateway: BTreeSet<String> = surface
         .iter()
         .filter(|n| n.starts_with("gateway-"))
@@ -589,7 +593,78 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         ("view-list".to_owned(), view_list),
         ("a2ui".to_owned(), a2ui),
         ("gateway".to_owned(), gateway),
+        ("door".to_owned(), door),
     ]))
+}
+
+/// The `door` API's lines (#3225): what every annex has under its own name.
+/// One function serves Obeya's door and every other annex's, so its routes
+/// are those of the `obeya` lines, `obeya`, that are of no factory, and one
+/// added there is one here. Its answers are samples of its own, another
+/// annex's. A refusal is known by its kind: its sentence is for people, and
+/// no line holds one.
+fn door_lines(root: &Path, obeya: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    use settings::view::annex;
+    let session = xtask::surface::Code::load(root, &[SHELL])?.str_const(SHELL, "SESSION_HEADER")?;
+    let mut lines: BTreeSet<String> = [
+        annex::ANNEX_HEADER,
+        annex::ANNEX_KEY_HEADER,
+        annex::APIS_HEADER,
+        &session,
+    ]
+    .iter()
+    .map(|h| format!("header {h}"))
+    .collect();
+    lines.extend(
+        obeya
+            .iter()
+            .filter(|l| l.starts_with("route ") && !l.contains(" /annex/obeya/f/"))
+            .map(|l| l.replace(" /annex/obeya/", " /annex/<name>/")),
+    );
+    let mut answers: BTreeMap<String, Shapes> = BTreeMap::new();
+    let mut kinds: BTreeSet<(String, String)> = BTreeSet::new();
+    for file in sorted_entries(&root.join(DOOR_SAMPLES))? {
+        let base = file_name(&file);
+        if !base.ends_with(".json") {
+            continue;
+        }
+        let v = read_json(root, &format!("{DOOR_SAMPLES}/{base}"))?;
+        let (status, body) =
+            status_and_body(&v).ok_or_else(|| format!("{DOOR_SAMPLES}/{base}: no answer"))?;
+        let name = base.split('.').next().unwrap_or_default();
+        let answer = format!("{name} {status}");
+        kinds.extend(refusal_kind(status, body).map(|k| (answer.clone(), k)));
+        answers.entry(answer).or_default().add(body);
+    }
+    lines.extend(answer_lines(&answers, kinds));
+    Ok(lines)
+}
+
+/// The kind of a refusal of `status`, the word after its type's last colon.
+fn refusal_kind(status: u64, body: &Json) -> Option<String> {
+    let kind = body
+        .get("type")
+        .and_then(Json::as_str)?
+        .rsplit(':')
+        .next()?;
+    (status >= 400).then(|| kind.to_owned())
+}
+
+/// The lines of `answers`' shapes and of the refusals' `kinds`, each a word
+/// of its answer, and open: a kind added later is a minor (#2093).
+fn answer_lines(
+    answers: &BTreeMap<String, Shapes>,
+    kinds: BTreeSet<(String, String)>,
+) -> BTreeSet<String> {
+    let mut lines: BTreeSet<String> = answers
+        .iter()
+        .flat_map(|(answer, shapes)| shapes.lines(answer))
+        .collect();
+    for (answer, kind) in kinds {
+        lines.insert(format!("word {answer} .type {kind}"));
+        lines.insert(format!("words {answer} .type open"));
+    }
+    lines
 }
 
 /// The core's menu numbers in the shell's source `file`: one line
@@ -683,27 +758,13 @@ fn obeya_samples(
         };
         let name = base.split('.').next().unwrap_or_default();
         let answer = format!("{name} {status}");
-        if status >= 400
-            && let Some(kind) = body
-                .get("type")
-                .and_then(Json::as_str)
-                .and_then(|t| t.rsplit(':').next())
-        {
-            kinds.insert((answer.clone(), kind.to_owned()));
-        }
+        kinds.extend(refusal_kind(status, body).map(|k| (answer.clone(), k)));
         if let Some(title) = obeya_title(body, type_prefix) {
             titles.insert((status, title.to_owned()));
         }
         answers.entry(answer).or_default().add(body);
     }
-    let mut lines: BTreeSet<String> = answers
-        .iter()
-        .flat_map(|(answer, shapes)| shapes.lines(answer))
-        .collect();
-    for (answer, kind) in kinds {
-        lines.insert(format!("word {answer} .type {kind}"));
-        lines.insert(format!("words {answer} .type open"));
-    }
+    let mut lines = answer_lines(&answers, kinds);
     // What Obeya's adapter reads, as the record holds it (#2497): the
     // status words of an ordinary answer, the fewer the event stream
     // reads, the prefix a title must carry, and the four sentences it
@@ -1416,13 +1477,13 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// The four served APIs, each at a version, compiled from
+    /// The served APIs, each at a version, compiled from
     /// `api/versions.toml`, each with its generator.
     #[test]
-    fn industry_serves_the_four_apis() {
+    fn industry_serves_the_five_apis() {
         let tree = real();
         let names: Vec<&str> = tree.current.keys().map(String::as_str).collect();
-        assert_eq!(names, ["a2ui", "gateway", annex::NAME, "view-list"]);
+        assert_eq!(names, ["a2ui", "door", "gateway", annex::NAME, "view-list"]);
         assert_eq!(
             tree.made.keys().collect::<Vec<_>>(),
             tree.current.keys().collect::<Vec<_>>(),
@@ -1545,6 +1606,72 @@ mod tests {
         has(
             "gateway",
             "shape 503 application/json .error.message string",
+        );
+    }
+
+    /// The `door` record is what every annex has under its own name
+    /// (#3225): the four routes, the headers a call and its answer carry
+    /// and the answers' shapes and kinds, and nothing of the routes and
+    /// headers that are Obeya's alone. No sentence is in it.
+    #[test]
+    fn the_door_record_holds_what_every_annex_has() {
+        let made = real().made;
+        let starting = |head: &str| -> Vec<&str> {
+            made["door"]
+                .iter()
+                .filter_map(|l| l.strip_prefix(head))
+                .collect()
+        };
+        assert_eq!(
+            starting("route "),
+            [
+                "GET /annex/<name>/serves",
+                "GET /annex/<name>/who",
+                "POST /annex/<name>/signout",
+                "POST /annex/<name>/take",
+            ]
+        );
+        let session = xtask::surface::Code::load(&root(), &[SHELL])
+            .and_then(|code| code.str_const(SHELL, "SESSION_HEADER"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut headers = [
+            annex::ANNEX_HEADER,
+            annex::ANNEX_KEY_HEADER,
+            annex::APIS_HEADER,
+            &session,
+        ];
+        headers.sort_unstable();
+        assert_eq!(starting("header "), headers);
+        for line in [
+            "shape serves 200 .factories[] string",
+            "shape signout 200 .signed_out boolean",
+            "shape take 200 .session string",
+            "shape who 200 .login string",
+            "shape who 200 .may_change boolean optional",
+            "word error 401 .type key-refused",
+            "word error 401 .type sign-in",
+            "word error 403 .type grant-refused",
+            "word take 400 .type bad-request",
+            "word who 404 .type not-on",
+            "word who 503 .type unavailable",
+        ] {
+            assert!(made["door"].contains(line), "door has no `{line}`");
+        }
+        assert!(
+            made["door"]
+                .iter()
+                .all(|l| ["route", "header", "shape", "word", "words"]
+                    .contains(&l.split(' ').next().unwrap_or_default())),
+            "a line of another sort"
+        );
+        let answers: BTreeSet<&str> = ["shape ", "word ", "words "]
+            .into_iter()
+            .flat_map(starting)
+            .filter_map(|l| l.split(' ').next())
+            .collect();
+        assert_eq!(
+            answers,
+            BTreeSet::from(["error", "serves", "signout", "take", "who"])
         );
     }
 

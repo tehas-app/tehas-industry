@@ -255,6 +255,7 @@ is removed"), the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
+Achievements are removed in 2.3: see "The achievements panel is removed".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -775,8 +776,8 @@ generator's `NOT_PUBLIC` as building.
   goes off with the factory's next push: a create, with the factory drained,
   or an upgrade to another tag without `--no-drain`. An upgrade of a factory
   that is at its tag pushes nothing, unless one before it failed after its
-  drain: then it makes that push. Both commands say so while this release
-  gives no factory a plugin.
+  drain: then it makes that push. While this release gives no factory a
+  plugin, both commands say that it gives none.
   An entry with a `version` is held to its repository's tag `v<version>`,
   which git is asked for over https with no account. The settings check asks
   for every entry, and `industry factory create` and `upgrade` for those that
@@ -1611,7 +1612,7 @@ it has a name for the case:
 | 0 | Done |
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`, the gate's reads). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -3848,9 +3849,12 @@ signout`, with the bodies and answers Obeya's four have. It names itself in
 `x-industry-annex-key`. The name in the path, the name in the header and the
 key must be of one annex: every other pair, and a name nothing registers, is
 refused with 401 and `The annex's key is missing or wrong.`, so the door does
-not say which annexes there are. Under `/annex/obeya/` the 401 has Obeya's own
-sentence, with Obeya on or not. `who?factory=<f>` for a factory
-the annex is not on for is 404 and `The annex is not on for that factory.`
+not say which annexes there are. A path that is not plain (`..`, `%2f`) is
+refused with 400 before any door, and that answer has `x-industry-apis` under
+`/annex/obeya/` alone, so it does not say so either. Under `/annex/obeya/`
+the 401 has Obeya's own sentence, with Obeya on or not. `who?factory=<f>` for
+a factory the annex is not on for is 404 and `The annex is not on for that
+factory.`
 A person's one-use code and session are of the annex they were made for and
 nothing at another's, and a sign-out on the landing site ends them all.
 
@@ -3862,13 +3866,26 @@ and no other, and the workshop starts and says why in its log. `industry
 status` says it too, as of the workshop's last start: in `--json` that annex
 has `door_fault`, which is left out while its door is open. When the
 workshop's file on it can't be read, `door_fault` says that it is not known;
-an annex registered since the last start has none yet. A key
+an annex registered since the last start has none yet. When that file can't be
+written at a start, the workshop's log says so and `industry status` goes on
+showing the reasons of the start before. A key
 two annexes hold shuts doors as well: both stay shut, but never Obeya's.
 Obeya's own rule stays: without its key the workshop does not start. Its
 routes, answers and sentences are as they were.
 
+The four routes are an API of their own, `door`, first at 2.0, beside
+`obeya`, which keeps every route under `/annex/obeya/`: its record is
+`api/versions/door/2.0.txt`, and `x-industry-apis`, `industry status --json`
+and Obeya's `industry_apis` name it with the others. An annex names the
+`door` version it needs in its release's declaration, and goes by a refusal's
+status and the last word of its `type`, such as `key-refused`,
+`grant-refused`, `sign-in` or `not-on`: the sentence in `title` is for people
+and may change. Obeya's sentences, the grant's among them, stay as they are,
+since released Obeyas compare them.
+
 No host has such an annex yet: `industry settings check` refuses one until
-industry can run it (#3224).
+industry can run it (#3224). Until then the four routes are in the record
+and not in the public list of names or `api/openapi.yaml`.
 
 ### The surface has a 2.1 list and a departures file
 
@@ -4355,6 +4372,26 @@ what was sent before.
 | `industry remanufacture`, with any words, answers that it was removed and exits 1 | behaviour, deprecated | Operators and scripts of a host that ran 2.2 or before |
 | A `[remanufacture]` in a `factory.toml` loads ignored with a note | behaviour, deprecated | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
 | `remanufacture-<project>.json` is left where it is | state | The plugin that takes remanufacture's place, and operators who clean up a host by hand |
+
+### The achievements panel is removed
+
+The owner dropped the achievements panel on 2026-12-20
+(tehas-app/tehas-industry#3128). It is not moved to a plugin. No name of
+the public surface goes: the pages, `/factory/<name>/*` and the gate's own
+words are internal ("What is internal"). Every field of `usage --json`
+stays, `by_issue` and `issue` among them: the workshop's queue shows the
+tokens of the work that is going on from `by_issue`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
+| `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
+| The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows one failed read of the achievements, until the upgrade restarts it |
+| The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
+| `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
+
+No `factory-api` item changes, so the end-to-end tests are not affected.
 
 ## Contract changes by date
 
