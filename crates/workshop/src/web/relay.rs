@@ -243,6 +243,12 @@ fn framed_word(v: &str) -> bool {
 /// body; its stream; or the route's own word.
 pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
     match relayed {
+        // A 101 on to the browser would change the protocol of its call.
+        Relayed::Answer { status, .. } if status.is_informational() => said(
+            Said::Failed,
+            StatusCode::BAD_GATEWAY,
+            "the annex's answer is not a final one",
+        ),
         Relayed::Answer { status, kind, body } => {
             let passed = passed_type(kind.as_ref());
             if passed.is_none() && !body.is_empty() {
@@ -996,6 +1002,32 @@ mod tests {
             .await;
             assert_eq!(a.status(), StatusCode::OK, "{kind}");
             assert_eq!(a.headers()[header::CONTENT_TYPE], sent, "{kind}");
+        }
+    }
+
+    /// A status of 1xx is no final answer, so the call ends `failed` and
+    /// the browser never hears it. The client skips each but 101, a change
+    /// of protocol nobody asked for, which it hands on as an answer.
+    #[tokio::test]
+    async fn an_answer_that_is_not_final_ends_the_call_failed() {
+        let r = rig(b"HTTP/1.1 101 X\r\nConnection: upgrade\r\nUpgrade: x\r\n\r\n".to_vec()).await;
+        for stream in [false, true] {
+            let mut asked = call(&r, Method::GET, "/relay/obeya/f/1/board");
+            if stream {
+                asked = asked.header(header::ACCEPT, "text/event-stream");
+            }
+            let a = ask(&r, asked, Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{stream}");
+            assert_eq!(word(&a), Some("failed"), "{stream}");
+        }
+        for status in [100, 103, 199] {
+            let a = answer_of(Relayed::Answer {
+                status: StatusCode::from_u16(status).unwrap(),
+                kind: None,
+                body: Bytes::new(),
+            });
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{status}");
+            assert_eq!(word(&a), Some("failed"), "{status}");
         }
     }
 
