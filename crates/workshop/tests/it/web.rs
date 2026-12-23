@@ -398,6 +398,31 @@ async fn the_deck_is_served_and_a_press_takes_its_row() {
     assert_eq!(v[0]["issue"], 1207);
 }
 
+/// A press that names the question its row showed takes that row alone: one
+/// that asks something else by now stays, and nobody takes control.
+#[tokio::test]
+async fn the_press_of_a_row_that_asks_something_else_is_refused() {
+    let s = crate::web::server().await;
+    feed(&s, report());
+    let path = format!("/api/{FACTORY}/waits");
+    let rows = async || {
+        let (_, body) = s.ask("GET", &path, Some("v1"), None).await;
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let shown = rows().await[0]["question"].clone();
+    for (question, status) in [(json!("Merge it now?"), 409), (json!(7), 400), (shown, 200)] {
+        let body = json!({"issue": 1260, "question": question});
+        let (got, body) = s.ask("POST", &path, Some("v1"), Some(body)).await;
+        assert_eq!(got, status, "{question}: {body}");
+        let left = if status == 200 { 1 } else { 2 };
+        assert_eq!(rows().await.as_array().unwrap().len(), left, "{question}");
+    }
+    // A row that is gone is answered as before.
+    let body = json!({"issue": 1260, "question": "Merge it now?"});
+    let (got, _) = s.ask("POST", &path, Some("v1"), Some(body)).await;
+    assert_eq!(got, 200);
+}
+
 /// A stored deck row the store cannot read is a failure, not a report that
 /// nothing waits: answering it with `[]` would tell every window to empty
 /// the administrator's deck.
@@ -1813,6 +1838,46 @@ async fn a_signed_out_milestones_press_ends_the_session() {
     let (_, body) = milestones_press(&s, &cookie, press).await;
     assert!(!body.contains("\"ok\""), "{body}");
     assert!(world.wrote().is_empty());
+}
+
+/// A Milestones press that fails once it has begun, or whose write may have
+/// been made, is a 502 that says so and where to look: never a refusal. A
+/// sign-in that ended on the way ends the session, which the next press says.
+#[tokio::test]
+async fn a_milestones_press_that_began_is_no_refusal() {
+    use tehas_ports::Refusal;
+    use tehas_ports::fake::{Fault, Faulty, Op, TicketsOp};
+    // The fault, after how many writes it comes, and how many were made.
+    for (fault, after, made) in [
+        (Fault::SignedOut, 1, 1),
+        (Fault::Forbidden, 2, 2),
+        (Fault::Refused(Refusal::Invalid), 1, 1),
+        (Fault::Timeout, 1, 1),
+        (Fault::TimeoutMaybe { applied: true }, 0, 1),
+        (Fault::Malformed, 0, 0),
+    ] {
+        let (s, auth, cookie, jules) = signed_server().await;
+        let (world, sites) = milestones_world(&jules, |w| {
+            Arc::new(
+                Faulty::new(tehas_ports::fake::FakeSite::new(w))
+                    .on(Op::Tickets(TicketsOp::SetTarget), fault)
+                    .after(after),
+            ) as _
+        });
+        s.app.keep_milestones(
+            vec![managed(false)],
+            BTreeMap::from([(FACTORY.to_owned(), sites)]),
+        );
+        let press = json!({"action": "pull", "epic": 40, "into": "next"});
+        let (status, body) = milestones_press(&s, &cookie, press).await;
+        assert_eq!(status, 502, "{fault:?}: {body}");
+        for says in ["It is not known how much", "Look at the milestones"] {
+            assert!(body.contains(says), "{fault:?}: {body}");
+        }
+        assert_eq!(world.wrote().len(), made, "{fault:?}");
+        let ended = auth.person(Some(&cookie), net::now()).is_none();
+        assert_eq!(ended, fault == Fault::SignedOut, "{fault:?}");
+    }
 }
 
 /// A pass that failed (a spent budget, an outage) leaves the last view it

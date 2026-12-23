@@ -18,26 +18,45 @@ pub(super) const ACT_BODY_MAX: usize = LOG_MAX * 12 + BODY_MAX;
 const OLD_PAGE: &str = "This page is from before an update. Load it again, then write to the \
      logbook in its box.";
 /// What a press is told whose comment may still be on its way.
-const ON_ITS_WAY: &str = "The comment is still on its way.";
+const ON_ITS_WAY: &str = "It is not known yet whether the comment is posted: it is still on its \
+     way. Look at the logbook before you add it again.";
+/// What a press is told that lost its sign-in after it began.
+const SIGNED_OUT: &str = "Your sign-in ended before it was known whether all of this was done. Sign \
+     in again, and look at the ticket before you press again.";
 /// What a press is told whose comment is on the ticket, when the ticket
 /// cannot be shown after it.
 const POSTED_UNSEEN: &str = "The comment is posted, but the ticket could not be shown again.";
 
-/// Marks the answer of a press whose note may be on the ticket although the
-/// press failed. It stays in the server.
+/// Marks the answer of a press that may have written something although it
+/// failed: its note, or the ticket's place in the work order. It stays in the
+/// server.
 #[derive(Clone, Copy)]
-struct MayBePosted;
+struct Begun;
 
-/// `r`, the refusal of a press whose note may be on the ticket.
-pub(super) fn may_be_posted(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
-    r.extensions_mut().insert(MayBePosted);
+/// `r`, the refusal of a press that may have written something.
+pub(super) fn begun(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
+    r.extensions_mut().insert(Begun);
     r
 }
 
-/// The refusal `r` as said after something was written: never below 500, for
-/// a page reads that as "nothing was posted".
+/// The refusal `r` as said to the person: as it is, or as
+/// [`after_writing`] when it is marked by [`begun`].
+pub(super) async fn as_said(r: Box<Response<Out>>) -> Box<Response<Out>> {
+    if r.extensions().get::<Begun>().is_some() {
+        return after_writing(r).await;
+    }
+    r
+}
+
+/// The refusal `r` as said after something was written: a 502 in place of
+/// anything below 500 and of a 503, for a page reads those as "nothing was
+/// done".
 pub(super) async fn after_writing(r: Box<Response<Out>>) -> Box<Response<Out>> {
-    if !r.status().is_client_error() {
+    let status = r.status();
+    if status == StatusCode::UNAUTHORIZED {
+        return refuse(StatusCode::BAD_GATEWAY, SIGNED_OUT);
+    }
+    if !status.is_client_error() && status != StatusCode::SERVICE_UNAVAILABLE {
         return r;
     }
     let why = refusal(*r).await;
@@ -57,10 +76,27 @@ struct Comment {
 /// those are trimmed: neither can be taken for the other. The text is part of
 /// it, so another text under the same key is another comment.
 fn kept_key(key: &str, text: &str) -> String {
+    format!(" logbook {}", with_text(key, text))
+}
+
+/// `key` and the sum of `text`, so another text under one key is another.
+pub(super) fn with_text(key: &str, text: &str) -> String {
     use sha2::Digest;
     let text = sha2::Sha256::digest(text.as_bytes());
     let text: String = text.iter().map(|b| format!("{b:02x}")).collect();
-    format!(" logbook {key} {text}")
+    format!("{key} {text}")
+}
+
+/// The key `given` by a page with its text, a `what`, trimmed, or the refusal
+/// of one that is no key.
+pub(super) fn key_of<'a>(given: &'a str, what: &str) -> Result<&'a str, String> {
+    match given.trim() {
+        "" => Err(format!("The {what} key is empty.")),
+        k if k.len() > obeya::COMMENT_KEY_MAX => {
+            Err(format!("That is too long for one {what} key."))
+        }
+        k => Ok(k),
+    }
 }
 
 impl Comment {
@@ -81,16 +117,13 @@ impl Comment {
                 port_site::entry::label()
             )));
         }
-        let key = match asked.get("key") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(k)) => match k.trim() {
-                "" => return Err(bad("The comment key is empty.")),
-                k if k.len() > obeya::COMMENT_KEY_MAX => {
-                    return Err(bad("That is too long for one comment key."));
-                }
-                k => Some(kept_key(k, text)),
-            },
-            Some(_) => return Err(bad("The comment key is not a word.")),
+        let key = match &asked["key"] {
+            Value::Null => None,
+            Value::String(k) => {
+                let k = key_of(k, "comment").map_err(|why| bad(&why))?;
+                Some(kept_key(k, text))
+            }
+            _ => return Err(bad("The comment key is not a word.")),
         };
         Ok(Comment {
             text: text.to_owned(),
@@ -188,7 +221,7 @@ impl App {
             match self.key_claim(f, n, login, key, false).await? {
                 CommentKey::Posted(_) => return Ok(()),
                 CommentKey::Pending if cut.is_none() => {
-                    return Err(refuse(StatusCode::SERVICE_UNAVAILABLE, ON_ITS_WAY));
+                    return Err(refuse(StatusCode::BAD_GATEWAY, ON_ITS_WAY));
                 }
                 CommentKey::Pending | CommentKey::Claimed => {}
             }
@@ -209,7 +242,7 @@ impl App {
                 Ok(())
             }
             Err(r)
-                if r.extensions().get::<MayBePosted>().is_some()
+                if r.extensions().get::<Begun>().is_some()
                     || self.cut_of(f, n, login, &action)?.is_some() =>
             {
                 Err(after_writing(r).await)
@@ -255,5 +288,28 @@ mod tests {
         assert_ne!(kept, kept_key("log-1", "Two"));
         assert_eq!(kept, kept_key("log-1", "One"));
         assert!(!kept.contains("One"), "{kept}");
+    }
+
+    /// Whatever a page reads as "nothing was done" is a 502 once something
+    /// was written, with its sentence, and the rest stays as it is.
+    #[tokio::test]
+    async fn no_refusal_after_a_write_says_that_nothing_was_done() {
+        let ended = after_writing(refuse(StatusCode::UNAUTHORIZED, "sign in first")).await;
+        assert_eq!(ended.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(refusal(*ended).await["error"], SIGNED_OUT);
+        for (status, said) in [
+            (StatusCode::CONFLICT, StatusCode::BAD_GATEWAY),
+            (StatusCode::SERVICE_UNAVAILABLE, StatusCode::BAD_GATEWAY),
+            (StatusCode::BAD_GATEWAY, StatusCode::BAD_GATEWAY),
+            (StatusCode::GATEWAY_TIMEOUT, StatusCode::GATEWAY_TIMEOUT),
+        ] {
+            let r = after_writing(refuse(status, "It does not answer.")).await;
+            assert_eq!(r.status(), said, "{status}");
+            assert_eq!(
+                refusal(*r).await["error"],
+                "It does not answer.",
+                "{status}"
+            );
+        }
     }
 }

@@ -47,8 +47,8 @@ use queue::milestone::Closed;
 use tehas_ports::{
     Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
     ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
-    Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sha256, Site, Sum,
-    TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window, WorkItem,
+    Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sent, Sha256, Site,
+    Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window, WorkItem,
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
@@ -86,6 +86,8 @@ const ONE_CHANGE: u32 = 1;
 pub(super) struct Failed {
     pub(super) said: String,
     pub(super) outcome: Option<Outcome>,
+    /// A part of the write was made before the one that failed.
+    pub(super) begun: bool,
 }
 
 impl Failed {
@@ -93,6 +95,7 @@ impl Failed {
         Failed {
             said: outcome_says(what, &o),
             outcome: Some(o),
+            begun: false,
         }
     }
 
@@ -100,11 +103,23 @@ impl Failed {
         Failed {
             said: said.into(),
             outcome: None,
+            begun: false,
         }
     }
 }
 
 impl Failed {
+    /// Whether something of what was asked may be on GitHub: a part of it was
+    /// made, or no answer that reads came to what was sent.
+    pub(super) fn may_be_done(&self) -> bool {
+        self.begun
+            || match &self.outcome {
+                Some(Outcome::Unavailable { sent, .. }) => *sent != Sent::No,
+                Some(Outcome::Unread(_)) => true,
+                _ => false,
+            }
+    }
+
     /// What failed in a clause without what was asked, for a sentence of
     /// the caller's own.
     pub(super) fn clause(&self) -> String {
@@ -141,6 +156,7 @@ impl By {
                     port_site::entry::label()
                 ),
                 outcome: Some(o),
+                begun: false,
             },
             _ => Failed::of(what, o),
         }
@@ -591,6 +607,7 @@ impl Reach {
             Err(Outcome::Conflict(Lost::Elsewhere)) => Err(Failed {
                 said: format!("the tag {tag} is already on another commit"),
                 outcome: Some(Outcome::Conflict(Lost::Elsewhere)),
+                begun: false,
             }),
             Err(o) => Err(Failed::of(&what, o)),
         }
@@ -653,6 +670,7 @@ fn short(by: &By, branch: &str, applied: Applied<ProposalPart>) -> Failed {
             _ => "its branch and commit were made, ",
         }
     };
+    let begun = !applied.done.is_empty();
     let why = match (&part, &o) {
         (ProposalPart::Branch, Outcome::Refused(Refusal::Exists)) => format!(
             "the branch {branch} is there and is not this version bump, or an open pull \
@@ -664,12 +682,16 @@ fn short(by: &By, branch: &str, applied: Applied<ProposalPart>) -> Failed {
                 made(&applied.done),
                 part_word(part)
             );
-            return by.failed(&what, o);
+            return Failed {
+                begun,
+                ..by.failed(&what, o)
+            };
         }
     };
     Failed {
         said: why,
         outcome: Some(o),
+        begun,
     }
 }
 

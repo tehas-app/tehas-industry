@@ -122,6 +122,14 @@ CREATE TABLE IF NOT EXISTS comment_keys (
     at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (factory, issue, login, key)
 );
+CREATE TABLE IF NOT EXISTS said_keys (
+    seq INTEGER PRIMARY KEY,
+    factory TEXT NOT NULL,
+    login TEXT NOT NULL,
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    UNIQUE (factory, login, key)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -131,6 +139,12 @@ CREATE TABLE IF NOT EXISTS holds (
     PRIMARY KEY (factory, issue)
 );
 ";
+
+/// How long the key of a chat message is kept, in seconds: longer than a
+/// page holds a text it has no word of.
+pub const SAID_KEPT: i64 = 7 * 24 * 60 * 60;
+/// How many keys one login has in one factory's chat, the newest.
+pub const SAID_KEYS_MAX: u32 = 1000;
 
 /// One change of a ticket's state: when, the state before and after in the
 /// page's words, who or what made it, and what happened in plain words.
@@ -1019,6 +1033,77 @@ impl Store {
             )
             .map_err(sqlerr)?;
         Ok(gone == 1)
+    }
+
+    /// Whether `login`'s message under `key` is in `factory`'s chat, as far
+    /// as [`Store::append_once`] keeps keys.
+    pub fn was_said(&self, factory: &str, login: &str, key: &str) -> Result<bool, String> {
+        self.rd()
+            .query_row(
+                "SELECT 1 FROM said_keys WHERE factory = ?1 AND login = ?2 AND key = ?3",
+                params![factory, login.to_ascii_lowercase(), key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(sqlerr)
+    }
+
+    /// Appends `line`, `login`'s message under `key`, and keeps the key, both
+    /// or neither: the line's number, or None when a message under that key
+    /// is there already. The key goes [`SAID_KEPT`] seconds after `now`, or
+    /// when [`SAID_KEYS_MAX`] newer ones of the login are in the factory's
+    /// chat.
+    pub fn append_once(
+        &self,
+        factory: &str,
+        line: &Line,
+        login: &str,
+        key: &str,
+        now: i64,
+    ) -> Result<Option<i64>, String> {
+        let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
+        let login = login.to_ascii_lowercase();
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        let there = tx
+            .query_row(
+                "SELECT 1 FROM said_keys WHERE factory = ?1 AND login = ?2 AND key = ?3",
+                params![factory, login, key],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        if there.is_some() {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+            params![factory, json],
+        )
+        .map_err(sqlerr)?;
+        let seq = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO said_keys (seq, factory, login, key, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![seq, factory, login, key, now],
+        )
+        .map_err(sqlerr)?;
+        tx.execute(
+            "DELETE FROM said_keys WHERE at <= ?1",
+            params![now - SAID_KEPT],
+        )
+        .map_err(sqlerr)?;
+        tx.execute(
+            "DELETE FROM said_keys WHERE factory = ?1 AND login = ?2 AND seq <=
+                 (SELECT seq FROM said_keys WHERE factory = ?1 AND login = ?2
+                  ORDER BY seq DESC LIMIT 1 OFFSET ?3)",
+            params![factory, login, SAID_KEYS_MAX],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(Some(seq))
     }
 
     /// Claims `key` as `login`'s Obeya comment key on `factory`'s `issue`

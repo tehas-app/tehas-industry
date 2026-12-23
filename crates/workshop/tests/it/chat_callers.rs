@@ -157,6 +157,18 @@ impl Rig {
         .await
     }
 
+    /// [`Rig::say`] by the operator from `window`, under `key`.
+    async fn say_under(&self, window: &str, key: Value, text: &str) -> (u16, Value) {
+        let path = format!("/api/{FACTORY}/say");
+        let body = json!({"text": text, "key": key});
+        let operator = Some(self.operator.as_str());
+        self.ask("POST", &path, operator, Some(window), body).await
+    }
+
+    fn heard(&self) -> usize {
+        self.session.0.lock().unwrap().len()
+    }
+
     fn admin_lines(&self) -> Vec<workshop_sessions::Line> {
         self.store
             .since(FACTORY, 0, 1000)
@@ -259,4 +271,92 @@ async fn reading_the_chat_is_not_an_act() {
         )
         .await;
     assert_eq!(status, 200);
+}
+
+/// A message sent again under its key, as after an answer that was lost, is
+/// answered as the first was, and is said and heard once.
+#[tokio::test]
+async fn a_message_under_one_key_is_said_once() {
+    let r = rig().await;
+    let first = r.say_under("w1", json!("k-1"), "start epic 1").await;
+    assert_eq!(first, (200, json!({"ok": true})));
+    for key in ["k-1", " k-1 "] {
+        let again = r.say_under("w1", json!(key), "start epic 1").await;
+        assert_eq!(again, first);
+    }
+    assert_eq!((r.admin_lines().len(), r.heard()), (1, 1));
+    // Another text or another key is another message, and so is one without.
+    r.say_under("w1", json!("k-1"), "start epic 2").await;
+    r.say_under("w1", json!("k-2"), "start epic 1").await;
+    for _ in 0..2 {
+        r.say_under("w1", Value::Null, "start epic 1").await;
+    }
+    assert_eq!((r.admin_lines().len(), r.heard()), (5, 5));
+}
+
+/// Presses at once say one message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_at_once_under_one_key_are_one() {
+    let r = rig().await;
+    for n in 0..20 {
+        let text = format!("start epic {n}");
+        let say = || r.say_under("w1", json!("k-1"), &text);
+        let (a, b, c) = tokio::join!(say(), say(), say());
+        for got in [a, b, c] {
+            assert_eq!(got, (200, json!({"ok": true})));
+        }
+        assert_eq!((r.admin_lines().len(), r.heard()), (n + 1, n + 1));
+    }
+}
+
+/// The answer to a message that was said does not turn with who has control
+/// now.
+#[tokio::test]
+async fn a_message_sent_again_is_answered_whoever_has_control() {
+    let r = rig().await;
+    let first = r.say_under("w1", json!("k-1"), "start epic 1").await;
+    let path = format!("/api/{FACTORY}/control");
+    let operator = Some(r.operator.as_str());
+    let (status, _) = r.ask("POST", &path, operator, Some("w2"), json!({})).await;
+    assert_eq!(status, 200);
+    let again = r.say_under("w1", json!("k-1"), "start epic 1").await;
+    assert_eq!(again, first);
+    let (status, _) = r.say_under("w1", json!("k-2"), "start epic 2").await;
+    assert_eq!(status, 423, "a new message still asks");
+    assert_eq!((r.admin_lines().len(), r.heard()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_key_that_is_none_says_nothing() {
+    let r = rig().await;
+    let long = "That is too long for one message key.";
+    for (key, why) in [
+        (json!(" "), "The message key is empty."),
+        (json!(7), "The message key is not a word."),
+        (json!("k".repeat(201)), long),
+    ] {
+        let (status, v) = r.say_under("w1", key, "hello").await;
+        assert_eq!((status, &v["title"]), (400, &json!(why)));
+    }
+    assert_eq!((r.admin_lines().len(), r.heard()), (0, 0));
+    let (status, _) = r.say_under("w1", json!("k".repeat(200)), "hello").await;
+    assert_eq!(status, 200);
+}
+
+/// A message the store does not keep is said to nobody, and its key is free.
+#[tokio::test]
+async fn a_message_that_is_not_kept_is_not_heard() {
+    let r = rig().await;
+    let db = rusqlite::Connection::open(r._dir.path().join("chat.db")).unwrap();
+    let stop = "CREATE TRIGGER stop BEFORE INSERT ON said_keys
+         BEGIN SELECT RAISE(ABORT, 'no room'); END";
+    db.execute_batch(stop).unwrap();
+    let (status, v) = r.say_under("w1", json!("k-1"), "hello").await;
+    let said = "The message was not sent. Send it again.";
+    assert_eq!((status, &v["title"]), (500, &json!(said)));
+    assert_eq!((r.admin_lines().len(), r.heard()), (0, 0));
+    db.execute_batch("DROP TRIGGER stop").unwrap();
+    let (status, _) = r.say_under("w1", json!("k-1"), "hello").await;
+    assert_eq!(status, 200);
+    assert_eq!((r.admin_lines().len(), r.heard()), (1, 1));
 }
