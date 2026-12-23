@@ -22,6 +22,122 @@ use tehas_ports::{
 
 use crate::sites::Sites;
 
+/// Texts that quote `marker`, a comment as it is written, each with the
+/// name of its case: in every shape of code a site may read as plain words.
+/// None may be written out.
+pub fn quoted(marker: &str) -> Vec<(&'static str, String)> {
+    let words = marker
+        .trim_start_matches("<!--")
+        .trim_end_matches("-->")
+        .trim();
+    [
+        ("bare", "M"),
+        ("fence of backticks", "```\nM\n```\n"),
+        ("fence of tildes", "~~~\nM\n~~~\n"),
+        ("fence with a word", "```text\nM\n```\n"),
+        ("fence left open", "```\nM"),
+        ("fence, indented marker", "```\n    M\n```\n"),
+        ("fence of tildes, tabbed marker", "~~~\n\tM\n~~~\n"),
+        (
+            "fence with CRLF, indented marker",
+            "```\r\n    M\r\n```\r\n",
+        ),
+        ("fence with lone CR, indented marker", "```\r    M\r```\r"),
+        ("fence, empty line, marker", "```\n\nM\n```\n"),
+        ("fence, empty line, indented marker", "```\n\n    M\n```\n"),
+        ("fence inside a longer fence", "````\n```\nM\n```\n````\n"),
+        ("span", "see `M` there"),
+        ("span of two signs", "see ``M`` there"),
+        ("span after four spaces", "a note\n\n    `M`\n"),
+        ("four spaces at the start", "    M"),
+        ("paragraph, empty line, four spaces", "a note\n\n    M\n"),
+        ("paragraph, empty line, tab", "a note\n\n\tM\n"),
+        ("paragraph, empty line, spaces and tab", "a note\n\n  \tM\n"),
+        ("indented with CRLF", "a note\r\n\r\n    M\r\n"),
+        ("indented with lone CR", "a note\r\r    M\r"),
+        ("later on an indented line", "a note\n\n    log: M\n"),
+        ("list item, empty line, indented", "- an item\n\n    M\n"),
+        ("list sign, then code", "-     M\n"),
+        ("list sign on an indented line", "a note\n\n    - M\n"),
+        ("quote sign, then code", ">     M\n"),
+        ("quote sign on an indented line", "a note\n\n    > M\n"),
+        ("quoted fence", "> ```\n> M\n> ```\n"),
+        ("HTML block", "<pre>\n\n    M\n</pre>\n"),
+        (
+            "indented, words on the next line",
+            "a note\n\n    <!--\n    W -->\n",
+        ),
+        (
+            "indented, no space in the opening",
+            "a note\n\n    <!--W-->\n",
+        ),
+        ("indented, never closed", "a note\n\n    <!-- W"),
+        (
+            "indented, signs after the words",
+            "a note\n\n    <!-- W` ~ -->\n",
+        ),
+        (
+            "indented after another comment",
+            "a note\n\n    <!-- a --> M\n",
+        ),
+        (
+            "indented inside another comment",
+            "a note\n\n    <!-- <!-- W -->\n",
+        ),
+        (
+            "a report that quotes a report",
+            "Seen in the log.\n\n## Log\n\n```\n\n    M\n```\n\nTwice.\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name, text.replace('M', marker).replace('W', words)))
+    .collect()
+}
+
+/// Texts with no marker, most of them with code, each with the name of its
+/// case. The words of `marker` with no opening before them are none in
+/// code. Each may be written out.
+pub fn unmarked(marker: &str) -> Vec<(&'static str, String)> {
+    let words = marker
+        .trim_start_matches("<!--")
+        .trim_end_matches("-->")
+        .trim();
+    [
+        ("nothing", ""),
+        ("plain words", "a plain note"),
+        ("plain fence", "```\nlet x = 1;\n```\n"),
+        ("plain span", "a `word` here"),
+        (
+            "plain indented code",
+            "a note\n\n    let x = 1;\n\tlet y = 2;\n",
+        ),
+        ("plain comment", "<!-- a plain note -->"),
+        (
+            "plain comment in a fence",
+            "```\n<!-- a plain note -->\n```\n",
+        ),
+        (
+            "plain comment in indented code",
+            "a note\n\n    <!-- a plain note -->\n",
+        ),
+        ("empty comment", "a note\n\n    <!---->\n    <!--"),
+        ("words alone in a span", "write `W` there"),
+        ("words alone in a fence", "```\nW\n```\n"),
+        ("words alone in indented code", "a note\n\n    W\n"),
+        (
+            "words alone in code beside a comment",
+            "<!-- a -->\n\nwrite `W` there\n",
+        ),
+        (
+            "words after a plain comment in code",
+            "```\n<!-- a --> W\n```\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name, text.replace('W', words)))
+    .collect()
+}
+
 /// What a row's console answers the credential port with: the host's own
 /// answer to `signed_in` and the rest, as a test hands it.
 pub type Credential = Arc<dyn CredentialHost>;

@@ -370,7 +370,7 @@ impl Bench {
             .sites
             .credentials(self.repo, &entry)
             .expect("the row's credential port opens");
-        tokio::task::spawn_blocking(move || call(port.as_mut()))
+        tokio::task::spawn_blocking(move || call(&mut port))
             .await
             .unwrap()
     }
@@ -787,6 +787,7 @@ async fn a_public_file_of_an_issue_is_fetched() {
     assert_eq!(file, b"The notes of the bench.\n");
     assert_eq!(bench.carried(), [None, None], "the link, then its store");
     assert!(mints(&bench.provider).is_empty(), "nothing is minted");
+    lines(&bench.gateway.records, 2).await;
     let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
     assert!(!recorded.contains("bench-signature"), "{recorded}");
 }
@@ -863,6 +864,36 @@ async fn each_of_our_three_words_is_a_marker_to_the_component() {
     assert_eq!(said, [Marked::Yes; 3], "tehas:, industry: and tehas-om");
 }
 
+/// The component's own word on each quote of a marker in code, and on each
+/// text that holds none: the rows the fake site of port-site is held to.
+/// Every row that fails is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marker_quoted_in_any_code_is_told_over_the_component() {
+    let bench = Bench::of(Place::Host, FACTORY).await;
+    let wrong = bench
+        .site_says(|site| {
+            let wrote = site.marker_text(&Marker::HoldCleared);
+            let words = wrote
+                .trim_start_matches("<!--")
+                .trim_end_matches("-->")
+                .trim();
+            let marker = wrote.replace(words, "tehas:blocked by=12");
+            let quoted = port_site::testing::quoted(&marker)
+                .into_iter()
+                .map(|row| (row, Marked::Yes));
+            let plain = port_site::testing::unmarked(&marker)
+                .into_iter()
+                .map(|row| (row, Marked::No));
+            quoted
+                .chain(plain)
+                .filter(|((_, text), want)| marked(site, text) != *want)
+                .map(|((name, _), _)| name)
+                .collect::<Vec<_>>()
+        })
+        .await;
+    assert!(wrong.is_empty(), "told wrongly: {wrong:#?}");
+}
+
 /// The ask of the sweep's stopped issues: of the two open tickets the one
 /// that carries the stop mark.
 #[tokio::test(flavor = "multi_thread")]
@@ -934,7 +965,7 @@ impl Bench {
             .sites
             .credentials(repo, &entry)
             .expect("the row's credential port opens");
-        tokio::task::spawn_blocking(move || call(port.as_mut()))
+        tokio::task::spawn_blocking(move || call(&mut port))
             .await
             .unwrap()
     }
@@ -999,6 +1030,7 @@ async fn a_mint_comes_once_a_minute_for_each_factory_and_scope() {
         [read(), of_web(&[("contents", "read")]), read()],
         "the refused ask reached no provider"
     );
+    lines(&bench.gateway.records, 4).await;
     let recorded = std::fs::read_to_string(&bench.gateway.records).unwrap();
     let mut by_factory: Vec<(String, u64)> = recorded
         .lines()

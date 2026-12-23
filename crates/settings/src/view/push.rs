@@ -154,9 +154,16 @@ pub fn redacted(names: &[String]) -> String {
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 
 /// The setting of tehas that names the app the factory acts as
-/// ([`acting_app_id`]). Industry writes it and drops the factory's own
-/// line ([`apps_in_env`]).
-const ACTING_APP: &str = "TEHAS_GITHUB_APP_ID";
+/// ([`acting_app_id`]), as tehas 2.2 names it. Industry writes it for a
+/// release that reads it ([`Pushed::adapter_app_id`]) and drops the
+/// factory's own line ([`apps_in_env`]).
+const ACTING_APP: &str = "TEHAS_ADAPTER_APP_ID";
+
+/// [`ACTING_APP`] under its name before tehas 2.2, the only one a 2.1
+/// release reads. tehas 2.2 reads it too until 2.3, with a warning on
+/// every call. Industry writes it for a release that does not read the
+/// new name, and drops the factory's own line as it does the new one.
+const ACTING_APP_2_1: &str = "TEHAS_GITHUB_APP_ID";
 
 /// The setting of tehas that names a second app the factory trusts as its
 /// millwright. Industry writes it and drops the factory's own line
@@ -182,6 +189,11 @@ pub struct Pushed<'a> {
     pub models: &'a [(String, String)],
     /// The app the factory acts as: its own `[adapter]`, else industry's.
     pub app_id: u64,
+    /// Whether every tehas that reads the pushed file reads the app under
+    /// [`ACTING_APP`], so the push names it so: provision's
+    /// `takes_adapter_app_id` decides it from the tags. Otherwise the push
+    /// names it [`ACTING_APP_2_1`], which a 2.1 release reads alone.
+    pub adapter_app_id: bool,
     /// The login of industry's app, when the factory acts as an app of its
     /// own ([`Factory::app`](crate::Factory::app)) and trusts industry's as its millwright: due
     /// exactly when `app` is set. Provision's `FactoryApp::of` and the
@@ -219,14 +231,15 @@ pub struct Pushed<'a> {
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
 /// `[models]` ([`with_lines`]), then [`HOST_ADDR`] when the factory's own
-/// text sets none, then the app it acts as, then the plugin
+/// text sets none, then the app it acts as, under the name the release
+/// reads ([`Pushed::adapter_app_id`]), then the plugin
 /// block and the adapter upstream's ([`Pushed::upstream`]) when given,
 /// the upstream's block with its fifth line when a login was given
 /// beside it ([`Pushed::bot_login`]), then the size's
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so a
 /// later line wins.
-/// Any line of the factory's own that sets the app or the millwright's app
-/// and nothing else is dropped, as the shell reads the file (settings'
+/// Any line of the factory's own that sets the app, under either of its
+/// names, or the millwright's app and nothing else is dropped, as the shell reads the file (settings'
 /// `env_lines`): a line of a here document stays. The settings refuse any
 /// other assignment of the two ([`apps_in_env`]), and [`MAX_CYCLES`], in its
 /// copy. `Err` says what [`own_refused`] finds in the factory's own text,
@@ -249,8 +262,13 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
             "# Set by industry: the dashboard listens on every address of the machine.\n{HOST_ADDR}={HOST_ADDR_ANY}\n"
         ));
     }
+    let acting = if add.adapter_app_id {
+        ACTING_APP
+    } else {
+        ACTING_APP_2_1
+    };
     out.push_str(&format!(
-        "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
+        "# Set by industry: the app it acts as.\n{acting}={}\n",
         add.app_id
     ));
     if let Some(login) = add.millwright {
@@ -373,10 +391,16 @@ fn joined(text: &str) -> Vec<String> {
 }
 
 /// Whether [`instance_env`] drops a line of the factory's own that sets
-/// `names`: it sets the app or the millwright's app and nothing else.
+/// `names`: it sets the app, under either of its names, or the
+/// millwright's app, and nothing else.
 fn dropped(names: &[String]) -> bool {
-    !names.is_empty() && names.iter().all(|n| n == ACTING_APP || n == MILLWRIGHT_APP)
+    !names.is_empty() && names.iter().all(|n| SET_BY_INDUSTRY.contains(&n.as_str()))
 }
+
+/// The settings industry writes and a factory's own `instance.env` may set
+/// only on a line of their own, which the push drops: the app under both
+/// of its names, and the millwright's app.
+const SET_BY_INDUSTRY: [&str; 3] = [ACTING_APP, ACTING_APP_2_1, MILLWRIGHT_APP];
 
 /// Why a factory's own `instance.env` would set the app or the millwright's
 /// app past industry's, if it would: [`instance_env`] drops only a line that
@@ -386,7 +410,7 @@ fn dropped(names: &[String]) -> bool {
 pub(crate) fn apps_in_env(text: &str) -> Vec<String> {
     let set = crate::env_assignments(text);
     let lines = crate::env_lines(text);
-    [ACTING_APP, MILLWRIGHT_APP]
+    SET_BY_INDUSTRY
         .into_iter()
         .filter(|name| {
             let all = set.iter().filter(|(n, _)| n == name).count();

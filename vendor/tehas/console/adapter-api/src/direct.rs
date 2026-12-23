@@ -181,13 +181,15 @@ mod tests {
     /// Every host of the entry is named with every call, each with the
     /// addresses it answers at the port the direct path dials, in the
     /// entry's order. A name that does not resolve is left out; the
-    /// others keep their answers.
+    /// others keep their answers. The name that does not resolve holds a
+    /// NUL, which the system's resolver refuses before it asks anyone, so
+    /// the law asks the machine's resolver nothing.
     #[test]
     fn the_direct_lender_names_every_origin_of_the_entry() {
         let lender = direct(
             vec![
                 "127.0.0.1".to_string(),
-                "no-such-host.invalid".to_string(),
+                "no-such-host\0.invalid".to_string(),
                 "192.0.2.7".to_string(),
             ],
             None,

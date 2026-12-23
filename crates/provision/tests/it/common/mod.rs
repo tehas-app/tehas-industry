@@ -383,10 +383,32 @@ pub const INSTALLER_BYTES: &[u8] =
 /// seeded key beside the vendored one under the `fakes` feature, so a law
 /// that publishes these needs no answer of a key file.
 pub fn signed_release(tag: &str) -> (Vec<(String, Vec<u8>)>, String) {
+    signed_release_with_labels(tag, provision::releases::pinned_labels())
+}
+
+/// [`signed_release`] whose label table is `labels`: the release's own
+/// table, which the labels pass of an upstream factory reads, the pinned
+/// one in [`signed_release`].
+pub fn signed_release_with_labels(tag: &str, labels: &str) -> (Vec<(String, Vec<u8>)>, String) {
     provision::layout::signed_tehas_release(
         tag,
-        &[(provision::layout::TEHAS_INSTALLER, INSTALLER_BYTES)],
+        &[
+            (provision::layout::TEHAS_INSTALLER, INSTALLER_BYTES),
+            (provision::releases::LABELS_MEMBER, labels.as_bytes()),
+        ],
     )
+}
+
+/// The row a release newer than the pin adds to the label table in these
+/// laws: a label the pinned table does not hold, its port word one this
+/// copy of the ports does not know.
+pub const NEWER_ROW: &str =
+    "tehas:waiting\tfbca04\tTehas: waits on an outside answer\tState::Waiting\n";
+
+/// The pinned label table with [`NEWER_ROW`] after it: the table of a
+/// release that holds one more label.
+pub fn newer_labels() -> String {
+    format!("{}{NEWER_ROW}", provision::releases::pinned_labels())
 }
 
 /// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
@@ -436,6 +458,11 @@ struct LabelsSeen {
     prepare: Option<tehas_ports::Outcome>,
     /// The marks the read answers, whole.
     held: Vec<MarkHeld>,
+    /// The outcome `ensure_mark` answers; None makes the mark, a
+    /// project's own of the spec's name, which the read then holds.
+    ensure: Option<tehas_ports::Outcome>,
+    /// The specs `ensure_mark` was asked for, in order.
+    ensured: Vec<MarkSpec>,
 }
 
 impl Default for LabelsSeen {
@@ -451,6 +478,8 @@ impl Default for LabelsSeen {
             asks: Vec::new(),
             prepare: None,
             held,
+            ensure: None,
+            ensured: Vec::new(),
         }
     }
 }
@@ -477,8 +506,18 @@ impl Labels {
         self.0.lock().unwrap().prepare = Some(why);
     }
 
+    /// The outcome `ensure_mark` answers from now on.
+    pub fn refuse_ensure(&self, why: tehas_ports::Outcome) {
+        self.0.lock().unwrap().ensure = Some(why);
+    }
+
+    /// The specs `ensure_mark` was asked for, in order.
+    pub fn ensured(&self) -> Vec<MarkSpec> {
+        self.0.lock().unwrap().ensured.clone()
+    }
+
     /// The asks, in order: `site <repo> <reach>`, `writes <actor>`,
-    /// `prepare`, `marks`.
+    /// `prepare`, `marks`, `ensure <name>`.
     pub fn asks(&self) -> Vec<String> {
         self.0.lock().unwrap().asks.clone()
     }
@@ -752,8 +791,17 @@ impl TicketWrites for LabelsWrites {
         }
     }
 
-    fn ensure_mark(&mut self, _spec: &MarkSpec) -> tehas_ports::Did {
-        refused()
+    fn ensure_mark(&mut self, spec: &MarkSpec) -> tehas_ports::Did {
+        self.log.ask(&format!("ensure {}", spec.name.as_str()));
+        let mut seen = self.log.0.lock().unwrap();
+        seen.ensured.push(spec.clone());
+        if let Some(why) = seen.ensure.clone() {
+            return Err(why);
+        }
+        let id = MarkId::new(format!("LE{}", seen.ensured.len()));
+        seen.held
+            .push(MarkHeld::new(Mark::Project(spec.name.clone()), id));
+        Ok(())
     }
 
     fn mark(&mut self, _key: &TicketKey, _mark: &Mark) -> tehas_ports::Did {

@@ -765,16 +765,19 @@ impl AdapterSite {
                 for item in items {
                     let word = item.text().ok_or_else(|| Down {
                         why: "the adapter host's realm answer does not read".to_string(),
+                        turned_away: false,
                     })?;
                     realms.push(realm_word(word).ok_or_else(|| Down {
                         why: format!(
                             "the adapter host named the realm {word:?}, which is no realm"
                         ),
+                        turned_away: false,
                     })?);
                 }
                 if realms.is_empty() {
                     return Err(Down {
                         why: "the adapter host serves no realm".to_string(),
+                        turned_away: false,
                     });
                 }
                 realms
@@ -782,13 +785,32 @@ impl AdapterSite {
             Ok(End::Answer(_)) => {
                 return Err(Down {
                     why: "the adapter host's realm answer does not read".to_string(),
+                    turned_away: false,
                 })
             }
-            Ok(End::Outcome(outcome, _)) | Err(outcome) => {
+            Ok(End::Outcome(outcome, _)) => {
                 return Err(Down {
                     why: format!(
                         "the adapter host refused the realm question: {}",
                         outcome.line()
+                    ),
+                    turned_away: false,
+                })
+            }
+            // No end frame came: the host closed the connection before it
+            // answered, as one that holds all its places does.
+            Err(outcome) => {
+                return Err(Down {
+                    why: format!(
+                        "the adapter host refused the realm question: {}",
+                        outcome.line()
+                    ),
+                    turned_away: matches!(
+                        outcome,
+                        p::Outcome::Unavailable {
+                            why: p::Passing::Broken,
+                            ..
+                        }
                     ),
                 })
             }

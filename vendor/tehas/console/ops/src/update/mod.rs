@@ -587,21 +587,33 @@ fn gate(asked: &Asked) -> u8 {
 /// --pending, before the lock: the ids a setup on the upstream road could
 /// not record when no host answered then, with the pin it left owed and
 /// git's identity of the bot. Ids on record are not asked about again, so
-/// the run asks no mint and stays as offline as before. A mint that does
-/// not answer yet ends 75 with one line, nothing written and no recorded
-/// step run: the same --pending finishes them once the host answers.
+/// the run asks no mint and stays as offline as before. No adapter host
+/// that answers yet ends 75 with one line, nothing written and no recorded
+/// step run: the same --pending finishes them once the host answers. A
+/// mint the host refused ends 78 and names it, as `tehas update` does.
+/// With no bot login set the bot owes neither an id nor git's identity.
 fn the_owed_ids() -> u8 {
     if !crate::ids::owed_here() {
         return 0;
     }
     match ids_and_pin(&[]) {
-        Ok(0) => crate::ids::give_the_bot_its_identity_here(),
+        Ok(0) if crate::ids::names_a_bot_here() => crate::ids::give_the_bot_its_identity_here(),
         Ok(rc) => rc,
-        Err(_) => {
+        Err(true) => {
+            tell(&mint_refused("tehas update --pending"));
+            tehas_core::exit::SETTINGS
+        }
+        Err(false) => {
             tell("tehas update: the ids of the accounts are still owed: no token was minted through the upstream, so nothing was recorded and no follow-up ran; once the adapter host answers, run tehas update --pending again");
             tehas_core::exit::ids::NO_MINT
         }
     }
+}
+
+/// The line of a mint the adapter host refused, naming the command to run
+/// again once the refusal is fixed.
+fn mint_refused(again: &str) -> String {
+    format!("tehas update: no token was minted through the upstream: the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run {again} again")
 }
 
 /// The ids of the accounts, and on the upstream path the project pin a
@@ -615,18 +627,11 @@ fn the_owed_ids() -> u8 {
 /// that was not up yet, and an update that cannot reach the host has
 /// nothing to move on.
 pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
-    let why = match ids_and_pin(accept) {
+    match ids_and_pin(accept) {
         Ok(rc) => return rc,
-        Err(false) => {
-            "no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"
-        }
-        Err(true) => {
-            "the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run tehas update again"
-        }
-    };
-    tell(&format!(
-        "tehas update: no token was minted through the upstream: {why}"
-    ));
+        Err(false) => tell("tehas update: no token was minted through the upstream: no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"),
+        Err(true) => tell(&mint_refused("tehas update")),
+    }
     tehas_core::exit::SETTINGS
 }
 

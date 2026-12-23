@@ -719,7 +719,7 @@ fn program<R: Runner>(
         // else the child that holds the one files token minted for this
         // repository alone; every read below is made as the eye that
         // answered, and a refusal of either ends the run here.
-        let (site, shown) = r.release_site(spec.repo).map_err(failed)?;
+        let (site, shown) = r.release_site(spec.repo).map_err(|e| failed(e.into()))?;
         let by = provision::releases::files_actor(shown);
         // What the release carries, asked as a value before anything of it
         // is downloaded or written: a release that carries no declaration is
@@ -728,7 +728,7 @@ fn program<R: Runner>(
         // list, and the download's own refusal of that is kept.
         let carried =
             provision::releases::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
-                .map_err(failed)?;
+                .map_err(|e| failed(e.into()))?;
         if let Some(carried) = &carried {
             for file in provision::layout::annex_requires(spec.program, &rel.tag) {
                 if !carried.contains(&file) {
@@ -752,7 +752,7 @@ fn program<R: Runner>(
             &provision::layout::annex_requires(spec.program, &rel.tag),
             &dir,
         )
-        .map_err(failed)?;
+        .map_err(|e| failed(e.into()))?;
         let declared = checked_requires(spec, &dir, key, &rel.tag).map_err(failed)?;
         say(&format!("{requires}: signed with {}", spec.key_words));
         fits_or_refuse(spec, &rel.tag, &declared, served)?;
@@ -766,7 +766,7 @@ fn program<R: Runner>(
             &provision::layout::annex_files(spec.program, &rel.tag, arch),
             &dir,
         )
-        .map_err(failed)?;
+        .map_err(|e| failed(e.into()))?;
         let data = checked_tarball(spec, &dir, key, &rel.tag, arch).map_err(failed)?;
         say(&format!(
             "{tarball}: signed with {}, and the hash its .sha256 names",

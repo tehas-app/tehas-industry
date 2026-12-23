@@ -946,10 +946,21 @@ fn key_value() -> String {
         .to_owned()
 }
 
+/// The settings of `l` with the app's table under its 2.1 name,
+/// which 2.2 reads as well and a release before it alone: the way back to
+/// such a release is taken on them (tehas-app/tehas-industry#3180).
+fn table_as_two_one_reads_it(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("\n[adapter]\n"), "{text}");
+    std::fs::write(&toml, text.replace("\n[adapter]\n", "\n[github]\n")).unwrap();
+}
+
 /// The way back from 2.2 to `tag` with `secrets` as the shared layer: what
 /// the run returned and said.
 fn back_to(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>) {
     released(h, tag);
+    table_as_two_one_reads_it(l);
     let mut said = Vec::new();
     let done = run(
         h,
@@ -4824,6 +4835,8 @@ fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
         assert_eq!(in_place(&l), first.tag);
         assert!(first.stands(&l));
 
+        // 2.1.3 reads the app's table under its 2.1 name alone.
+        table_as_two_one_reads_it(&l);
         s.upgrade("v2.1.3").unwrap();
         assert_eq!(in_place(&l), "v2.1.3");
         assert!(!tar.exists(), "2.1.3 reads no tar and is left none");
@@ -4910,6 +4923,7 @@ const CONTAINER_ROW: &str = "16b9b025";
 /// 2.2's init leaves them, and the 2.1 release on the storage.
 fn with_adapter_hosts(l: &Layout, h: &Host) {
     released(h, BACK_TO);
+    table_as_two_one_reads_it(l);
     for id in HOST_ROWS {
         let unit = l.units().join(format!("industry-adapter@{id}.service"));
         std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
@@ -5076,6 +5090,66 @@ fn the_way_back_to_2_1_stops_the_adapter_hosts_on_the_host_after_the_check() {
         .position(|s| s.contains(units[0].as_str()))
         .unwrap();
     assert!(upgraded < stopped, "{said:#?}");
+}
+
+/// The way back from 2.2 to 2.1 while industry.toml and a factory's
+/// factory.toml name the app's table `[adapter]`, which 2.1 does not read
+/// (tehas-app/tehas-industry#3180): the upgrade names each file and the
+/// rename to its 2.1 name before it downloads anything, and nothing is
+/// changed: the settings, the programs and the adapter hosts stay.
+#[test]
+fn the_way_back_to_2_1_names_each_file_that_holds_the_new_table_first() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("\n[github]\n", "\n[adapter]\n")).unwrap();
+    let factory = l.settings().join("factories/acme-web/factory.toml");
+    let mut own = std::fs::read_to_string(&factory).unwrap();
+    own.push_str("\n[adapter]\napp_id = 654321\nslug = \"acme-web-app\"\n");
+    std::fs::write(&factory, &own).unwrap();
+    let before = (
+        std::fs::read_to_string(&toml).unwrap(),
+        std::fs::read_to_string(&factory).unwrap(),
+    );
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    for want in [
+        "industry.toml, factories/acme-web/factory.toml",
+        "rename [adapter] to [github]",
+        "industry-pull.service",
+        "nothing was changed",
+    ] {
+        assert!(e.contains(want), "{want}: {e}");
+    }
+    assert!(downloads(&l, BACK_TO).is_empty(), "nothing was downloaded");
+    assert_eq!(
+        (
+            std::fs::read_to_string(&toml).unwrap(),
+            std::fs::read_to_string(&factory).unwrap(),
+        ),
+        before,
+        "the settings stay as they were"
+    );
+    assert!(host_disabled(&h).is_empty(), "{:#?}", h.calls.borrow());
+}
+
+/// The same way back with industry.toml under the old name and one
+/// factory's file under the new: that file is named alone.
+#[test]
+fn the_way_back_to_2_1_names_a_factory_file_alone() {
+    let (_r, l, h) = host();
+    with_adapter_hosts(&l, &h);
+    let factory = l.settings().join("factories/acme-web/factory.toml");
+    let mut own = std::fs::read_to_string(&factory).unwrap();
+    own.push_str("\n[adapter]\napp_id = 654321\nslug = \"acme-web-app\"\n");
+    std::fs::write(&factory, &own).unwrap();
+    let e = run(&h, &l, ON_2_2, Some(BACK_TO), true, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("is [adapter] in factories/acme-web/factory.toml, and"),
+        "{e}"
+    );
+    assert!(!e.contains("industry.toml,"), "{e}");
+    assert!(downloads(&l, BACK_TO).is_empty(), "nothing was downloaded");
 }
 
 /// A way back whose check fails puts 2.2 back whole: its adapter hosts

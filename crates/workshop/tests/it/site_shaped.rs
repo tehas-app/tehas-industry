@@ -29,11 +29,17 @@ pub enum Loss {
 /// What a shaped site and its handles share.
 pub struct State {
     /// The numbers GitHub gives the next filings, in order.
-    numbers: Mutex<VecDeque<u64>>,
+    pub numbers: Mutex<VecDeque<u64>>,
     /// Each filing: its number, title, text and who filed it.
     pub filed: Mutex<Vec<(u64, String, String, String)>>,
     /// While it holds one, the next filing is answered with it.
     pub fail_file: Mutex<Option<Outcome>>,
+    /// While it holds one, the next filing is made and answered with it:
+    /// The code host took the ticket, and its answer was lost or did not read.
+    pub lose_file: Mutex<Option<Outcome>>,
+    /// While it holds one, the next read of tickets for a page, which the
+    /// look for a lost filing is, is answered with it.
+    pub fail_look: Mutex<Option<Outcome>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
     /// GitHub's address of the project, `https://github.example/<repo>`.
@@ -74,6 +80,8 @@ impl Shaped {
             numbers: Mutex::new(numbers.iter().copied().collect()),
             filed: Mutex::default(),
             fail_file: Mutex::default(),
+            lose_file: Mutex::default(),
+            fail_look: Mutex::default(),
             debug: Mutex::default(),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
@@ -125,6 +133,17 @@ impl Shaped {
                         }
                     },
                 )))
+            }));
+        }
+        {
+            let state = Arc::clone(&state);
+            hooks.tickets = Some(Arc::new(move |site, by, c| {
+                if c == port_site::callers::WORKSHOP_PAGE
+                    && let Some(o) = state.fail_look.lock().unwrap().take()
+                {
+                    return Err(o);
+                }
+                site.tickets(by, c)
             }));
         }
         hooks.mark_name = Some(Arc::new(|_site: &dyn Site, mark: &Mark| {
@@ -356,6 +375,9 @@ impl TicketWrites for ShapedWrites {
             .lock()
             .unwrap()
             .push((n, new.title.clone(), text, who));
+        if let Some(o) = self.state.lose_file.lock().unwrap().take() {
+            return Err(o);
+        }
         Ok(Posted::new(self.world.key(n), self.state.link(n)))
     }
     fn edit(

@@ -322,7 +322,10 @@ its credentials once, when it starts, and the loop reads the App's key there
 to count pull requests awaiting review. `init` restarts the loop too when it
 writes that layer. A unit that systemd refuses to start because it started
 too often in a short time (its start limit) is cleared with `systemctl
-reset-failed` and tried once more.
+reset-failed` and tried once more. A unit that is not installed yet, as before
+the first `init`, is passed over and named: `init` starts it with the secrets
+as they are. The value is kept and the command exits 0. A unit that is there
+and does not start again is an error.
 
 `industry doctor` names each of these secrets that is not set, with the
 command that sets it and never a value, and exits 1:
@@ -350,8 +353,12 @@ no longer used"); the upgrade names the command when it leaves
 `INDUSTRY_GITHUB_APP_ID` in a layer. Give several names in one call rather
 than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
-It changes the layer only: a copy that `workshop create` put in the
-workshop's container stays there.
+When it takes the app's key or the client ID, under either name, out of
+`industry.env` or `millwright.env`, it takes the workshop's copy of it out of
+the workshop's container too, whether the container runs or is stopped, and
+restarts a running workshop, so it no longer signs in with the old value. The
+workshop needs its sign-in to start: `sudo industry workshop create` gives it
+what the secrets hold then.
 
 `secrets list` tells some lines by their number and a reason, and not by a
 name: a line the grammar refuses, and one that may be a value with no name:
@@ -972,11 +979,20 @@ Sign-in stays on industry's app: adding a factory app never touches the
 client ID, the client secret or the callback URLs. The millwright still acts
 as industry's app on the factory's repositories, so `factory create` writes
 `TEHAS_MILLWRIGHT_APP=<industry's login>` into the factory's `instance.env`
-beside the factory's own `TEHAS_GITHUB_APP_ID`, and the factory takes the
+beside the factory's own app ID, and the factory takes the
 millwright's labels and answers from industry's app. Every tehas industry
 manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
 factory's own copy of `instance.env` is dropped; industry writes it. The
 settings refuse one on a line that sets another name too.
+
+The app ID goes in under the name the factory's tag reads:
+`TEHAS_ADAPTER_APP_ID` from tehas v2.2.0-alpha.10, and `TEHAS_GITHUB_APP_ID`
+before it, the only name tehas 2.1 reads. tehas 2.2 still reads the old name
+until 2.3, but warns on every call. The copy an upgrade pushes before
+`tehas update` is read by both releases, so it keeps the old name unless both
+read the new one; the install after the update writes the name of the tag it
+moved to. A line of the factory's own copy that sets either name is dropped
+as the millwright's line is, and refused on a line that sets another name too.
 
 To give a factory its own app, one factory at a time:
 
@@ -1240,10 +1256,19 @@ the push. The factory user's systemd manager is restarted after it when
 it runs without the group of the factory's instance, which the step puts
 the user in and which alone may reach the adapter host. A create that is
 run again finds the group there and restarts nothing. That restart would
-end the cycles that run, so a create or an upgrade that needs it while one
-does stops and says to drain the factory first: `sudo industry factory
-drain <project>`, the command again, then `sudo industry factory undrain
-<project>`. An upgrade from a release
+end the cycles that run. An upgrade drains the factory first. A create that
+will need it, on a machine whose instance is there, stops before it touches
+the machine unless the factory is drained and no cycle runs, and says to
+drain it with `sudo industry factory drain <project>`, which waits for its
+cycles, create it, then undrain it with `sudo industry factory undrain
+<project>`. A factory held by a limit a person set until cleared, or by
+one in a state industry does not know, is never drained by the create: it
+stops as `factory drain` does, and the limit stays. A create that restarts
+nothing, and a machine with no instance yet, are not asked about a drain.
+Nor is a machine that was stopped with `incus stop`, whose cycles the
+restart can end: start it and drain the factory first
+(tehas-app/tehas-industry#3219). `factory upgrade --no-drain` runs no root
+step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1555,8 +1580,10 @@ base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY && sudo 
 The key goes on standard input, never on the command line. A missing or
 empty `app.pem` gives `set` an empty value, which it refuses, and the old
 name stays. Each command restarts the gateway and the loop, which read
-`industry.env`. With a workshop, run `sudo industry workshop create` then,
-which gives the workshop's container the key under the new name. From
+`industry.env`. With a workshop, the unset takes the key under the old name
+out of the workshop's container and restarts the workshop, which waits for
+its key until you run `sudo industry workshop create`, which gives the
+workshop's container the key under the new name. From
 then on no part says the notice. With a new key, keep the old one on the
 app's page: each factory on the app key's path holds its own copy of the
 key it was given, and takes the new one only when industry pushes to it
@@ -1699,6 +1726,35 @@ not run the follow-ups, so the first `create` of a factory stops at the check
 there: run `tehas update --pending` as the factory's user, then `create`
 again.
 
+The step's exit says which. 78 is a refusal to fix first, such as a token the
+adapter host refused to mint, and running `create` again before it is fixed
+stops the same way. 75 asks to be run again, as when no adapter host answers
+yet: run `create` again once it answers. A factory before tehas 2.2.1 ends 75
+for a refused mint too, with the same last line, so the line does not tell
+which it is. `create` shows the last line alone: to see what stopped it, run
+`tehas update --pending` as the factory's user and read the lines above the
+last.
+
+**A `create` waits at its first reads.** Before it touches the factory's
+machine, `sudo industry factory create <project>` asks the code host about the
+adapter's app and reads the factory's release. When one of these reads fails
+for a cause that passes, such as `upstream busy`, it says the cause, waits and
+asks again: `trying again in 30s (2 of 4)`. The waits are 30, 60 and 90
+seconds, shared by all these reads. When the last try fails too, it stops with
+the cause: run the command again later. A refusal the adapter host names as
+one is not asked again. It cannot name every refusal: one that it calls
+`upstream error` is asked again like any other. Nothing is asked again after
+the first change on the machine.
+
+**A `create` or `upgrade` stops on the code host's budget.** Industry reads
+the release of a public tehas repository without a token, so the read draws
+on the code host's budget for reads without a token from the host's address
+(60 an hour on the public one), which every other program on that address
+shares. When it is spent, `sudo industry factory create <project>` and
+`sudo industry factory upgrade <project>` stop before anything is touched,
+naming that budget and the time it comes back. Nothing was changed: run the
+command again after that time.
+
 **A factory gave back a slot, and another factory waits a turn or more
 for it.** A slot a factory gives back is given in the same turn when the
 factory takes the lower limit and had nothing waiting. Otherwise the log
@@ -1733,6 +1789,17 @@ step of the clock between turns moves both, so it changes nothing. A
 forward step of more than 30 seconds inside one turn can free a slot early,
 and the pool can run over its ceiling until that limit expires, at most 90
 seconds (#2225).
+
+**The loop's log says a factory's `own limit not read`.** The status of a
+factory holds a copy of its limit from its last poll. The loop also reads
+the limit itself with `tehas limit --json` and goes by that, so a drain or
+an undrain counts from the loop's next turn. `<name>: its own limit not
+read: <why>; going by its status's copy` says that a factory whose status is
+stale or held until cleared did not answer that read within 10 seconds, or
+that the read failed. Until `<name>: its own limit read again`, a drain or a
+hold made since the factory's last poll can be replaced by the loop's limit
+when the status is stale: check it with `tehas limit` on the factory, and set
+it again if it is gone.
 
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every

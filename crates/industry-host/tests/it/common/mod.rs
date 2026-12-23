@@ -17,6 +17,7 @@ use industry_host::Prompt;
 use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
+use provision::releases::Unanswered;
 use provision::{
     Bridge, BridgeProbe, FakeMachines, MachineHost, Machines, Reach as Reaches, Version,
 };
@@ -349,7 +350,7 @@ impl Runner for Host {
     /// for `repo`: the fake site stands in place of a child, so no law
     /// starts one, and the record names which eye answered. The faults a
     /// law laid on the repository answer from the site itself.
-    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), Unanswered> {
         let world = self.1.world(repo);
         let mut faulty = Faulty::new(FakeSite::new(&world));
         let faults = self.1.faults.lock().unwrap().clone();
