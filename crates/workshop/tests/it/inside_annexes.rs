@@ -48,7 +48,10 @@ async fn rig(door: Option<std::net::SocketAddr>) -> Rig {
     let mut text = std::fs::read_to_string(&file).unwrap();
     for (slot, annex) in ["memo", "plans", "notes"].into_iter().enumerate() {
         let (entry, slot) = (format!("[annex.{annex}]\n"), slot + 1);
-        text = text.replace(&entry, &format!("{entry}slot = {slot}\n"));
+        text = text.replace(
+            &entry,
+            &format!("{entry}slot = {slot}\nlisten = \"0.0.0.0:850{slot}\"\n"),
+        );
         text.push_str(&format!(
             "\n[annex.{annex}.release]\ntag = \"v1.0.0\"\nkey = \"release.pub\"\n"
         ));

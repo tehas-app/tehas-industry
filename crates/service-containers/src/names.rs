@@ -155,8 +155,8 @@ fn compress_snippet() -> String {
 struct Door<'a> {
     name: &'a str,
     address: Ipv4Addr,
-    /// Where it listens in its container; without one it has no site.
-    port: Option<u16>,
+    /// Where it listens in its container.
+    port: u16,
     /// Whether the workshop's site lets its address in on its own paths.
     open: bool,
 }
@@ -175,16 +175,15 @@ pub struct Annex {
     pub spec: Spec,
     /// The address its slot stands for on the bridge.
     pub address: Ipv4Addr,
-    /// The port of `[annex.<name>] listen`, in its container. An entry
-    /// without one has no site, and is shut out of the others all the same.
-    pub port: Option<u16>,
+    /// The port of `[annex.<name>] listen`, in its container.
+    pub port: u16,
 }
 
 impl Annex {
     /// Those of the settings `s` on the bridge at `bridge`, in the
     /// registry's order. Obeya is not among them: [`Sites`] has it. Nor is an
     /// entry without a release, which runs elsewhere: the load refuses it a
-    /// slot.
+    /// slot, and refuses a release without a `listen`.
     pub fn of(s: &Settings, bridge: Ipv4Addr) -> Vec<Self> {
         s.registry
             .iter()
@@ -193,7 +192,7 @@ impl Annex {
                 Some(Self {
                     spec: *spec,
                     address: slot_address(bridge, a.slot?),
-                    port: a.listen.map(|l| l.port()),
+                    port: a.listen?.port(),
                 })
             })
             .collect()
@@ -246,7 +245,7 @@ pub fn caddyfile_with(
     let obeya = sites.obeya.iter().map(|o| Door {
         name: settings::view::annex::NAME,
         address: o.address,
-        port: Some(o.port),
+        port: o.port,
         open: true,
     });
     let doors: Vec<Door> = obeya
@@ -304,7 +303,6 @@ pub fn caddyfile_with(
         ));
     }
     for d in &doors {
-        let Some(port) = d.port else { continue };
         // Its own site alone is open to it. Another annex's is not.
         let others: String = doors
             .iter()
@@ -314,7 +312,7 @@ pub fn caddyfile_with(
         out.push_str(&format!(
             "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{others}{}}}\n",
             d.name,
-            proxy(d.name, port, ip, 4)
+            proxy(d.name, d.port, ip, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);

@@ -166,6 +166,40 @@ fn an_annex_the_settings_register_has_a_container_of_its_own() {
     assert!(recipe(&taken).is_err());
 }
 
+/// The gateway takes the millwright's key for a caller that plans the
+/// factories' work, as Obeya does. Another annex is handed its own key alone,
+/// and is not refused for want of one it never gets.
+#[test]
+fn only_obeyas_container_is_handed_the_millwrights_gateway_key() {
+    let millwright = settings::gateway_key_env(settings::MILLWRIGHT);
+    let sample = Spec {
+        name: "sample",
+        plant: Plant::Own,
+        key_env: "INDUSTRY_ANNEX_SAMPLE_KEY",
+        ..OBEYA
+    };
+    let key = "k".repeat(service::KEY_MIN);
+    let tokens = format!(
+        "{millwright}={}\n{}={key}\n{}={key}\n",
+        "g".repeat(settings::GATEWAY_KEY_MIN),
+        OBEYA.key_env,
+        sample.key_env
+    );
+    let secrets = |spec: &Spec, tokens: &str| {
+        service::service_secrets(&recipe(spec).unwrap(), tokens).map(|(files, key)| {
+            let names: Vec<String> = files.into_iter().map(|(name, _)| name).collect();
+            (names, key)
+        })
+    };
+    let own = secrets(&sample, &tokens).unwrap_or_else(|_| panic!("its key is there"));
+    assert_eq!(own, (Vec::new(), key.clone()));
+    let obeya = secrets(&OBEYA, &tokens).unwrap_or_else(|_| panic!("both keys are there"));
+    assert_eq!(obeya, (vec![millwright.clone()], key));
+    let without = tokens.replace(&millwright, "OTHER");
+    assert!(secrets(&sample, &without).is_ok());
+    assert!(secrets(&OBEYA, &without).is_err());
+}
+
 /// An entry the host's port names no container for is refused, not applied
 /// with a guessed machine: the port owns its set of containers.
 #[test]

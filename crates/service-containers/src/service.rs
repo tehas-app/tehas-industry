@@ -56,6 +56,9 @@ pub(crate) struct Recipe<'a> {
     pub key_file: &'a str,
     /// The variable the unit's environment reads its key from.
     pub key_env: &'a str,
+    /// Whether the service is handed the millwright's gateway key: Obeya
+    /// calls the models with it, and no other annex is given it.
+    pub millwrights_gateway: bool,
     /// How the service's key is named in a refusal, as its own file says it.
     pub key_words: &'a str,
     /// The program as its release holds it, and as the container has it.
@@ -281,14 +284,18 @@ pub(crate) fn service_secrets(
     let mut problems = Vec::new();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
-    match settings::envfile::value_of(tokens, &gateway) {
-        None => problems.push(missing(&gateway)),
-        Some(k) if k.len() < settings::GATEWAY_KEY_MIN || !word(&k) => problems.push(format!(
-            "{gateway}: a gateway key is at least {} characters with no spaces",
-            settings::GATEWAY_KEY_MIN
-        )),
-        Some(k) => out.push((gateway, k)),
+    if r.millwrights_gateway {
+        let gateway = settings::gateway_key_env(settings::MILLWRIGHT);
+        match settings::envfile::value_of(tokens, &gateway) {
+            None => problems.push(missing(&gateway)),
+            Some(k) if k.len() < settings::GATEWAY_KEY_MIN || !word(&k) => {
+                problems.push(format!(
+                    "{gateway}: a gateway key is at least {} characters with no spaces",
+                    settings::GATEWAY_KEY_MIN
+                ));
+            }
+            Some(k) => out.push((gateway, k)),
+        }
     }
     let key = match settings::envfile::value_of(tokens, r.key_env) {
         None => {

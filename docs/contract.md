@@ -1489,7 +1489,9 @@ generator's `NOT_PUBLIC` as building.
   address on the bridge, which stays the annex's on that host while it has
   the number; the address itself is not promised. A person sets it: without
   one, or with one that is taken, the settings are refused and a free one is
-  named, if there is any. An entry without a release takes no `slot`. The
+  named, if there is any. An entry without a release takes no `slot`. An
+  entry with a release needs `listen` (#3224), the address and port the annex
+  listens on in its container; without it the settings are refused. The
   `[annex.<name>.plant]` table of such an annex is its own: industry hands
   it on unread and refuses one over 16 KiB. Obeya's entry stays industry's
   own and takes neither `repo`, `program` nor `slot`. Until industry

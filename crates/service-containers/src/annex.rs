@@ -147,6 +147,7 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
         secrets: spec.secrets,
         key_file: spec.key_file,
         key_env: spec.key_env,
+        millwrights_gateway: spec.plant == annex::Plant::Obeya,
         key_words: spec.key_words,
         program: spec.program,
         // The name its unit starts, `tehas-<name>`, whatever the release
