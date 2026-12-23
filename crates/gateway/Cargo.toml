@@ -52,6 +52,8 @@ site = { path = "../site" }
 decision = { path = "../decision" }
 # The bench lends a person's token as the workshop's lender does.
 tehas-adapter-api.workspace = true
+# The table of quoted markers the component is held to.
+port-site = { path = "../port-site", features = ["testing"] }
 # testing's plain web server, a web root that answers as the laws say.
 testing = { path = "../testing", features = ["fakes"] }
 # A paused clock for routes.rs's `start_paused` test.
