@@ -566,20 +566,30 @@ async fn two_presses_at_once_open_one_bump() {
     let s = store(&d);
     let r = project();
     let at = setup(true);
+    // A press in hand: the next one is refused for it and opens nothing.
+    {
+        let _press = s.pressing("acme-web").unwrap();
+        let got = pressed(&r, &at, &s, &Press::Patch, 999).await;
+        assert!(
+            matches!(got, Err(Refused::Conflict(ref w)) if w.contains("another release press")),
+            "{got:?}"
+        );
+        assert!(r.bumps().is_empty());
+    }
+    // Both at once: one opens its bump. The other is refused for the press
+    // in hand or, when the first is already handled, for its pull request.
     let sites = r.sites();
     let (a, b) = tokio::join!(
         pressed(&r, &at, &s, &Press::Patch, 1000),
         press(&sites, &at, &s, BOB, key(BOB), &Press::Release, 1000),
     );
-    // Whichever takes the press lock first opens its bump; the other is
-    // refused for the press in hand.
-    let busy = |x: &Result<_, Refused>| matches!(x, Err(Refused::Conflict(w)) if w.contains("another release press"));
+    assert_eq!(r.bumps().len(), 1, "{a:?} {b:?}");
+    let no = pull(&r);
+    let refused = |x: &Result<_, Refused>| matches!(x, Err(Refused::Conflict(w)) if w.contains("another release press") || w.contains(&format!("#{no}")));
     assert!(
-        (a.is_ok() && busy(&b)) || (b.is_ok() && busy(&a)),
+        (a.is_ok() && refused(&b)) || (b.is_ok() && refused(&a)),
         "{a:?} {b:?}"
     );
-    assert_eq!(r.bumps().len(), 1);
-    let no = pull(&r);
     assert_eq!(s.releases("acme-web").unwrap().pending.unwrap().pull, no);
     // Once the first is handled, the next press is refused for its pull
     // request, not for the one in hand.
