@@ -687,10 +687,46 @@ pub enum Press {
     /// Close an extra milestone between next and the backlog that holds no
     /// issues: one from before industry kept three, which it leaves alone.
     Drop { milestone: u64 },
-    /// Release a patch of the current milestone.
-    Patch,
+    /// Release a patch of the current milestone. `version` is the one the
+    /// person was shown, in full.
+    Patch {
+        #[serde(default)]
+        version: Option<String>,
+    },
     /// Release the next milestone, a minor.
-    Release,
+    Release {
+        #[serde(default)]
+        version: Option<String>,
+    },
+}
+
+impl Press {
+    fn releases(&self) -> bool {
+        matches!(self, Press::Patch { .. } | Press::Release { .. })
+    }
+
+    /// Whether it releases and names no version the person was shown.
+    pub fn names_no_version(&self) -> bool {
+        matches!(
+            self,
+            Press::Patch { version: None } | Press::Release { version: None }
+        )
+    }
+}
+
+/// Whether the version the person was `shown` is the one that a release makes
+/// `now`, or what they are told. A press that names none is not held to it.
+fn same_version(shown: Option<&str>, now: &str) -> Result<(), String> {
+    let Some(shown) = shown else { return Ok(()) };
+    let shown = Version::parse(shown).map(|v| v.to_string());
+    if shown.as_deref() == Some(now) {
+        return Ok(());
+    }
+    // Said back only when it is a version, never as a text of any kind.
+    let shown = shown.as_deref().unwrap_or("another version");
+    Err(format!(
+        "The page showed {shown}, but {now} waits to be released. Load the page again."
+    ))
 }
 
 /// Where a pull goes: `"current"`, `"next"`, or `{"milestone": 7}`, any
@@ -1588,14 +1624,14 @@ pub async fn press(
     if setup.mode != settings::Milestones::Industry {
         return Err(conflict("a person keeps this factory's milestones by hand"));
     }
-    if matches!(what, Press::Patch | Press::Release) && setup.release.is_none() {
+    if what.releases() && setup.release.is_none() {
         return Err(conflict(
             "this factory has no [release] settings, so it makes no releases",
         ));
     }
     let tags = gh.tags().await.map_err(failed)?;
     let standing = ms::standing(&tags);
-    if matches!(what, Press::Patch | Press::Release) && matches!(standing, Standing::Pre(_)) {
+    if what.releases() && matches!(standing, Standing::Pre(_)) {
         return Err(conflict(
             "the project makes its own releases: its milestones follow its tags",
         ));
@@ -1655,7 +1691,7 @@ pub async fn press(
                 .map_err(|f| stopped(f, false))?;
             Ok(Pressed::said(format!("{} is dropped", m.title)))
         }
-        Press::Patch | Press::Release => {
+        Press::Patch { version: shown } | Press::Release { version: shown } => {
             let Some(release) = &setup.release else {
                 unreachable!("refused above")
             };
@@ -1669,7 +1705,7 @@ pub async fn press(
                     p.version, p.pull
                 )));
             }
-            let (version, kind, holds, title) = if *what == Press::Patch {
+            let (version, kind, holds, title) = if matches!(what, Press::Patch { .. }) {
                 let patch = standing.patch().ok_or_else(|| {
                     conflict("there is no release yet: the first one is the next milestone's")
                 })?;
@@ -1691,6 +1727,7 @@ pub async fn press(
                 let holds = gh.closed_held(m.number).await.map_err(failed)?;
                 (v, kind, holds, m.title.clone())
             };
+            same_version(shown.as_deref(), &version.to_string()).map_err(conflict)?;
             let by = Who {
                 who: as_person,
                 login,

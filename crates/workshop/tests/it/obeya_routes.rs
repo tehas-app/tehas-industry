@@ -5651,7 +5651,7 @@ async fn the_answer_press_says_why_not() {
         (
             Err(AnswerFault::Failed("exit 1".to_owned())),
             502,
-            tc::NOT_KEPT,
+            tc::MAYBE_KEPT,
         ),
         (Err(AnswerFault::Unknown), 504, tc::ANSWER_UNKNOWN),
     ] {

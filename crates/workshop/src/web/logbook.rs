@@ -35,8 +35,29 @@ struct Begun;
 
 /// `r`, the refusal of a press that may have written something.
 pub(super) fn begun(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
+    r.extensions_mut().remove::<Untouched>();
     r.extensions_mut().insert(Begun);
     r
+}
+
+/// Marks the answer of a press that failed and surely wrote nothing. It
+/// stays in the server.
+#[derive(Clone, Copy)]
+struct Untouched;
+
+/// The answer of a press that failed before it wrote anything.
+pub(super) fn untouched(status: StatusCode, why: &str) -> Box<Response<Out>> {
+    wrote_nothing(refuse(status, why))
+}
+
+/// `r` as said before a press wrote anything.
+pub(super) fn wrote_nothing(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
+    r.extensions_mut().insert(Untouched);
+    r
+}
+
+pub(super) fn is_untouched(r: &Response<Out>) -> bool {
+    r.extensions().get::<Untouched>().is_some()
 }
 
 /// The refusal `r` as said to the person: as it is, or as
@@ -51,7 +72,8 @@ pub(super) async fn as_said(r: Box<Response<Out>>) -> Box<Response<Out>> {
 /// The refusal `r` as said after something was written: a 502 in place of
 /// anything below 500 and of a 503, for a page reads those as "nothing was
 /// done".
-pub(super) async fn after_writing(r: Box<Response<Out>>) -> Box<Response<Out>> {
+pub(super) async fn after_writing(mut r: Box<Response<Out>>) -> Box<Response<Out>> {
+    r.extensions_mut().remove::<Untouched>();
     let status = r.status();
     if status == StatusCode::UNAUTHORIZED {
         return refuse(StatusCode::BAD_GATEWAY, SIGNED_OUT);
@@ -59,9 +81,18 @@ pub(super) async fn after_writing(r: Box<Response<Out>>) -> Box<Response<Out>> {
     if !status.is_client_error() && status != StatusCode::SERVICE_UNAVAILABLE {
         return r;
     }
-    let why = refusal(*r).await;
-    let why = why["error"].as_str().unwrap_or(POSTED_UNSEEN);
-    refuse(StatusCode::BAD_GATEWAY, why)
+    with_status(*r, StatusCode::BAD_GATEWAY, POSTED_UNSEEN).await
+}
+
+/// The refusal `r` as one of `status`, with its sentence, or with `or` when
+/// it has none.
+pub(super) async fn with_status(
+    r: Response<Out>,
+    status: StatusCode,
+    or: &str,
+) -> Box<Response<Out>> {
+    let why = refusal(r).await;
+    refuse(status, why["error"].as_str().unwrap_or(or))
 }
 
 /// The box's text and its key, read from the press.
@@ -180,7 +211,11 @@ impl App {
         // and so does the answer of a press.
         if let Some(r) = self.press_gate(&a.person, f).await {
             let r = Box::new(r);
-            return Err(if posted { after_writing(r).await } else { r });
+            return Err(if posted {
+                after_writing(r).await
+            } else {
+                wrote_nothing(r)
+            });
         }
         if !posted {
             self.log_once(t, setup, n, &a.person, &c).await?;
@@ -271,7 +306,7 @@ impl App {
         tokio::task::spawn_blocking(move || store.claim(&f, n, &login, &key, now(), peek))
             .await
             .unwrap_or_else(|_| Err("store: the comment key was not read".to_owned()))
-            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))
+            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))
     }
 }
 

@@ -242,14 +242,16 @@ async fn the_socket_answers_as_the_people_s_address_did() {
     }
 }
 
-/// The agent's socket has the queue and nothing else. The program's reads
-/// the queue for a person, as the chat draws it, and moves nothing.
+/// The agent's socket has the queue and nothing else. The program's
+/// reads and moves the queue for a person, and never as millwright.
 #[tokio::test]
-async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_moves_nothing() {
+async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people() {
     let w = Workshop::with(Some(own_uid()), Some(own_uid())).await;
     let queue = workshop::mill_queue(FACTORY);
     let people = format!("/api/{FACTORY}/queue");
     let say = format!("/v1/f/{FACTORY}/say");
+    let presses = ["milestones", "ticket/9/act", "waits", "control"];
+    let presses = presses.map(|p| format!("/v1/f/{FACTORY}/{p}"));
     let passed = format!("/v1/public{people}");
     let theirs = ["hello", "status", "usage", "live", "known", "activity"];
     let theirs = theirs.iter().chain(&["line", "factories", "annexes"]);
@@ -261,13 +263,16 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_moves_nothing(
     for (socket, method, path) in theirs.chain([
         ("mill.sock", "GET", "/v1/public/host/bridge.json"),
         ("mill.sock", "POST", say.as_str()),
+        ("mill.sock", "POST", presses[0].as_str()),
+        ("mill.sock", "POST", presses[1].as_str()),
+        ("mill.sock", "POST", presses[2].as_str()),
+        ("mill.sock", "POST", presses[3].as_str()),
         ("mill.sock", "POST", &passed),
         ("ui.sock", "GET", &passed),
         ("ui.sock", "POST", &passed),
         ("mill.sock", "GET", &people),
         ("mill.sock", "PUT", &queue),
         ("mill.sock", "DELETE", &queue),
-        ("ui.sock", "POST", &queue),
         ("ui.sock", "PUT", &queue),
         ("ui.sock", "DELETE", &queue),
         ("ui.sock", "POST", &people),
@@ -276,7 +281,11 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_moves_nothing(
         let (status, body) = w.on(socket, method, path, &headers, &pin(10)).await;
         assert_eq!(status, 404, "{socket} {method} {path}: {body}");
     }
+    // The program's moves it for an operator alone, whom this handle does not
+    // name, and never for millwright.
     let headers = [("host", "x"), ("x-industry-person", HANDLE)];
+    let (status, body) = w.on("ui.sock", "POST", &queue, &headers, &pin(10)).await;
+    assert_eq!(status, 403, "{body}");
     let read = w.on("ui.sock", "GET", &queue, &headers, "").await;
     assert_eq!(read.0, 200, "{read:?}");
     assert_eq!(read, w.agent(FACTORY, "GET", "").await);

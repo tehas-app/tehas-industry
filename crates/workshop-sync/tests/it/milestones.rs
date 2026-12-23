@@ -63,6 +63,10 @@ fn made(title: impl Into<String>) -> Wrote {
     }
 }
 
+/// The presses that release, as a page sends them that names no version.
+const PATCH: Press = Press::Patch { version: None };
+const RELEASE: Press = Press::Release { version: None };
+
 /// `alice`'s press.
 async fn pressed(
     r: &Repo,
@@ -178,15 +182,13 @@ async fn a_project_without_a_release_tag_starts_at_0_1() {
     r.clear();
     keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
     assert!(r.wrote().is_empty(), "{:?}", r.wrote());
-    let patch = pressed(&r, &setup(true), &s, &Press::Patch, 1150).await;
+    let patch = pressed(&r, &setup(true), &s, &PATCH, 1150).await;
     assert!(
         matches!(patch, Err(Refused::Conflict(ref w)) if w.contains("no release yet")),
         "{patch:?}"
     );
     // The first release press makes 0.1.0.
-    pressed(&r, &setup(true), &s, &Press::Release, 1200)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1200).await.unwrap();
     let bumps = r.bumps();
     let [(_, branch, bump_title, _)] = bumps.as_slice() else {
         panic!("{bumps:?}");
@@ -252,7 +254,7 @@ async fn a_prerelease_makes_its_minor_current_and_offers_no_release_press() {
     assert!(got.own_releases);
     assert_eq!(got.buttons, Buttons::default());
     r.clear();
-    for p in [Press::Patch, Press::Release] {
+    for p in [PATCH, RELEASE] {
         let got = pressed(&r, &setup(true), &s, &p, 1100).await;
         assert!(
             matches!(got, Err(Refused::Conflict(ref w)) if w.contains("its own releases")),
@@ -459,9 +461,7 @@ async fn a_major_a_person_made_is_left_alone() {
     .await;
     assert!(matches!(refused, Err(Refused::Conflict(_))), "{refused:?}");
     // The release of the next one is a minor.
-    pressed(&r, &setup(true), &s, &Press::Release, 1100)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1100).await.unwrap();
     let kept = s.releases("acme-web").unwrap().pending.unwrap();
     assert_eq!((kept.version.as_str(), kept.kind), ("0.10.0", Kind::Minor));
 }
@@ -472,9 +472,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
     let s = store(&d);
     let r = project();
     let base = r.world.head("main").unwrap();
-    let said = pressed(&r, &setup(true), &s, &Press::Patch, 1000)
-        .await
-        .unwrap();
+    let said = pressed(&r, &setup(true), &s, &PATCH, 1000).await.unwrap();
     let no = pull(&r);
     assert!(said.said.contains(&format!("#{no}")), "{said:?}");
     let wrote = r.wrote();
@@ -508,16 +506,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
     assert_eq!(kept.pressed_by, "alice");
     assert_eq!(kept.head.as_deref(), Some(r.head_of(no).as_str()));
     // Nothing merges on its own, and a second press waits for the first.
-    let again = press(
-        &r.sites(),
-        &setup(true),
-        &s,
-        BOB,
-        key(BOB),
-        &Press::Patch,
-        1001,
-    )
-    .await;
+    let again = press(&r.sites(), &setup(true), &s, BOB, key(BOB), &PATCH, 1001).await;
     assert!(
         matches!(again, Err(Refused::Conflict(ref w)) if w.contains(&format!("#{no}"))),
         "{again:?}"
@@ -541,7 +530,7 @@ async fn a_press_during_a_pass_is_kept() {
         let (r2, s2) = (r.clone(), Arc::clone(&s));
         let rt = tokio::runtime::Handle::current();
         r.before("board", 1, move || {
-            rt.block_on(pressed(&r2, &setup(true), &s2, &Press::Patch, 1100))
+            rt.block_on(pressed(&r2, &setup(true), &s2, &PATCH, 1100))
                 .unwrap();
         });
     }
@@ -569,7 +558,7 @@ async fn two_presses_at_once_open_one_bump() {
     // A press in hand: the next one is refused for it and opens nothing.
     {
         let _press = s.pressing("acme-web").unwrap();
-        let got = pressed(&r, &at, &s, &Press::Patch, 999).await;
+        let got = pressed(&r, &at, &s, &PATCH, 999).await;
         assert!(
             matches!(got, Err(Refused::Conflict(ref w)) if w.contains("another release press")),
             "{got:?}"
@@ -580,8 +569,8 @@ async fn two_presses_at_once_open_one_bump() {
     // in hand or, when the first is already handled, for its pull request.
     let sites = r.sites();
     let (a, b) = tokio::join!(
-        pressed(&r, &at, &s, &Press::Patch, 1000),
-        press(&sites, &at, &s, BOB, key(BOB), &Press::Release, 1000),
+        pressed(&r, &at, &s, &PATCH, 1000),
+        press(&sites, &at, &s, BOB, key(BOB), &RELEASE, 1000),
     );
     assert_eq!(r.bumps().len(), 1, "{a:?} {b:?}");
     let no = pull(&r);
@@ -593,16 +582,7 @@ async fn two_presses_at_once_open_one_bump() {
     assert_eq!(s.releases("acme-web").unwrap().pending.unwrap().pull, no);
     // Once the first is handled, the next press is refused for its pull
     // request, not for the one in hand.
-    let again = press(
-        &r.sites(),
-        &setup(true),
-        &s,
-        BOB,
-        key(BOB),
-        &Press::Release,
-        1001,
-    )
-    .await;
+    let again = press(&r.sites(), &setup(true), &s, BOB, key(BOB), &RELEASE, 1001).await;
     assert!(
         matches!(again, Err(Refused::Conflict(ref w)) if w.contains(&format!("#{no}"))),
         "{again:?}"
@@ -616,7 +596,7 @@ async fn the_minor_waits_for_its_open_issues() {
     for n in [51, 52, 53] {
         r.ticket(n, "feat: open", Some(2), None);
     }
-    let got = pressed(&r, &setup(true), &store(&d), &Press::Release, 1000).await;
+    let got = pressed(&r, &setup(true), &store(&d), &RELEASE, 1000).await;
     assert!(
         matches!(got, Err(Refused::Conflict(ref w)) if w.contains("3 open issues")),
         "{got:?}"
@@ -630,9 +610,7 @@ async fn the_tag_follows_a_merge_after_a_restart() {
     let r = project();
     {
         let s = store(&d);
-        pressed(&r, &setup(true), &s, &Press::Release, 1000)
-            .await
-            .unwrap();
+        pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     }
     // Workshop restarts: a new store on the same file. Meanwhile a person
     // merged the pull request.
@@ -685,9 +663,7 @@ async fn a_pull_request_closed_unmerged_tags_nothing_and_the_next_press_opens_an
     let d = dir("closed");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &PATCH, 1000).await.unwrap();
     let first = pull(&r);
     r.close_pull(first);
     let got = keep(&r.sites(), &setup(true), &s, 2000).await.unwrap();
@@ -696,9 +672,7 @@ async fn a_pull_request_closed_unmerged_tags_nothing_and_the_next_press_opens_an
     assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
     // The same version can be pressed again: a new pull request on the
     // same branch, which the bump's own left commit is moved from.
-    let said = pressed(&r, &setup(true), &s, &Press::Patch, 2100)
-        .await
-        .unwrap();
+    let said = pressed(&r, &setup(true), &s, &PATCH, 2100).await.unwrap();
     let second = pull(&r);
     assert_ne!(second, first);
     assert!(said.said.contains(&format!("#{second}")), "{said:?}");
@@ -720,7 +694,7 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     // The milestones are still there, and an epic can still be pulled in.
     assert!(got.current.is_some() && got.next.is_some() && got.backlog.is_some());
     assert_eq!(got.epics.len(), 1);
-    for p in [Press::Patch, Press::Release] {
+    for p in [PATCH, RELEASE] {
         let got = pressed(&r, &setup(false), &s, &p, 1000).await;
         assert!(
             matches!(got, Err(Refused::Conflict(ref w)) if w.contains("[release]")),
@@ -792,8 +766,13 @@ fn the_view_shows_epics_in_neither_and_each_milestone_s_own() {
 #[test]
 fn a_press_reads_as_the_page_sends_it() {
     let p = |s: &str| serde_json::from_str::<Press>(s);
-    assert_eq!(p(r#"{"action":"patch"}"#).unwrap(), Press::Patch);
-    assert_eq!(p(r#"{"action":"release"}"#).unwrap(), Press::Release);
+    assert_eq!(p(r#"{"action":"patch"}"#).unwrap(), PATCH);
+    assert_eq!(p(r#"{"action":"release"}"#).unwrap(), RELEASE);
+    let version = Some("0.11.0".to_owned());
+    assert_eq!(
+        p(r#"{"action":"release","version":"0.11.0"}"#).unwrap(),
+        Press::Release { version }
+    );
     assert_eq!(
         p(r#"{"action":"pull","epic":4,"into":"current"}"#).unwrap(),
         Press::Pull {
@@ -807,6 +786,8 @@ fn a_press_reads_as_the_page_sends_it() {
         r#"{"action":"pull","epic":4,"into":"later"}"#,
         r#"{"action":"major","confirm":"1.0.0"}"#,
         r#"{"action":"plan"}"#,
+        r#"{"action":"patch","version":11}"#,
+        r#"{"action":"drop","milestone":4,"version":"0.11.0"}"#,
         r#"{}"#,
     ] {
         assert!(p(bad).is_err(), "{bad}");
@@ -1144,8 +1125,8 @@ async fn kept_by_hand_a_pass_only_reads() {
         assert!(workshop_sync::obeya::releases_of(&got).is_none());
     }
     for p in [
-        Press::Patch,
-        Press::Release,
+        PATCH,
+        RELEASE,
         Press::Drop { milestone: 1 },
         Press::Pull {
             epic: 40,
@@ -2043,9 +2024,7 @@ async fn prepare_then_release_merges_the_bump_as_the_person_and_the_pass_tags_it
         refused,
         Err(Refused::Conflict("Prepare the release first.".into()))
     );
-    let pressed_minor = pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    let pressed_minor = pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     let p = pressed_minor.pending.unwrap();
     let no = pull(&r);
     assert_eq!(
@@ -2114,9 +2093,7 @@ async fn a_bump_pushed_to_since_it_was_prepared_is_refused_by_the_gate() {
     let d = dir("pushed");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     r.push_to("release-v0.10.0");
     let refused = released(&r, &setup(true), &s, Kind::Minor).await;
     assert_eq!(
@@ -2135,9 +2112,7 @@ async fn a_head_moved_since_the_gate_is_a_conflict() {
     let d = dir("moved");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     let r2 = r.clone();
     r.before("code_host_writes", 1, move || {
         r2.push_to("release-v0.10.0");
@@ -2159,9 +2134,7 @@ async fn checks_pending_or_failed_refuse_the_release() {
     let d = dir("checks");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     let head = r.head_of(pull(&r));
     r.check(&head, None);
     let checks = Err(Refused::Conflict(
@@ -2195,7 +2168,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     let s = store(&d);
     let r = project();
     r.world.push("release-v0.9.3", "release v0.9.3", BOB);
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
+    pressed(&r, &setup(true), &s, &PATCH, 1000)
         .await
         .expect("taken over");
     assert_eq!(r.bumps().len(), 1);
@@ -2204,7 +2177,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     let s = store(&held);
     let r = project();
     r.world.push("release-v0.9.3", "bob's own work", BOB);
-    let got = pressed(&r, &setup(true), &s, &Press::Patch, 1000).await;
+    let got = pressed(&r, &setup(true), &s, &PATCH, 1000).await;
     assert!(
         matches!(&got, Err(Refused::Failed(w)) if w.contains("release-v0.9.3")),
         "{got:?}"
@@ -2217,7 +2190,7 @@ async fn a_same_shape_branch_is_taken_over_and_any_other_refused() {
     r.world
         .clone()
         .change(90, "release-v0.9.3", |c| c.title("bob's"));
-    let got = pressed(&r, &setup(true), &s, &Press::Patch, 1000).await;
+    let got = pressed(&r, &setup(true), &s, &PATCH, 1000).await;
     assert!(
         matches!(&got, Err(Refused::Failed(w)) if w.contains("open pull request")),
         "{got:?}"
@@ -2233,18 +2206,14 @@ async fn prepare_pressed_twice_answers_the_open_pull_request() {
     let d = dir("twice");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &PATCH, 1000).await.unwrap();
     let first = pull(&r);
     s.update_releases("acme-web", |k| {
         k.pending = None;
         Ok(())
     })
     .unwrap();
-    pressed(&r, &setup(true), &s, &Press::Patch, 1001)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &PATCH, 1001).await.unwrap();
     assert_eq!(r.pulls(), vec![first]);
     assert_eq!(s.releases("acme-web").unwrap().pending.unwrap().pull, first);
 }
@@ -2256,9 +2225,7 @@ async fn a_tag_on_the_same_commit_is_done_and_on_another_is_said() {
     let d = dir("tag-there");
     let s = store(&d);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     let sha = r.merge(pull(&r));
     r.world
         .clone()
@@ -2269,9 +2236,7 @@ async fn a_tag_on_the_same_commit_is_done_and_on_another_is_said() {
     let held = dir("tag-elsewhere");
     let s = store(&held);
     let r = project();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     let older = r.world.head("main").unwrap();
     r.merge(pull(&r));
     r.world.clone().tag("v0.10.0", &older);
@@ -2329,9 +2294,7 @@ async fn a_signed_out_press_is_read_from_the_outcome() {
                     .await
                     .map(|_| ())
             }
-            "prepare" => pressed(&r, &at, &s, &Press::Release, 1000)
-                .await
-                .map(|_| ()),
+            "prepare" => pressed(&r, &at, &s, &RELEASE, 1000).await.map(|_| ()),
             "release" => {
                 let p = Pending {
                     version: "0.10.0".into(),
@@ -2400,13 +2363,13 @@ async fn a_press_that_may_have_begun_is_no_failure_of_nothing() {
         ),
         (
             "bump",
-            &Press::Release,
+            &RELEASE,
             Box::new(move |s| s.on(propose, lost)),
             Some(false),
         ),
         (
             "bump",
-            &Press::Release,
+            &RELEASE,
             Box::new(move |s| s.on(propose, Fault::Timeout)),
             None,
         ),
@@ -2419,14 +2382,14 @@ async fn a_press_that_may_have_begun_is_no_failure_of_nothing() {
         ),
         (
             "bump",
-            &Press::Release,
+            &RELEASE,
             Box::new(move |s| s.on(propose, Fault::Malformed)),
             Some(false),
         ),
         // The branch and its commit are made, and the pull request is not.
         (
             "half",
-            &Press::Patch,
+            &PATCH,
             Box::new(move |s| s.when(propose, 1, |w| w.forget_branch("main"))),
             Some(false),
         ),
@@ -2445,6 +2408,43 @@ async fn a_press_that_may_have_begun_is_no_failure_of_nothing() {
         };
         assert_eq!(is, begun, "{i} {what}: {got:?}");
     }
+}
+
+/// A release that names the version the person was shown is made for that one
+/// alone, and compared within its own kind. Refused, it writes nothing.
+#[tokio::test]
+async fn a_release_is_of_the_version_that_was_shown() {
+    let r = project();
+    let d = dir("shown");
+    let s = store(&d);
+    let patch = |version: &str| Press::Patch {
+        version: Some(version.to_owned()),
+    };
+    let release = |version: &str| Press::Release {
+        version: Some(version.to_owned()),
+    };
+    let before = r.world.wrote().len();
+    for (press, shown, now) in [
+        (patch("0.9.2"), "0.9.2", "0.9.3"),
+        (patch("0.10.0"), "0.10.0", "0.9.3"),
+        (release("0.9.3"), "0.9.3", "0.10.0"),
+        (release("0.10"), "another version", "0.10.0"),
+        (release(""), "another version", "0.10.0"),
+        (release("<b>soon</b>"), "another version", "0.10.0"),
+    ] {
+        let got = pressed(&r, &setup(true), &s, &press, 1000).await;
+        let says = format!(
+            "The page showed {shown}, but {now} waits to be released. Load the page again."
+        );
+        assert_eq!(got.unwrap_err(), Refused::Conflict(says), "{press:?}");
+    }
+    assert_eq!(r.world.wrote().len(), before);
+    assert!(s.releases("acme-web").unwrap().pending.is_none());
+    pressed(&r, &setup(true), &s, &release("0.10.0"), 1000)
+        .await
+        .unwrap();
+    let pending = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!(pending.version, "0.10.0");
 }
 
 /// [`project`] on `r`'s World, with an open bump of 0.10.0 opened by the
@@ -2783,9 +2783,7 @@ async fn the_requests_of_a_pass_are_pinned() {
     // closed tickets; no write.
     assert_eq!(pass(&before), (2, 1, 3, 0));
     // With a bump pending, its pull request and its checks besides.
-    pressed(&r, &setup(true), &s, &Press::Patch, 1150)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &PATCH, 1150).await.unwrap();
     let before = r.handles_made();
     keep(&r.sites(), &setup(true), &s, 1200).await.unwrap();
     assert_eq!(pass(&before), (2, 3, 3, 0));
@@ -3014,7 +3012,7 @@ async fn a_press_and_the_pass_at_once_open_one_bump() {
     let at = rolling();
     let sites = r.sites();
     let (got, pass) = tokio::join!(
-        pressed(&r, &at, &s, &Press::Release, 1100),
+        pressed(&r, &at, &s, &RELEASE, 1100),
         keep(&sites, &at, &s, 1100),
     );
     assert!(pass.is_ok(), "{pass:?}");
@@ -3072,9 +3070,7 @@ async fn a_person_may_prepare_a_declined_release() {
     keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
     r.close_pull(pull(&r));
     keep(&r.sites(), &rolling(), &s, 1100).await.unwrap();
-    let said = pressed(&r, &rolling(), &s, &Press::Release, 1200)
-        .await
-        .unwrap();
+    let said = pressed(&r, &rolling(), &s, &RELEASE, 1200).await.unwrap();
     let second = pull(&r);
     assert!(said.said.contains(&format!("#{second}")), "{said:?}");
     let p = s.releases("acme-web").unwrap().pending.unwrap();
@@ -3131,9 +3127,7 @@ async fn a_person_s_patch_is_not_held_to_an_empty_current() {
     let s = store(&d);
     let r = project();
     r.ticket(8, "fix: open still", Some(1), None);
-    pressed(&r, &setup(true), &s, &Press::Patch, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &PATCH, 1000).await.unwrap();
     released(&r, &setup(true), &s, Kind::Patch).await.unwrap();
     assert!(!r.wrote().iter().any(|w| matches!(w, Wrote::Closed { .. })));
 }
@@ -3188,9 +3182,7 @@ async fn a_person_s_minor_is_released_as_today_while_roll_is_off() {
     let d = dir("roll-off-person-minor");
     let s = store(&d);
     let r = finished();
-    pressed(&r, &setup(true), &s, &Press::Release, 1000)
-        .await
-        .unwrap();
+    pressed(&r, &setup(true), &s, &RELEASE, 1000).await.unwrap();
     // A ticket is put in 0.10 after a person prepared it.
     r.ticket(60, "feat: late", Some(2), None);
     released(&r, &setup(true), &s, Kind::Minor).await.unwrap();

@@ -1,7 +1,8 @@
 //! The calls of the program's socket, held to the client that asks them:
 //! each call the pinned Interface's client can make is answered by the
 //! router or stands on [`NOT_SERVED`] with its ticket, never both, and the
-//! router has no call that the client does not make.
+//! router has no call that the client does not make, but for those on
+//! [`AHEAD`].
 //!
 //! What the client asks is read off a socket it calls, not off a list, and
 //! whether a call is answered is asked of the router itself.
@@ -33,6 +34,19 @@ const NOT_SERVED: &[(&str, &str)] = &[
     ("26 people exchange", "tehas-app/tehas-interface#115"),
     ("28 people sign-out", "tehas-app/tehas-interface#115"),
 ];
+
+/// The lines of the router that the pinned client does not ask yet, each with
+/// the ticket it was made for. The pin that brings the client's functions
+/// takes them off, and puts the functions into [`every_call`].
+const AHEAD: &[(&str, &str, &str)] = &[
+    ("POST", "/v1/f/{f}/milestones", TICKET),
+    ("POST", "/v1/f/{f}/ticket/{n}/act", TICKET),
+    ("POST", "/v1/f/{f}/say", TICKET),
+    ("POST", "/v1/f/{f}/waits", TICKET),
+    ("POST", "/v1/f/{f}/queue", TICKET),
+    ("POST", "/v1/f/{f}/control", TICKET),
+];
+const TICKET: &str = "tehas-app/tehas-interface#115";
 
 const HANDLE: &str = "handle-made-up";
 const WINDOW: &str = "w0123456789abcdef01234567";
@@ -209,11 +223,13 @@ fn is_of((method, pattern): &(String, String), a: &Asked) -> bool {
 }
 
 /// What is wrong between the client's calls, each with whether the router
-/// answers it, the router's lines and the calls named as not served.
+/// answers it, the router's lines, the calls named as not served and the lines
+/// named as ahead of the client.
 fn wrong(
     calls: &[(Asked, bool)],
     routes: &[(String, String)],
     not_served: &[(&str, &str)],
+    ahead: &[(&str, &str, &str)],
 ) -> Vec<String> {
     let mut out = Vec::new();
     for (a, answered) in calls {
@@ -231,20 +247,36 @@ fn wrong(
         if !calls.iter().any(|(a, _)| a.name == *name) {
             out.push(format!("{name}: named, and no call of the client"));
         }
-        let number = ticket
-            .strip_prefix("tehas-app/")
-            .and_then(|t| t.split_once('#'))
-            .map(|(_, n)| n);
-        if number.is_none_or(|n| n.parse::<u64>().is_err()) {
+        if !is_ticket(ticket) {
             out.push(format!("{name}: named without its ticket"));
         }
     }
     for r in routes {
-        if !calls.iter().any(|(a, _)| is_of(r, a)) {
-            out.push(format!("{} {}: the client never asks it", r.0, r.1));
+        let asked = calls.iter().any(|(a, _)| is_of(r, a));
+        let named = ahead.iter().any(|(m, p, _)| (*m, *p) == (&r.0, &r.1));
+        match (asked, named) {
+            (false, false) => out.push(format!("{} {}: the client never asks it", r.0, r.1)),
+            (true, true) => out.push(format!("{} {}: asked, and named as ahead", r.0, r.1)),
+            _ => {}
+        }
+    }
+    for (method, path, ticket) in ahead {
+        if !routes.iter().any(|r| (&*r.0, &*r.1) == (*method, *path)) {
+            out.push(format!("{method} {path}: named as ahead, and no line"));
+        }
+        if !is_ticket(ticket) {
+            out.push(format!("{method} {path}: named without its ticket"));
         }
     }
     out
+}
+
+fn is_ticket(name: &str) -> bool {
+    let number = name
+        .strip_prefix("tehas-app/")
+        .and_then(|t| t.split_once('#'))
+        .map(|(_, n)| n);
+    number.is_some_and(|n| n.parse::<u64>().is_ok())
 }
 
 #[tokio::test]
@@ -257,7 +289,7 @@ async fn every_call_of_the_client_is_answered_or_named() {
         let answered = is_answered(&w.socket, &a).await;
         calls.push((a, answered));
     }
-    let wrong = wrong(&calls, &routes(), NOT_SERVED);
+    let wrong = wrong(&calls, &routes(), NOT_SERVED, AHEAD);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
@@ -290,19 +322,19 @@ fn a_call_on_neither_list_or_on_both_is_told() {
     let get = [line("GET", "/v1/f/{f}/queue")];
     let named = [("23 move", ticket)];
     let none: [&str; 0] = [];
-    assert_eq!(wrong(&calls, &get, &named), none);
+    assert_eq!(wrong(&calls, &get, &named, &[]), none);
 
     assert_eq!(
-        wrong(&calls, &get, &[]),
+        wrong(&calls, &get, &[], &[]),
         ["23 move: neither answered nor named"]
     );
     assert_eq!(
-        wrong(&calls, &get, &[("23 move", "later")]),
+        wrong(&calls, &get, &[("23 move", "later")], &[]),
         ["23 move: named without its ticket"]
     );
     let gone = [("23 move", ticket), ("99 gone", ticket)];
     assert_eq!(
-        wrong(&calls, &get, &gone),
+        wrong(&calls, &get, &gone, &[]),
         ["99 gone: named, and no call of the client"]
     );
     let both = [
@@ -310,17 +342,38 @@ fn a_call_on_neither_list_or_on_both_is_told() {
         line("POST", "/v1/f/{f}/queue"),
     ];
     assert_eq!(
-        wrong(&calls, &both, &named),
+        wrong(&calls, &both, &named, &[]),
         Vec::<String>::new(),
         "a line is held to the client; whether it answers, the router says"
     );
     let served = [(read.clone(), true), (press, true)];
     assert_eq!(
-        wrong(&served, &both, &named),
+        wrong(&served, &both, &named, &[]),
         ["23 move: answered, and named as not served"]
     );
     assert_eq!(
-        wrong(&[(read, true)], &both, &[]),
+        wrong(&[(read.clone(), true)], &both, &[], &[]),
         ["POST /v1/f/{f}/queue: the client never asks it"]
+    );
+    let both_ahead = [("POST", "/v1/f/{f}/queue", ticket)];
+    assert_eq!(
+        wrong(&[(read.clone(), true)], &both, &[], &both_ahead),
+        none
+    );
+    assert_eq!(
+        wrong(&served, &both, &[], &both_ahead),
+        ["POST /v1/f/{f}/queue: asked, and named as ahead"]
+    );
+    assert_eq!(
+        wrong(
+            &[(read, true)],
+            &get,
+            &[],
+            &[("POST", "/v1/f/{f}/queue", "later")]
+        ),
+        [
+            "POST /v1/f/{f}/queue: named as ahead, and no line",
+            "POST /v1/f/{f}/queue: named without its ticket"
+        ]
     );
 }

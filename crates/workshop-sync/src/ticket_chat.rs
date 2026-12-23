@@ -449,6 +449,10 @@ pub const ANSWERS_UNREAD: &str =
     "The factory's features have not been read yet. Try again in a minute.";
 /// What the answer press says when the factory did not keep the answer.
 pub const NOT_KEPT: &str = "The factory could not keep the answer. Try again.";
+/// What the answer press says when the factory's command failed with no
+/// outcome that reads: the answer may have been recorded.
+pub const MAYBE_KEPT: &str = "It is not known whether the factory has the answer. Look at the \
+     ticket before you press again.";
 
 /// The answer press of industry 2.0 (tehas-obeya#61): `{"issue", "choice",
 /// "text"?, "by"}`, with a `kind` of `answer` allowed beside them. A route
