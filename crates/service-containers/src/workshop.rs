@@ -805,14 +805,7 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
         "clone the settings"
     };
     let mut steps = vec![put(&git_helper())?];
-    for (name, text) in git_files(token)? {
-        steps.push(put(&Put {
-            path: format!("{PULL_ADAPTER}/{name}"),
-            owner: USER,
-            mode: "0600",
-            text,
-        })?);
-    }
+    steps.extend(pull_files_steps(token)?);
     if !stands {
         steps.push(user_step(
             &format!("clear {new}, where a clone that was cut is left"),
@@ -839,6 +832,34 @@ pub fn settings_steps(origin: &str, name: &str, token: &str, stands: bool) -> Bu
         )?);
     }
     Ok(steps)
+}
+
+/// The token `token` in the two files of [`PULL_ADAPTER`] that git's
+/// helper reads, the workshop's user's alone.
+fn pull_files_steps(token: &str) -> Built<Vec<Step>> {
+    git_files(token)?
+        .into_iter()
+        .map(|(name, text)| {
+            put(&Put {
+                path: format!("{PULL_ADAPTER}/{name}"),
+                owner: USER,
+                mode: "0600",
+                text,
+            })
+        })
+        .collect()
+}
+
+/// Whether both files of [`PULL_ADAPTER`] that git's helper reads are there
+/// and not empty.
+fn pull_files_there<R: Runner>(r: &R) -> Built<bool> {
+    for name in port_site::entry::GIT_FILES {
+        let at = format!("{PULL_ADAPTER}/{name}");
+        if !machine::holds(r, ON, &root(&["test", "-s", &at])?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A token that reads the files of the settings repository `name` and
@@ -909,6 +930,7 @@ fn settings_checkout<R: Runner>(
         }
         if has == hosts {
             say("the settings checkout: already there");
+            pull_files(r, name, say).map_err(Stop::Failed)?;
             return Ok(Checkout {
                 moved: false,
                 at_hosts: true,
@@ -951,6 +973,28 @@ fn settings_checkout<R: Runner>(
             })
         }
     }
+}
+
+/// The settings pull's own files for a checkout that needs no pull of this
+/// run, when they are not there: a checkout that 2.1 made has none, since
+/// its pull kept its login elsewhere, and the workshop writes them only once
+/// it serves. The run starts the pull before that, so without them its first
+/// pull failed with no credential (tehas-app/tehas-industry#3171). A token
+/// that cannot be minted is said, and the run goes on: the workshop writes
+/// the files once it serves, and the timer pulls again.
+fn pull_files<R: Runner>(r: &R, name: &str, say: &mut impl FnMut(&str)) -> Built<()> {
+    if pull_files_there(r)? {
+        return Ok(());
+    }
+    let written =
+        settings_token(r, name).and_then(|token| run_steps(r, &pull_files_steps(&token)?, say));
+    if let Err(e) = written {
+        say(&format!(
+            "the settings pull has no token in {PULL_ADAPTER} until the workshop writes one: {e}; \
+             {MINT_PACE}, and sudo industry workshop create tries it again"
+        ));
+    }
+    Ok(())
 }
 
 /// What a person who runs the command again needs to know of the token it

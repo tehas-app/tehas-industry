@@ -1247,10 +1247,16 @@ the push. The factory user's systemd manager is restarted after it when
 it runs without the group of the factory's instance, which the step puts
 the user in and which alone may reach the adapter host. A create that is
 run again finds the group there and restarts nothing. That restart would
-end the cycles that run, so a create or an upgrade that needs it while one
-does stops and says to drain the factory first: `sudo industry factory
-drain <project>`, the command again, then `sudo industry factory undrain
-<project>`. An upgrade from a release
+end the cycles that run. An upgrade drains the factory first. A create that
+will need it, on a machine whose instance is there, stops before it touches
+the machine unless the factory is drained and no cycle runs, and says to
+drain it with `sudo industry factory drain <project>`, which waits for its
+cycles, create it, then undrain it with `sudo industry factory undrain
+<project>`. A factory held by a limit a person set until cleared, or by
+one in a state industry does not know, is never drained by the create: it
+stops as `factory drain` does, and the limit stays. A create that restarts
+nothing, and a machine with no instance yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
+step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
