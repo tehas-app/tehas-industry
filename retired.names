@@ -1961,7 +1961,7 @@ Reach::GitHub	#2932
 \bWORKSHOP_ACHIEVEMENTS\b	#3128
 workshop.achievements	#3128
 \bhistory_off\b	#3128
-\bread_tokens\b	#3128
+workshop_sync::read_tokens	#3128
 \bfactory_history\b	#3128
 \bGateHistory\b	#3128
 \bgate_history\b	#3128
