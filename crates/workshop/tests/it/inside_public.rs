@@ -44,7 +44,7 @@ const MEMO_KEY: [(&str, &str); 2] = [
     ("x-industry-annex-key", "memo-key-made-up"),
 ];
 /// What the socket says of a call it does not have.
-const NO_CALL: &str = "There is no such call.";
+pub(crate) const NO_CALL: &str = "There is no such call.";
 
 /// The public routes that are not passed on, by the public list's line, and
 /// why. A new public route is on neither list: it fails
@@ -99,7 +99,7 @@ async fn workshop() -> (Workshop, String) {
 }
 
 /// One request on `stream`, answered as far as its head.
-async fn send<S, B>(
+pub(crate) async fn send<S, B>(
     stream: S,
     (method, host, path): (&str, &str, &str),
     headers: &[(&str, &str)],
