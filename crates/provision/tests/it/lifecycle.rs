@@ -5583,6 +5583,8 @@ async fn upgraded_with_the_pair_taken_out(
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -6777,6 +6779,11 @@ struct Upgraded {
     said: Vec<String>,
     /// The credential calls made, in their order.
     cred_calls: Vec<String>,
+    /// What stands at the App key's place on the machine when the run
+    /// ends, under its 2.1 name ([`APP_KEY`]).
+    key: Option<Vec<u8>>,
+    /// Whether the machine carries the upgrade's mark when the run ends.
+    marked: bool,
     d: Dirs,
 }
 
@@ -6813,6 +6820,8 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -7183,6 +7192,8 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
         calls: f.calls(),
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
+        key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -7663,6 +7674,176 @@ async fn the_two_point_two_line_gives_the_app_key_back_before_the_update() {
             u.envs[0]
         );
     }
+}
+
+/// What stands at the App key's 2.1 place on factory `a`'s machine now.
+fn key_at_end(f: &Fake) -> Option<Vec<u8>> {
+    f.port()
+        .files(&a())
+        .get(&GuestPath::new(APP_KEY).unwrap())
+        .cloned()
+}
+
+/// The release a factory of the 2.2 line runs, for the laws of its way
+/// back to 2.1.
+const ON_TWO_TWO: &str = "v2.2.0-rc.1";
+/// The 2.1 tag of that way back.
+const BACK_TO_TWO_ONE: &str = "v2.1.8";
+
+/// An update of a 2.2 release back below the 2.2 line that switches the
+/// machine and leaves no file under the App key's 2.1 name, as an update
+/// that carried the key to a name of its own would. Made up for the law.
+fn update_takes_the_key_away(f: &Fake, to: &str) {
+    let up = update_cmd(to);
+    let key = GuestPath::new(APP_KEY).unwrap();
+    f.port().guest(move |_, run, _, files| {
+        let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
+        update.then(|| {
+            files.remove(&key);
+            ran(0, b"")
+        })
+    });
+}
+
+/// The way back of a factory that ran behind the gateway on 2.2 to its 2.1
+/// tag (tehas-app/tehas-industry#3191): whatever the update did with the
+/// file, the key of the adapter's app stands where 2.1 reads it, under its
+/// 2.1 name, pushed again after the update and before the install, and the
+/// way back ends at the 2.1 tag.
+#[tokio::test]
+async fn the_way_back_from_the_gateway_leaves_the_key_where_two_one_reads_it() {
+    let u = upgraded_with_the_pair_taken_out(
+        ON_TWO_TWO,
+        BACK_TO_TWO_ONE,
+        Some(&upstream_block()),
+        |f| update_takes_the_key_away(f, BACK_TO_TWO_ONE),
+        |_| {},
+    )
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        u.key.as_ref().is_some_and(|k| !k.is_empty()),
+        "the key stands at {APP_KEY}: {:#?}",
+        u.calls
+    );
+    let up = update_cmd(BACK_TO_TWO_ONE);
+    let update = u.calls.iter().position(|c| c.contains(&up)).unwrap();
+    let setup = u
+        .calls
+        .iter()
+        .rposition(|c| c.contains("/bin/tehas setup "))
+        .unwrap();
+    let key = format!("{APP_KEY} as tehas:tehas mode 0600");
+    assert!(
+        u.calls[update..setup].iter().any(|c| c.ends_with(&key)),
+        "the key goes up after the update and before the install: {:#?}",
+        u.calls
+    );
+}
+
+/// After the update of a way back whose second push of the key did not go
+/// up: the factory stays drained under the upgrade's mark, and neither the
+/// install nor a unit of the older release starts.
+fn stopped_at_the_key(calls: &[String]) {
+    let update = *at_each(calls, &update_cmd(BACK_TO_TWO_ONE))
+        .last()
+        .expect("the update ran");
+    for never in [
+        "/bin/tehas setup",
+        "systemctl",
+        "tehas@a limit clear",
+        "port clear note a Drain",
+    ] {
+        assert!(
+            !calls[update..].iter().any(|c| c.contains(never)),
+            "{never} after the update: {calls:#?}"
+        );
+    }
+}
+
+/// The push of the key after the update fails (tehas-app/tehas-industry#3191):
+/// the command stops with its reason, keeps the drain and the mark, and
+/// starts no unit of the older release, which would find no key.
+#[tokio::test]
+async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
+    let way_back = async |fails_after: Option<usize>| {
+        upgraded_with_the_pair_taken_out(
+            ON_TWO_TWO,
+            BACK_TO_TWO_ONE,
+            Some(&upstream_block()),
+            |f| {
+                update_takes_the_key_away(f, BACK_TO_TWO_ONE);
+                if let Some(n) = fails_after {
+                    f.port().fail(
+                        Op::Push,
+                        Times::Nth(n),
+                        Fault::Refused(Refusal::Invalid, Said::new("the disk is full")),
+                    );
+                }
+            },
+            |_| {},
+        )
+        .await
+    };
+    // The pushes before the update, as a run that works makes them: the next
+    // one is the key's.
+    let works = way_back(None).await;
+    assert_eq!(works.code, 0, "{}", works.e);
+    let update = at_each(&works.calls, &update_cmd(BACK_TO_TWO_ONE))[0];
+    let before = at_each(&works.calls[..update], "port push ").len();
+
+    let u = way_back(Some(before)).await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains("push the app's key under the name the older release reads"),
+        "{}",
+        u.e
+    );
+    assert!(u.e.contains("the disk is full"), "{}", u.e);
+    assert!(
+        u.e.contains("the factory stays drained until an upgrade succeeds"),
+        "{}",
+        u.e
+    );
+    stopped_at_the_key(&u.calls);
+    assert!(u.marked);
+    assert_eq!(u.key, None);
+}
+
+/// The client pair leaves the settings between the run's two reads of them:
+/// the first read took the factory as behind the gateway and holds no key,
+/// the second owes one. The way back pushes no empty key after the update:
+/// it stops with its reason and keeps the drain and the mark.
+#[tokio::test]
+async fn a_way_back_that_holds_no_key_to_put_back_stays_drained() {
+    let f = upgradable(ON_TWO_TWO, BACK_TO_TWO_ONE);
+    publish(&f, BACK_TO_TWO_ONE);
+    let mut d = Dirs::release(ON_TWO_TWO);
+    // The pair stands in the settings as first read, and not on disk, where
+    // the bump reads them again.
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let (r, _) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    let calls = f.calls();
+    stopped_at_the_key(&calls);
+    let update = at_each(&calls, &update_cmd(BACK_TO_TWO_ONE))[0];
+    assert_eq!(
+        at_each(&calls[update..], APP_KEY),
+        Vec::<usize>::new(),
+        "no empty key goes up: {calls:#?}"
+    );
+    assert!(
+        e.contains("this run holds no key of the adapter's app"),
+        "{e}"
+    );
+    assert!(
+        e.contains("the factory stays drained until an upgrade succeeds"),
+        "{e}"
+    );
+    assert_eq!(upgrade_marked(&f, "a"), Ok(true));
 }
 
 /// A tarball whose sha256 is not the one its `.sha256` names, or whose

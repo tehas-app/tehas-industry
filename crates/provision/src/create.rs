@@ -3728,6 +3728,43 @@ pub fn already_done(what: &str) -> String {
     format!("{what}: already done")
 }
 
+/// Push `pem`, the decoded key of the adapter's app, to where a release
+/// before the 2.2 line reads it alone ([`app_key_on_machine`], its 2.1
+/// name), owned by the factory's user at mode 0600 as the install gives
+/// it. The way back of a factory that left the adapter upstream's path
+/// takes it after its `tehas update`, so whatever the update of the
+/// release it left did with the file, the key stands there before that
+/// run's install starts the units of the older release
+/// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
+/// own, never in an argument, a log or an error. A push that fails stops
+/// the caller with its words, and so does an empty `pem`: the run read the
+/// factory as behind the gateway, which holds no key, and its settings have
+/// left the gateway since.
+pub fn put_app_key_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    pem: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if pem.is_empty() {
+        return Err(format!(
+            "{}: the older release reads its key from the machine, and this run holds no key of the adapter's app to put there: its settings left the gateway while it ran; commit the older tag in the factory's file, then run sudo industry factory upgrade {} again with --tag and that tag, as without it the newest release may be taken",
+            m.name, m.name
+        ));
+    }
+    let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
+    let file = work.0.join("app-key.pem");
+    write_private(&file, pem.as_bytes())?;
+    let to = app_key_on_machine(m.user);
+    let step = push_private(
+        m,
+        "push the app's key under the name the older release reads",
+        &file,
+        &to,
+    )?;
+    run_steps(runner, &[step], say)
+}
+
 /// Run `steps` in order. Stops at the first that fails and says which.
 pub fn run_steps<R: Runner>(
     runner: &R,
