@@ -6,23 +6,20 @@
 //!
 //! A status and the gate's usage are public JSON documents, which the models
 //! read as any reader does, so those go through their JSON. What only
-//! industry holds (the activity, the cards, what the settings say) is
+//! industry holds (the activity, what the settings say) is
 //! converted field by field. The usage and the line of seconds are converted
 //! once as they arrive ([`Kept`]), since a page draws them every second.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use interface_model::achievements as cards;
 use interface_model::status::View;
 use interface_model::usage::{LiveLine, Usage};
 use interface_model::{Endpoint, Known, LineRows, activity as acts};
 
-use workshop_sync::{AchievementsKept, ActivityKept, Card, Cards, Head, Mark, Tokens};
+use workshop_sync::ActivityKept;
 
 pub use interface_model::{ObeyaLinks, TicketLinks};
-pub use interface_pages::{
-    ASSETS_DIR, achievements_panel, activity_panel, assets, pages, ticket_parts, usage,
-};
+pub use interface_pages::{ASSETS_DIR, activity_panel, assets, pages, ticket_parts, usage};
 
 /// Names the release the pages belong to, which their foot writes: the
 /// industry crate's version, which is what the release is tagged with.
@@ -136,80 +133,6 @@ pub fn activity(k: &ActivityKept) -> acts::Kept {
     acts::Kept {
         acts: k.acts.as_ref().map(|acts| acts.iter().map(act).collect()),
         failed: k.failed.clone(),
-    }
-}
-
-fn tokens(t: Option<Tokens>) -> Option<cards::Tokens> {
-    t.map(|t| cards::Tokens {
-        input: t.input,
-        output: t.output,
-    })
-}
-
-fn card(c: Card) -> cards::Card {
-    cards::Card {
-        factory: c.factory,
-        issue: c.issue,
-        title: c.title,
-        description: c.description,
-        closed_at: c.closed_at,
-        epic: c.epic,
-        parts: c.parts,
-        parts_done: c.parts_done,
-        hours: c.hours,
-        seconds: c.seconds,
-        throughput: c.throughput,
-        lines: c.lines,
-        parts_per_day: c.parts_per_day,
-        success: c.success,
-        mark: match c.mark {
-            Mark::Gold => cards::Mark::Gold,
-            Mark::Silver => cards::Mark::Silver,
-            Mark::Bronze => cards::Mark::Bronze,
-            Mark::None => cards::Mark::None,
-        },
-        tokens: tokens(c.tokens),
-    }
-}
-
-fn head(h: Head) -> cards::Head {
-    cards::Head {
-        factory: h.factory,
-        epics: h.epics,
-        tickets: h.tickets,
-        uncredited: h.uncredited,
-        hours: h.hours,
-        tokens: tokens(h.tokens),
-        success: h.success,
-        unreadable: h.unreadable,
-    }
-}
-
-/// The cards of the Achievements panel.
-pub fn achievements(c: Cards) -> cards::Cards {
-    cards::Cards {
-        epics: c.epics.into_iter().map(card).collect(),
-        tickets: c.tickets.into_iter().map(card).collect(),
-        heads: c.heads.into_iter().map(head).collect(),
-    }
-}
-
-/// When the reads behind the cards were made and why one failed, without
-/// what they gave.
-pub fn achievements_read(k: &AchievementsKept) -> cards::Kept {
-    let factory = |f: &workshop_sync::Factory| cards::Factory {
-        closed_at: f.closed_at,
-        closed_failed: f.closed.as_ref().and_then(|c| c.failure().cloned()),
-        history_at: f.history_at,
-        history_failed: f.history.as_ref().and_then(|l| l.failure().cloned()),
-    };
-    cards::Kept {
-        factories: k
-            .factories
-            .iter()
-            .map(|(name, f)| (name.clone(), factory(f)))
-            .collect(),
-        history_off: k.history_off,
     }
 }
 

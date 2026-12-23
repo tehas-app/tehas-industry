@@ -10,8 +10,7 @@
 //! assistant ([`assistant`]), and Obeya's answers ([`obeya`]). The others are
 //! crate-private, and every item a reader names from them has a name here at
 //! the root. Where two of them declare the same name, the root spells it with
-//! its module's word (`BoardChange` and `ProgressChange`, `BoardLines` and
-//! `AchievementsLines`, `AchievementsKept` and `ActivityKept`); each keeps its
+//! its module's word (`BoardChange` and `ProgressChange`); each keeps its
 //! declared name in its own module.
 
 pub mod assistant;
@@ -20,7 +19,6 @@ pub mod obeya;
 pub mod open_work;
 pub mod ticket_chat;
 
-mod achievements;
 mod activity;
 mod board;
 mod fields;
@@ -33,11 +31,6 @@ mod store;
 mod tickets;
 mod watch;
 
-pub use achievements::{
-    Card, Cards, Closed, DAYS, Factory, Head, History, IssueTokens, KEEP_DAYS,
-    Kept as AchievementsKept, Lines as AchievementsLines, MIN_ACTIVE_SECONDS, Mark, READ_DAYS,
-    Tokens, cards, closed_ask, read_tokens, since, time,
-};
 pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, read};
 pub use board::{
     Board, Book, Change as BoardChange, Known, Lines as BoardLines, Tab, Usage, read_live,
@@ -60,8 +53,8 @@ pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Sto
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
     Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, PullKeeper, SiteOf,
-    TOKEN_EVERY, Watched, achievements_pass, held_lines, held_says, keep_achievements,
-    keep_activity, keep_live, keep_milestones, keep_pull_token, keep_queue, keep_scratch,
-    keep_status, keep_usage, noted_path, pull_keeper_step, pull_want, queue_pass, read_mark,
-    refreshes_asked, unsure_lines, watch, write_mark,
+    TOKEN_EVERY, Watched, held_lines, held_says, keep_activity, keep_live, keep_milestones,
+    keep_pull_token, keep_queue, keep_scratch, keep_status, keep_usage, noted_path,
+    pull_keeper_step, pull_want, queue_pass, read_mark, refreshes_asked, unsure_lines, watch,
+    write_mark,
 };

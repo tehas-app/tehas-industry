@@ -9,7 +9,6 @@ use queue::View;
 use tokio::sync::broadcast;
 use wire::View as Status;
 use workshop_sessions::Sink;
-use workshop_sync::AchievementsLines as Lines;
 use workshop_sync::Hub;
 use workshop_sync::Store;
 use workshop_sync::milestones;
@@ -94,22 +93,6 @@ impl Hub for Hubbed {
             let _ = self.board.changes.send(Change::Ticket(f.to_owned(), *n));
         }
     }
-}
-
-/// The gate's history of `lines`, lines of tehas history as the gate prints
-/// them, kept as a pass keeps it (`Lines::of`). A line that does not read as
-/// a cycle is counted, as gate-client counts it.
-pub(crate) fn history_lines(lines: Vec<serde_json::Value>, none: bool) -> Lines {
-    let all = lines.len();
-    let cycles: Vec<factory_api::Cycle> = lines
-        .into_iter()
-        .filter_map(|l| serde_json::from_value(l).ok())
-        .collect();
-    Lines::of(gate_client::GateHistory {
-        unreadable: all - cycles.len(),
-        cycles,
-        none,
-    })
 }
 
 /// Ticket `n` of `world` as the board reads it for the ticket page: its
@@ -562,67 +545,4 @@ pub fn queue_of(
     let site: std::sync::Arc<dyn tehas_ports::Site> =
         std::sync::Arc::new(tehas_ports::fake::FakeSite::new(&world));
     (workshop_sync::open_work::QueueSite::new(site), world)
-}
-
-/// The nodes of a 1.x closed-issues read, as the achievements read gives
-/// them through the board (`Board::closed_work` with
-/// `achievements::closed_ask`), each read from a World that holds them all.
-/// A node GitHub would not list as a closed issue (a pull request) is left
-/// out. A close the node does not say was completed is not planned; a
-/// close time that does not read is none. The pull requests that close
-/// each are numbered apart from the issues, as GitHub numbers them, since
-/// the World's tickets and changes share one number space.
-pub fn closed_items(nodes: &[serde_json::Value]) -> Vec<tehas_ports::WorkItem> {
-    use tehas_ports::Site;
-    let world = tehas_ports::fake::World::new();
-    let mut kept = Vec::new();
-    for v in nodes {
-        if v["__typename"].as_str().is_some_and(|t| t != "Issue") {
-            continue;
-        }
-        let Some(n) = v["number"].as_u64() else {
-            continue;
-        };
-        let mut v = v.clone();
-        if v["state"] == "CLOSED" && v["stateReason"] != "COMPLETED" {
-            v["stateReason"] = serde_json::json!("NOT_PLANNED");
-        }
-        if let Some(prs) = v
-            .pointer_mut("/closedByPullRequestsReferences/nodes")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for p in prs {
-                let no = p["number"].as_u64().unwrap_or(0);
-                p["number"] = serde_json::json!(900_000 + no);
-            }
-        }
-        put(&world, &v);
-        kept.push((n, v));
-    }
-    let site = tehas_ports::fake::FakeSite::new(&world);
-    let mut board = site
-        .board(
-            &workshop_sync::open_work::QUEUE_ACTOR,
-            port_site::callers::WORKSHOP_ACHIEVEMENTS,
-        )
-        .unwrap();
-    kept.into_iter()
-        .map(|(n, v)| {
-            let mut item = board
-                .work_item(&world.key(n), &workshop_sync::closed_ask())
-                .unwrap_or_else(|o| panic!("#{n}: {o:?}"));
-            item.ticket.closed = at_of(&v["closedAt"]);
-            item
-        })
-        .collect()
-}
-
-/// [`closed_items`] of each factory's nodes.
-pub fn closed_by_factory(
-    issues: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
-) -> std::collections::BTreeMap<String, Vec<tehas_ports::WorkItem>> {
-    issues
-        .iter()
-        .map(|(f, nodes)| (f.clone(), closed_items(nodes)))
-        .collect()
 }

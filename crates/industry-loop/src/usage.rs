@@ -618,7 +618,7 @@ pub struct Shown {
     /// progress.
     pub hour_of_minutes: String,
     /// The first day `by_issue` adds up: eight days counting the one in
-    /// progress, which is what an Achievements card calls recent.
+    /// progress.
     pub day_of_issue: String,
 }
 

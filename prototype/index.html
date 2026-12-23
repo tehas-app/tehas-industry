@@ -690,62 +690,10 @@ p.usage-unknown { margin-top: 6px; }
 .act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }
 .act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
 
-/* The achievements panel. The cards are a grid of four, two where the page
-   narrows and one on a phone. The three medals keep their word beside them
-   always, so neither rests on colour, and every colour is checked against the
-   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the
-   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,
-   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a
-   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,
-   the least of them gold in the light theme. */
-.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }
-.ach-switch { flex-wrap: wrap; max-width: 100%; }
-.achievements:not(.is-switched) .ach-switch { display: none; }
-.achievements.is-switched .ach-tab h3 { display: none; }
-.ach-tab { display: grid; gap: 12px; min-width: 0; }
-.ach-tab[hidden] { display: none; }
-.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
-.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
-.ach-head b { color: var(--text); }
-.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
-.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }
-.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }
-.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
-.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }
-.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }
-.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
-.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }
-a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
-.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
-.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }
-.ach-epic { color: var(--stage-ship); }
-.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }
-.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }
-.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }
-.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
-.ach-num dd b { color: var(--text); }
-/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the
-   light theme, under the 4.5:1 the card's text has to hold. */
-.ach-stale { display: block; color: #7a4a12; }
-/* The cards are from the last good poll: a fetch that answered the token panel
-   but not the achievements block leaves the grid on screen, and it must not
-   read as current. Set by landing.js, so no server render carries it and the
-   dead-rule test cannot see it drawn; the client's own seam. */
-.achievements.is-stale .ach-body { opacity: 0.55; }
-/* The medal: a shape of its own, with its word beside it always. */
-.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }
-.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }
-.ach-gold { color: #6b4e12; }
-.ach-silver { color: #3a3f38; }
-.ach-bronze { color: #7a3f22; }
-.ach-none-mark { color: var(--text-faint); }
-
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
   .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .landing .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
@@ -776,8 +724,6 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
   .usage-note { padding: 9px 16px; }
   .usage-graph, .usage-pace { padding: 12px 16px 14px; }
   .act-body { padding: 12px 16px 14px; }
-  .ach-body { padding: 12px 16px 14px; }
-  .ach-grid { grid-template-columns: minmax(0, 1fr); }
   .usage-axis { width: 38px; }
   .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }
   .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }
@@ -1146,14 +1092,6 @@ function world(sample) {
       { at: NOW - 3600, factory: "acme-web", issue: 3, verb: "asked", detail: "It needs approval before it is built: the plan touches the payment step." },
       { at: NOW - 7200, factory: "acme-api", issue: 0, verb: "held", detail: "The pool is full; acme-web goes first by priority." },
     ],
-    achievements: {
-      head: { epics: 1, tickets: 2, hours: 5.5, tokens: { output: 120000, input: 980000 }, success: 92 },
-      epics: [{ factory: "acme-web", issue: 20, title: "Checkout rework", epic: true, parts_done: 2, parts: 2, description: "The cart and the payment step are reworked together, so the totals are worked out once.", hours: 4.0, parts_per_day: 3.0, success: 100, mark: "Gold", tokens: { output: 90000, input: 700000 }, closed_at: NOW - 27 * 3600 }],
-      tickets: [
-        { factory: "acme-web", issue: 21, title: "Cart totals", epic: false, description: "Totals are worked out once, in one place.", hours: 2.5, throughput: 64, lines: 160, success: 90, mark: "Silver", tokens: { output: 20000, input: 180000 }, closed_at: NOW - 49 * 3600 + 1800 },
-        { factory: "acme-web", issue: 22, title: "Payment step", epic: false, description: "", hours: 1.5, throughput: 12, lines: 18, success: 80, mark: "Bronze", tokens: null, closed_at: NOW - 4 * 86400 },
-      ],
-    },
     endpoints: [{ pool: "main", url: "http://gateway.example.org/main/v1", models: ["m", "large"] }],
     // The chat: each factory's queue, its lines and what waits on the administrator.
     presence: { here: 1, holder: "snap-person", you: "snap-person" },
@@ -1249,7 +1187,6 @@ function world(sample) {
   if (sample === "unread") {
     w.status = null;
     w.activity = null;
-    w.achievements = null;
   }
   return w;
 }
@@ -1303,7 +1240,7 @@ const img = (html) => html.replace(/src="\/favicon\.svg"/g, `src="${LOGO}"`).rep
 
 // ---- Landing ----
 // pages::landing and its panels (pages.rs, alerts.rs, record.rs,
-// liveness_panel.rs, activity_panel.rs, achievements_panel.rs, usage.rs),
+// liveness_panel.rs, activity_panel.rs, usage.rs),
 // as the server writes them.
 function issueLink(cls, factory, n) {
   return W.repos[factory]
@@ -1396,50 +1333,6 @@ function activityPanel() {
   for (const f of names) out += tab(f, f);
   return out + "</div></section>\n";
 }
-function achievementsBody(only) {
-  const a = W.achievements;
-  if (!a) return "<p class=\"lede pad\">The achievements have not been read yet. Each factory's closed issues and history are read every 10 minutes.</p>\n";
-  const names = only ? [only] : factoryNames();
-  const tabs = only ? [{ key: only, name: only }] : [{ key: "", name: "All" }, ...names.map((n) => ({ key: n, name: n }))];
-  let out = "<div class=\"ach-body\">\n";
-  if (!only && names.length > 1) {
-    out += "<fieldset class=\"usage-switch ach-switch\"><legend>Factory</legend><label><input type=\"radio\" name=\"achievements\" value=\"\" checked>All</label>";
-    for (const f of names) out += `<label><input type="radio" name="achievements" value="${esc(f)}">${esc(f)}</label>`;
-    out += "</fieldset>\n";
-  }
-  const card = (c, tab) => {
-    let o = `<li class="ach-card${c.epic ? " is-epic" : ""}"><p class="ach-title">${issueLink("ach-issue", c.factory, c.issue)}<b class="ach-name">${esc(c.title)}</b>`;
-    if (c.epic) o += `<span class="ach-epic">epic, ${c.parts_done} of ${c.parts} parts</span>`;
-    if (!tab) o += `<span class="ach-factory">${esc(c.factory)}</span>`;
-    o += "</p>\n";
-    if (c.description) o += `<p class="ach-desc">${esc(c.description)}</p>\n`;
-    o += "<dl class=\"ach-num\">";
-    if (c.hours != null) o += `<dt>Active</dt><dd><b>${c.hours.toFixed(1)} h</b></dd>`;
-    const under = c.epic ? `${c.parts_done} of ${c.parts} parts in ${c.hours.toFixed(1)} h` : `${c.lines} lines in ${c.hours.toFixed(1)} h`;
-    if (c.parts_per_day != null) o += `<dt>Throughput</dt><dd><b>${c.parts_per_day.toFixed(1)}</b> parts/day <span class="quiet">${under}</span></dd>`;
-    else if (c.throughput != null) o += `<dt>Throughput</dt><dd><b>${c.throughput}</b> lines/h <span class="quiet">${under}</span></dd>`;
-    if (c.success != null) o += `<dt>Success</dt><dd><b>${c.success}%</b><span class="ach-mark ach-${c.mark.toLowerCase()}"><i aria-hidden="true"></i>${c.mark}</span></dd>`;
-    if (c.tokens) o += `<dt>Tokens</dt><dd>${fmt(c.tokens.output)} output, ${fmt(c.tokens.input)} input</dd>`;
-    o += `<dt>Closed</dt><dd>${whenTag(c.closed_at)}</dd></dl>\n</li>\n`;
-    return o;
-  };
-  const group = (one, name, cards, tab) => {
-    const many = one.toLowerCase() + "s";
-    if (!cards.length) return `<div class="ach-group-wrap"><h4 class="ach-group">${name}</h4><p class="ach-none">No ${many} finished in the last 7 days.</p></div>\n`;
-    return `<div class="ach-group-wrap"><h4 class="ach-group">${name} <span class="ach-count">${cards.length}</span></h4>\n<ul class="ach-grid">\n${cards.map((c) => card(c, tab)).join("")}</ul></div>\n`;
-  };
-  for (const t of tabs) {
-    const mine = (c) => !t.key || c.factory === t.key;
-    const epics = a.epics.filter(mine), tickets = a.tickets.filter(mine);
-    const h = a.head;
-    const head = epics.length + tickets.length
-      ? `<p class="ach-head"><b>${epics.length}</b> ${epics.length === 1 ? "epic" : "epics"} and <b>${tickets.length}</b> ${tickets.length === 1 ? "ticket" : "tickets"} finished, <b>${h.hours.toFixed(1)}</b> active hours, <b>${fmt(h.tokens.output + h.tokens.input)}</b> tokens for the 7 days (${fmt(h.tokens.output)} output, ${fmt(h.tokens.input)} input), <b>${h.success}%</b> of cycles went through.</p>\n`
-      : `<p class="ach-head">${esc(t.name)} has not been read yet: its closed issues and its history are read every 10 minutes.</p>\n`;
-    out += `<div class="ach-tab" data-tab="${esc(t.key)}">${only ? "" : `<h3>${esc(t.name)}</h3>\n`}${head}${group("Epic", "Epics", epics, t.key)}${group("Ticket", "Tickets", tickets, t.key)}</div>\n`;
-  }
-  return out + "</div>\n";
-}
-const achievementsPanel = (only) => `<section class="panel achievements" id="achievements"><div class="panel-head"><h2>Achievements</h2><span>What the factories finished in the last 7 days</span></div>\n${achievementsBody(only)}</section>\n`;
 const usageSection = (panel) => `<section class="panel usage" id="usage"><p class="usage-note" id="usage-offline" hidden>This page cannot reach the server. These numbers are not updating.</p><div id="usage-body">${panel}</div></section>\n`;
 function endpointsPanel() {
   if (!W.endpoints.length) return "";
@@ -1484,7 +1377,7 @@ function drawLanding(root) {
   body += usageSection(USAGE_PANEL);
   const line = linePanel(s), live = livenessPanel(s);
   body += line && live ? `<div class="pair">\n${line}${live}</div>\n` : line + live;
-  body += activityPanel() + achievementsPanel(null) + endpointsPanel() + featuresPanel(s) + diskPanel(s);
+  body += activityPanel() + endpointsPanel() + featuresPanel(s) + diskPanel(s);
   const title = W.domain;
   document.title = title;
   root.innerHTML = img(`<header class="topbar">
@@ -1497,20 +1390,18 @@ ${body}
 </main>`);
   switches(root);
 }
-// The activity and achievements panels show one factory at a time once the
-// page's script runs (landing.js); without it every view shows.
+// The activity panel shows one factory at a time once the page's script
+// runs (landing.js); without it every view shows.
 function switches(root) {
-  for (const [panel, tab] of [[".activity", ".act-tab"], [".achievements", ".ach-tab"]]) {
-    const p = root.querySelector(panel);
-    if (!p || !p.querySelector("fieldset")) continue;
-    p.classList.add("is-switched");
-    const show = () => {
-      const on = p.querySelector("fieldset input:checked");
-      for (const t of p.querySelectorAll(tab)) t.hidden = t.dataset.tab !== (on ? on.value : "");
-    };
-    p.addEventListener("change", show);
-    show();
-  }
+  const p = root.querySelector(".activity");
+  if (!p || !p.querySelector("fieldset")) return;
+  p.classList.add("is-switched");
+  const show = () => {
+    const on = p.querySelector("fieldset input:checked");
+    for (const t of p.querySelectorAll(".act-tab")) t.hidden = t.dataset.tab !== (on ? on.value : "");
+  };
+  p.addEventListener("change", show);
+  show();
 }
 
 // ---- Sign-in ----
@@ -1791,7 +1682,7 @@ function drawTicket(root, route) {
 
 // ---- Factory ----
 // pages::factory (factory.html): the factory's name, its Milestones link
-// when it is managed, its token panel and its achievements.
+// when it is managed, and its token panel.
 function drawFactory(root, route) {
   const name = route.factory;
   if (!W.known.includes(name)) return drawMissing(root);
@@ -1799,7 +1690,7 @@ function drawFactory(root, route) {
   const milestones = W.milestones[name] ? `<p class="lede"><a href="#/factory/${esc(name)}/milestones">Milestones</a></p>` : "";
   root.innerHTML = `<main class="landing">
 <h1 class="factory-name">${esc(name)}</h1>
-${milestones}${usageSection(FACTORY_USAGE_PANEL)}${achievementsPanel(name)}
+${milestones}${usageSection(FACTORY_USAGE_PANEL)}
 </main>`;
 }
 

@@ -47,7 +47,7 @@ use crate::fragment;
 use crate::issues_kept::IssuesKept;
 use crate::ticket_acts;
 use crate::ui::usage::{self, Panel};
-use crate::ui::{self, achievements_panel, activity_panel, pages, ticket_parts};
+use crate::ui::{self, activity_panel, pages, ticket_parts};
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
@@ -3434,12 +3434,6 @@ impl App {
         *lock(&self.board.known) = known;
     }
 
-    /// The history reads are off: industry.toml has no `[archive]`, so the
-    /// gate would refuse each one. The panel says history is not set up.
-    pub fn history_off(&self) {
-        lock(&self.board.achievements).history_off = true;
-    }
-
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
     pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
@@ -3508,59 +3502,6 @@ impl App {
             age: self.drawing_at().saturating_sub(*at).max(0),
             failed: k.failed,
             live: live.as_ref(),
-        })
-    }
-
-    /// The achievements panel, drawn from what the readers kept. The cards are
-    /// made here, from the closed issues, the history lines and the gate's
-    /// tokens, so the panel always says what the reads said just now.
-    fn achievements_panel<T>(
-        &self,
-        known: &Known,
-        factories: Vec<String>,
-        tabs: bool,
-        at: i64,
-        then: impl FnOnce(&achievements_panel::Panel<'_>) -> T,
-    ) -> T {
-        // The gate's tokens come from the usage read, not the achievements
-        // reads. `by_issue` is keyed by factory, so each factory gets its own
-        // rows and no other's. A factory the gate gave no rows for has none.
-        let mut tokens = BTreeMap::new();
-        if let Some((answer, _)) = &lock(&self.board.usage).last {
-            for factory in &factories {
-                if let Some(rows) = answer.by_issue.get(factory) {
-                    tokens.insert(factory.clone(), workshop_sync::read_tokens(rows));
-                }
-            }
-        }
-        let kept = lock(&self.board.achievements);
-        if !factories.iter().any(|f| kept.known(f)) {
-            return then(&achievements_panel::Panel::Unread);
-        }
-        let lines: BTreeMap<String, workshop_sync::History> = factories
-            .iter()
-            .filter_map(|f| {
-                kept.factories
-                    .get(f)
-                    .map(|k| (f.clone(), k.history_lines()))
-            })
-            .collect();
-        let issues: BTreeMap<String, Vec<tehas_ports::WorkItem>> = factories
-            .iter()
-            .filter_map(|f| {
-                kept.factories
-                    .get(f)
-                    .map(|k| (f.clone(), k.closed_issues().to_vec()))
-            })
-            .collect();
-        let cards = workshop_sync::cards(&issues, &lines, &tokens, at);
-        then(&achievements_panel::Panel::Read {
-            cards: &ui::achievements(cards),
-            kept: &ui::achievements_read(&kept),
-            links: &ui::ticket_links(self.landing_site(), known),
-            factories: &factories,
-            tabs,
-            now: at,
         })
     }
 
@@ -5809,13 +5750,8 @@ impl App {
             domain: domain.map(str::to_owned),
             usage: self.usage_view(|view, _| usage::section(view)),
             activity,
-            achievements: self.achievements_panel(
-                &known,
-                known.factories.iter().cloned().collect(),
-                true,
-                at,
-                achievements_panel::section,
-            ),
+            // The pinned Interface still takes the panel, which is gone.
+            achievements: String::new(),
             login: login.clone(),
             line: status.as_ref().map(|s| ui::line_rows(s, at)),
             obeya: self.obeya.get().map(|o| ui::ObeyaLinks {
@@ -5840,25 +5776,14 @@ impl App {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
-        let at = self.drawing_at();
-        let known = lock(&self.board.known).clone();
-        // The whole section, not its body: a factory's page holds the panel in
-        // its own template, which writes it out as it stands, and the poll's
-        // swap looks the block up by its id.
-        let panel = self.achievements_panel(
-            &known,
-            vec![name.to_owned()],
-            false,
-            at,
-            achievements_panel::section,
-        );
         let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
         page_under(
             &shell_policy(&shell),
             pages::factory(
                 name,
                 &self.factory_view(name, usage::section),
-                &panel,
+                // The achievements, which the pinned Interface still takes.
+                "",
                 self.milestone_setup(name).is_some(),
                 Some(&shell),
             ),
@@ -5954,21 +5879,7 @@ impl App {
             return not_found();
         }
         let panel = self.factory_view(name, usage::body);
-        let at = self.drawing_at();
-        let known = lock(&self.board.known).clone();
-        // The body alone: the page already holds the section, and the script
-        // swaps the block inside it rather than the section around it.
-        let achievements = self.achievements_panel(
-            &known,
-            vec![name.to_owned()],
-            false,
-            at,
-            achievements_panel::body,
-        );
-        json_answer(
-            StatusCode::OK,
-            &json!({ "panel": panel, "achievements": achievements }),
-        )
+        json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
     /// The blocks that move each second, on the landing page or
@@ -6137,8 +6048,7 @@ impl App {
             usage
                 .last
                 .as_ref()
-                .and_then(|(answer, _)| answer.by_issue.get(f))
-                .map(workshop_sync::read_tokens)
+                .and_then(|(answer, _)| answer.by_issue.get(f).cloned())
         };
         let issues: serde_json::Map<String, Value> = working
             .into_iter()

@@ -47,7 +47,7 @@ scenario("the landing page draws its panels, and Industry leads to it", async (p
   await byNav(p, check, "/room", "Industry", "/");
   await p.find("main h2", "Pool main");
   const heads = texts(p, "main h2");
-  for (const h of ["acme-web needs a look", "Pool main", "Pool spare", "Token use", "Line", "Liveness", "Millwright activity", "Achievements", "Endpoints", "Features", "Disk"]) {
+  for (const h of ["acme-web needs a look", "Pool main", "Pool spare", "Token use", "Line", "Liveness", "Millwright activity", "Endpoints", "Features", "Disk"]) {
     check("a panel is headed " + h, heads.includes(h));
   }
   check("the title is the host's name", p.d.title === "example.org");
@@ -115,13 +115,12 @@ scenario("a ticket draws its head, progress, chat and logbook, the queue being i
   check("the switch shows the logbook", p.d.querySelector(".tk-grid").dataset.show === "logbook");
 });
 
-scenario("a factory's page draws its tokens and achievements, and acme-web leads to it", async (p, check) => {
+scenario("a factory's page draws its tokens, and acme-web leads to it", async (p, check) => {
   await byNav(p, check, "/", "acme-web", "/factory/acme-web");
   await p.find("h1.factory-name", "acme-web");
   check("the title is its tokens'", p.d.title === "acme-web tokens");
   check("a managed factory links its Milestones", !!p.byText(".lede a", "Milestones"));
-  check("its panels are Token use and Achievements", texts(p, "main h2").join(",") === "Token use,Achievements");
-  check("its achievements have no tabs", !p.d.querySelector(".ach-switch"));
+  check("its one panel is Token use", texts(p, "main h2").join(",") === "Token use");
   await p.goto("/factory/acme-api");
   check("the factory acme-api is drawn", !!(await p.find("h1.factory-name", "acme-api")));
   check("a factory with no milestones has no link to them", !p.byText(".lede a", "Milestones"));
@@ -272,7 +271,6 @@ scenario("walk: industry's status not read yet", async (p, check) => {
   await p.find("#view h2", "Factories");
   check("the landing page says it waits for the status", !!p.byText(".lede", "Industry's status has not been read yet. It is read every 30 seconds."));
   check("the activity says it waits", !!p.byText(".activity .lede", "Millwright's memory has not been read yet."));
-  check("the achievements say they wait", !!p.byText(".achievements .lede", "The achievements have not been read yet."));
 });
 
 // The person scenarios below run on the prototype and on the built pages:
