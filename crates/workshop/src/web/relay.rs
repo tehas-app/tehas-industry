@@ -23,8 +23,8 @@
 //! an annex not served, a path, method, version or body the relay does
 //! not send), `down` (the annex cannot be reached in time), `reload` (the
 //! view site or the annex does not serve the framed version) or `failed` (an answer over
-//! the view's cap, or of a type the relay does not pass on). Every other
-//! answer is the annex's own, its status and body passed on with JSON or
+//! the view's cap, of a type the relay does not pass on, or a 101). Every
+//! other answer is the annex's own, its status and body passed on with JSON or
 //! text as the relay spells it, or its event stream as it comes. Every
 //! answer is sniff free and sandboxed ([`ANSWER_POLICY`]).
 

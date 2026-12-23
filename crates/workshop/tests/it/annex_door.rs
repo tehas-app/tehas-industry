@@ -641,6 +641,8 @@ async fn an_origin_that_begins_as_an_annexes_is_refused() {
             format!("{origin}/"),
             format!("{origin}/x"),
             format!("{origin}@evil.example"),
+            origin.replacen("http:", "https:", 1),
+            origin.to_uppercase(),
             origin[..origin.len() - 1].to_owned(),
         ] {
             let path = frame_path(&other, &challenge(VERIFIER));
