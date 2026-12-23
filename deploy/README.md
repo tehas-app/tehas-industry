@@ -1366,9 +1366,9 @@ it carries no pin, client file or upstream line of the path with it.
 To rotate a client certificate: add the new key's pin to `adapter_spki` beside
 the old one (at most two), wait for the settings pull, and run `sudo systemctl
 restart industry-gateway`, since the gateway reads these pins only when it
-starts. Then point the two settings at the new files, wait for the pull, push
-the factory again, drop the old pin, wait for the pull, and restart the
-gateway once more. To push it, run `sudo industry factory upgrade <project>`
+starts. Then point the two settings at the new files, which belong to
+`industry`, the key with mode 600, wait for the pull, push the factory again,
+drop the old pin, wait for the pull, and restart the gateway once more. To push it, run `sudo industry factory upgrade <project>`
 when its tag moves; at the tag it runs, an upgrade does nothing, so drain it,
 run `sudo industry factory create <project>`, then undrain it. Industry does
 not push the files again on its own when they change.
@@ -1698,14 +1698,15 @@ and leave the memory as it is. Otherwise:
 
 ```
 sudo incus exec workshop -- runuser -u millwright -- mkdir -p /home/millwright/.local/share/millwright
-sudo incus exec workshop -- sh -c 'set -e; cd /home/millwright/.local/share/millwright; [ ! -e memory.db.before ] || { echo "memory.db.before stands already: done before"; exit 1; }; for s in "" -journal; do [ ! -e "memory.db$s" ] || mv -T "memory.db$s" "memory.db.before$s"; done; install -o millwright -g millwright -m 644 /var/lib/industry-workshop-agent/memory/memory.db memory.db'
+sudo incus exec workshop -- sh -c 'set -e; m=/var/lib/industry-workshop-agent/memory/memory.db; [ -f "$m" ] && [ ! -L "$m" ] || { echo "no plain memory.db there: nothing changed"; exit 1; }; cd /home/millwright/.local/share/millwright; [ ! -e memory.db.before ] || { echo "memory.db.before stands already: done before"; exit 1; }; for s in "" -journal; do [ ! -e "memory.db$s" ] || mv -T "memory.db$s" "memory.db.before$s"; done; install -o millwright -g millwright -m 644 "$m" memory.db'
 sudo incus exec workshop -- systemctl start industry-workshop.service
 ```
 
 The old file stays beside it as `memory.db.before`. This takes the place of
 what 2.1 had recorded, and it goes one way: what 2.1 records from then on does
-not reach 2.2 when you come up again. Approvals are not in this file and have
-to be given again.
+not reach 2.2 when you come up again. On a second way back, move
+`memory.db.before` away first. Approvals are not in this file and have to be
+given again.
 
 ### Skills from other repositories
 
