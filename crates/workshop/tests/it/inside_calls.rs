@@ -1,0 +1,328 @@
+//! The calls of the program's socket, held to the client that asks them:
+//! each call the pinned Interface's client can make is answered by the
+//! router or stands on [`NOT_SERVED`] with its ticket, never both, and the
+//! router has no call that the client does not make.
+//!
+//! What the client asks is read off a socket it calls, not off a list, and
+//! whether a call is answered is asked of the router itself.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use http_body_util::{BodyExt, Full};
+use hyper::Method;
+use interface_inside::{Call, Inside, PersonHandle, PublicRequest};
+use interface_model::people::Secret;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::inside::{FACTORY_SITE, Workshop};
+use crate::inside_public::{NO_CALL, send};
+use crate::support::FACTORY;
+
+/// The Interface's tag that [`every_call`] was written from. When the pin
+/// moves, look which calls its client has gained or lost, and bring
+/// `every_call` and [`NOT_SERVED`] up to it with this.
+const CLIENT: &str = "v2.3.0-alpha.8";
+
+/// The calls of the client that the router does not answer yet, by the
+/// client's name of each, and the ticket each waits for.
+const NOT_SERVED: &[(&str, &str)] = &[
+    ("25 people link", "tehas-app/tehas-interface#115"),
+    ("26 people exchange", "tehas-app/tehas-interface#115"),
+    ("27 people reads", "tehas-app/tehas-interface#115"),
+    ("28 people sign-out", "tehas-app/tehas-interface#115"),
+    ("29 people frame", "tehas-app/tehas-interface#115"),
+];
+
+const HANDLE: &str = "handle-made-up";
+const WINDOW: &str = "w0123456789abcdef01234567";
+
+/// One call as the client sent it.
+#[derive(Clone, Debug)]
+struct Asked {
+    /// The client's name of it, its number first.
+    name: &'static str,
+    method: String,
+    /// The path, without a query.
+    path: String,
+    host: String,
+}
+
+/// Every function of the client that makes a call, run once.
+async fn every_call() -> Vec<Asked> {
+    let dir = testing::TestDir::new("calls");
+    let (socket, heads) = hearing(dir.path());
+    let i = Inside::new(&socket);
+    let call = Call::none()
+        .person(PersonHandle::new(HANDLE))
+        .window(WINDOW);
+    let (f, c) = (FACTORY, &call);
+    let site = "https://industry.example.org";
+    let (word, sum) = (Secret::new("made-up"), Secret::new("s".repeat(43)));
+    let mut all = Vec::new();
+    // The answer is a 404 of nothing and does not matter here.
+    macro_rules! asks {
+        ($($name:literal => $made:expr;)*) => {$(
+            let _ = $made.await;
+            all.push(heard($name, &heads));
+        )*};
+    }
+    asks! {
+        "1 hello" => i.hello(c);
+        "2 status" => i.status(c);
+        "3 usage" => i.usage(c);
+        "4 live" => i.live(Some(f), None, c);
+        "5 known" => i.known(c);
+        "6 activity" => i.activity(c);
+        "8 line" => i.line(c);
+        "9 factories" => i.factories(c);
+        "10 milestones" => i.milestones(f, c);
+        "11 releases" => i.releases(f, c);
+        "12 ticket" => i.ticket(f, 9, c);
+        "13 ticket events" => i.ticket_events(f, 9, None, c);
+        "14 lines" => i.lines(f, None, c);
+        "15 events" => i.events(f, None, None, c);
+        "16 queue" => i.queue(f, c);
+        "17 waits" => i.waits(f, c);
+        "25 people link" => i.sign_in_link("github.com", site, &word, c);
+        "26 people exchange" => i.exchange(site, &word, c);
+        "27 people reads" => i.reads(f, c);
+        "28 people sign-out" => i.sign_out(c);
+        "29 people frame" => i.frame_code(site, &sum, c);
+        "30 annexes" => i.annexes(c);
+        "32 public" => i.public(PublicRequest::new(Method::GET, FACTORY_SITE, "/host/bridge.json"));
+    }
+    all
+}
+
+/// A socket in `dir` that answers every call with a 404 of nothing, and the
+/// heads of the requests it got.
+fn hearing(dir: &Path) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
+    let at = dir.join("hearing.sock");
+    let listener = UnixListener::bind(&at).unwrap();
+    let heads: Arc<Mutex<Vec<String>>> = Arc::default();
+    let kept = Arc::clone(&heads);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read_u8().await {
+                    Ok(b) => head.push(b),
+                    Err(_) => break,
+                }
+            }
+            kept.lock().unwrap().push(String::from_utf8(head).unwrap());
+            let none = b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let _ = stream.write_all(none).await;
+        }
+    });
+    (at, heads)
+}
+
+/// The one request the call `name` sent.
+fn heard(name: &'static str, heads: &Mutex<Vec<String>>) -> Asked {
+    let heads = std::mem::take(&mut *heads.lock().unwrap());
+    let [head] = heads.as_slice() else {
+        panic!("{name}: one request, not {heads:?}");
+    };
+    let mut lines = head.lines();
+    let mut first = lines.next().unwrap().split(' ');
+    let method = first.next().unwrap().to_owned();
+    let target = first.next().unwrap();
+    let host = lines
+        .filter_map(|l| l.split_once(": "))
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map_or("ui.sock", |(_, v)| v);
+    Asked {
+        name,
+        method,
+        path: target.split('?').next().unwrap().to_owned(),
+        host: host.to_owned(),
+    }
+}
+
+/// Whether the router has the call: any answer but the one it gives for a
+/// call that there is not.
+async fn is_answered(socket: &Path, a: &Asked) -> bool {
+    let stream = UnixStream::connect(socket).await.unwrap();
+    let headers = [("x-industry-person", HANDLE), ("x-industry-viewer", WINDOW)];
+    let ask = (a.method.as_str(), a.host.as_str(), a.path.as_str());
+    let got = send(stream, ask, &headers, Full::default()).await;
+    // A stream has no end to read to.
+    if got.status() != 404 {
+        return true;
+    }
+    let body = got.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    body["title"] != NO_CALL
+}
+
+/// The router's own lines, as method and pattern; `ANY` is every method. A
+/// call added in another form is one this cannot read, and says so.
+fn routes() -> Vec<(String, String)> {
+    let source = include_str!("../../src/inside/mod.rs");
+    let from = source.find("\nfn router(").expect("the router");
+    let router = &source[from..];
+    let router = &router[..router.find("\n}").unwrap()];
+    let mut all = Vec::new();
+    for part in router.split("\n        .").skip(1) {
+        if ["fallback(", "method_not_allowed_fallback(", "with_state("]
+            .iter()
+            .any(|known| part.starts_with(known))
+        {
+            continue;
+        }
+        let read = part
+            .strip_prefix("route(")
+            .and_then(|r| r.trim_start().strip_prefix('"'))
+            .and_then(|r| r.split_once('"'));
+        let Some((path, answers)) = read else {
+            panic!("this test reads no such line of the router: {part}");
+        };
+        let mut methods = 0;
+        for before in answers.split('(').rev().skip(1) {
+            let word = before.rsplit([')', '.', ',']).next().unwrap().trim();
+            assert!(
+                ["get", "post", "put", "patch", "delete", "any"].contains(&word),
+                "{path}: this test knows no `{word}`"
+            );
+            all.push((word.to_uppercase(), path.to_owned()));
+            methods += 1;
+        }
+        assert!(methods > 0, "{path}: a line with no method");
+    }
+    all
+}
+
+/// Whether the line `(method, pattern)` of the router is the one of `a`.
+fn is_of((method, pattern): &(String, String), a: &Asked) -> bool {
+    let (mut want, mut path) = (pattern.split('/'), a.path.split('/'));
+    let same = loop {
+        match (want.next(), path.next()) {
+            (None, None) => break true,
+            (Some(w), Some(_)) if w.starts_with("{*") => break true,
+            (Some(w), Some(p)) if w == p || w.starts_with('{') => {}
+            _ => break false,
+        }
+    };
+    same && (method == "ANY" || *method == a.method)
+}
+
+/// What is wrong between the client's calls, each with whether the router
+/// answers it, the router's lines and the calls named as not served.
+fn wrong(
+    calls: &[(Asked, bool)],
+    routes: &[(String, String)],
+    not_served: &[(&str, &str)],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (a, answered) in calls {
+        let named = not_served.iter().any(|(name, _)| *name == a.name);
+        match (answered, named) {
+            (true, true) => out.push(format!("{}: answered, and named as not served", a.name)),
+            (false, false) => out.push(format!("{}: neither answered nor named", a.name)),
+            _ => {}
+        }
+        if *answered && !routes.iter().any(|r| is_of(r, a)) {
+            out.push(format!("{}: answered by no line that was read", a.name));
+        }
+    }
+    for (name, ticket) in not_served {
+        if !calls.iter().any(|(a, _)| a.name == *name) {
+            out.push(format!("{name}: named, and no call of the client"));
+        }
+        let number = ticket
+            .strip_prefix("tehas-app/")
+            .and_then(|t| t.split_once('#'))
+            .map(|(_, n)| n);
+        if number.is_none_or(|n| n.parse::<u64>().is_err()) {
+            out.push(format!("{name}: named without its ticket"));
+        }
+    }
+    for r in routes {
+        if !calls.iter().any(|(a, _)| is_of(r, a)) {
+            out.push(format!("{} {}: the client never asks it", r.0, r.1));
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn every_call_of_the_client_is_answered_or_named() {
+    let (w, _) = Workshop::read().await;
+    let person = w.person.clone().unwrap();
+    w.people.lock().unwrap().insert(HANDLE.to_owned(), person);
+    let mut calls = Vec::new();
+    for a in every_call().await {
+        let answered = is_answered(&w.socket, &a).await;
+        calls.push((a, answered));
+    }
+    let wrong = wrong(&calls, &routes(), NOT_SERVED);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The pin and [`every_call`] move together.
+#[test]
+fn the_calls_are_those_of_the_pinned_client() {
+    let manifest = std::fs::read_to_string(xtask::root().join("Cargo.toml")).unwrap();
+    let pin = manifest
+        .lines()
+        .find(|l| l.starts_with("interface-inside "))
+        .expect("the client's line");
+    let tag = format!("tag = \"{CLIENT}\"");
+    assert!(pin.contains(&tag), "every_call is of {CLIENT}: {pin}");
+}
+
+/// Each way in which the lists can part is told, by the call's name.
+#[test]
+fn a_call_on_neither_list_or_on_both_is_told() {
+    let call = |name, method: &str, path: &str| Asked {
+        name,
+        method: method.to_owned(),
+        path: path.to_owned(),
+        host: "ui.sock".to_owned(),
+    };
+    let line = |method: &str, path: &str| (method.to_owned(), path.to_owned());
+    let read = call("16 queue", "GET", "/v1/f/acme-web/queue");
+    let press = call("23 move", "POST", "/v1/f/acme-web/queue");
+    let ticket = "tehas-app/tehas-interface#115";
+    let calls = [(read.clone(), true), (press.clone(), false)];
+    let get = [line("GET", "/v1/f/{f}/queue")];
+    let named = [("23 move", ticket)];
+    let none: [&str; 0] = [];
+    assert_eq!(wrong(&calls, &get, &named), none);
+
+    assert_eq!(
+        wrong(&calls, &get, &[]),
+        ["23 move: neither answered nor named"]
+    );
+    assert_eq!(
+        wrong(&calls, &get, &[("23 move", "later")]),
+        ["23 move: named without its ticket"]
+    );
+    let gone = [("23 move", ticket), ("99 gone", ticket)];
+    assert_eq!(
+        wrong(&calls, &get, &gone),
+        ["99 gone: named, and no call of the client"]
+    );
+    let both = [
+        line("GET", "/v1/f/{f}/queue"),
+        line("POST", "/v1/f/{f}/queue"),
+    ];
+    assert_eq!(
+        wrong(&calls, &both, &named),
+        Vec::<String>::new(),
+        "a line is held to the client; whether it answers, the router says"
+    );
+    let served = [(read.clone(), true), (press, true)];
+    assert_eq!(
+        wrong(&served, &both, &named),
+        ["23 move: answered, and named as not served"]
+    );
+    assert_eq!(
+        wrong(&[(read, true)], &both, &[]),
+        ["POST /v1/f/{f}/queue: the client never asks it"]
+    );
+}

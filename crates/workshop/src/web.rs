@@ -4740,7 +4740,20 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
+        self.ticket_act_as(f, n, number, a, &body).await
+    }
+
+    /// The press `body` on ticket `n`, `number`, of `f`, by `a`: whoever
+    /// calls has found out who asks and from where.
+    async fn ticket_act_as(
+        self: Arc<Self>,
+        f: &str,
+        n: &str,
+        number: u64,
+        a: Asker,
+        body: &[u8],
+    ) -> Response<Out> {
+        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a press");
         };
         let done = if asked["kind"] == "log" {
@@ -4757,7 +4770,7 @@ impl App {
         }
     }
 
-    /// [`App::ticket_act`] once the asker and the press are known.
+    /// [`App::ticket_act_as`] once the asker and the press are known.
     async fn act_as(
         &self,
         f: &str,
@@ -5633,7 +5646,20 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let Ok(what) = serde_json::from_slice::<Press>(&body) else {
+        self.press_milestone_as(name, (m, setup), (auth, &person), &body)
+            .await
+    }
+
+    /// The press `body` on `name`'s milestones as `person`: whoever calls has
+    /// found out who asks and from where.
+    async fn press_milestone_as(
+        &self,
+        name: &str,
+        (m, setup): (&Milestones, &Setup),
+        (auth, person): (&Auth, &auth::Person),
+        body: &[u8],
+    ) -> Response<Out> {
+        let Ok(what) = serde_json::from_slice::<Press>(body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
         let Some(sites) = m.sites.get(name) else {
@@ -5642,7 +5668,7 @@ impl App {
                 &format!("{} is not set up here", port_site::entry::label()),
             );
         };
-        let key = self.hold_person(&person);
+        let key = self.hold_person(person);
         let done =
             milestones::press(sites, setup, &self.store, &person.login, key, &what, now()).await;
         if let Some(w) = m.wake.get(name) {
@@ -5655,7 +5681,7 @@ impl App {
             // Obeya's with them, as the ticket page's presses do.
             Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                self.refused_by_provider(auth, &person);
+                self.refused_by_provider(auth, person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Refused::Failed(why)) => {
@@ -5985,10 +6011,15 @@ impl App {
         let Some(person) = self.person(req) else {
             return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
         };
+        self.operator_as(f, person).map(Some)
+    }
+
+    /// The login of `person`, who may act on `f`'s chat, or the refusal.
+    fn operator_as(&self, f: &str, person: auth::Person) -> Result<String, Box<Response<Out>>> {
         if !self.allowed(f, &person.login) {
             return Err(refuse(StatusCode::FORBIDDEN, NOT_AN_OPERATOR));
         }
-        Ok(Some(person.login))
+        Ok(person.login)
     }
 
     async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
@@ -6008,14 +6039,26 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let text = match serde_json::from_slice::<Value>(&body) {
+        self.say_as(f, tab, login, &viewer, &body)
+    }
+
+    /// The message `body` of the operator `login`, from the window `viewer`.
+    fn say_as(
+        &self,
+        f: &str,
+        tab: &Tab,
+        login: Option<String>,
+        viewer: &str,
+        body: &[u8],
+    ) -> Response<Out> {
+        let text = match serde_json::from_slice::<Value>(body) {
             Ok(v) => v["text"].as_str().map(str::to_owned),
             Err(_) => None,
         };
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
             return error(StatusCode::BAD_REQUEST, "the message has no text");
         };
-        if let Err(r) = self.act(f, tab, &viewer) {
+        if let Err(r) = self.act(f, tab, viewer) {
             return *r;
         }
         self.append(
@@ -6193,7 +6236,13 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let issue = match serde_json::from_slice::<Value>(&body) {
+        self.press_wait_as(f, tab, &viewer, &body)
+    }
+
+    /// The row that `body` names, pressed by an operator from the window
+    /// `viewer`.
+    fn press_wait_as(&self, f: &str, tab: &Tab, viewer: &str, body: &[u8]) -> Response<Out> {
+        let issue = match serde_json::from_slice::<Value>(body) {
             Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
             Err(_) => None,
         };
@@ -6202,7 +6251,7 @@ impl App {
         };
         // Pressing a row is an act on the factory, so it follows the same
         // rule as sending a message: one person at the controls.
-        if let Err(r) = self.act(f, tab, &viewer) {
+        if let Err(r) = self.act(f, tab, viewer) {
             return *r;
         }
         match self.pressed(f, issue) {
@@ -6225,7 +6274,12 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let Ok(m) = serde_json::from_slice::<Move>(&body) else {
+        self.move_queue_as(f, tab, who, &body).await
+    }
+
+    /// The move `body` of `who`, who may make it.
+    async fn move_queue_as(&self, f: &str, tab: &Tab, who: Who, body: &[u8]) -> Response<Out> {
+        let Ok(m) = serde_json::from_slice::<Move>(body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
         };
         let name = match &who {
@@ -6276,10 +6330,15 @@ impl App {
             Ok(v) => v,
             Err(r) => return *r,
         };
+        self.control_as(f, tab, &viewer)
+    }
+
+    /// Control of `f`'s chat, taken by an operator for the window `viewer`.
+    fn control_as(&self, f: &str, tab: &Tab, viewer: &str) -> Response<Out> {
         let (lost, name) = {
             let mut p = lock(&tab.presence);
-            let lost = p.take(&viewer, now());
-            (lost, p.name(&viewer).unwrap_or_default())
+            let lost = p.take(viewer, now());
+            (lost, p.name(viewer).unwrap_or_default())
         };
         if lost.is_some() {
             self.note(f, &format!("{name} took control"));
