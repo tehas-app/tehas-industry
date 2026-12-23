@@ -290,6 +290,22 @@ impl Board {
         }
     }
 
+    /// [`Board::append`] of `login`'s message under `key`, once
+    /// ([`Store::append_once`]).
+    pub fn append_once(
+        &self,
+        store: &Store,
+        factory: &str,
+        line: &Line,
+        (login, key): (&str, &str),
+    ) -> Result<Option<i64>, String> {
+        let seq = store.append_once(factory, line, login, key, line.at)?;
+        if let Some(seq) = seq {
+            let _ = self.notify.send((factory.to_owned(), seq));
+        }
+        Ok(seq)
+    }
+
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
     /// the streams hear of it.
     pub fn set_live(&self, live: LiveLine, at: i64) {

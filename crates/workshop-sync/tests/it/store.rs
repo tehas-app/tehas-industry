@@ -7,7 +7,9 @@ use queue::{Order, Pin};
 use testing::TestDir;
 use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
 use workshop_sync::ticket_chat::{PENDING_STALE, thread};
-use workshop_sync::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
+use workshop_sync::{
+    ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, Store,
+};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -1644,4 +1646,46 @@ fn a_read_answers_while_a_claim_waits() {
         Ok(other) => panic!("the claim of a fresh key answered {other:?}, not Claimed"),
         Err(e) => panic!("the waiting claim failed: {e}"),
     }
+}
+
+/// A message's key is its login's in one factory's chat, holds over a
+/// restart, and goes with its age or when many newer ones came.
+#[test]
+fn a_said_key_is_kept_for_its_time() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let t = 1_000_000;
+    let line = Line {
+        kind: Kind::Admin,
+        text: "hello".into(),
+        links: Vec::new(),
+        at: t,
+        from: Some("ann".into()),
+    };
+    let store = open(&path);
+    let say = |s: &Store, f: &str, login: &str, key: &str, at: i64| {
+        s.append_once(f, &line, login, key, at).unwrap().is_some()
+    };
+    assert!(say(&store, "alpha", "ann", "k", t));
+    drop(store);
+    let store = open(&path);
+    assert!(!say(&store, "alpha", "Ann", "k", t + SAID_KEPT - 1));
+    assert!(store.was_said("alpha", "ANN", "k").unwrap());
+    assert!(!store.was_said("beta", "ann", "k").unwrap());
+    assert!(say(&store, "alpha", "ben", "k", t));
+    assert!(say(&store, "beta", "ann", "k", t));
+    assert_eq!(store.since("alpha", 0, 10).unwrap().len(), 2);
+    // One that came in time takes the old ones with it.
+    assert!(say(&store, "alpha", "ann", "new", t + SAID_KEPT));
+    assert!(say(&store, "alpha", "ann", "k", t + SAID_KEPT));
+
+    let at = t + SAID_KEPT;
+    for n in 0..SAID_KEYS_MAX - 1 {
+        assert!(say(&store, "alpha", "ann", &format!("n{n}"), at));
+    }
+    assert!(!store.was_said("alpha", "ann", "new").unwrap());
+    assert!(store.was_said("alpha", "ann", "k").unwrap());
+    assert!(say(&store, "alpha", "ann", "last", at));
+    assert!(!store.was_said("alpha", "ann", "k").unwrap());
+    assert!(store.was_said("alpha", "ann", "n0").unwrap());
 }

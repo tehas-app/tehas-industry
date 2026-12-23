@@ -50,7 +50,9 @@ pub use ports::{AnswerFault, Answering, Floor, Orders};
 pub use progress::{
     Change as ProgressChange, Facts, Place, change_of_link, doing, line, ordinal, place_of,
 };
-pub use store::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
+pub use store::{
+    ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, Store,
+};
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
     Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, PullKeeper, SiteOf,

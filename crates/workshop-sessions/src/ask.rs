@@ -598,6 +598,13 @@ impl Waits {
             .collect()
     }
 
+    /// Whether `issue` has a row and it asks another question than `shown`.
+    pub fn asks_other(&self, issue: u64, shown: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.issue == issue && r.question != shown)
+    }
+
     /// A row was pressed, so it is no longer held, and `true` when there was
     /// one to take. It returns with the next report that names the wait: the
     /// press sent the choice, and nothing here knows whether it was acted on.

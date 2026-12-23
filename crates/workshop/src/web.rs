@@ -93,6 +93,14 @@ mod view_page;
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
 pub(crate) use reader::Reads;
+/// What the press of a wait is told whose row asks something else now.
+const OTHER_WAIT: &str = "This ticket's row asks something else now than the page showed. \
+     Nothing was sent. Load the page again.";
+/// What it is told when the rows could not be read.
+const WAIT_UNREAD: &str = "What waits could not be read just now. Nothing was sent. Try again.";
+/// What a press is told that is done, when the ticket cannot be shown after it.
+const DONE_UNSEEN: &str = "The press is done, but the ticket could not be shown again. Load the \
+     page again.";
 /// What a press of a cut another press has taken is answered with: one
 /// press is ended by one press, and nothing is posted twice.
 pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
@@ -1074,6 +1082,19 @@ async fn send_view(
         tx.send(event(name, None, &data)).await.map_err(|_| ())?;
     }
     Ok(())
+}
+
+/// [`ticket_chat::still_shown`] as the answer of a press, before it sends
+/// anything.
+fn still_shown(shown: Option<u64>, asked: &ticket_chat::Asked) -> Result<(), Box<Response<Out>>> {
+    use ticket_chat::NotShown;
+    ticket_chat::still_shown(shown, asked).map_err(|why| match why {
+        NotShown::Changed(why) => refuse(StatusCode::CONFLICT, why),
+        NotShown::Unread => refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ticket_chat::QUESTION_UNREAD,
+        ),
+    })
 }
 
 /// A press's answer on the ticket page: the page's view as it is now, with
@@ -4660,7 +4681,14 @@ impl App {
     ) -> Result<Value, Box<Response<Out>>> {
         match self.view_for(t, setup, n, a).await {
             Ok(v) => Ok(v),
-            Err(r) => Err(logbook::after_writing(r).await),
+            Err(r) => {
+                eprintln!(
+                    "industry-workshop: {}: #{n}: read after a press: {}",
+                    setup.factory,
+                    r.status()
+                );
+                Err(refuse(StatusCode::BAD_GATEWAY, DONE_UNSEEN))
+            }
         }
     }
 
@@ -4787,10 +4815,19 @@ impl App {
         f: &str,
         n: &str,
         a: &Asker,
-        asked: Value,
+        mut asked: Value,
     ) -> Result<Value, Box<Response<Out>>> {
         let (t, setup, n) = self.ticket_of(f, n)?;
         let person = &a.person;
+        // The question the page showed the person, beside every form of a
+        // press; only what answers one is held to it.
+        let shown =
+            match asked.as_object_mut().and_then(|o| o.remove("question")) {
+                None | Some(Value::Null) => None,
+                Some(id) => Some(id.as_u64().filter(|id| *id > 0).ok_or_else(|| {
+                    refuse(StatusCode::BAD_REQUEST, "the question is not a number")
+                })?),
+            };
         if asked.get("by").is_some() {
             let ask = serde_json::from_value::<ticket_chat::AnswerBody>(asked)
                 .map_err(|_| refuse(StatusCode::BAD_REQUEST, "the body is not a press"))
@@ -4798,7 +4835,7 @@ impl App {
                     ticket_chat::answer_press(&body, n)
                         .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
                 })?;
-            self.answer_routed(t, setup, n, person, &ask).await?;
+            self.answer_routed(t, setup, n, person, &ask, shown).await?;
             return self.shown_after(t, setup, n, a).await;
         }
         // An answer is the press with `by`, above: `{"kind": "answer"}`
@@ -4811,9 +4848,22 @@ impl App {
             }
             Ok(a) => a,
         };
+        // A reply is held to its question before its note is written: one
+        // that is written already is only brought to its end.
+        if shown.is_some()
+            && matches!(action, queue::ticket::Action::Reply { .. })
+            && self.cut_of(f, n, &person.login, &action)?.is_none()
+        {
+            let now_asked = self.floor_question(f, n, FLOOR_WAIT).await;
+            still_shown(shown, &now_asked)?;
+        }
         // The page's press reads the cut itself, as the ticket page does.
-        self.press_on(t, setup, n, person, &action, None, |_| Ok(()))
-            .await?;
+        let done = self
+            .press_on(t, setup, n, person, &action, None, |_| Ok(()))
+            .await;
+        if let Err(r) = done {
+            return Err(logbook::as_said(r).await);
+        }
         self.shown_after(t, setup, n, a).await
     }
 
@@ -4863,18 +4913,17 @@ impl App {
             None => self.cut_of(f, n, login, action)?,
         };
         if let Some(cut) = cut {
-            self.take_cut(f, n, login, &cut)
-                .map_err(logbook::may_be_posted)?;
+            self.take_cut(f, n, login, &cut).map_err(logbook::begun)?;
             return self.finish_cut(t, setup, n, person, &cut, &issue).await;
         }
         let step = self.state_refusal(f, n, setup, &issue, action, login)?;
-        if let queue::ticket::Action::Top = action
-            && let Err(r) = self.to_top(f, n).await
-        {
-            return Err(r);
+        let moves = matches!(action, queue::ticket::Action::Top);
+        if moves {
+            self.to_top(f, n).await?;
         }
         self.write_press(t, setup, n, person, action, &step, None)
             .await
+            .map_err(|r| if moves { logbook::begun(r) } else { r })
     }
 
     /// The walls a press meets that the ticket state says nothing of: the
@@ -4945,13 +4994,14 @@ impl App {
         n: u64,
         person: &auth::Person,
         ask: &factory_api::factory::AnswerAsk,
+        shown: Option<u64>,
     ) -> Result<(), Box<Response<Out>>> {
         if !setup.managed() {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
         ticket_chat::answer_route(self.answer_of(&setup.factory))
             .map_err(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, &why.says()))?;
-        self.answer_on(t, setup, n, person, ask).await
+        self.answer_on(t, setup, n, person, ask, shown).await
     }
 
     /// The answer press of industry 2.0: `ask` to the question ticket `n`
@@ -4960,7 +5010,8 @@ impl App {
     /// GitHub. tehas trusts `--by`, so the answer names the person signed in
     /// and only an account the factory takes work from. Nothing happens at
     /// once: the factory's next poll acts on it, so it waits as pending, and
-    /// the chats about the ticket say it as every press.
+    /// the chats about the ticket say it as every press. `shown` is the
+    /// question the person was shown, when the press names it.
     async fn answer_on(
         &self,
         t: &Tickets,
@@ -4968,6 +5019,7 @@ impl App {
         n: u64,
         person: &auth::Person,
         ask: &factory_api::factory::AnswerAsk,
+        shown: Option<u64>,
     ) -> Result<(), Box<Response<Out>>> {
         use factory_api::factory::AnswerOutcome;
         let f = setup.factory.as_str();
@@ -5009,6 +5061,7 @@ impl App {
         // with: a kind industry does not know takes no answer from here.
         let asked = self.floor_question(f, n, FLOOR_WAIT).await;
         ticket_chat::answer_asked(&asked).map_err(|why| refuse(StatusCode::CONFLICT, why))?;
+        still_shown(shown, &asked)?;
         match floor.answer(f, ask).await {
             Ok(AnswerOutcome::Recorded { .. }) => {}
             Ok(AnswerOutcome::NotAllowed) => {
@@ -5065,7 +5118,8 @@ impl App {
         // A close GitHub took part of is finished first, as any press, and
         // by the one press that takes its cut.
         if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
-            self.take_cut(f, n, &person.login, &cut)?;
+            self.take_cut(f, n, &person.login, &cut)
+                .map_err(logbook::begun)?;
             let url = self.finish_cut(t, setup, n, person, &cut, &issue).await?;
             return Ok((url, ticket_chat::pressed(action, &person.login)));
         }
@@ -5226,7 +5280,7 @@ impl App {
         let done = self
             .send_press(t, setup, n, person, &cut.action, step, Some(cut))
             .await;
-        done.map_err(|r| if noted { logbook::may_be_posted(r) } else { r })
+        done.map_err(|r| if noted { logbook::begun(r) } else { r })
     }
 
     /// Sends `step` of `action` as `person` and keeps what came of it: a
@@ -5278,7 +5332,7 @@ impl App {
             ticket_port::Pressed::Unsure(o) => {
                 keep(ticket_chat::Cut::of(action, &step, &[], None, started));
                 t.read.forget(&(f.to_owned(), n));
-                return Err(logbook::may_be_posted(failed(
+                return Err(logbook::begun(failed(
                     &o,
                     format!(
                         "{} {} did not say whether the note was posted. Press it again: \
@@ -5296,7 +5350,7 @@ impl App {
             } => {
                 keep(ticket_chat::Cut::of(action, &step, &done, posted, started));
                 self.keep_cut(t, (f, n), login, action, link.as_deref());
-                return Err(logbook::may_be_posted(failed(
+                return Err(logbook::begun(failed(
                     &why,
                     format!(
                         "{} took part of the press and stopped: {} Press it again to \
@@ -5699,6 +5753,17 @@ impl App {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 error(StatusCode::BAD_GATEWAY, &why)
             }
+            Err(Refused::Begun { why, signed_out }) => {
+                eprintln!("industry-workshop: {name}: milestones: {why}");
+                if signed_out {
+                    auth.end_login(&person.login);
+                }
+                let said = format!(
+                    "It is not known how much of this was done: {why}. Look at the milestones \
+                     before you press again."
+                );
+                error(StatusCode::BAD_GATEWAY, &said)
+            }
         }
     }
 
@@ -6054,6 +6119,8 @@ impl App {
     }
 
     /// The message `body` of the operator `login`, from the window `viewer`.
+    /// One whose text was said under the same `key` before is answered as it
+    /// was then, and nothing more is said: not even who has control matters.
     fn say_as(
         &self,
         f: &str,
@@ -6062,28 +6129,54 @@ impl App {
         viewer: &str,
         body: &[u8],
     ) -> Response<Out> {
-        let text = match serde_json::from_slice::<Value>(body) {
-            Ok(v) => v["text"].as_str().map(str::to_owned),
-            Err(_) => None,
-        };
+        let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let text = asked["text"].as_str().map(str::to_owned);
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
             return error(StatusCode::BAD_REQUEST, "the message has no text");
         };
+        let key = match &asked["key"] {
+            Value::Null => None,
+            Value::String(k) => match logbook::key_of(k, "message") {
+                Ok(k) => Some(logbook::with_text(k, &text)),
+                Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+            },
+            _ => return error(StatusCode::BAD_REQUEST, "The message key is not a word."),
+        };
+        let said = || json_answer(StatusCode::OK, &json!({"ok": true}));
+        let by = login.clone().unwrap_or_default();
+        if let Some(key) = &key {
+            match self.store.was_said(f, &by, key) {
+                Ok(true) => return said(),
+                Ok(false) => {}
+                Err(e) => return not_said(f, &e),
+            }
+        }
         if let Err(r) = self.act(f, tab, viewer) {
             return *r;
         }
-        self.append(
-            f,
-            &Line {
-                kind: Kind::Admin,
-                text: text.clone(),
-                links: Vec::new(),
-                at: now(),
-                from: login,
-            },
-        );
+        let line = Line {
+            kind: Kind::Admin,
+            text: text.clone(),
+            links: Vec::new(),
+            at: now(),
+            from: login,
+        };
+        match &key {
+            None => {
+                self.append(f, &line);
+            }
+            Some(key) => {
+                let once = (by.as_str(), key.as_str());
+                match self.board.append_once(&self.store, f, &line, once) {
+                    Ok(Some(_)) => {}
+                    // The same press came a moment before this one.
+                    Ok(None) => return said(),
+                    Err(e) => return not_said(f, &e),
+                }
+            }
+        }
         tab.sink.input(Input::Admin(text));
-        json_answer(StatusCode::OK, &json!({"ok": true}))
+        said()
     }
 
     /// A sender's message (spec `2026-11-01-chat-messages.md`, "The route").
@@ -6251,15 +6344,30 @@ impl App {
     }
 
     /// The row that `body` names, pressed by an operator from the window
-    /// `viewer`.
+    /// `viewer`. Its `question` is the sentence the page showed: a row that
+    /// asks another now stays, and the page sends no choice for it.
     fn press_wait_as(&self, f: &str, tab: &Tab, viewer: &str, body: &[u8]) -> Response<Out> {
-        let issue = match serde_json::from_slice::<Value>(body) {
-            Ok(v) => v["issue"].as_u64().filter(|n| *n > 0),
-            Err(_) => None,
-        };
-        let Some(issue) = issue else {
+        let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
+        let Some(issue) = asked["issue"].as_u64().filter(|n| *n > 0) else {
             return error(StatusCode::BAD_REQUEST, "the wait has no issue");
         };
+        let shown = match asked.get("question") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(q)) => Some(q),
+            Some(_) => return error(StatusCode::BAD_REQUEST, "the question is not a text"),
+        };
+        if let Some(shown) = shown {
+            match self.store.waits(f) {
+                Ok(held) if held.asks_other(issue, shown) => {
+                    return error(StatusCode::CONFLICT, OTHER_WAIT);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("industry-workshop: {f}: {e}");
+                    return error(StatusCode::SERVICE_UNAVAILABLE, WAIT_UNREAD);
+                }
+            }
+        }
         // Pressing a row is an act on the factory, so it follows the same
         // rule as sending a message: one person at the controls.
         if let Err(r) = self.act(f, tab, viewer) {
@@ -6428,6 +6536,14 @@ impl App {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         r
     }
+}
+
+/// The answer to a message with a key that the store did not keep, for `why`:
+/// nobody has read it.
+fn not_said(f: &str, why: &str) -> Response<Out> {
+    eprintln!("industry-workshop: {f}: a message: {why}");
+    let said = "The message was not sent. Send it again.";
+    error(StatusCode::INTERNAL_SERVER_ERROR, said)
 }
 
 /// The body, or the answer when it is too big or cannot be read. The

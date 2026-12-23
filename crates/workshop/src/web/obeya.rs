@@ -853,6 +853,9 @@ impl App {
             }
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
+            Err(Refused::Begun { why, signed_out }) => {
+                self.release_failed(f, person, &why, signed_out)
+            }
         }
     }
 
@@ -901,6 +904,9 @@ impl App {
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
+            Err(Refused::Begun { why, signed_out }) => {
+                self.release_failed(f, person, &why, signed_out)
+            }
         }
     }
 
@@ -954,7 +960,9 @@ impl App {
                         signed_out = true;
                         why
                     }
-                    Refused::Conflict(why) | Refused::Failed(why) => why,
+                    Refused::Conflict(why) | Refused::Failed(why) | Refused::Begun { why, .. } => {
+                        why
+                    }
                 };
                 eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
                 failed = Some(format!("#{} could not be moved: {why}", w.issue));
@@ -1227,6 +1235,13 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
+        // The question's id is for the Interface's pages, whose presses name
+        // it.
+        for asked in ["question", "stop"] {
+            if let Some(asked) = v[asked].as_object_mut() {
+                asked.remove("id");
+            }
+        }
         let free = v["lock"].is_null();
         let (withdraw, change) = triage.map_or((false, false), |triage| {
             ticket_acts::walk_back(&issue, &now_is, &person.login, triage)
@@ -1491,7 +1506,10 @@ impl App {
             Ok(ask) => ask,
             Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
-        if let Err(r) = self.answer_routed(t, setup, number, person, &ask).await {
+        if let Err(r) = self
+            .answer_routed(t, setup, number, person, &ask, None)
+            .await
+        {
             return *r;
         }
         let said = Some(ticket_chat::ANSWER_SAID.to_owned());
@@ -2066,7 +2084,7 @@ impl App {
                     self.refused_by_provider(auth, person);
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
                 }
-                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
+                Err(Refused::Conflict(why) | Refused::Failed(why) | Refused::Begun { why, .. }) => {
                     eprintln!("industry-workshop: {f}: #{n}: {why}");
                     let mark = match marked {
                         true => "",

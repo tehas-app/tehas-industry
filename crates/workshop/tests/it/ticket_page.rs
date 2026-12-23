@@ -302,7 +302,8 @@ impl Floor for Floors {
         let printed = self.0.asks.lock().unwrap().unwrap_or(QUESTION_PLAN);
         Box::pin(async move {
             let out = factory_api::factory::Output {
-                status: Some(0),
+                // tehas ends with 3, and prints nothing, when none waits.
+                status: Some(if printed.is_empty() { 3 } else { 0 }),
                 stdout: printed
                     .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
                     .into_bytes(),
@@ -709,6 +710,22 @@ async fn a_signed_out_press_ends_the_sessions_once() {
     assert_eq!(status, 401);
     assert_eq!(s.fake.world().sent_by(&ghost), sent, "nothing sent again");
     assert!(s.fake.writes().is_empty());
+}
+
+/// A press refused after it wrote something, here the ticket's new place in
+/// the order, is a 502 that says to look, and the next call asks for the
+/// sign-in that ended.
+#[tokio::test]
+async fn a_press_whose_sign_in_ended_on_the_way_is_no_refusal() {
+    let s = server().await;
+    let top = json!({"kind": "top"});
+    let (status, why) = s.act(&s.ghost, MANAGED, 398, top.clone()).await;
+    assert_eq!(status, 502, "{why}");
+    let said = why["title"].as_str().unwrap();
+    assert!(said.contains("look at the ticket"), "{said}");
+    assert_eq!(s.store.order(MANAGED).unwrap().priority, [Pin::Issue(398)]);
+    let (status, why) = s.act(&s.ghost, MANAGED, 398, top).await;
+    assert_eq!((status, &why["title"]), (401, &json!("sign in first")));
 }
 
 /// A number the site holds no ticket for is no ticket: the view is 404,
@@ -1212,7 +1229,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         .put(issue(398, &["tehas:question"], vec![asked.clone()]));
     s.fake
         .put(issue(399, &[queue::ticket::NEEDS_PERSON], vec![asked]));
-    let none = json!({"answers": [], "why": ticket_chat::UNKNOWN_KIND});
+    let none = json!({"id": null, "answers": [], "why": ticket_chat::UNKNOWN_KIND});
     for (n, block) in [(398, "question"), (399, "stop")] {
         let v = s.view(&s.jules, MANAGED, n).await;
         assert_eq!(v[block], none, "#{n}");
@@ -1276,7 +1293,10 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
         "an account the factory takes no work from"
     );
     let mine = s.view(&s.jules, MANAGED, 398).await;
-    assert_eq!(mine["question"], json!({"answers": offered, "why": null}));
+    assert_eq!(
+        mine["question"],
+        json!({"id": 1, "answers": offered, "why": null})
+    );
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
     let chat = workshop::chat(&mine);
@@ -1324,7 +1344,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
     assert_eq!(v["question"], Value::Null);
     assert_eq!(
         v["stop"],
-        json!({"answers": [
+        json!({"id": 2, "answers": [
             {"label": "Retry with the issue and all its comments", "choice": "retry"},
             {"label": "Retry with the issue text only", "choice": "retry-text"},
             {"label": "Leave it parked", "choice": "park"},
@@ -1340,8 +1360,57 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
     let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(
         v["stop"],
-        json!({"answers": [], "why": ticket_chat::ANSWERED})
+        json!({"id": null, "answers": [], "why": ticket_chat::ANSWERED})
     );
+}
+
+/// An answer or a reply that names the question the page showed goes to that
+/// one alone: another one, none, or one that does not read sends nothing.
+#[tokio::test]
+async fn a_press_goes_to_the_question_it_names_alone() {
+    let answer = json!({"issue": 398, "choice": "update", "by": "jules"});
+    let reply = json!({"kind": "reply", "text": "Draw it round."});
+    let with = |press: &Value, question: Value| {
+        let mut press = press.clone();
+        press["question"] = question;
+        press
+    };
+    let s = server().await;
+    s.fake.put(issue(398, &["tehas:question"], vec![]));
+    for press in [&answer, &reply] {
+        for (printed, shown, status, title) in [
+            (QUESTION_PLAN, json!(9), 409, ticket_chat::OTHER_QUESTION),
+            ("", json!(1), 409, ticket_chat::ANSWERED),
+            ("{", json!(1), 503, ticket_chat::QUESTION_UNREAD),
+            (
+                QUESTION_PLAN,
+                json!("1"),
+                400,
+                "the question is not a number",
+            ),
+            (QUESTION_PLAN, json!(0), 400, "the question is not a number"),
+        ] {
+            *s.fake.asks.lock().unwrap() = Some(printed);
+            let press = with(press, shown);
+            let (got, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
+            assert_eq!((got, &v["title"]), (status, &json!(title)), "{press}");
+        }
+    }
+    assert!(s.fake.answers.lock().unwrap().is_empty());
+    assert!(s.fake.writes().is_empty());
+
+    // The one that waits takes both, as a press that names none does.
+    for question in [json!(1), Value::Null] {
+        let s = server().await;
+        s.fake.put(issue(398, &["tehas:question"], vec![]));
+        for press in [&reply, &answer] {
+            let press = with(press, question.clone());
+            let (got, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
+            assert_eq!(got, 200, "{press}: {v}");
+        }
+        assert_eq!(s.fake.answers.lock().unwrap().len(), 1);
+        assert_eq!(s.fake.writes().len(), 1);
+    }
 }
 
 /// From the sync's read of the features to the press and the page: a pass

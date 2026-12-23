@@ -198,8 +198,12 @@ async fn two_presses_at_once_post_one_comment() {
     let (first, (status, body)) = tokio::join!(first, second);
     whole(&first);
     // The first one's comment may be out by now, so this is no refusal.
-    assert_eq!(status, 503, "{body}");
-    assert_eq!(body["title"], "The comment is still on its way.");
+    assert_eq!(status, 502, "{body}");
+    let said = body["title"].as_str().unwrap();
+    assert!(
+        said.contains("still on its way. Look at the logbook"),
+        "{said}"
+    );
     whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT).len(), 1);
 }
@@ -314,6 +318,59 @@ async fn an_ended_sign_in_after_a_lost_answer_is_no_refusal() {
     assert_eq!(r.posted(432, TEXT).len(), 1);
 }
 
+/// So with the other presses that write a comment first.
+#[tokio::test]
+async fn an_ended_sign_in_after_a_lost_answer_is_no_refusal_of_any_press() {
+    for body in [
+        json!({"kind": "hold", "reason": "Wait for the copy."}),
+        json!({"kind": "close", "reason": "not_planned", "note": "Not now."}),
+    ] {
+        let r = rig().await;
+        r.lose(Loss::Posted);
+        assert_eq!(r.act(&r.cookie, 432, body.clone()).await.0, 502, "{body}");
+        r.refuse(Some(Outcome::SignedOut));
+        let (status, got) = r.act(&r.cookie, 432, body.clone()).await;
+        assert_eq!(status, 502, "{body}: {got}");
+        let said = got["title"].as_str().unwrap();
+        assert!(said.starts_with("Your sign-in ended"), "{body}: {said}");
+        assert_eq!(r.act(&r.cookie, 432, body.clone()).await.0, 401, "{body}");
+    }
+}
+
+/// A reply whose note may be on the ticket is brought to its end, whichever
+/// question waits by then: it is held to the question before it is written.
+#[tokio::test]
+async fn a_reply_that_was_written_is_finished_whatever_waits_now() {
+    let reply = json!({"kind": "reply", "text": "Draw it round.", "question": 1});
+    let r = rig().await;
+    r.plan_434();
+    r.lose(Loss::Posted);
+    let (status, got) = r.act(&r.cookie, 434, reply.clone()).await;
+    assert_eq!(status, 502, "{got}");
+    r.floor.will_ask(QUESTION_PARK);
+    let (status, got) = r.act(&r.cookie, 434, reply.clone()).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(r.posted(434, "Draw it round.").len(), 1);
+    r.floor.will_ask(QUESTION_PARK);
+    let another = json!({"kind": "reply", "text": "And blue.", "question": 1});
+    let (status, got) = r.act(&r.cookie, 434, another).await;
+    assert_eq!(status, 409, "{got}");
+    assert!(r.posted(434, "And blue.").is_empty());
+}
+
+/// A press that is done stays done when the ticket cannot be shown after it.
+#[tokio::test]
+async fn a_done_press_that_cannot_be_shown_says_that_it_is_done() {
+    let r = rig().await;
+    let state = &r.tracker.shaped.state;
+    state.unread_once_written.store(true, Ordering::SeqCst);
+    let hold = json!({"kind": "hold", "reason": "Wait for the copy."});
+    let (status, got) = r.act(&r.cookie, 432, hold).await;
+    assert_eq!(status, 502, "{got}");
+    let said = got["title"].as_str().unwrap();
+    assert!(said.starts_with("The press is done, but"), "{said}");
+}
+
 #[tokio::test]
 async fn one_key_with_another_text_is_another_comment() {
     let r = rig().await;
@@ -361,7 +418,7 @@ async fn a_key_nothing_was_heard_of_posts_again_after_half_an_hour() {
         assert_eq!(got, Ok(CommentKey::Claimed));
     }
     let (status, _) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
-    assert_eq!(status, 503);
+    assert_eq!(status, 502);
     assert!(r.posted(432, TEXT).is_empty());
     whole(&r.act(&r.cookie, 432, boxed("Older", KEY)).await);
     assert_eq!(r.posted(432, "Older").len(), 1);

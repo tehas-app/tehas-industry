@@ -4511,6 +4511,23 @@ address.
 
 No `factory-api` item changes.
 
+### What a press answers and names
+
+A press of the ticket page or of the Milestones view that is answered 4xx or
+503 with a sentence did nothing. From its first write on, a press that fails,
+or whose outcome is not known, is answered 502 or 504, and the sentence says
+what is not known and where to look before pressing again
+(tehas-app/tehas-interface#115).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `POST /api/<factory>/ticket/<n>/act` and `POST /factory/<name>/milestones` answer 502 where something may have been written, whatever stopped the press. A sign-in that ended on the way still ends the person's sessions, and the next call answers 401 | status, words | People, and the pages' own scripts |
+| The view of `GET /api/<factory>/ticket/<n>` has `id` in `question` and `stop`: the question's number, or null when none was read. An answer or a reply on `act` may send it back as `question`, a number: when another question waits now, or none, the answer is 409, when that cannot be read 503, and nothing is sent | field, added | The Interface's pages. Obeya's view and presses have neither |
+| A press on `/api/<factory>/waits` may name `question`, the row's sentence as shown: a row that asks something else now stays, with 409 | field, added | The Interface's pages |
+| A message on `/api/<factory>/say` may name `key`, a text of at most 200 bytes: the same text under the same key, by the same person, is in the chat once, for 7 days. Another text under that key is another message and is posted; the same key of another person, or in another factory, is another key | field, added | The Interface's pages |
+
+Obeya's routes answer as before, and no `factory-api` item changes.
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

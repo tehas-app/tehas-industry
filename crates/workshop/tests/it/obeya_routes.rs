@@ -5359,6 +5359,32 @@ async fn the_old_answer_press_is_no_press() {
     assert_eq!(r.store.pending(FACTORY, 434).unwrap(), None);
 }
 
+/// The number of the question that waits is for the ticket's page, whose press
+/// names it. Obeya's view of the same ticket has none.
+#[tokio::test]
+async fn obeya_is_not_given_the_number_of_a_question() {
+    let r = rig().await;
+    r.plan_434();
+    r.tracker
+        .insert(issue(435, &[ticket::NEEDS_PERSON], vec![]));
+    let session = r.session().await;
+    for (n, asked, sample) in [
+        (434, "question", QUESTION_PLAN),
+        (435, "stop", QUESTION_PARK),
+    ] {
+        r.floor.will_ask(sample);
+        let page = format!("/api/{FACTORY}/ticket/{n}");
+        let cookie = [("cookie", r.cookie.as_str())];
+        let (status, v) = r.send("GET", &page, &cookie, None).await;
+        assert_eq!(status, 200, "{v}");
+        assert!(v[asked]["id"].as_u64().is_some_and(|id| id > 0), "{v}");
+        let (status, v) = r.obeya(&session, "GET", &format!("ticket/{n}"), None).await;
+        assert_eq!(status, 200, "{v}");
+        let has: Vec<_> = v[asked].as_object().unwrap().keys().collect();
+        assert_eq!(has, ["answers", "why"], "{asked}");
+    }
+}
+
 /// The ticket's question offers what the factory's `tehas question` says it
 /// offers, each `{label, choice}` with the word the press sends, asked of
 /// the ticket's own number. A stop offers its choices as `stop.answers`.

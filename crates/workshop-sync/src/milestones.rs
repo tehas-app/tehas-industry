@@ -714,6 +714,21 @@ pub enum Refused {
     /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut`):
     /// their sessions end, 401. What was said is for the log.
     SignedOut(String),
+    /// The press may be done in part, or whole: 502. `signed_out` when the
+    /// person's sign-in ended on the way, which ends their sessions too.
+    Begun { why: String, signed_out: bool },
+}
+
+/// What a write of a press failed on, `before` when an earlier one of the
+/// same press was made.
+fn stopped(f: Failed, before: bool) -> Refused {
+    if !before && !f.may_be_done() {
+        return failed(f);
+    }
+    Refused::Begun {
+        signed_out: f.outcome == Some(tehas_ports::Outcome::SignedOut),
+        why: f.said,
+    }
 }
 
 /// A store's failure, or GitHub's in our words.
@@ -1230,7 +1245,9 @@ async fn roll_forward(
                 at: now,
                 why,
             }),
-            Err(Refused::Failed(e) | Refused::SignedOut(e)) => checked.push(Checked {
+            Err(
+                Refused::Failed(e) | Refused::SignedOut(e) | Refused::Begun { why: e, .. },
+            ) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
@@ -1295,7 +1312,10 @@ async fn open_release(
         ),
         files,
     };
-    let opened = gh.propose(&by.who, &base, &bump).await.map_err(failed)?;
+    let opened = gh
+        .propose(&by.who, &base, &bump)
+        .await
+        .map_err(|f| stopped(f, false))?;
     let pull = opened.number;
     let pending = Pending {
         version: version.to_string(),
@@ -1323,7 +1343,10 @@ async fn open_release(
                 Ok(())
             }
         })
-        .map_err(failed)?;
+        .map_err(|why| Refused::Begun {
+            why,
+            signed_out: false,
+        })?;
     Ok(pending)
 }
 
@@ -1599,8 +1622,11 @@ pub async fn press(
                 .iter()
                 .find(|e| e.number == *epic)
                 .ok_or_else(|| conflict(format!("#{epic} is not an open epic")))?;
-            for n in std::iter::once(e.number).chain(e.parts.iter().copied()) {
-                gh.set(&as_person, n, target.number).await.map_err(failed)?;
+            let all = std::iter::once(e.number).chain(e.parts.iter().copied());
+            for (at, n) in all.enumerate() {
+                gh.set(&as_person, n, target.number)
+                    .await
+                    .map_err(|f| stopped(f, at > 0))?;
             }
             Ok(Pressed::said(format!(
                 "#{epic} and its parts are in {}",
@@ -1626,7 +1652,7 @@ pub async fn press(
             }
             gh.edit(&as_person, m.number, None, Some(false))
                 .await
-                .map_err(failed)?;
+                .map_err(|f| stopped(f, false))?;
             Ok(Pressed::said(format!("{} is dropped", m.title)))
         }
         Press::Patch | Press::Release => {
@@ -1699,7 +1725,7 @@ pub async fn place(
         .map_err(|f| {
             failed(Failed {
                 said: f.clause(),
-                outcome: f.outcome,
+                ..f
             })
         })
 }

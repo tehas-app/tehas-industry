@@ -2358,6 +2358,95 @@ async fn a_signed_out_press_is_read_from_the_outcome() {
     }
 }
 
+/// A press that fails once a part of it is made, or whose write may have
+/// been made, is told apart from one that did nothing.
+#[tokio::test]
+async fn a_press_that_may_have_begun_is_no_failure_of_nothing() {
+    use tehas_ports::fake::{CodeHostOp, TicketsOp};
+    let set = Op::Tickets(TicketsOp::SetTarget);
+    let propose = Op::CodeHost(CodeHostOp::Propose);
+    let lost = Fault::TimeoutMaybe { applied: true };
+    let site = |w: &tehas_ports::fake::World| Faulty::new(FakeSite::new(w));
+    let pull = Press::Pull {
+        epic: 40,
+        into: Target::Next,
+    };
+    type Site = Faulty<FakeSite>;
+    type Case<'a> = (&'a str, &'a Press, Box<dyn Fn(Site) -> Site>, Option<bool>);
+    let cases: [Case<'_>; 9] = [
+        (
+            "pull",
+            &pull,
+            Box::new(move |s| s.on(set, Fault::SignedOut).after(1)),
+            Some(true),
+        ),
+        (
+            "pull",
+            &pull,
+            Box::new(move |s| s.on(set, Fault::Forbidden).after(1)),
+            Some(false),
+        ),
+        (
+            "pull",
+            &pull,
+            Box::new(move |s| s.on(set, lost)),
+            Some(false),
+        ),
+        (
+            "pull",
+            &pull,
+            Box::new(move |s| s.on(set, Fault::Timeout)),
+            None,
+        ),
+        (
+            "bump",
+            &Press::Release,
+            Box::new(move |s| s.on(propose, lost)),
+            Some(false),
+        ),
+        (
+            "bump",
+            &Press::Release,
+            Box::new(move |s| s.on(propose, Fault::Timeout)),
+            None,
+        ),
+        // An answer that does not read says nothing of what was sent.
+        (
+            "pull",
+            &pull,
+            Box::new(move |s| s.on(set, Fault::Malformed)),
+            Some(false),
+        ),
+        (
+            "bump",
+            &Press::Release,
+            Box::new(move |s| s.on(propose, Fault::Malformed)),
+            Some(false),
+        ),
+        // The branch and its commit are made, and the pull request is not.
+        (
+            "half",
+            &Press::Patch,
+            Box::new(move |s| s.when(propose, 1, |w| w.forget_branch("main"))),
+            Some(false),
+        ),
+    ];
+    for (i, (what, press, fault, begun)) in cases.into_iter().enumerate() {
+        let d = dir(&format!("begun-{i}"));
+        let s = store(&d);
+        let world = tehas_ports::fake::World::new();
+        let r = Repo::of(world, |w| Arc::new(fault(site(w))));
+        project_on(&r);
+        let got = pressed(&r, &setup(true), &s, press, 1000).await;
+        let is = match &got {
+            Err(Refused::Begun { signed_out, .. }) => Some(*signed_out),
+            Err(Refused::Failed(_)) => None,
+            _ => panic!("{i} {what}: {got:?}"),
+        };
+        assert_eq!(is, begun, "{i} {what}: {got:?}");
+    }
+}
+
 /// [`project`] on `r`'s World, with an open bump of 0.10.0 opened by the
 /// factory: its pull request's number.
 fn project_on(r: &Repo) -> u64 {

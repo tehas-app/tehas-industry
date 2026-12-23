@@ -516,6 +516,33 @@ pub fn answer_asked(asked: &Asked) -> Result<(), &'static str> {
     }
 }
 
+/// What a press is told that names a question which waits no more, while
+/// another one does.
+pub const OTHER_QUESTION: &str = "The page showed another question than the one that waits now. \
+     Nothing was sent. Load the page again.";
+
+/// Why a press made under the question `shown` does not go to the question
+/// `asked` says waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotShown {
+    /// Another question waits, or none, in the words for the person.
+    Changed(&'static str),
+    /// Which one waits could not be read.
+    Unread,
+}
+
+/// Whether the question `shown` to the person, by its id, is the one that
+/// waits. A press that names none is not held to it.
+pub fn still_shown(shown: Option<u64>, asked: &Asked) -> Result<(), NotShown> {
+    let Some(shown) = shown else { return Ok(()) };
+    match asked {
+        Asked::Read(QuestionOutcome::Waits { question }) if question.id() == shown => Ok(()),
+        Asked::Read(QuestionOutcome::Waits { .. }) => Err(NotShown::Changed(OTHER_QUESTION)),
+        Asked::Read(_) => Err(NotShown::Changed(ANSWERED)),
+        Asked::Unread | Asked::NotAsked => Err(NotShown::Unread),
+    }
+}
+
 /// Why an answer press goes nowhere, before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRefused {
@@ -860,6 +887,9 @@ pub enum Asked {
 pub struct Answers {
     pub answers: Vec<Offered>,
     pub why: Option<String>,
+    /// The question's id, which a press sends back as `question`; None when
+    /// no question of the kind was read.
+    pub id: Option<u64>,
 }
 
 /// The [`Answers`] of the question of `kind`. A question of another kind,
@@ -867,11 +897,11 @@ pub struct Answers {
 /// nothing either, whatever the labels show, and says so: it is drawn by
 /// its text alone, in the logbook.
 fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
-    let offered: Vec<Offered> = match p.asked {
+    let (id, offered) = match p.asked {
         Asked::Read(QuestionOutcome::Waits { question }) if question.kind() == kind => {
-            question.choices().to_vec()
+            (Some(question.id()), question.choices().to_vec())
         }
-        _ => Vec::new(),
+        _ => (None, Vec::new()),
     };
     let unoffered = match p.asked {
         Asked::NotAsked => QUESTION_NOT_ASKED,
@@ -888,6 +918,7 @@ fn answers(p: &Page<'_>, kind: QuestionKind) -> Answers {
     Answers {
         answers: offered,
         why,
+        id,
     }
 }
 
