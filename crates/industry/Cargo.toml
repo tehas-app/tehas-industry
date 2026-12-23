@@ -41,7 +41,6 @@ redact = { path = "../redact" }
 # `industry usage reconcile`: a person's account of a gap in the gateway's
 # records, kept in its gaps file. The gate's tests write its records too.
 gateway = { path = "../gateway" }
-remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 # The seam: the site of each repository from the rows file, the pass bridge.
 port-site = { path = "../port-site" }
