@@ -18,8 +18,8 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Serve, Socket};
 use tehas_ports::{
     Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
-    Credentials, GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing,
-    ProjectName, Realm, Scope, Sent, Site, SitePage, TicketWrites, Tickets, Token, WebLink,
+    GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing, ProjectName, Realm,
+    Scope, Sent, Site, SitePage, TicketWrites, Tickets, Token, WebLink,
 };
 
 use crate::entry::Adapter;
@@ -270,7 +270,7 @@ impl Sites {
     /// never stood comes prefixed [`UNITS`] through [`open_words`], so
     /// the create names the command that makes them stand instead of
     /// claiming they stand.
-    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<Box<dyn Credentials>, String> {
+    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<AdapterCredentials, String> {
         Sites::open_credentials_at(ROWS, STATE, repo, adapter)
     }
 
@@ -282,7 +282,7 @@ impl Sites {
         state_root: impl Into<PathBuf>,
         repo: &str,
         adapter: &Adapter,
-    ) -> Result<Box<dyn Credentials>, String> {
+    ) -> Result<AdapterCredentials, String> {
         let sites = Sites::at(rows_path, state_root).map_err(|e| open_words(repo, e))?;
         sites.credentials(repo, adapter)
     }
@@ -391,11 +391,7 @@ impl Sites {
     /// refused before the sockets were looked at and carries no prefix:
     /// a new run changes nothing there and nobody has seen the units
     /// stand.
-    pub fn credentials(
-        &self,
-        repo: &str,
-        adapter: &Adapter,
-    ) -> Result<Box<dyn Credentials>, String> {
+    pub fn credentials(&self, repo: &str, adapter: &Adapter) -> Result<AdapterCredentials, String> {
         let start = Instant::now();
         self.credentials_within(repo, adapter, tehas_adapter_api::child::START, &mut || {
             std::thread::sleep(RETRY_FIRST);
@@ -418,7 +414,7 @@ impl Sites {
         adapter: &Adapter,
         bound: Duration,
         clock: &mut dyn FnMut() -> Duration,
-    ) -> Result<Box<dyn Credentials>, String> {
+    ) -> Result<AdapterCredentials, String> {
         if self.inner.agent {
             return Err(format!(
                 "{repo}: the agent's socket serves no credential call, and an agent session asks none"
@@ -461,12 +457,7 @@ impl Sites {
             listener: self.inner.listener(),
             people: self.inner.person.get().cloned(),
         });
-        Ok(Box::new(AdapterCredentials::new(
-            &dir,
-            Socket::Console,
-            lender,
-            None,
-        )))
+        Ok(AdapterCredentials::new(&dir, Socket::Console, lender, None))
     }
 
     /// The repositories the rows name, in the file's order.
@@ -1051,7 +1042,8 @@ mod tests {
 
     use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site, SitePage};
 
-    use super::{Credentials, Sites, TIMEOUT};
+    use super::{Sites, TIMEOUT};
+    use tehas_ports::Credentials;
 
     /// The caller the tests count under.
     const C: Caller = Caller::new("port-site.test");
@@ -1310,7 +1302,7 @@ mod tests {
         lend::{Desk, RENEW},
         serve::answer_credentials,
         sockets::{self, Socket},
-        words::Keys,
+        words::{Cause, Keys},
     };
     use tehas_ports::{
         Account, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm, Refusal,
@@ -1332,6 +1324,8 @@ mod tests {
     struct CredHost {
         seen: Mutex<Vec<String>>,
         from_caller: Mutex<Vec<bool>>,
+        /// The causes the next mints fail for on the way out, one each.
+        mint_fails: Mutex<Vec<Cause>>,
     }
 
     impl CredentialHost for CredHost {
@@ -1362,6 +1356,15 @@ mod tests {
                     facts.here = true;
                     Ok(end_app(&facts))
                 }
+                Method::Mint if !self.mint_fails.lock().unwrap().is_empty() => {
+                    let cause = self.mint_fails.lock().unwrap().remove(0);
+                    let mut keys = desk.clone();
+                    keys.failed(cause);
+                    Err(Outcome::Unavailable {
+                        why: Passing::Unreachable,
+                        sent: Sent::Maybe,
+                    })
+                }
                 Method::Mint => end_mint(&Minted::new(
                     Token::new(Secret::new("answered-token"), At::new(4_000_000_000)),
                     args.scope.unwrap_or(Scope::Read),
@@ -1383,7 +1386,7 @@ mod tests {
 
     /// The row's credential port, as the production caller opens it.
     fn opener(sites: &Sites) -> Box<dyn Credentials> {
-        sites.credentials("acme/web", &shipped()).expect("opens")
+        Box::new(sites.credentials("acme/web", &shipped()).expect("opens"))
     }
 
     /// The row's sockets bound under `id`, the console answered from a fake
@@ -1476,6 +1479,42 @@ mod tests {
         });
         assert!(closed, "the connection closed with the call");
         assert_eq!(*cred.seen.lock().unwrap(), vec!["mint".to_string()]);
+    }
+
+    /// A mint that fails on the host's way out brings the cause the host
+    /// names back whole, beside an outcome that is the same for all of them,
+    /// and a mint that succeeds after it leaves none.
+    #[test]
+    fn a_failed_mint_over_the_rows_sockets_brings_the_hosts_cause() {
+        let causes = [
+            Cause::Busy,
+            Cause::Supplier,
+            Cause::Down,
+            Cause::Other,
+            Cause::MintFailed,
+            Cause::KeyMismatch,
+        ];
+        let cred = CredHost::default();
+        *cred.mint_fails.lock().unwrap() = causes.to_vec();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        // Told first and held after: a law that stopped inside would leave
+        // the host waiting.
+        let mut told = Vec::new();
+        let closed = answered(&cred, &folder, causes.len() + 1, |sites| {
+            let mut port = sites.credentials("acme/web", &shipped()).expect("opens");
+            for _ in 0..=causes.len() {
+                let failed = port.mint(Scope::Read).err();
+                told.push((failed, port.cause().map(str::to_owned)));
+            }
+        });
+        assert!(closed, "every connection closed with its call");
+        assert_eq!(told.pop(), Some((None, None)), "the host mints again");
+        let failed = Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        };
+        let want = causes.map(|cause| (Some(failed.clone()), Some(cause.to_string())));
+        assert_eq!(told, want);
     }
 
     /// One connection per call, with nothing kept between two: two calls

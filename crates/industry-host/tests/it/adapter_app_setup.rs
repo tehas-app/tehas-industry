@@ -25,6 +25,7 @@ use provision::Output;
 use provision::create::Runner;
 use provision::layout::{Answers, Layout};
 use provision::releases::Proof;
+use provision::releases::Unanswered;
 use sha2::Digest;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -339,7 +340,7 @@ impl Runner for Fake {
         }
     }
 
-    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), String> {
+    fn release_site(&self, repo: &str) -> Result<(Arc<dyn Site>, bool), Unanswered> {
         let site = FakeSite::new(&World::new().named(repo));
         Ok((Arc::new(site), self.shown.iter().any(|s| s == repo)))
     }

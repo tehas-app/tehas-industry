@@ -10,7 +10,9 @@ use std::time::Duration;
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
 use industry_loop::UsageDb;
-use industry_loop::tick::{API_EVERY, Ledger, Memory, Saved, StateDir, Totals, Upgrading, tick};
+use industry_loop::tick::{
+    API_EVERY, LIMIT_WITHIN, Ledger, Memory, Saved, StateDir, Totals, Upgrading, tick,
+};
 use industry_loop::usage;
 use serde_json::{Value, json};
 use settings::Settings;
@@ -103,6 +105,8 @@ pub(super) struct Fake {
     /// hang on tokio's clock before they end as timed out, as the backend
     /// ends a run that outlasts its timeout.
     hung: Mutex<BTreeMap<String, u64>>,
+    /// The factories whose `tehas limit --json` never answers.
+    mute: Mutex<BTreeSet<String>>,
 }
 
 impl Fake {
@@ -171,6 +175,12 @@ impl Backend for Fake {
                 tokio::time::sleep(Duration::from_secs(secs)).await;
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
             }
+        }
+        if args.first().map(String::as_str) == Some("limit")
+            && args.get(1).map(String::as_str) == Some("--json")
+            && self.mute.lock().unwrap().contains(factory)
+        {
+            std::future::pending::<()>().await;
         }
         if args.first().map(String::as_str) == Some("limit")
             && args.get(1).map(String::as_str) == Some("set")
@@ -2682,6 +2692,7 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
         m.status = status(|v| {
             v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
         });
+        m.shown = shown(&drain());
     });
     let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
     let mut m = Memory::default();
@@ -2692,7 +2703,7 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
     );
     let calls = fake.take();
     assert!(
-        !calls.iter().any(|c| c.starts_with("held: limit")),
+        !calls.iter().any(|c| c.starts_with("held: limit set")),
         "the drain is not undone: {calls:?}"
     );
     assert!(
@@ -2705,7 +2716,164 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
         !log.iter().any(|l| l.starts_with("held: held")),
         "logged once"
     );
-    assert!(!fake.take().iter().any(|c| c.starts_with("held: limit")));
+    assert!(!fake.take().iter().any(|c| c.starts_with("held: limit set")));
+}
+
+/// The limit `tehas drain` leaves, as `tehas limit --json` shows it.
+fn drain() -> Value {
+    json!({"state": "ok", "cycles": 0, "plan": false, "reason": "draining",
+        "set": "2027-01-15T07:59:50Z"})
+}
+
+/// A stale status whose copy of the limit is `copy`.
+fn stale(copy: Value) -> Output {
+    status_exit_3(|v| {
+        v["stale"] = json!(true);
+        v["limit"] = copy;
+    })
+}
+
+/// The lease the loop sent before a factory went stale.
+fn old_lease() -> Value {
+    json!({"state": "expired", "cycles": 1, "plan": true, "until": "2026-10-17T14:05:00Z"})
+}
+
+const DOWN: &str =
+    "limit set --cycles 0 --plan on --for 90 --reason industry: no fresh status from this factory";
+
+/// A stale factory whose own limit is a hold until cleared, by a drain or a
+/// person, or is in a state industry does not know, gets no down limit: it
+/// would replace the hold (tehas-app/tehas-industry#3204).
+#[tokio::test]
+async fn a_stale_factory_that_holds_a_limit_of_its_own_gets_no_down_limit() {
+    let person = json!({"state": "ok", "cycles": 2, "plan": true, "reason": "for the release"});
+    let held = "a: stale; held until cleared, by a drain or a person; no limit sent";
+    let unknown = "a: stale; its limit is in a state industry does not know; no limit sent";
+    for (own, line) in [
+        (drain(), held),
+        (person, held),
+        (json!({"state": "frozen"}), unknown),
+    ] {
+        let fake = Fake::default().with("a", machine());
+        fake.set("a", |m| {
+            m.status = stale(old_lease());
+            m.shown = shown(&own);
+        });
+        let s = settings(2, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        for at in [T, T + 90] {
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, at).await;
+            assert_eq!(log.contains(&line.to_owned()), at == T, "{own}: {log:?}");
+            let calls = fake.take();
+            assert!(
+                calls.contains(&"a: limit --json".to_owned()),
+                "{own}: {calls:?}"
+            );
+            assert_eq!(cycles_set(&calls, "a"), None, "{own}: {calls:?}");
+        }
+    }
+}
+
+/// A stale factory with no hold of its own gets the down limit, also when
+/// its status still shows a drain cleared since.
+#[tokio::test]
+async fn a_stale_factory_that_holds_nothing_gets_the_down_limit() {
+    for copy in [old_lease(), drain()] {
+        for own in [json!({"state": "none"}), old_lease()] {
+            let fake = Fake::default().with("a", machine());
+            fake.set("a", |m| {
+                m.status = stale(copy.clone());
+                m.shown = shown(&own);
+            });
+            let s = settings(2, &[("a", Priority::Normal)]);
+            let mut m = Memory::default();
+            let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+            assert!(log.contains(&"a: stale".to_owned()), "{log:?}");
+            let calls = fake.take();
+            assert!(calls.contains(&format!("a: {DOWN}")), "{calls:?}");
+        }
+    }
+}
+
+/// A fresh status that still says draining, of a factory undrained since: it
+/// is free, so it gets its slot in this turn and not after its next poll.
+#[tokio::test]
+async fn a_factory_undrained_since_its_status_is_free() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| v["limit"] = drain());
+        m.shown = shown(&json!({"state": "none"}));
+    });
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(log, ["a: 1 cycles, plan on, given"]);
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("a: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+}
+
+/// A factory stale or held whose own limit does not read is taken by its
+/// status's copy: a stale one gets the down limit, a held one none. That is
+/// said once, whatever the next failure is, and so is its end.
+#[tokio::test]
+async fn a_factory_that_cannot_be_asked_goes_by_its_status() {
+    for (answer, sent) in [
+        (stale(old_lease()), Some(0)),
+        (stale(drain()), None),
+        (status(|v| v["limit"] = drain()), None),
+    ] {
+        let fake = Fake::default().with("a", machine());
+        fake.set("a", |m| {
+            m.status = answer;
+            m.shown = failed(1, "cannot read");
+        });
+        let s = settings(2, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        let said = "a: its own limit not read: tehas limit: exit 1: cannot read; \
+            going by its status's copy";
+        assert!(log.contains(&said.to_owned()), "{log:?}");
+        assert_eq!(cycles_set(&fake.take(), "a"), sent, "{log:?}");
+
+        fake.set("a", |m| m.shown = ok(&json!({"cycles": 2})));
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+        assert!(log.is_empty(), "said once: {log:?}");
+        assert_eq!(cycles_set(&fake.take(), "a"), sent, "the same each turn");
+
+        fake.set("a", |m| m.shown = shown(&drain()));
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 120).await;
+        assert!(
+            log.contains(&"a: its own limit read again".to_owned()),
+            "{log:?}"
+        );
+        assert_eq!(cycles_set(&fake.take(), "a"), None);
+    }
+}
+
+/// A stale factory that hangs on the read of its limit holds the others up
+/// for `LIMIT_WITHIN` and no longer, then gets what its status's copy gives.
+#[tokio::test(start_paused = true)]
+async fn a_stale_factory_that_hangs_on_its_limit_does_not_hold_up_the_others() {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    fake.set("a", |m| m.status = stale(old_lease()));
+    fake.mute.lock().unwrap().insert("a".to_owned());
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let began = tokio::time::Instant::now();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(
+        log.contains(
+            &"a: its own limit not read: no answer in 10s; going by its status's copy".to_owned()
+        ),
+        "{log:?}"
+    );
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(1), "{calls:?}");
+    assert_eq!(fake.landed_at("b").unwrap() - began, LIMIT_WITHIN);
 }
 
 /// A limit in a state industry does not know may hold the factory: the loop
@@ -3096,6 +3264,7 @@ fn drained_running_one() -> Machine {
         v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
         v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
     });
+    m.shown = shown(&drain());
     m
 }
 
@@ -5350,6 +5519,7 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
             "a",
             Machine {
                 status: drained.clone(),
+                shown: shown(&drain()),
                 ..machine()
             },
         )
@@ -5392,7 +5562,10 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     );
     assert!(text.contains("alert paused since"), "{text}");
 
-    fake.set("a", |m| m.status = status(|_| {}));
+    fake.set("a", |m| {
+        m.status = status(|_| {});
+        m.shown = machine().shown;
+    });
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 7260).await;
     assert_eq!(alert(&log).len(), 1);
     assert!(alert(&log)[0].starts_with("a: alert paused ended"));
