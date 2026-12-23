@@ -1302,7 +1302,7 @@ mod tests {
         lend::{Desk, RENEW},
         serve::answer_credentials,
         sockets::{self, Socket},
-        words::Keys,
+        words::{Cause, Keys},
     };
     use tehas_ports::{
         Account, AccountKind, AppFacts, Login, Minted, ProjectId, ProjectName, Realm, Refusal,
@@ -1324,6 +1324,8 @@ mod tests {
     struct CredHost {
         seen: Mutex<Vec<String>>,
         from_caller: Mutex<Vec<bool>>,
+        /// The causes the next mints fail for on the way out, one each.
+        mint_fails: Mutex<Vec<Cause>>,
     }
 
     impl CredentialHost for CredHost {
@@ -1353,6 +1355,15 @@ mod tests {
                     let mut facts = AppFacts::new(account, grants, Vec::new());
                     facts.here = true;
                     Ok(end_app(&facts))
+                }
+                Method::Mint if !self.mint_fails.lock().unwrap().is_empty() => {
+                    let cause = self.mint_fails.lock().unwrap().remove(0);
+                    let mut keys = desk.clone();
+                    keys.failed(cause);
+                    Err(Outcome::Unavailable {
+                        why: Passing::Unreachable,
+                        sent: Sent::Maybe,
+                    })
                 }
                 Method::Mint => end_mint(&Minted::new(
                     Token::new(Secret::new("answered-token"), At::new(4_000_000_000)),
@@ -1468,6 +1479,42 @@ mod tests {
         });
         assert!(closed, "the connection closed with the call");
         assert_eq!(*cred.seen.lock().unwrap(), vec!["mint".to_string()]);
+    }
+
+    /// A mint that fails on the host's way out brings the cause the host
+    /// names back whole, beside an outcome that is the same for all of them,
+    /// and a mint that succeeds after it leaves none.
+    #[test]
+    fn a_failed_mint_over_the_rows_sockets_brings_the_hosts_cause() {
+        let causes = [
+            Cause::Busy,
+            Cause::Supplier,
+            Cause::Down,
+            Cause::Other,
+            Cause::MintFailed,
+            Cause::KeyMismatch,
+        ];
+        let cred = CredHost::default();
+        *cred.mint_fails.lock().unwrap() = causes.to_vec();
+        let folder = Folder::of(&[("acme/web", "1234abcd")]);
+        // Told first and held after: a law that stopped inside would leave
+        // the host waiting.
+        let mut told = Vec::new();
+        let closed = answered(&cred, &folder, causes.len() + 1, |sites| {
+            let mut port = sites.credentials("acme/web", &shipped()).expect("opens");
+            for _ in 0..=causes.len() {
+                let failed = port.mint(Scope::Read).err();
+                told.push((failed, port.cause().map(str::to_owned)));
+            }
+        });
+        assert!(closed, "every connection closed with its call");
+        assert_eq!(told.pop(), Some((None, None)), "the host mints again");
+        let failed = Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::Maybe,
+        };
+        let want = causes.map(|cause| (Some(failed.clone()), Some(cause.to_string())));
+        assert_eq!(told, want);
     }
 
     /// One connection per call, with nothing kept between two: two calls

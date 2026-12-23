@@ -2926,4 +2926,126 @@ mod tests {
         );
         assert_eq!(said.len(), 3, "nothing said for the read asked once");
     }
+
+    /// A row's host that knows the App and fails every other call for the
+    /// cause `upstream busy`, the question about the App too once told so.
+    #[derive(Default)]
+    struct BusyHost {
+        app_fails: std::sync::atomic::AtomicBool,
+    }
+
+    impl tehas_adapter_api::credential::CredentialHost for BusyHost {
+        fn credential(
+            &self,
+            _socket: super::Socket,
+            method: tehas_adapter_api::credential::Method,
+            _args: &tehas_adapter_api::credential::Args,
+            _for_project: Option<&str>,
+            _at: Option<At>,
+            desk: &tehas_adapter_api::lend::Desk,
+        ) -> Result<tehas_adapter_api::frame::Item, super::Outcome> {
+            use std::sync::atomic::Ordering;
+            use tehas_adapter_api::credential::{Method, end_app};
+            use tehas_adapter_api::words::Keys as _;
+            use tehas_ports::{Account, AccountKind, AppFacts, Login, Realm};
+            if matches!(method, Method::App) && !self.app_fails.load(Ordering::SeqCst) {
+                let login = Login::new("acme-industry-app");
+                let account = Account::new(Realm::CodeHost, login, AccountKind::Bot);
+                let grants = super::ROAD_GRANTS
+                    .map(|(p, l)| (p.to_owned(), l.to_owned()))
+                    .to_vec();
+                let mut facts = AppFacts::new(account, grants, Vec::new());
+                facts.here = true;
+                return Ok(end_app(&facts));
+            }
+            desk.clone().failed(super::Cause::Busy);
+            Err(super::Outcome::Unavailable {
+                why: super::Passing::Unreachable,
+                sent: tehas_ports::Sent::Maybe,
+            })
+        }
+    }
+
+    /// The cause a row's host names travels the whole of the shipped road,
+    /// from the row's socket through the runners a create runs on to each
+    /// call of the road, and marks the failure as one that passes.
+    #[test]
+    fn the_cause_of_a_rows_host_reaches_every_call_of_the_road() {
+        use crate::create::{LAW_ROWS, OnProject, Runner, System};
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::atomic::Ordering;
+        use tehas_adapter_api::{lend, serve, sockets};
+
+        fn cause<T>(got: Result<T, super::Unanswered>) -> Option<String> {
+            got.err().and_then(|e| e.passing).map(|(_, cause)| cause)
+        }
+        fn causes(r: &impl Runner, host: &BusyHost) -> [(&'static str, Option<String>); 5] {
+            host.app_fails.store(false, Ordering::SeqCst);
+            let minting = [
+                ("the gate", cause(super::road_gate(r, "acme/w"))),
+                ("a mint", cause(super::mint_of(r, "acme/w", Scope::Read))),
+                ("the files token", cause(super::files_token(r, "acme/w"))),
+            ];
+            host.app_fails.store(true, Ordering::SeqCst);
+            let [gate, mint, files] = minting;
+            let facts = cause(super::app_facts(r, "acme/w"));
+            let login = cause(super::industry_login(r, "acme/w"));
+            [
+                gate,
+                mint,
+                files,
+                ("the facts", facts),
+                ("the login", login),
+            ]
+        }
+
+        let dir = testing::TestDir::new("road-cause");
+        std::fs::write(
+            dir.join("rows.json"),
+            r#"{"api": 1, "rows": [{"id": "1234abcd", "place": "host", "repository": "acme/w"}]}"#,
+        )
+        .unwrap();
+        let sock = dir.join("1234abcd").join("sock");
+        std::fs::create_dir_all(&sock).unwrap();
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = sockets::bind(&sock)
+            .expect("the sockets bind")
+            .into_bound()
+            .into_iter()
+            .find_map(|(bound, l)| (bound == super::Socket::Console).then_some(l))
+            .expect("the console's listener");
+        LAW_ROWS.set(dir.to_path_buf());
+        let host = BusyHost::default();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let told = std::thread::scope(|s| {
+            s.spawn(|| {
+                let site = FakeSite::new(&World::new());
+                while !done.load(Ordering::SeqCst) {
+                    let (stream, _) = listener.accept().expect("a connection");
+                    let desk = lend::Desk::new(lend::RENEW);
+                    let console = super::Socket::Console;
+                    serve::answer_credentials(stream, console, &site, &desk, None, Some(&host));
+                }
+            });
+            let told = [
+                ("System", causes(&System, &host)),
+                ("OnProject", causes(&OnProject::new(None), &host)),
+            ];
+            // One connection more wakes the host, which then ends.
+            done.store(true, Ordering::SeqCst);
+            let woken =
+                std::os::unix::net::UnixStream::connect(sock.join(super::Socket::Console.name()));
+            drop(woken.expect("the host's socket"));
+            told
+        });
+        for (runner, causes) in told {
+            for (call, cause) in causes {
+                assert_eq!(
+                    cause.as_deref(),
+                    Some("upstream busy"),
+                    "{call} on {runner}"
+                );
+            }
+        }
+    }
 }

@@ -640,6 +640,33 @@ impl Runner for OnProject {
 
 pub struct System;
 
+/// The credential port of `repo`'s row on this host.
+#[cfg(not(test))]
+fn open_road(
+    repo: &str,
+    adapter: &port_site::entry::Adapter,
+) -> Result<tehas_adapter_api::credential::AdapterCredentials, String> {
+    port_site::sites::Sites::open_credentials(repo, adapter)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The folder of a law's own rows file and row sockets.
+    pub(crate) static LAW_ROWS: std::cell::RefCell<std::path::PathBuf> =
+        std::cell::RefCell::default();
+}
+
+/// The same port over [`LAW_ROWS`], in this crate's own unit tests alone:
+/// a law drives [`System`] whole and reads nothing of the machine.
+#[cfg(test)]
+fn open_road(
+    repo: &str,
+    adapter: &port_site::entry::Adapter,
+) -> Result<tehas_adapter_api::credential::AdapterCredentials, String> {
+    let dir = LAW_ROWS.with_borrow(Clone::clone);
+    port_site::sites::Sites::open_credentials_at(dir.join("rows.json"), &dir, repo, adapter)
+}
+
 impl Runner for System {
     fn machines(&self) -> impl Machines + '_ {
         IncusMachines::new(Local)
@@ -664,8 +691,7 @@ impl Runner for System {
 
     fn road_port(&self, repo: &str) -> Result<Box<dyn crate::releases::RoadPort>, String> {
         let adapter = crate::releases::vetted_entry().map_err(|e| format!("{repo}: {e}"))?;
-        let port = port_site::sites::Sites::open_credentials(repo, &adapter)?;
-        Ok(Box::new(port))
+        Ok(Box::new(open_road(repo, &adapter)?))
     }
 
     /// The site of `repo`s row, opened over the rows socket of the

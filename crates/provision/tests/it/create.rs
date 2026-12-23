@@ -109,9 +109,10 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: RefCell<Option<Outcome>>,
-    /// The failures the next credential calls answer, one each, with the
-    /// cause the row's host names beside it; past them the world answers.
-    cred_fails: RefCell<std::collections::VecDeque<(Outcome, Option<&'static str>)>>,
+    /// What the next credential calls answer, one each: a failure with the
+    /// cause the row's host names beside it, or the world where it is None.
+    /// Past them the world answers.
+    cred_fails: RefCell<std::collections::VecDeque<Option<CredFail>>>,
     /// The waits the run asked for: no law waits them.
     pauses: RefCell<Vec<Duration>>,
     /// The opener's own refusal line, when a law scripts the row itself
@@ -347,6 +348,9 @@ impl Credentials for CredRefused {
         Err(self.o.clone())
     }
 }
+
+/// A failure of a credential call and the cause named beside it.
+type CredFail = (Outcome, Option<&'static str>);
 
 /// A row's port whose host names `cause` beside its one outcome.
 struct CredCaused(CredRefused, &'static str);
@@ -885,7 +889,7 @@ impl Runner for Fake {
 
     /// The next failure a law scripted, else [`Runner::credentials`].
     fn road_port(&self, repo: &str) -> Result<Box<dyn provision::releases::RoadPort>, String> {
-        match self.cred_fails.borrow_mut().pop_front() {
+        match self.cred_fails.borrow_mut().pop_front().flatten() {
             Some((o, Some(cause))) => Ok(Box::new(CredCaused(CredRefused { o }, cause))),
             Some((o, None)) => Ok(Box::new(Causeless(Box::new(CredRefused { o })))),
             None => Ok(Box::new(Causeless(self.credentials(repo)?))),
@@ -4055,8 +4059,8 @@ fn a_busy_upstream_on_the_road_is_asked_again_with_its_cause() {
     let s = beside(&d, named_listener());
     let fake = road_fake(&s, login_open());
     fake.cred_fails.borrow_mut().extend([
-        (unreachable_site(), Some("upstream busy")),
-        (unreachable_site(), Some("upstream error")),
+        Some((unreachable_site(), Some("upstream busy"))),
+        Some((unreachable_site(), Some("upstream error"))),
     ]);
     *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Download), Fault::Unreachable));
     fake.code.times.set(Some(1));
@@ -4080,6 +4084,37 @@ fn a_busy_upstream_on_the_road_is_asked_again_with_its_cause() {
     assert_eq!(*fake.pauses.borrow(), seconds(&[30, 60, 90]));
 }
 
+/// The question about the app is answered and the proof token's mint
+/// fails: a busy upstream is asked again, a mint that failed is not.
+#[test]
+fn a_mint_that_fails_after_the_apps_facts_goes_by_its_cause() {
+    let failing = |cause| {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        let mint = Some((unreachable_site(), Some(cause)));
+        fake.cred_fails.borrow_mut().extend([None, mint]);
+        let got = run_create(&fake, &d, &s);
+        assert_eq!(fake.cred_asks()[0], "app", "the app's facts were answered");
+        (fake, got)
+    };
+    let (fake, got) = failing("upstream busy");
+    let line = format!(
+        "a token of the adapter's app for {ROAD_REPO}: upstream busy; trying again in 30s (2 of 4)"
+    );
+    assert!(got.unwrap().contains(&line));
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30]));
+    assert_eq!(fake.cred_asks(), ["app", "app", "mint"]);
+
+    let (fake, got) = failing("mint failed");
+    let e = got.unwrap_err();
+    assert!(e.contains("a token of the adapter's app"), "{e}");
+    assert!(!e.contains("tries"), "{e}");
+    assert_eq!(fake.cred_asks(), ["app"], "nothing was asked again");
+    assert!(fake.pauses.borrow().is_empty());
+    assert!(fake.pushed().is_empty());
+}
+
 /// A cause that stays ends the tries within three minutes, with the cause and the word that the command can be run again, and nothing
 /// of the machine changed.
 #[test]
@@ -4087,9 +4122,9 @@ fn the_tries_of_the_first_reads_end_within_three_minutes() {
     let d = Dirs::new();
     let s = beside(&d, named_listener());
     let fake = road_fake(&s, login_open());
-    fake.cred_fails
-        .borrow_mut()
-        .extend(std::iter::repeat_with(|| (unreachable_site(), Some("upstream busy"))).take(20));
+    fake.cred_fails.borrow_mut().extend(
+        std::iter::repeat_with(|| Some((unreachable_site(), Some("upstream busy")))).take(20),
+    );
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(
         e.contains("(the last of 4 tries ended in: upstream busy); the command can be run again"),
@@ -4137,7 +4172,7 @@ fn a_refusal_of_the_first_reads_is_not_asked_again() {
         let s = beside(&d, named_listener());
         let fake = road_fake(&s, login_open());
         let name = format!("{o:?} {cause:?}");
-        fake.cred_fails.borrow_mut().push_back((o, cause));
+        fake.cred_fails.borrow_mut().push_back(Some((o, cause)));
         let e = run_create(&fake, &d, &s).expect_err(&name);
         assert!(!e.contains("tries"), "{name}: {e}");
         assert!(fake.pauses.borrow().is_empty(), "{name} waited");
