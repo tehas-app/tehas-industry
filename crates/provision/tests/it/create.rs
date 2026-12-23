@@ -7630,6 +7630,271 @@ fn a_create_never_restarts_the_manager_under_a_running_cycle() {
     }
 }
 
+/// The factory's own answers to the commands industry runs as its user,
+/// by their arguments after `tehas`, and each command it was asked. One it
+/// was given no answer for fails, as a factory that cannot answer does.
+#[derive(Default)]
+struct Answers {
+    said: Mutex<BTreeMap<String, Output>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Answers {
+    fn says(self, args: &str, status: i32, stdout: &str) -> Answers {
+        self.said.lock().unwrap().insert(
+            args.to_owned(),
+            Output {
+                status: Some(status),
+                stdout: stdout.as_bytes().to_vec(),
+                ..Output::default()
+            },
+        );
+        self
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// A factory at work and not drained: its status reads, and it holds
+    /// no limit.
+    fn at_work() -> Answers {
+        Answers::default()
+            .says("status --json", 0, FACTORY_STATUS)
+            .says("limit --json", 0, r#"{"api":1,"state":"none"}"#)
+    }
+
+    /// A factory that holds a drain, with the cycles `running` still at
+    /// work: tehas exits 3 while one runs.
+    fn drained(running: &[u64]) -> Answers {
+        let drain = serde_json::json!({
+            "api": 1,
+            "drained": running.is_empty(),
+            "running": running,
+            "limit": {"state": "ok", "cycles": 0, "plan": false, "reason": "draining"},
+        });
+        Answers::default()
+            .says("status --json", 0, FACTORY_STATUS)
+            .says(
+                "limit --json",
+                0,
+                r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#,
+            )
+            .says(
+                "drain --json",
+                if running.is_empty() { 0 } else { 3 },
+                &drain.to_string(),
+            )
+    }
+
+    /// A factory that holds a limit until cleared which is not industry's
+    /// drain, cycles 0 all the same: `limit` is its `tehas limit --json`.
+    /// Its `tehas drain` would answer, as tehas places a drain over any
+    /// limit, so a create that asked it would replace the limit.
+    fn held(limit: &str) -> Answers {
+        Answers::drained(&[]).says("limit --json", 0, limit)
+    }
+}
+
+impl provision::Backend for Answers {
+    async fn run(&self, _factory: &str, args: &[String]) -> io::Result<Output> {
+        let line = args.join(" ");
+        self.asked.lock().unwrap().push(line.clone());
+        Ok(self
+            .said
+            .lock()
+            .unwrap()
+            .get(&line)
+            .cloned()
+            .unwrap_or(Output {
+                status: Some(1),
+                stderr: "no answer".to_owned(),
+                ..Output::default()
+            }))
+    }
+}
+
+/// A factory's `tehas status --json`: tehas's own sample of a quiet one.
+const FACTORY_STATUS: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
+
+/// `industry factory create` of acme-web, as the command runs it, with
+/// `factory` answering for the factory.
+async fn command_create(
+    fake: &Fake,
+    factory: &Answers,
+    d: &Dirs,
+    s: &settings::Settings,
+) -> Result<(), provision::lifecycle::Stop> {
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
+}
+
+/// The restart of the manager the create of a factory at work would make,
+/// with no drain: the command stops before it touches the machine, names
+/// the project and the unit, and says to drain, create and undrain. A
+/// factory that holds a drain while a cycle still runs stops the same way.
+/// Nothing is fetched, pushed, installed or restarted
+/// (tehas-app/tehas-industry#3147).
+#[tokio::test]
+async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_before_the_machine() {
+    for (factory, says) in [
+        (Answers::at_work(), "not drained"),
+        (Answers::drained(&[7]), "cycles still run: #7"),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let e = command_create(&fake, &factory, &d, &s).await.unwrap_err();
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        for part in [
+            says,
+            MANAGER,
+            "acme-web: ",
+            "sudo industry factory drain acme-web",
+            "sudo industry factory create acme-web",
+            "sudo industry factory undrain acme-web",
+        ] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+        assert_eq!(read_as_stranger(&fake), 0, "no release was fetched");
+        let calls = fake.calls();
+        for part in [
+            "port push",
+            "port resize",
+            "port launch",
+            "port start",
+            "/install --version",
+            "bootstrap.sh",
+            "systemctl restart",
+        ] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A factory held until cleared by a limit that is not industry's drain, a
+/// person's with cycles 0 or one in a state industry does not know, is
+/// never drained by the create: `tehas drain` would replace that limit. The
+/// create stops before it touches the machine, as `industry factory drain`
+/// refuses it, names the limit, and asks nothing that writes to the
+/// factory, whether a cycle runs or not.
+#[tokio::test]
+async fn a_create_never_drains_over_a_limit_that_is_not_industrys_drain() {
+    for (limit, says) in [
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":true,"reason":"maintenance by ops"}"#,
+            "maintenance by ops",
+        ),
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false}"#,
+            "no reason",
+        ),
+        (
+            r#"{"api":1,"state":"frozen","cycles":0,"reason":"draining"}"#,
+            "does not know",
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let factory = Answers::held(limit);
+        let e = command_create(&fake, &factory, &d, &s).await.unwrap_err();
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(
+            factory.asked(),
+            ["status --json", "limit --json"],
+            "{says}: the limit is read, and nothing writes to it"
+        );
+        for part in [says, MANAGER, "acme-web: ", "nothing was changed"] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert!(fake.pushed().is_empty(), "{says}: {:?}", fake.pushed());
+        let calls = fake.calls();
+        for part in ["port push", "/install --version", "systemctl restart"] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{says}: {part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A drained factory where no cycle runs is created as before, with the
+/// one restart of its manager after the plugins part.
+#[tokio::test]
+async fn a_drained_factory_is_created_with_the_restart_of_its_manager() {
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    let factory = Answers::drained(&[]);
+    command_create(&fake, &factory, &d, &s).await.unwrap();
+    assert_eq!(
+        factory.asked(),
+        ["status --json", "limit --json", "drain --json"],
+        "the drain is read as the stop reads it"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let plugins = at("bootstrap.sh plugins tehas");
+    let restart = at(&format!("systemctl restart {MANAGER}"));
+    assert!(plugins < restart, "{calls:#?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+}
+
+/// A create that will restart nothing is not stopped, drained or not, and
+/// the factory is asked nothing: a manager that holds the group of the
+/// factory's own instance already, and one that does not run. Nor is a
+/// machine with no instance yet asked about a drain, whatever its manager.
+#[tokio::test]
+async fn a_create_that_restarts_nothing_or_finds_no_instance_asks_no_drain() {
+    for (case, set) in [
+        (
+            "holds the group",
+            (|f: &Fake| manager_at(f, "1001 2002")) as fn(&Fake),
+        ),
+        ("does not run", |f: &Fake| {
+            f.answers_with(
+                &format!("systemctl show -p MainPID --value {MANAGER}"),
+                ran(0, b"0\n", ""),
+            );
+        }),
+        ("no instance yet", |f: &Fake| {
+            f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, "");
+        }),
+    ] {
+        for factory in [Answers::at_work(), Answers::drained(&[])] {
+            let d = Dirs::new();
+            let (fake, s) = off_the_path_at(&d, "v2.2.0");
+            set(&fake);
+            command_create(&fake, &factory, &d, &s)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert!(factory.asked().is_empty(), "{case}: {:?}", factory.asked());
+            assert!(
+                fake.calls().iter().any(|c| c.contains("/bin/tehas setup")),
+                "{case}: the create ran whole"
+            );
+        }
+    }
+}
+
 /// Off the path too, a plugins part that fails puts the pushed files back
 /// and never sets up, and a create that stops after the part says what it
 /// left on the machine, a failed restart of the user manager included.
@@ -7784,8 +8049,8 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
 /// a setting to fix, before anything is asked: the install's own stop
 /// would be a failure, exit 1, after the release's download had begun. The
 /// factory named its client pair, so it asked for the path.
-#[test]
-fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
+#[tokio::test]
+async fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
@@ -7793,15 +8058,9 @@ fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
-    let r = provision::lifecycle::create_factory(
-        &fake,
-        &s,
-        &d.repo,
-        &d.secrets,
-        "acme-web",
-        INDUSTRY_VERSION,
-        &mut |_: &str| {},
-    );
+    let factory = Answers::default();
+    let r = command_create(&fake, &factory, &d, &s).await;
+    assert!(factory.asked().is_empty(), "the factory was asked nothing");
     assert_eq!(
         r,
         Err(provision::lifecycle::Stop::Settings(format!(

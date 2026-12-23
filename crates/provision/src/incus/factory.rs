@@ -69,6 +69,19 @@ fn script_of(home: &str, tree: &str, args: &str) -> String {
     format!(". {home}/tehas/env.sh; exec {home}/{tree}/bin/tehas {args}")
 }
 
+/// Whether `reason`, the failure of a factory command run through
+/// [`Incus`], is `runuser`'s own refusal of a program that is not in the
+/// factory user's home: the backend runs `<home>/tehas/bin/tehas` through
+/// `runuser`, which says it failed to execute that path, that no such file
+/// is there, and exits 1. Any other exit or words, a program that is there
+/// and fails among them, is not this shape.
+pub(crate) fn no_program(reason: &str) -> bool {
+    reason
+        .strip_prefix("exit 1: runuser: failed to execute /home/")
+        .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
+        .is_some_and(|user| !user.is_empty() && !user.contains(['/', ' ']))
+}
+
 /// The system part of the `PATH` a factory command run by industry gets,
 /// after the factory's own `tehas/shim` and `tehas/bin`.
 const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

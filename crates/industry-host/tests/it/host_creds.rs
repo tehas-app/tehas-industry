@@ -6,9 +6,11 @@ use std::io;
 use std::path::Path;
 
 use industry_host::creds::{doubts, layer, list, names, set, set_value, unset, unset_line};
-use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
+use provision::{
+    Call, FakeMachines, Fault, GuestPath, Op, Output, Presence, Said, Service, Target, Times,
+};
 
 #[derive(Default)]
 struct Fake {
@@ -28,11 +30,16 @@ struct Fake {
     cp: i32,
     /// The exit code of `systemd-creds encrypt`.
     encrypt: i32,
+    /// The units systemd has no unit file of, as before the first `init`:
+    /// `systemctl show` says their load state is `not-found`.
+    missing_units: Vec<&'static str>,
+    /// The machines, the workshop's container among them.
+    port: FakeMachines,
 }
 
 impl Runner for Fake {
     fn machines(&self) -> impl provision::Machines + '_ {
-        provision::over_runner(self)
+        &self.port
     }
 
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
@@ -43,10 +50,18 @@ impl Runner for Fake {
         self.argv
             .borrow_mut()
             .push(format!("{program} {}", args.join(" ")));
-        let stdout = if args.first().map(String::as_str) == Some("decrypt") {
-            self.stored.borrow().clone().into_bytes()
-        } else {
-            Vec::new()
+        let stdout = match (program, args.first().map(String::as_str)) {
+            (_, Some("decrypt")) => self.stored.borrow().clone().into_bytes(),
+            ("systemctl", Some("show")) => {
+                let unit = args.last().map(String::as_str).unwrap_or_default();
+                let state = if self.missing_units.contains(&unit) {
+                    "not-found"
+                } else {
+                    "loaded"
+                };
+                format!("{state}\n").into_bytes()
+            }
+            _ => Vec::new(),
         };
         let (status, stderr) = match (program, args.first().map(String::as_str)) {
             ("test", _) => match self.probe {
@@ -1303,4 +1318,230 @@ fn a_direct_write_that_fails_after_the_copy_names_it() {
         e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
         "{e}"
     );
+}
+
+/// What systemctl says when a unit has no unit file, as on a host where
+/// `industry init` has not run yet.
+const NOT_FOUND: &str = "Failed to try-restart industry-gateway.service: Unit \
+     industry-gateway.service not found.";
+
+const READERS: [&str; 2] = ["industry-gateway.service", "industry-loop.service"];
+
+/// Before the first `industry init` no unit reads the shared layer yet: a
+/// set keeps the value, passes over each reader that is not there, as
+/// `init` starts them with the layer as it stands, and ends well
+/// (tehas-app/tehas-industry#3111).
+#[test]
+fn a_set_before_the_first_init_passes_over_the_units_that_are_not_there() {
+    let r = Fake {
+        probe: Some(Some(1)),
+        missing_units: READERS.to_vec(),
+        ..Fake::default()
+    };
+    r.restarts
+        .borrow_mut()
+        .extend([(5, NOT_FOUND), (5, NOT_FOUND)]);
+    let mut said = Vec::new();
+    set(
+        &r,
+        &host(),
+        None,
+        "INDUSTRY_ADAPTER_APP_KEY",
+        SECRET,
+        &mut |l| said.push(l.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(names(&r.stored.borrow()), ["INDUSTRY_ADAPTER_APP_KEY"]);
+    assert!(
+        said.contains(&"INDUSTRY_ADAPTER_APP_KEY set in industry.env".to_owned()),
+        "{said:?}"
+    );
+    for unit in READERS {
+        assert!(
+            said.contains(&format!(
+                "{unit} is not installed yet: sudo industry init starts it with the secrets as they are"
+            )),
+            "{unit}: {said:?}"
+        );
+        assert!(!said.contains(&format!("{unit} restarted")), "{said:?}");
+    }
+    assert!(!said.iter().any(|l| l.contains(SECRET)), "{said:?}");
+}
+
+/// A reader that is there and does not come up again is still the
+/// command's error, as before: only a unit systemd has no file of is
+/// passed over (tehas-app/tehas-industry#3111).
+#[test]
+fn a_set_whose_reader_is_there_and_does_not_restart_is_an_error() {
+    let r = Fake::default();
+    r.restarts
+        .borrow_mut()
+        .push_back((1, "Job for industry-gateway.service failed: exit-code"));
+    let e = set(&r, &host(), None, "GH_X", SECRET, &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("industry-gateway.service did not restart: exit 1"),
+        "{e}"
+    );
+    let argv = r.argv.borrow();
+    assert!(
+        argv.contains(
+            &"systemctl show --property=LoadState --value industry-gateway.service".to_owned()
+        ),
+        "{argv:?}"
+    );
+    // The error stops the command at the first unit, as before.
+    assert!(
+        !argv.contains(&"systemctl try-restart industry-loop.service".to_owned()),
+        "{argv:?}"
+    );
+}
+
+fn workshop() -> Target {
+    Target::Service(Service::Workshop)
+}
+
+fn at(path: &str) -> GuestPath {
+    GuestPath::new(path).unwrap()
+}
+
+/// The paths in the workshop's container, named whole so a drift stops
+/// here: the sign-in's folder and the record of what a run applied.
+const KEYS: &str = "/var/lib/industry-workshop-keys";
+const APPLIED: &str = "/var/lib/industry-workshop.applied";
+
+/// Whether the workshop's service was restarted in its container.
+fn workshop_restarted(r: &Fake) -> bool {
+    r.port.calls().iter().any(|c| {
+        matches!(c, Call::Exec(t, run, _)
+            if *t == workshop()
+                && run.cmd.program() == "systemctl"
+                && run.cmd.args() == ["try-restart", "industry-workshop.service"])
+    })
+}
+
+/// After an unset of the app's key or of its client ID, under either
+/// spelling and from either layer the workshop reads, no copy of it is
+/// left in the workshop's container, running or stopped, and the record
+/// of what the workshop applied goes too, so the next `workshop create`
+/// writes what the secrets hold then. A running workshop read its sign-in
+/// when it started, so it is restarted; a stopped one reads the folder as
+/// it is now when it starts (tehas-app/tehas-industry#3162).
+#[test]
+fn an_unset_takes_the_workshops_copy_of_its_sign_in_away() {
+    let sign_in = [
+        ("INDUSTRY_ADAPTER_APP_KEY", "INDUSTRY_ADAPTER_CLIENT_ID"),
+        ("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_GITHUB_CLIENT_ID"),
+        ("INDUSTRY_ADAPTER_CLIENT_ID", "INDUSTRY_ADAPTER_APP_KEY"),
+        ("INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_APP_KEY"),
+    ];
+    for (name, other) in sign_in {
+        for presence in [Presence::Running, Presence::Stopped] {
+            for factory in [None, Some("millwright")] {
+                let case = format!("{name} {presence:?} {factory:?}");
+                let r = Fake::default();
+                *r.stored.borrow_mut() = format!("{name}=made-up-value\n{other}=made-up-too\n");
+                r.port.machine(&workshop(), presence);
+                let copy = at(&format!("{KEYS}/{name}"));
+                let half = at(&format!("{KEYS}/.{name}.new"));
+                let kept = at(&format!("{KEYS}/{other}"));
+                for f in [&copy, &half, &kept] {
+                    r.port.file(&workshop(), f, b"made-up-value\n");
+                }
+                r.port.file(&workshop(), &at(APPLIED), b"0123abcd\n");
+                let mut said = Vec::new();
+                unset(&r, &host(), factory, &[name], &mut |l| {
+                    said.push(l.to_owned())
+                })
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+                let files = r.port.files(&workshop());
+                assert!(!files.contains_key(&copy), "{case}: {files:?}");
+                assert!(!files.contains_key(&half), "{case}: {files:?}");
+                assert!(!files.contains_key(&at(APPLIED)), "{case}: {files:?}");
+                // The other half of the sign-in is not this unset's.
+                assert!(files.contains_key(&kept), "{case}: {files:?}");
+                assert_eq!(
+                    workshop_restarted(&r),
+                    presence == Presence::Running,
+                    "{case}: {:?}",
+                    r.port.calls()
+                );
+                assert!(
+                    said.contains(&format!("{name} taken out of the workshop's container")),
+                    "{case}: {said:?}"
+                );
+                assert!(
+                    !said.iter().any(|l| l.contains("made-up")),
+                    "{case}: {said:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A name that is no sign-in of the workshop's, a layer the workshop does
+/// not read, and a host with no workshop leave the machines alone, but for
+/// the one question whether the container is there.
+#[test]
+fn an_unset_asks_the_workshop_only_for_its_sign_in() {
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    *r.stored.borrow_mut() = "GH_CYCLE_TOKEN=made-up\nB=2\n".to_owned();
+    unset(&r, &host(), None, &["GH_CYCLE_TOKEN"], &mut |_| {}).unwrap();
+    assert_eq!(r.port.calls(), []);
+
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Running);
+    *r.stored.borrow_mut() = "INDUSTRY_ADAPTER_APP_KEY=made-up\nB=2\n".to_owned();
+    unset(
+        &r,
+        &host(),
+        Some("acme-web"),
+        &["INDUSTRY_ADAPTER_APP_KEY"],
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(r.port.calls(), []);
+
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "INDUSTRY_ADAPTER_APP_KEY=made-up\nB=2\n".to_owned();
+    unset(
+        &r,
+        &host(),
+        None,
+        &["INDUSTRY_ADAPTER_APP_KEY"],
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(r.port.calls(), [Call::State(workshop())]);
+}
+
+/// A copy that cannot be taken away is the command's error, which says
+/// that the workshop may still hold it, and nothing of its value.
+#[test]
+fn a_copy_that_cannot_be_taken_away_is_an_error() {
+    let r = Fake::default();
+    r.port.machine(&workshop(), Presence::Stopped);
+    r.port.fail(
+        Op::Remove,
+        Times::Always,
+        Fault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    *r.stored.borrow_mut() = "INDUSTRY_ADAPTER_CLIENT_ID=made-up\n".to_owned();
+    let e = unset(
+        &r,
+        &host(),
+        None,
+        &["INDUSTRY_ADAPTER_CLIENT_ID"],
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        e.contains(
+            "the workshop's container may still hold its copy of INDUSTRY_ADAPTER_CLIENT_ID"
+        ) && e.contains("cannot reach the machine host")
+            && !e.contains("made-up"),
+        "{e}"
+    );
+    // The layer is written all the same: the name is out of it.
+    assert_eq!(*r.stored.borrow(), "");
 }
