@@ -322,7 +322,10 @@ its credentials once, when it starts, and the loop reads the App's key there
 to count pull requests awaiting review. `init` restarts the loop too when it
 writes that layer. A unit that systemd refuses to start because it started
 too often in a short time (its start limit) is cleared with `systemctl
-reset-failed` and tried once more.
+reset-failed` and tried once more. A unit that is not installed yet, as before
+the first `init`, is passed over and named: `init` starts it with the secrets
+as they are. The value is kept and the command exits 0. A unit that is there
+and does not start again is an error.
 
 `industry doctor` names each of these secrets that is not set, with the
 command that sets it and never a value, and exits 1:
@@ -350,8 +353,12 @@ no longer used"); the upgrade names the command when it leaves
 `INDUSTRY_GITHUB_APP_ID` in a layer. Give several names in one call rather
 than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
-It changes the layer only: a copy that `workshop create` put in the
-workshop's container stays there.
+When it takes the app's key or the client ID, under either name, out of
+`industry.env` or `millwright.env`, it takes the workshop's copy of it out of
+the workshop's container too, whether the container runs or is stopped, and
+restarts a running workshop, so it no longer signs in with the old value. The
+workshop needs its sign-in to start: `sudo industry workshop create` gives it
+what the secrets hold then.
 
 `secrets list` tells some lines by their number and a reason, and not by a
 name: a line the grammar refuses, and one that may be a value with no name:
@@ -1240,10 +1247,16 @@ the push. The factory user's systemd manager is restarted after it when
 it runs without the group of the factory's instance, which the step puts
 the user in and which alone may reach the adapter host. A create that is
 run again finds the group there and restarts nothing. That restart would
-end the cycles that run, so a create or an upgrade that needs it while one
-does stops and says to drain the factory first: `sudo industry factory
-drain <project>`, the command again, then `sudo industry factory undrain
-<project>`. An upgrade from a release
+end the cycles that run. An upgrade drains the factory first. A create that
+will need it, on a machine whose instance is there, stops before it touches
+the machine unless the factory is drained and no cycle runs, and says to
+drain it with `sudo industry factory drain <project>`, which waits for its
+cycles, create it, then undrain it with `sudo industry factory undrain
+<project>`. A factory held by a limit a person set until cleared, or by
+one in a state industry does not know, is never drained by the create: it
+stops as `factory drain` does, and the limit stays. A create that restarts
+nothing, and a machine with no instance yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
+step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1555,8 +1568,10 @@ base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY && sudo 
 The key goes on standard input, never on the command line. A missing or
 empty `app.pem` gives `set` an empty value, which it refuses, and the old
 name stays. Each command restarts the gateway and the loop, which read
-`industry.env`. With a workshop, run `sudo industry workshop create` then,
-which gives the workshop's container the key under the new name. From
+`industry.env`. With a workshop, the unset takes the key under the old name
+out of the workshop's container and restarts the workshop, which waits for
+its key until you run `sudo industry workshop create`, which gives the
+workshop's container the key under the new name. From
 then on no part says the notice. With a new key, keep the old one on the
 app's page: each factory on the app key's path holds its own copy of the
 key it was given, and takes the new one only when industry pushes to it
