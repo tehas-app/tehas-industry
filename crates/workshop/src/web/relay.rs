@@ -1005,9 +1005,9 @@ mod tests {
         }
     }
 
-    /// A status of 1xx is no final answer, so the call ends `failed` and
-    /// the browser never hears it. The client skips each but 101, a change
-    /// of protocol nobody asked for, which it hands on as an answer.
+    /// A 101, a change of protocol nobody asked for, is no final answer, so
+    /// the call ends `failed` and the browser never hears it. The client
+    /// skips each other 1xx; `answer_of` would refuse one too.
     #[tokio::test]
     async fn an_answer_that_is_not_final_ends_the_call_failed() {
         let r = rig(b"HTTP/1.1 101 X\r\nConnection: upgrade\r\nUpgrade: x\r\n\r\n".to_vec()).await;

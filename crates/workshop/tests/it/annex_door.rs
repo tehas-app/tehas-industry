@@ -628,9 +628,9 @@ fn a_key_two_annexes_share_opens_neither_and_never_shuts_obeyas() {
     }
 }
 
-/// The asking origin is compared whole with each annex's: one that only
-/// begins as it does, or that it begins with, is another site's, and no code
-/// is posted there.
+/// The asking origin is compared whole, as it is written, with each annex's:
+/// one that goes on after it, stops short of it, or differs in scheme or case
+/// is refused, and no code is posted there.
 #[tokio::test]
 async fn an_origin_that_begins_as_an_annexes_is_refused() {
     let r = rig().await;
