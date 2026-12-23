@@ -14,6 +14,8 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use net::now;
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{AccountKind, Site, Standing};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -24,6 +26,7 @@ use workshop_sessions::Sink;
 use workshop_sync::obeya::{Admit, AnnexKeys, Asks, Grant, Grants, ObeyaAccess};
 use workshop_sync::{Known, Store};
 
+use crate::samples;
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path, obeya_keys,
 };
@@ -63,6 +66,7 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
         );
         keys = obeya_keys();
     }
+    let jules = Person::new("jules".into(), crate::ports_fake::USER_TOKEN.into());
     let mut access = BTreeMap::new();
     for ((name, origin, key), on) in ANNEXES[1..].iter().zip([FACTORY, OFF]) {
         keys = keys
@@ -75,6 +79,22 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
     }
     app.annex_keys_with(keys);
     app.annexes_with(access);
+    // The code host as the workshop reads it for `FACTORY`; it has none of
+    // `OFF`.
+    let world = World::new()
+        .private()
+        .with_account("jules", AccountKind::Person, Standing::Write);
+    world
+        .clone()
+        .person(jules.key(), jules.login.as_str())
+        .ticket(7, |t| t.title("Issue 7").author("jules"));
+    app.keep_tickets(
+        vec![],
+        BTreeMap::from([(
+            FACTORY.to_owned(),
+            Arc::new(FakeSite::new(&world)) as Arc<dyn Site>,
+        )]),
+    );
     app.set_known(Known {
         factories: [FACTORY.to_owned(), OFF.to_owned()].into(),
         repos: BTreeMap::from([
@@ -83,7 +103,6 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
         ]),
         endpoints: Vec::new(),
     });
-    let jules = Person::new("jules".into(), crate::ports_fake::USER_TOKEN.into());
     let id = auth.session_for(jules, now()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -122,6 +141,13 @@ impl Rig {
         let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let status = resp.status().as_u16();
+        // Every door's answer says the served APIs, and no other page's.
+        let apis = resp.headers().get("x-industry-apis");
+        assert_eq!(
+            apis.is_some_and(|v| v.to_str().unwrap().contains("door=")),
+            path.starts_with("/annex/"),
+            "{method} {path}"
+        );
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -305,6 +331,81 @@ async fn serves_names_the_factories_that_annex_is_on_for() {
         body.contains("The annex is not on for that factory."),
         "{body}"
     );
+}
+
+/// `tests/samples/door/` is what an annex beside Obeya is answered, every
+/// kind of answer once; the `door` API's record is made from it (`cargo
+/// xtask api-versions`). `UPDATE_DOOR_SAMPLES=1` writes the files again.
+#[tokio::test]
+async fn the_door_samples_are_what_another_annex_is_answered() {
+    let r = rig().await;
+    let (session, off) = (r.session("memo").await, r.session("plans").await);
+    let code = json!({"code": r.code("memo").await, "verifier": VERIFIER});
+    let s = Some(session.as_str());
+    let get = async |route: &str| r.own("memo", ("GET", route), s, Value::Null).await;
+    let take = async |body: &Value| r.own("memo", ("POST", "take"), None, body.clone()).await;
+    let who = |f: &str, more: &str| format!("who?factory={f}{more}");
+    let at_off = who(OFF, "");
+    let none = rig_with(false, &[]).await;
+    let got = [
+        ("serves", get("serves").await),
+        ("take", take(&code).await),
+        ("take.refused", take(&code).await),
+        ("take.bad", take(&json!({})).await),
+        ("who", get("who").await),
+        ("who.factory", get(&who(FACTORY, "")).await),
+        ("who.ticket", get(&who(FACTORY, "&number=7")).await),
+        ("who.bad", get(&who(FACTORY, "&number=x")).await),
+        ("who.not-on", get(&at_off).await),
+        // `plans` is on for a factory the workshop has no site of.
+        (
+            "who.no-site",
+            r.own("plans", ("GET", &at_off), Some(&off), Value::Null)
+                .await,
+        ),
+        (
+            "error.session",
+            r.own("memo", ("GET", "who"), None, Value::Null).await,
+        ),
+        (
+            "error.key",
+            r.ask("memo", ("memo", "x"), ("GET", "who"), s, Value::Null)
+                .await,
+        ),
+        (
+            "error.grant",
+            none.own("memo", ("GET", "who"), None, Value::Null).await,
+        ),
+        (
+            "signout",
+            r.own("memo", ("POST", "signout"), s, Value::Null).await,
+        ),
+    ];
+    let now: BTreeMap<String, String> = got
+        .into_iter()
+        .map(|(name, (status, body))| {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let sample = samples::steady(json!({"status": status, "body": body}));
+            let text = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+            (format!("{name}.json"), text)
+        })
+        .collect();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples/door");
+    if std::env::var("UPDATE_DOOR_SAMPLES").is_ok_and(|v| v == "1") {
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in &now {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+    }
+    let kept: BTreeMap<String, String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            (e.file_name().into_string().unwrap(), text)
+        })
+        .collect();
+    assert_eq!(kept, now, "run it with UPDATE_DOOR_SAMPLES=1 if meant");
 }
 
 /// The factory routes are Obeya's alone until every annex has them: with the
