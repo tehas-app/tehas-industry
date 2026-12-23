@@ -127,6 +127,10 @@ pub struct Annex {
     pub release: Option<Release>,
     /// What one person may use.
     pub limits: Limits,
+    /// `[annex.<name>] slot`: which of the [SLOTS] addresses on the bridge
+    /// is the annex's (#3224). One the settings register has it when industry
+    /// runs it; Obeya's address is its own and has none.
+    pub slot: Option<u8>,
     /// `[annex.<name>.plant]` of an annex the settings register: the plant's
     /// own settings, which industry hands on and does not read. None for
     /// Obeya, whose table has a reader.
@@ -160,6 +164,77 @@ impl Default for Limits {
             tokens_per_person_per_day: 2_000_000,
         }
     }
+}
+
+/// How many annexes beside Obeya have an address on the bridge: a `slot` is
+/// a number from 1 to this.
+pub(crate) const SLOTS: u8 = 16;
+
+/// The slot `n` as it is kept, None for a number that is none.
+pub(crate) fn slot(n: i64) -> Option<u8> {
+    u8::try_from(n).ok().filter(|n| (1..=SLOTS).contains(n))
+}
+
+/// What refuses the slots of `annexes`: by name, the `slot` written and
+/// whether industry runs the annex. A person gives each its number, and it
+/// moves for no other annex, so nothing here picks one: each sentence names
+/// one that is free, and no two the same.
+pub(crate) fn slots_refused(
+    annexes: &std::collections::BTreeMap<&str, (Option<i64>, bool)>,
+) -> Vec<String> {
+    let own = || annexes.iter().filter(|(name, _)| spec(name).is_none());
+    let taken: std::collections::BTreeSet<u8> = own()
+        .filter_map(|(_, (written, _))| written.and_then(slot))
+        .collect();
+    let mut left = (1..=SLOTS).filter(|n| !taken.contains(n));
+    let mut free = || {
+        left.next().map_or_else(
+            || format!("none of the {SLOTS} is free; take an annex out first"),
+            |n| format!("{n} is free"),
+        )
+    };
+    let mut refused = |(name, (written, runs)): (&&str, &(Option<i64>, bool))| {
+        let entry = section(name, None);
+        let why = match (written, runs) {
+            (Some(_), _) if spec(name).is_some() => {
+                format!("{entry} takes no slot: its address on the bridge is its own")
+            }
+            (Some(_), false) => format!(
+                "{entry} has a slot and no release: only an annex industry runs has an address on the bridge"
+            ),
+            (None, true) if spec(name).is_none() => format!(
+                "{entry} needs slot, a number from 1 to {SLOTS} that no other annex has, for its address on the bridge: {}",
+                free()
+            ),
+            (&Some(n), true) => {
+                let Some(kept) = slot(n) else {
+                    return Some(format!(
+                        "{entry} slot {n} is not a number from 1 to {SLOTS}: {}",
+                        free()
+                    ));
+                };
+                let (first, _) =
+                    own().find(|(_, (other, _))| other.and_then(slot) == Some(kept))?;
+                if first == name {
+                    return None;
+                }
+                // Which of them came first is not known here, and the one
+                // that runs already must keep its number.
+                format!(
+                    "{} and {entry} both have slot {n}: give the one you added another, {}",
+                    section(first, None),
+                    free()
+                )
+            }
+            (None, _) => return None,
+        };
+        Some(why)
+    };
+    annexes
+        .iter()
+        .filter_map(&mut refused)
+        .map(|why| format!("industry.toml: {why}"))
+        .collect()
 }
 
 /// The word an own plant's folders, unit and user carry before the annex's

@@ -2,7 +2,6 @@
 //! workshop started on settings that register four annexes beside the
 //! example's: what the program is told of each, and what it is not.
 
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,15 +44,16 @@ async fn rig(door: Option<std::net::SocketAddr>) -> Rig {
     settings_with(&dir, &["memo", "plans", "notes", "third"], Some(&own));
     let repo = dir.join("repo");
     std::fs::write(repo.join("release.pub"), b"key").unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(repo.join("industry.toml"))
-        .unwrap();
-    for annex in ["memo", "plans", "notes"] {
-        let at = format!("[annex.{annex}.release]");
-        writeln!(file, "\n{at}\ntag = \"v1.0.0\"\nkey = \"release.pub\"").unwrap();
+    let file = repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    for (slot, annex) in ["memo", "plans", "notes"].into_iter().enumerate() {
+        let (entry, slot) = (format!("[annex.{annex}]\n"), slot + 1);
+        text = text.replace(&entry, &format!("{entry}slot = {slot}\n"));
+        text.push_str(&format!(
+            "\n[annex.{annex}.release]\ntag = \"v1.0.0\"\nkey = \"release.pub\"\n"
+        ));
     }
-    drop(file);
+    std::fs::write(&file, text).unwrap();
     let s = settings::load(&repo).unwrap_or_else(|p| panic!("{:?}", p.0));
     let secrets = dir.join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();

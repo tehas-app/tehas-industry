@@ -1480,9 +1480,19 @@ generator's `NOT_PUBLIC` as building.
   characters. A name starts with a letter, is at most 26 characters and is
   none of industry's own names nor a project's `<project>-host`, and no
   project may be named `<name>` or `<name>-view`. The `url` is on a host of
-  its own: not the landing site's, a dashboard's or another annex's. The `[annex.<name>.plant]` table of such an
-  annex is its own: industry hands it on unread and refuses one over 16 KiB.
-  Obeya's entry stays industry's own and takes neither key. Until industry
+  its own, a name and no address: not the landing site's, the sign-in's nor
+  another annex's. Under the landing site's `<domain>` (it is at
+  `industry.<domain>`) or the front's, it is on `<name>.<domain>` alone, as
+  every other name there is industry's or a project's. Like Obeya's, it
+  leaves its scheme's default port out. One with a release has a `slot`
+  (#3224), a number from 1 to 16 that no other annex has. It stands for one
+  address on the bridge, which stays the annex's on that host while it has
+  the number; the address itself is not promised. A person sets it: without
+  one, or with one that is taken, the settings are refused and a free one is
+  named, if there is any. An entry without a release takes no `slot`. The
+  `[annex.<name>.plant]` table of such an annex is its own: industry hands
+  it on unread and refuses one over 16 KiB. Obeya's entry stays industry's
+  own and takes neither `repo`, `program` nor `slot`. Until industry
   runs such an annex (#3182), `industry settings check` and `industry annex
   apply` refuse it with 78 before anything of the host is touched; with no
   name the apply then refuses the whole run and says which name still works.
