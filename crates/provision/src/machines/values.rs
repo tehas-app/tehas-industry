@@ -417,6 +417,8 @@ pub enum Note {
     Hold,
     /// The drain it holds is an upgrade's.
     Drain,
+    /// Which release's install was begun on it, and whether it ended.
+    Install,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

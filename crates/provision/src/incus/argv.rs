@@ -18,6 +18,7 @@ pub(crate) const PROGRAM: &str = "incus";
 /// The keys of industry's own notes on a machine.
 pub(crate) const HOLD_KEY: &str = "user.industry.hold";
 pub(crate) const DRAIN_KEY: &str = "user.industry.drain";
+pub(crate) const INSTALL_KEY: &str = "user.industry.install";
 
 /// The bridge the machines are on.
 pub const BRIDGE: &str = "incusbr0";
@@ -292,6 +293,7 @@ pub(crate) fn note_key(note: Note) -> &'static str {
     match note {
         Note::Hold => HOLD_KEY,
         Note::Drain => DRAIN_KEY,
+        Note::Install => INSTALL_KEY,
     }
 }
 

@@ -99,6 +99,9 @@ fn note_what(m: &MachineName, n: Note, verb: &str) -> What {
             "the drain's mark on {} was not changed",
             m.as_str()
         )),
+        Note::Install => What::both(format!(
+            "the record of the install: {PROGRAM} config {verb}"
+        )),
     }
 }
 

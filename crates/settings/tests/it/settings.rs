@@ -1977,6 +1977,12 @@ fn without_a_name_or_a_listener_no_upstream_is_given() {
 
 // --- A factory's client certificate for the adapter upstream (#2634) -------
 
+/// The reader of the client files as a process that is not root gives it,
+/// with no user industry known.
+fn reader() -> (&'static Path, [Option<u32>; 2], [u32; 2]) {
+    (Path::new("/"), [Some(1000), None], [0, 0])
+}
+
 /// The two paths on the factory's machine the push gives a client.
 const ON_MACHINE: [&str; 2] = [
     "/etc/tehas/upstream/tehas/client.pem",
@@ -2050,7 +2056,7 @@ impl Client {
         let mut s = self.repo.load().unwrap();
         f(s.factories.get_mut("acme-web").unwrap());
         let f = &s.factories["acme-web"];
-        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE)))
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE, reader())))
     }
 
     /// `why`, a refusal, quotes no byte of either file: no line of the
@@ -2123,7 +2129,7 @@ fn without_an_upstream_a_client_is_not_read() {
     s.gateway = None;
     let f = &s.factories["acme-web"];
     assert_eq!(
-        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE))),
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE, reader()))),
         settings::view::adapter_upstream(&s, None).map(|(p, _)| (p, None))
     );
     assert!(settings::view::adapter_upstream(&s, None).is_err());
@@ -2582,13 +2588,13 @@ fn a_path_on_the_machine_the_factory_refuses_is_refused() {
         "/etc/tehas/upstream/../client.pem",
     ] {
         assert_eq!(
-            settings::view::adapter_upstream(&s, Some((f, [bad, ON_MACHINE[1]]))),
+            settings::view::adapter_upstream(&s, Some((f, [bad, ON_MACHINE[1]], reader()))),
             Err(format!(
                 "TEHAS_ADAPTER_UPSTREAM_CERT would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
             ))
         );
         assert_eq!(
-            settings::view::adapter_upstream(&s, Some((f, [ON_MACHINE[0], bad]))),
+            settings::view::adapter_upstream(&s, Some((f, [ON_MACHINE[0], bad], reader()))),
             Err(format!(
                 "TEHAS_ADAPTER_UPSTREAM_CERT_KEY would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
             ))

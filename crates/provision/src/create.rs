@@ -35,6 +35,7 @@ use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP
 use crate::incus::IncusMachines;
 use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
+use crate::installed::{self, Install};
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
@@ -4525,6 +4526,50 @@ pub fn upstream_push(
     words: &[&str],
     release: &str,
 ) -> Result<Option<Upstream>, String> {
+    upstream_push_on(&ClientHost::here(), settings, f, words, release)
+}
+
+/// The process that reads a factory's client files for a push, and the
+/// host it reads them on. The laws name one of their own, since no law
+/// runs as root.
+struct ClientHost<'a> {
+    /// Where the way to the files begins: `/`.
+    start: &'a Path,
+    /// The effective uid of the process, None where it does not read.
+    uid: Option<u32>,
+    /// The text of the host's account file, None where it does not read.
+    accounts: Option<String>,
+    /// The uid of root's folders, 0.
+    root_folders: u32,
+    /// The uid of root's files, 0.
+    root_files: u32,
+}
+
+impl ClientHost<'static> {
+    /// This process on this host.
+    fn here() -> ClientHost<'static> {
+        ClientHost {
+            start: Path::new("/"),
+            uid: std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .as_deref()
+                .and_then(crate::layout::effective_uid),
+            accounts: crate::releases::accounts(),
+            root_folders: 0,
+            root_files: 0,
+        }
+    }
+}
+
+/// [`upstream_push`] on `host`, which it takes the uid of the user industry
+/// from: a read as root takes that user's client files as well as root's.
+fn upstream_push_on(
+    host: &ClientHost,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    words: &[&str],
+    release: &str,
+) -> Result<Option<Upstream>, String> {
     // The opt in, asked of the factory's own settings first: a factory
     // takes the adapter upstream only where its `factory.toml` names its
     // client certificate or its client key. One of the two named means it
@@ -4544,8 +4589,18 @@ pub fn upstream_push(
     }
     let settings::Backend::Incus { user, .. } = &settings.backend;
     let (cert_at, key_at) = (client_cert_on_machine(user), client_key_on_machine(user));
-    let given =
-        settings::view::adapter_upstream(settings, Some((f, [&cert_at, &key_at]))).map_err(at)?;
+    // The settings know no account of the host, so the uid of the user
+    // industry goes to them from here; without one a read as root takes
+    // root's files alone.
+    let accounts = host.accounts.as_deref();
+    let industry = accounts.and_then(crate::releases::industry_uid);
+    let reader = (
+        host.start,
+        [host.uid, industry],
+        [host.root_folders, host.root_files],
+    );
+    let client = (f, [&*cert_at, &*key_at], reader);
+    let given = settings::view::adapter_upstream(settings, Some(client)).map_err(at)?;
     match given {
         ([upstream, pins], Some(([cert_line, key_line], [cert, key]))) => Ok(Some(Upstream {
             lines: [upstream, pins, cert_line, key_line],
@@ -5046,14 +5101,45 @@ fn manager_lacks_the_group<R: Runner>(
     Ok(!groups.contains(&gid))
 }
 
-/// The groups the factory user's manager `unit` runs with, or `None` when
-/// no manager runs: a manager with no main pid does not run, and a status
-/// that cannot be read is a pid that is gone. Nothing here starts one.
-fn manager_groups<R: Runner>(
+/// The cycles that run on the machine of the factory `name`, whose user is
+/// `user`, asked without the factory's tehas program: [`running_cycles`],
+/// for a caller that knows no more of the machine. A manager that does not
+/// run has none. No answer is an error, an empty one to the question of the
+/// manager's pid too: a cycle may run.
+pub(crate) fn cycles_now<R: Runner>(
     runner: &R,
-    m: &Machine<'_>,
-    unit: &str,
-) -> Result<Option<Vec<u32>>, String> {
+    name: &str,
+    user: &str,
+) -> Result<Vec<String>, String> {
+    // Only asked, never made: the size and the image are read by no one.
+    let m = Machine {
+        name,
+        user,
+        image: "",
+        cpus: 0,
+        memory_gib: 0,
+    };
+    let ids = ids(runner, &m)?;
+    let unit = user_manager_unit(ids.uid);
+    match manager_pid(runner, &m, &unit)? {
+        ManagerPid::None => Ok(Vec::new()),
+        ManagerPid::Unsaid => Err(format!("ask the main pid of {unit}: it answered nothing")),
+        ManagerPid::Runs(_) => running_cycles(runner, &m, ids),
+    }
+}
+
+/// What the machine answers to the question of a manager's main pid.
+enum ManagerPid {
+    /// `0`: it does not run, or the machine does not know it.
+    None,
+    /// Nothing at all, which systemd does not say of any unit.
+    Unsaid,
+    Runs(String),
+}
+
+/// The main pid of the factory user's manager `unit`. Nothing here starts
+/// one.
+fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<ManagerPid, String> {
     let asked = format!("ask the main pid of {unit}");
     let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
     let ran = m
@@ -5063,17 +5149,35 @@ fn manager_groups<R: Runner>(
         return Err(format!("{asked}: {}", ran.failure()));
     }
     let pid = ran.stdout.trim_ascii();
-    // An inactive unit answers `0`, and a unit the machine does not know
-    // answers nothing: either way no manager runs. An answer that is
-    // neither is not a machine industry knows, and the command stops.
-    if pid.is_empty() || pid == b"0" {
-        return Ok(None);
+    // An answer that is no number is not a machine industry knows, and the
+    // command stops.
+    if pid.is_empty() {
+        return Ok(ManagerPid::Unsaid);
+    }
+    if pid == b"0" {
+        return Ok(ManagerPid::None);
     }
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("{asked}: {unit} answered {pid:?}"));
     }
+    Ok(ManagerPid::Runs(pid.to_owned()))
+}
+
+/// The groups the factory user's manager `unit` runs with, or `None` when
+/// no manager runs: a manager with no main pid does not run, and a status
+/// that cannot be read is a pid that is gone. Nothing here starts one.
+fn manager_groups<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<Option<Vec<u32>>, String> {
+    // An empty answer restarts nothing, as before: only what ends a machine
+    // asks for more ([`cycles_now`]).
+    let ManagerPid::Runs(pid) = manager_pid(runner, m, unit)? else {
+        return Ok(None);
+    };
     let status = format!("/proc/{pid}/status");
     let asked = format!("read the groups of the manager of {unit}");
     let ran = m
@@ -5103,7 +5207,7 @@ fn manager_groups<R: Runner>(
 /// instance already, the group the part keeps. A manager that runs without
 /// it, or on a machine that records no such instance or group yet, as one
 /// that comes from 2.1, is restarted after the part: that is the unit
-/// given back. The caller has found the machine running.
+/// given back. The caller has found the machine running, or has started it.
 pub fn restart_ahead<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
@@ -5133,7 +5237,7 @@ pub fn restart_ahead<R: Runner>(
         cpus: f.limits.cpus,
         memory_gib: f.limits.memory_gib,
     };
-    if !instance_there(runner, &m)? {
+    if !instance_there(runner, name, user)? {
         return Ok(None);
     }
     let unit = user_manager_unit(ids(runner, &m)?.uid);
@@ -5150,13 +5254,20 @@ pub fn restart_ahead<R: Runner>(
 
 /// Whether the factory's instance directory is on the machine
 /// ([`instance_on_machine`]): an earlier create pushed it, and cycles may
-/// have run from it. `test` says 1 when it is not there; any other end
-/// stops the command.
-fn instance_there<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
-    let path = instance_on_machine(m.user);
+/// have run from it, unless that create was cut before `tehas setup`.
+pub(crate) fn instance_there<R: Runner>(
+    runner: &R,
+    name: &str,
+    user: &str,
+) -> Result<bool, String> {
+    path_there(runner, name, &instance_on_machine(user))
+}
+
+/// Whether `path` is on the machine of the factory `name`, asked as root.
+/// `test` says 1 when it is not there; any other end stops the command.
+pub(crate) fn path_there<R: Runner>(runner: &R, name: &str, path: &str) -> Result<bool, String> {
     let what = format!("ask whether {path} is there");
-    let ran = m
-        .exec(runner, &root_ask("test", &["-e", &path])?)
+    let ran = exec_on(runner, name, &root_ask("test", &["-e", path])?)
         .map_err(|e| format!("{what}: {e}"))?;
     match ran.ended {
         Ended::Exit(0) => Ok(true),
@@ -5320,9 +5431,57 @@ const UPSTREAM_SINCE: &str = "v2.1.0-beta.3";
 
 /// Whether tehas `release` takes what the vendored kit's words open. The
 /// words are the kit's, not the live factory's `tehas api`, so an older
-/// release is taken not to, and keeps the App key path.
+/// release is taken not to, and keeps the App key path. That a release
+/// takes the options does not say that it runs with them here: that is
+/// [`runs_behind_gateway`]'s to answer.
 pub(crate) fn takes_upstream(release: &str) -> bool {
     at_or_past(release, UPSTREAM_SINCE)
+}
+
+/// The first tehas release whose adapter host keeps its client certificate
+/// and key in the machine industry makes. The machine's image writes a drop
+/// in for every service that clears the unit's `LoadCredential=`; this
+/// release's `bootstrap.sh` is the first to write a later one,
+/// `zzzz-tehas.conf`, that says them again. Without it the adapter host
+/// stops with 78 (tehas-app/tehas-industry#3264).
+const BEHIND_GATEWAY_SINCE: &str = "v2.2.0-alpha.1";
+
+/// The releases past [`BEHIND_GATEWAY_SINCE`] by their number that were made
+/// before it, and whose `bootstrap.sh` writes no such drop in.
+const BEHIND_GATEWAY_NOT_YET: [&str; 2] = ["v2.3.0-alpha.1", "v2.3.0-alpha.2"];
+
+/// Whether a factory at `release` runs behind the gateway in the machine
+/// industry makes. A tag that parses as no release answers false.
+fn runs_behind_gateway(release: &str) -> bool {
+    at_or_past(release, BEHIND_GATEWAY_SINCE) && !BEHIND_GATEWAY_NOT_YET.contains(&release)
+}
+
+/// Refuse the client pair of factory `f`, one half of it too, for `release`,
+/// the tag a create or an upgrade is to put on its machine, when that release
+/// has an adapter host and it does not run behind the gateway there
+/// ([`runs_behind_gateway`]): every 2.1 release. Asked of that tag alone, and
+/// never of the release a machine runs now, which [`upstream_push`] answers
+/// for: a factory leaves such a release by an upgrade. A 2.0 release has no
+/// adapter host, and it and a tag that parses as no release are given no
+/// upstream and keep the App key. With the word closed in `words` nobody is.
+pub(crate) fn refuse_pair(
+    f: &settings::Factory,
+    words: &[&str],
+    release: &str,
+) -> Result<(), String> {
+    let named = f.adapter_client_cert.is_some() || f.adapter_client_key.is_some();
+    if !named
+        || !words.contains(&factory_api::ADAPTER_UPSTREAM)
+        || !has_plugins_part(release)
+        || runs_behind_gateway(release)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: tehas {release} cannot run behind the gateway in the machine industry makes; v2.2.0 is the first release that can. Take adapter_client_cert and adapter_client_key out of {} and commit that, and the factory runs on the key of the adapter's app; or give it another tag, v2.2.0 or later. Nothing was changed",
+        f.name,
+        settings::factory_file(&f.name)
+    ))
 }
 
 /// The first tehas release whose plugins part takes the instance's
@@ -5398,6 +5557,22 @@ exit 0
         cwd: Some(GuestPath::new(platform).map_err(|e| e.to_string())?),
         ..probe
     })
+}
+
+/// Whether the factory's machine is there and does not run.
+fn stopped<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
+    let state = runner.machines().state(&m.target()?);
+    Ok(state.map_err(|e| format!("read the state of {}: {e}", m.name))? == Presence::Stopped)
+}
+
+/// Keep that a create's install of the factory's tag has begun, once its
+/// machine is there to carry the record ([`installed`]): the create that ends
+/// keeps it as done. An upgrade has kept its own before its `tehas update`.
+fn begun<R: Runner>(runner: &R, f: &settings::Factory, upgrade: bool) -> Result<(), String> {
+    if upgrade {
+        return Ok(());
+    }
+    installed::write(runner, &f.name, &Install::Begun(f.tag.clone()))
 }
 
 /// `create`, and with `upgrade` a factory moved to its tag: from a
@@ -5730,6 +5905,7 @@ pub fn install<R: Runner>(
             write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
+            begun(runner, f, upgrade)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
             if !upgrade && client.on() {
@@ -5869,8 +6045,17 @@ pub fn install<R: Runner>(
                 &work_dir
             };
             write_instance_env()?;
+            // A stopped machine says nothing of its factory, whose timers
+            // start with it: the drain that the restart of the user's manager
+            // takes is asked of it as soon as it runs, before the installer
+            // (tehas-app/tehas-industry#3219).
+            let unasked = !upgrade && plugins.is_some() && stopped(runner, &m)?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
+            if unasked {
+                crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
+            }
+            begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
             // so on the upstream's path the client's files go on first,
             // and anything that fails after puts them back.
@@ -6509,10 +6694,10 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH, Upstream,
-        WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs, parent_chain,
-        plugins_argv, plugins_due, takes_login, takes_repo, takes_upstream, trusted_tehas_keys,
-        work_dir,
+        ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH,
+        Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs,
+        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, takes_login,
+        takes_repo, takes_upstream, trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
     };
     use std::process::Command;
 
@@ -6529,6 +6714,173 @@ mod tests {
             cert: Vec::new(),
             key: Vec::new(),
         }
+    }
+
+    /// A host in a folder of its own, laid as the guide lays the client
+    /// files, and the example's settings with acme-web's pair named there.
+    /// Everything in it is one uid's, [`ClientTree::me`]: the test's own.
+    struct ClientTree {
+        dir: testing::TestDir,
+        settings: settings::Settings,
+        pair: [Vec<u8>; 2],
+        me: u32,
+    }
+
+    impl ClientTree {
+        fn new(tag: &str) -> ClientTree {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let mode = std::fs::Permissions::from_mode;
+            let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let keys = crates.join("../settings/tests/fixtures/adapter-upstream/keys");
+            let read = |ext: &str| std::fs::read(keys.join(format!("p256.{ext}"))).unwrap();
+            let pair = [read("pem"), read("key")];
+            let spki = String::from_utf8(read("spki")).unwrap();
+
+            let dir = testing::TestDir::new(tag);
+            let mut folder = dir.path().to_path_buf();
+            std::fs::set_permissions(&folder, mode(0o700)).unwrap();
+            for part in ["etc", "industry", "upstream", "acme-web"] {
+                folder.push(part);
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::set_permissions(&folder, mode(0o755)).unwrap();
+            }
+            for (name, bytes) in ["client.pem", "client.key"].iter().zip(&pair) {
+                std::fs::write(folder.join(name), bytes).unwrap();
+                std::fs::set_permissions(folder.join(name), mode(0o600)).unwrap();
+            }
+            let me = std::fs::metadata(dir.path()).unwrap().uid();
+            assert_ne!(me, 0, "the laws of the client files must not run as root");
+
+            let example = testing::TestDir::new("provision-client-example");
+            testing::copy_example(
+                &crates.join("../../example"),
+                &example,
+                settings::adapter_cert_set,
+            );
+            let host = crate::layout::Layout::under(dir.path());
+            let loaded = crate::layout::load_settings(&host, &example).unwrap();
+            let mut settings = loaded.settings.clone();
+            settings.gateway = Some(settings::Gateway {
+                listen: "192.0.2.1:8480".parse().unwrap(),
+                url: "http://192.0.2.1:8480".to_owned(),
+                records: None,
+                servers: Default::default(),
+                models: r#"{"providers":{}}"#.to_owned(),
+                catalog: None,
+                adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+                adapter_cert: None,
+                adapter_cert_key: None,
+                adapter_name: Some("gw.example.org".to_owned()),
+                adapter_cert_next: None,
+                adapter_server_spki: vec![[0x11; 32]],
+            });
+            let f = settings.factories.get_mut("acme-web").unwrap();
+            f.adapter_spki = vec![std::array::from_fn(|i| {
+                u8::from_str_radix(&spki[2 * i..2 * i + 2], 16).unwrap()
+            })];
+            let named = |name: &str| Some(format!("/etc/industry/upstream/acme-web/{name}").into());
+            f.adapter_client_cert = named("client.pem");
+            f.adapter_client_key = named("client.key");
+            ClientTree {
+                dir,
+                settings,
+                pair,
+                me,
+            }
+        }
+
+        /// The push a run as root makes on this host, whose account file
+        /// says `accounts`. The folders count as root's, and the files as
+        /// those of a user who is not root.
+        fn push_as_root(&self, accounts: Option<String>) -> Result<Option<Upstream>, String> {
+            let host = ClientHost {
+                start: self.dir.path(),
+                uid: Some(0),
+                accounts,
+                root_folders: self.me,
+                root_files: self.me + 1,
+            };
+            let f = &self.settings.factories["acme-web"];
+            upstream_push_on(&host, &self.settings, f, &["adapter-upstream"], "v2.31.0")
+        }
+    }
+
+    /// An account file with root, the user industry and nobody, each of the
+    /// last two at the uid and gid given.
+    fn accounts(industry: (u32, u32), nobody: (u32, u32)) -> Option<String> {
+        Some(format!(
+            "root:x:0:0:root:/root:/bin/sh\n\
+             nobody:x:{}:{}:nobody:/nonexistent:/usr/sbin/nologin\n\
+             industry:x:{}:{}::/var/lib/industry:/usr/sbin/nologin\n",
+            nobody.0, nobody.1, industry.0, industry.1
+        ))
+    }
+
+    /// The whole way from the account file to the files: a push of a run as
+    /// root takes the client files of the user the account file names
+    /// industry, and gives their bytes.
+    #[test]
+    fn a_push_as_root_takes_the_client_files_of_the_host_s_user_industry() {
+        let tree = ClientTree::new("provision-client-industry");
+        let me = tree.me;
+        let given = tree
+            .push_as_root(accounts((me, me + 2), (me + 3, me + 4)))
+            .unwrap()
+            .expect("the factory is on the path");
+        assert_eq!([given.cert, given.key], tree.pair);
+    }
+
+    /// The uid of industry alone opens that way: not its group's number, not
+    /// nobody's, and none where the account is root's or no text is there.
+    #[test]
+    fn a_push_as_root_takes_the_client_files_of_no_other_account() {
+        let tree = ClientTree::new("provision-client-others");
+        let me = tree.me;
+        let refused = |accounts| tree.push_as_root(accounts).unwrap_err();
+        let why = refused(accounts((me + 2, me), (me, me)));
+        let both = format!(
+            "client.pem is owned by uid {me}, not by root (uid {}) or the user industry (uid {})",
+            me + 1,
+            me + 2
+        );
+        assert!(why.ends_with(&both), "{why}");
+        let unknown = "the uid of the user industry is not known";
+        for none in [
+            None,
+            Some(String::new()),
+            accounts((0, me), (me, me)),
+            accounts((me, 0), (me, me)),
+        ] {
+            let why = refused(none.clone());
+            assert!(why.ends_with(unknown), "{none:?}: {why}");
+        }
+    }
+
+    /// The push itself reads on this host: from `/`, as this process, with
+    /// root's uid for root's folders and files, and with this host's own
+    /// account file. A process that is not root takes files of its own.
+    #[test]
+    fn the_push_reads_on_this_host_as_this_process() {
+        let mut tree = ClientTree::new("provision-client-here");
+        let here = ClientHost::here();
+        assert_eq!(here.start, std::path::Path::new("/"));
+        assert_eq!(here.uid, Some(tree.me));
+        assert_eq!((here.root_folders, here.root_files), (0, 0));
+        let host_s = std::fs::read("/etc/passwd").unwrap();
+        assert_eq!(
+            here.accounts.as_deref(),
+            Some(&*String::from_utf8_lossy(&host_s))
+        );
+
+        let folder = tree.dir.path().join("etc/industry/upstream/acme-web");
+        let f = tree.settings.factories.get_mut("acme-web").unwrap();
+        f.adapter_client_cert = Some(folder.join("client.pem"));
+        f.adapter_client_key = Some(folder.join("client.key"));
+        let f = &tree.settings.factories["acme-web"];
+        let given = upstream_push(&tree.settings, f, &["adapter-upstream"], "v2.31.0")
+            .unwrap()
+            .expect("the factory is on the path");
+        assert_eq!([given.cert, given.key], tree.pair);
     }
 
     /// The plugins call each create or upgrade at the machine's tag gets
@@ -6584,6 +6936,73 @@ mod tests {
         }
         assert!(rows > 2, "the table holds the releases");
         assert!(!takes_login("v2.1.0-beta.3") && takes_login("v2.1.0-beta.4"));
+    }
+
+    /// The two questions about the upstream have two answers. The tags are
+    /// published ones, and the second column says whether that tag's own
+    /// `bootstrap.sh` writes the drop in `zzzz-tehas.conf`.
+    #[test]
+    fn a_release_that_takes_the_upstream_runs_behind_the_gateway_only_with_the_later_drop_in() {
+        for (tag, runs) in [
+            ("v2.1.0-beta.3", false),
+            ("v2.1.0-rc.3", false),
+            ("v2.1.0", false),
+            ("v2.1.7", false),
+            ("v2.2.0-alpha.1", true),
+            ("v2.2.0-alpha.16", true),
+            ("v2.2.0-beta.1", true),
+            ("v2.2.0-rc.2", true),
+            ("v2.2.0", true),
+            ("v2.2.1-rc.1", true),
+            ("v2.3.0-alpha.1", false),
+            ("v2.3.0-alpha.2", false),
+        ] {
+            assert!(takes_upstream(tag), "{tag}");
+            assert_eq!(runs_behind_gateway(tag), runs, "{tag}");
+        }
+        assert!(runs_behind_gateway("v2.3.0-alpha.3") && runs_behind_gateway("v3.0.0"));
+        for tag in ["v2.0.1", "v2.1.0-beta.2", "main", ""] {
+            assert!(!runs_behind_gateway(tag), "{tag}");
+        }
+    }
+
+    /// The pair is refused at a 2.1 release alone, named whole or by half. A
+    /// 2.0 release and a tag that is no release run on the App key as they
+    /// did, and so does every factory while the kit's word is closed.
+    #[test]
+    fn the_pair_is_refused_only_where_the_release_has_an_adapter_host_that_cannot_run() {
+        let tree = ClientTree::new("provision-pair-refused");
+        let whole = &tree.settings.factories["acme-web"];
+        let without = |cert: bool, key: bool| {
+            let mut f = whole.clone();
+            f.adapter_client_cert = f.adapter_client_cert.filter(|_| !cert);
+            f.adapter_client_key = f.adapter_client_key.filter(|_| !key);
+            f
+        };
+        let open = ["adapter-upstream"];
+        for tag in [
+            "v2.1.0-alpha.1",
+            "v2.1.0-beta.3",
+            "v2.1.7",
+            "v2.3.0-alpha.1",
+        ] {
+            for f in [
+                without(false, false),
+                without(true, false),
+                without(false, true),
+            ] {
+                assert!(refuse_pair(&f, &open, tag).is_err(), "{tag}");
+                assert_eq!(refuse_pair(&f, &[], tag), Ok(()), "{tag}");
+            }
+            assert_eq!(
+                refuse_pair(&without(true, true), &open, tag),
+                Ok(()),
+                "{tag}"
+            );
+        }
+        for tag in ["v2.0.1", "v2.2.0-alpha.1", "v2.2.0", "main", ""] {
+            assert_eq!(refuse_pair(whole, &open, tag), Ok(()), "{tag}");
+        }
     }
 
     /// The repository rides the plugins call in every mode, last of the

@@ -29,7 +29,9 @@
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
 //!   filed there with their own token, `{"url", "number", "repo",
 //!   "private"}`. A workshop with no Obeya set up keeps no site of
-//!   `report::REPO`, and refuses with `report::NO_OBEYA`.
+//!   `report::REPO`, and refuses with `report::NO_OBEYA`. A filing whose
+//!   answer was lost or did not read may have been made: the person is told
+//!   so and where to look (`report::maybe_filed`), never that it failed.
 //!
 //! The reads go through tehas's ports on the factory's site as the App. A
 //! filing of the report is a press as the person, whose token the
@@ -299,7 +301,8 @@ impl App {
                     &json!({"url": posted.link.as_str(), "number": number,
                             "repo": report::REPO, "private": private}),
                 ),
-                None => error(StatusCode::BAD_GATEWAY, NOT_FILED),
+                // An answer to a filing that was made.
+                None => error(StatusCode::BAD_GATEWAY, &report::maybe_filed()),
             },
             Err(Outcome::SignedOut) => {
                 auth.end_login(&person.login);
@@ -315,7 +318,11 @@ impl App {
                     report::REPO,
                     workshop_sync::open_work::outcome_clause(&o, Speaker::Operator)
                 );
-                error(StatusCode::BAD_GATEWAY, NOT_FILED)
+                if ticket_acts::may_have_filed(&o) {
+                    error(StatusCode::BAD_GATEWAY, &report::maybe_filed())
+                } else {
+                    error(StatusCode::BAD_GATEWAY, NOT_FILED)
+                }
             }
         }
     }

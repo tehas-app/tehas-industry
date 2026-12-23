@@ -20,6 +20,18 @@ pub const NO_OBEYA: &str = "Debug reports cannot be filed on this host: no Obeya
 pub fn cannot_file() -> String {
     format!("Your account cannot open issues in {REPO}.")
 }
+/// What a filing says that may have been made though no answer said so: it
+/// was lost, did not read, or was a failure of the site's own. Nothing is
+/// kept of it, so a second press files the report twice. The person looks
+/// first, not the workshop: its look for a lost filing
+/// (`ticket_acts::found`) reads as the App, which has no part in a report,
+/// and nothing in a report tells it from another of the same title.
+pub fn maybe_filed() -> String {
+    format!(
+        "The issue may have been filed, but no clear answer came back. \
+         Look for it in {REPO} before you file it again."
+    )
+}
 
 /// What a person asked to file.
 #[derive(Clone, Debug, PartialEq, Eq)]
