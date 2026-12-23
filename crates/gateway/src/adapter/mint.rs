@@ -9,15 +9,16 @@
 //!
 //! This is the one place in the gateway that holds permission words. The
 //! bound of a `mint/cycle`, and every token this listener mints, comes
-//! from one table of six fixed lists: [`FULL`], [`SESSION`], [`READ`] and
-//! [`ADAPTER_READ`], the four that version 1's protocol names, [`AGENT`] and
-//! [`FILES`]. A bound is one of the four, pair for pair, in any order, and
+//! from one table of eight fixed lists: [`FULL`], [`SESSION`], [`READ`] and
+//! [`ADAPTER_READ`], the four that version 1's protocol names, [`AGENT`],
+//! [`FILES`], [`CYCLE_LEND`] and [`CYCLE_ISSUES`]. A bound is one of the four, pair for pair, in any order, and
 //! answers with the scope word the list stands for: `full`, `session` or
 //! `read`. Any other list is refused with `403` and `permissions`, and
 //! nothing is minted. A version 2 raw mint, `POST /v2/mint/<scope>`, asks a
 //! word directly: a factory's certificate asks `session` or `read`; the
 //! `adapter` class may also ask `full`, and for a row of the workshop
-//! `agent`, which no raw mint hands out; `files` is a raw mint's alone, for
+//! `agent`, and for a factory `cycle-lend` and `cycle-issues`, none of which
+//! a raw mint hands out; `files` is a raw mint's alone, for
 //! the rows of the settings repository, for the host's row of a repository
 //! whose files the settings have the host read, and for no other certificate;
 //! any other word is refused with `403` and `scope`, and nothing is minted.
@@ -158,15 +159,34 @@ pub(crate) const AGENT: [(&str, Level); 7] = [
 /// the host's commands that fetch skills or a release.
 pub(crate) const FILES: [(&str, Level); 1] = [("contents", Level::Read)];
 
+/// The list a factory's supervisor asks for the calls of its containers: the
+/// session's, and the runs, the checks and the statuses read.
+pub(crate) const CYCLE_LEND: [(&str, Level); 6] = [
+    ("contents", Level::Write),
+    ("pull_requests", Level::Write),
+    ("issues", Level::Read),
+    ("actions", Level::Read),
+    ("checks", Level::Read),
+    ("statuses", Level::Read),
+];
+
+/// The list a factory's supervisor asks for the issue writes of its
+/// containers: the issues written, and nothing of the code or its pull
+/// requests.
+pub(crate) const CYCLE_ISSUES: [(&str, Level); 2] =
+    [("issues", Level::Write), ("metadata", Level::Read)];
+
 /// The fixed table: each list and the scope word it stands for. A bound
 /// is one of these lists whole, compared pair for pair and in any order.
-pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 6] = [
+pub(crate) const SCOPES: [(&str, &[(&str, Level)]); 8] = [
     ("full", &FULL),
     ("session", &SESSION),
     ("read", &READ),
     ("read", &ADAPTER_READ),
     (AGENT_SCOPE, &AGENT),
     (FILES_SCOPE, &FILES),
+    (CYCLE_LEND_SCOPE, &CYCLE_LEND),
+    (CYCLE_ISSUES_SCOPE, &CYCLE_ISSUES),
 ];
 /// The words every certificate may ask raw.
 pub(crate) const RAW_SCOPES: [&str; 2] = ["session", "read"];
@@ -179,14 +199,22 @@ pub(crate) const AGENT_SCOPE: &str = "agent";
 /// verbs alone act on ([`RowScope::Agent`]): the agent's for the writes,
 /// and `read` for the reads.
 pub(crate) const AGENT_ALONE_SCOPES: [&str; 2] = [AGENT_SCOPE, "read"];
+/// The word a factory's supervisor asks its containers' calls by, and the one
+/// it asks their issue writes by.
+const CYCLE_LEND_SCOPE: &str = "cycle-lend";
+const CYCLE_ISSUES_SCOPE: &str = "cycle-issues";
+/// The words a factory's own certificate alone may ask beside
+/// [`ADAPTER_SCOPES`] ([`Minter::may_ask`]), and nobody raw. Version 1 does
+/// not know them: their lists are none of its bounds.
+pub(crate) const FACTORY_SCOPES: [&str; 2] = [CYCLE_LEND_SCOPE, CYCLE_ISSUES_SCOPE];
 /// The words the `adapter` class may ask, whatever its certificate. Version
 /// 1's bounds are read by them too ([`scope_word`]).
 pub(crate) const ADAPTER_SCOPES: [&str; 3] = ["full", "session", "read"];
 
 /// The scope word of a bound: the word of the table's list it equals,
 /// pair for pair and in any order. None for a bound that is none of version
-/// 1's four: neither the files list nor the agent's is a bound of a
-/// factory's, so they are none here.
+/// 1's four: the files list, the agent's and those of [`FACTORY_SCOPES`] are
+/// asked by their words alone, so they are none here.
 pub(crate) fn scope_word(permissions: &Permissions) -> Option<&'static str> {
     let mut got: Vec<(&str, Level)> = permissions
         .pairs()
@@ -721,9 +749,13 @@ impl Minter {
     }
 
     /// Whether the `adapter` class of the certificate of `bound` may name
-    /// `scope`: the agent's word is a row of the workshop's alone. Any other
-    /// word is judged against the table, where it is minted.
+    /// `scope`: the agent's word is a row of the workshop's alone, and the
+    /// words of a factory's supervisor are a factory's alone, no row's. Any
+    /// other word is judged against the table, where it is minted.
     pub(crate) fn may_ask(&self, bound: &Bound, scope: &str) -> bool {
+        if FACTORY_SCOPES.contains(&scope) {
+            return !bound.row && !bound.workshop;
+        }
         scope != AGENT_SCOPE || bound.workshop
     }
 
@@ -766,9 +798,10 @@ impl Minter {
     /// The `Authorization` of a version 2 `adapter` request of `factory`
     /// on `repo`, asking the scope word `scope`: kept until
     /// [`KEPT_LEFT`] before its expiry, as the version 1 one is. Only the
-    /// three words of [`ADAPTER_SCOPES`] and the agent's are minted; any
-    /// other is refused with `403` and `scope`, and nothing is minted. Who
-    /// may ask the agent's is settled before this ([`Self::may_ask`]).
+    /// words of [`ADAPTER_SCOPES`] and [`FACTORY_SCOPES`] and the agent's are
+    /// minted; any other is refused with `403` and `scope`, and nothing is
+    /// minted. Who may ask the agent's and the factory's is settled before
+    /// this ([`Self::may_ask`]).
     pub(crate) async fn adapter_scope(
         &self,
         supplier: &Supplier,
@@ -776,7 +809,8 @@ impl Minter {
         scope: &str,
         deadline: DateTime<Utc>,
     ) -> Result<Lent, Refused> {
-        if !ADAPTER_SCOPES.contains(&scope) && scope != AGENT_SCOPE {
+        let known = ADAPTER_SCOPES.contains(&scope) || FACTORY_SCOPES.contains(&scope);
+        if !known && scope != AGENT_SCOPE {
             return Err(SCOPE.into());
         }
         let list = list_of(scope).ok_or(SCOPE)?;
@@ -1573,6 +1607,41 @@ mod tests {
         assert_eq!(list_of("full"), Some(&FULL[..]));
         assert_eq!(list_of("session"), Some(&SESSION[..]));
         assert_eq!(list_of("contents"), None);
+    }
+
+    /// Each word of the table with its list, spelled whole: a word, a name or
+    /// a level that changes here changes what a caller may do. The factory
+    /// holds the lists of `cycle-lend` and `cycle-issues` in a test of its own.
+    #[test]
+    fn each_word_of_the_table_stands_for_this_list() {
+        let table = SCOPES.map(|(word, list)| {
+            let pairs: Vec<String> = list
+                .iter()
+                .map(|(name, level)| format!("{name}:{}", level.word()))
+                .collect();
+            (word, pairs.join(" "))
+        });
+        let want = [
+            (
+                "full",
+                "contents:write issues:write pull_requests:write metadata:read actions:read checks:read statuses:read",
+            ),
+            ("session", "contents:write pull_requests:write issues:read"),
+            ("read", "contents:read pull_requests:read issues:read"),
+            ("read", "contents:read issues:read pull_requests:read"),
+            (
+                "agent",
+                "contents:read issues:write pull_requests:read metadata:read actions:read checks:read statuses:read",
+            ),
+            ("files", "contents:read"),
+            (
+                "cycle-lend",
+                "contents:write pull_requests:write issues:read actions:read checks:read statuses:read",
+            ),
+            ("cycle-issues", "issues:write metadata:read"),
+        ];
+        let table: Vec<(&str, &str)> = table.iter().map(|(w, l)| (*w, l.as_str())).collect();
+        assert_eq!(table, want);
     }
 
     #[test]

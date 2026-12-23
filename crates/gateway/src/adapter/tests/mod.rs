@@ -3667,5 +3667,6 @@ mod person_laws;
 mod public_files_laws;
 mod release_laws;
 mod rows_laws;
+mod scope_laws;
 mod shown_laws;
 mod turned_away_laws;

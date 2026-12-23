@@ -127,6 +127,18 @@ pub(super) enum Goes {
     BotType(&'static str),
     /// The App's own answer names no slug.
     NoSlug,
+    /// The installation grants these alone, in place of [`GRANTED`].
+    Grants(&'static [(&'static str, &'static str)]),
+}
+
+impl Goes {
+    /// What the fake's installation grants.
+    fn granted(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Goes::Grants(these) => these,
+            _ => &GRANTED,
+        }
+    }
 }
 
 /// The test App: the one test key testing keeps for the whole tree.
@@ -367,7 +379,8 @@ pub(super) fn github(goes: Goes) -> Script {
             let body = if sample {
                 sample_installation(id, goes)
             } else {
-                let granted: serde_json::Map<String, serde_json::Value> = GRANTED
+                let granted: serde_json::Map<String, serde_json::Value> = goes
+                    .granted()
                     .iter()
                     .map(|(n, l)| ((*n).to_owned(), json!(l)))
                     .collect();
@@ -387,7 +400,7 @@ pub(super) fn github(goes: Goes) -> Script {
             let asked: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
             let within = asked["permissions"].as_object().is_some_and(|p| {
                 p.iter().all(|(name, level)| {
-                    GRANTED.iter().any(|(n, l)| {
+                    goes.granted().iter().any(|(n, l)| {
                         n == name && (level == *l || (level == "read" && *l == "write"))
                     })
                 })
