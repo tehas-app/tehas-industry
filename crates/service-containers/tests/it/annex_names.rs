@@ -259,7 +259,7 @@ fn with_no_annex_registered_nothing_changes() {
 fn stands(f: &Fake, a: &Annex) {
     let own = Service::annex(&a.spec).unwrap();
     f.made(own, pinned(a.address));
-    has(f, a, &format!("{} fd00::1", a.address));
+    has(f, a, &format!("{} 2001:db8::1", a.address));
 }
 
 fn pinned(address: Ipv4Addr) -> Nic {
