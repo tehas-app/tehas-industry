@@ -1801,7 +1801,7 @@ async fn to_the_top_puts_it_first_in_priority() {
 }
 
 #[tokio::test]
-async fn the_logbook_has_no_box_and_no_buttons() {
+async fn the_logbook_is_a_list_with_one_box_after_it() {
     let s = server().await;
     s.fake.put(issue(
         398,
@@ -1820,11 +1820,15 @@ async fn the_logbook_has_no_box_and_no_buttons() {
             ["at", "html", "id", "kind", "more", "text", "url", "who"].into()
         );
     }
-    // The server renders the logbook as a list with no form, box or button.
+    // The server renders the logbook as a list with no control in it, and
+    // one box with one button after it.
     let logbook = workshop::logbook(&v);
     assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
+    let (list, after) = logbook.split_once("</ul>").unwrap();
     for control in ["<button", "<textarea", "<input", "<form", "<select"] {
-        assert!(!logbook.contains(control), "the logbook has a {control}");
+        assert!(!list.contains(control), "the list has a {control}");
+        let one = usize::from(["<button", "<textarea"].contains(&control));
+        assert_eq!(after.matches(control).count(), one, "{control}: {after}");
     }
 }
 
