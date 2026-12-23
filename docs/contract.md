@@ -984,10 +984,17 @@ generator's `NOT_PUBLIC` as building.
   the calls its supervisor makes for its containers: `cycle-lend`, which
   writes contents and pull requests and reads issues, actions, checks and
   statuses, and `cycle-issues`, which writes issues and reads metadata
-  (tehas-app/tehas-industry#3290). They are asked nowhere else: a row of the
-  rows file, of the host or of the workshop, is answered `403` with `scope`,
-  and so is `POST /v2/mint/<scope>` for either, whoever asks. A word the
-  gateway does not know is that `403` too, before anything is minted. In
+  (tehas-app/tehas-industry#3290). By the issues' routes a token of
+  `cycle-issues` can comment on a pull request, label, retitle, change the
+  body, close and reopen it, as one of `agent` can; it can not push, merge,
+  or open or approve a pull request. The two are asked nowhere else: a row of
+  the rows file, of the host or of the workshop, is answered `403` with
+  `scope`, and so is `POST /v2/mint/<scope>` for either. A word the gateway
+  does not know is that `403` too, before anything is minted. Two answers
+  come before the word is judged: a factory with an App of its own is
+  answered `503` with `own-app`, and the read of a public file (above) goes
+  on with no token, unless a row of the workshop that is held to certain
+  words asks it by another. In
   version 1 their lists are no bound, and are `403` with `permissions`. An
   installation that does not grant a permission of the word at its level is
   `403` with `permissions`, and no other token is minted in its place. The

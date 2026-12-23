@@ -258,6 +258,41 @@ fn minting_issues(repo: &str) -> String {
     format!("{API}{}", path.replace("/installation", "/issues"))
 }
 
+/// A certificate the listener does not know is given neither word, and one
+/// that was a factory's is given neither once its pin is out of the rows file:
+/// the handshake is refused, and nothing more is asked of GitHub.
+#[tokio::test]
+async fn an_unknown_and_a_revoked_certificate_are_given_neither_word() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped(sup.addr).await;
+    let file = run.dir.join("rows.json");
+    let say = |factories: &[(&str, &str)]| {
+        write_rows(&file, &[], factories);
+        run.live.refresh();
+    };
+    let ask = async |word: &str| {
+        let tls = client(&[&version::TLS13], Some("c"), ALPN_H1);
+        let text = adapter_v2(&issues_of("acme/web"), word, FAR);
+        send(run.addr, tls, &text).await
+    };
+    for (word, _) in SUPERVISOR {
+        refused_in_handshake(&ask(word).await);
+    }
+    nothing_left(&sup, "an unknown certificate");
+    say(&[("c", "acme-web")]);
+    for (word, _) in SUPERVISOR {
+        let got = ask(word).await.expect("a pin of the factory's is taken");
+        assert_eq!(status_of(&got), 200, "{word}: {got}");
+    }
+    // Both words' tokens are kept now, and serve the revoked pin no more.
+    say(&[]);
+    sup.got.lock().unwrap().clear();
+    for (word, _) in SUPERVISOR {
+        refused_in_handshake(&ask(word).await);
+    }
+    nothing_left(&sup, "a revoked certificate");
+}
+
 /// The scope header belongs to version 2's `adapter` class: beside any other
 /// class, and in version 1, a request that carries one of the two words is
 /// not of the protocol's form.
@@ -531,8 +566,9 @@ async fn a_token_wider_than_the_word_is_not_used() {
 /// The lists of the factory's own entry, as this repository carries it, are
 /// the gateway's for every word the two share, so a pull that brings another
 /// list turns this red. The agent's differs on purpose: the factory's writes
-/// pull requests and the gateway's reads them. `cycle-lend` and
-/// `cycle-issues` are compared from the day the entry spells them.
+/// pull requests and the gateway's reads them. The entry names neither
+/// `cycle-lend` nor `cycle-issues` now, so neither is compared here until it
+/// does: their lists are held by the literal tests of the two repositories.
 #[test]
 fn the_factorys_entry_spells_the_same_lists() {
     let entry = shipped();

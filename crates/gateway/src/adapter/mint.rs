@@ -172,8 +172,10 @@ pub(crate) const CYCLE_LEND: [(&str, Level); 6] = [
 ];
 
 /// The list a factory's supervisor asks for the issue writes of its
-/// containers: the issues written, and nothing of the code or its pull
-/// requests.
+/// containers: the issues written. The issues' routes take a pull request's
+/// number too, as [`AGENT`] says: on a pull request it comments, labels, edits
+/// the title and the body, closes and reopens. It pushes, merges, opens and
+/// approves nothing.
 pub(crate) const CYCLE_ISSUES: [(&str, Level); 2] =
     [("issues", Level::Write), ("metadata", Level::Read)];
 

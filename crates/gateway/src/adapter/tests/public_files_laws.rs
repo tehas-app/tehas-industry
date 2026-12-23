@@ -44,8 +44,13 @@ fn rows_of(origin: &str, repo: &str) -> Vec<(String, bool)> {
 /// A request of the factory's class for `path` on the web origin, as the
 /// adapter host asks a file of an issue.
 fn asked(method: &str, path: &str, extra: &str, body: &str) -> String {
+    asked_by("read", method, path, extra, body)
+}
+
+/// As [`asked`], by the scope word `word`.
+fn asked_by(word: &str, method: &str, path: &str, extra: &str, body: &str) -> String {
     let target = format!("{}{path}", host_of("web"));
-    let extra = format!("Tehas-Scope: read\r\nTehas-Port-Method: {FETCH}\r\n{extra}");
+    let extra = format!("Tehas-Scope: {word}\r\nTehas-Port-Method: {FETCH}\r\n{extra}");
     request_v2(method, "adapter", &target, &extra, body, FAR)
 }
 
@@ -87,6 +92,28 @@ async fn a_public_file_passes_on_its_row_with_no_authorization() {
     for got in &out {
         assert_eq!(got.header("host"), Some(host_of("web").as_bytes()));
         assert_eq!(got.header("authorization"), None, "{}", got.target);
+    }
+}
+
+/// The word is not judged where no token goes: a factory's read of a public
+/// file under a word of its supervisor's is answered as under `read`, with
+/// nothing minted.
+#[tokio::test]
+async fn a_public_file_is_answered_alike_under_a_supervisors_word() {
+    let (sup, run) = start_public().await;
+    for (path, _) in rows_of("web", "acme/web") {
+        let mut bodies = Vec::new();
+        for word in ["read", "cycle-lend", "cycle-issues"] {
+            sup.got.lock().unwrap().clear();
+            let got = send_a(&run, &asked_by(word, "GET", &path, "", "")).await;
+            assert_eq!(status_of(&got), 200, "{word} {path}: {got}");
+            bodies.push(body_of(&got).to_owned());
+            let out = sup.got.lock().unwrap().clone();
+            assert_eq!(out.len(), 1, "{word} {path}: the file and no mint");
+            assert_eq!(out[0].target, path, "{word}");
+            assert_eq!(out[0].header("authorization"), None, "{word} {path}");
+        }
+        assert!(bodies.iter().all(|b| *b == bodies[0]), "{path}: {bodies:?}");
     }
 }
 
