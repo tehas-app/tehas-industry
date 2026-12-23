@@ -656,19 +656,24 @@ async fn without_chat_is_78() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// The program's socket is for its user alone: handed one on a machine that
-/// has no such user, the workshop does not start, and says why. On a machine
-/// that has it, as every host with the program, it starts and refuses the
+/// Each socket is for its user alone: handed one on a machine that has no
+/// such user, the workshop does not start, and says why. On a machine that
+/// has it, as every host with the program or the agent, it starts and refuses the
 /// test, which is another user; there the unit tests of `inside::handed` hold
 /// that such a socket is refused, and nothing holds the exit code.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
+    use workshop::{AGENT_USER, MILL_SOCKET, PROGRAM_SOCKET, PROGRAM_USER};
+    no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER, "the program's socket").await;
+    no_user_to_ask(MILL_SOCKET, AGENT_USER, "the queue's socket").await;
+}
+
+async fn no_user_to_ask(name: &str, user: &str, called: &str) {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    let handed = || s.handed(&secrets, workshop::PROGRAM_SOCKET, "$$");
-    let user = workshop::user_named(workshop::PROGRAM_USER).unwrap();
-    if user.is_some() {
+    let handed = || s.handed(&secrets, name, "$$");
+    if workshop::user_named(user).unwrap().is_some() {
         let served = s.serve_by(|| handed().0).await;
         let path = s.d.path().join("handed.sock");
         let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
@@ -679,7 +684,7 @@ async fn a_socket_with_no_user_to_ask_on_it_is_78() {
         let _ = end.expect("the connection is closed");
         assert_eq!(got, b"");
         let said = served.stop().await;
-        assert!(said.contains("the program's socket: refused uid"), "{said}");
+        assert!(said.contains(&format!("{called}: refused uid")), "{said}");
         return;
     }
     let (mut c, _) = handed();
@@ -688,7 +693,8 @@ async fn a_socket_with_no_user_to_ask_on_it_is_78() {
     let out = out.expect("it runs, with no user to answer").unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{said}");
-    assert!(said.contains("no user here"), "{said}");
+    let why = format!("the socket {name:?} is for {user:?}, no user here");
+    assert!(said.contains(&why), "{said}");
     assert_opened_nothing(&s);
 }
 

@@ -9,8 +9,12 @@
 //! come of one release, and nothing outside it may lean on these paths.
 //!
 //! Each call reads what the App keeps and changes nothing.
+//!
+//! The agent has a socket of its own beside it, for the queue alone
+//! ([`mill`]).
 
 mod handed;
+mod mill;
 mod peer;
 
 use std::io;
@@ -25,7 +29,11 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::Serialize;
 
-pub use handed::{PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, program_socket};
+pub use handed::{
+    AGENT_USER, HandedSockets, MILL_SOCKET, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
+    ProgramSocket, handed_sockets,
+};
+pub use mill::{MILL_PATH, mill_queue, serve_mill};
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
@@ -46,7 +54,7 @@ pub async fn serve_program(
     socket: ProgramSocket,
     listen: SocketAddr,
 ) -> io::Result<()> {
-    let listener = peer::Vetted::new(socket)?;
+    let listener = peer::Vetted::new(socket.listener, socket.uid, "the program's socket")?;
     axum::serve(listener, router(Arc::new(Inside { app, listen }))).await
 }
 

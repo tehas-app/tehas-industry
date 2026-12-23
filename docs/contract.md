@@ -650,6 +650,10 @@ whatever uses it.
   the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
+- The workshop's two sockets and what they answer, each handed over by
+  systemd and open to one user: `ui`, for the Interface's program, and
+  `mill`, where `industry-workshop queue` asks for the agent ("The queue
+  command asks on a socket of its own").
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
@@ -4465,6 +4469,35 @@ so does `--chat assistant` of the gate's `plugin-skills`. Three things beside
 the chat stay as they were: the annex's `POST /annex/<annex>/f/<f>/file` with
 the grant `tickets.write`, a gateway that sends a message with an image on
 unchanged, and `image` in the `input` of a model in `models.json`.
+
+### The queue command asks on a socket of its own
+
+The workshop takes a second socket from systemd, by the descriptor name
+`mill`, beside the program's `ui` (tehas-app/tehas-interface#115). It answers
+the agent's user, `workshop-agent`, alone, by the uid the kernel gives, and
+has one thing: a factory's queue, read or moved as the millwright by the same
+functions, with the same refusals and the same words in the chat as before.
+Handed neither socket the workshop behaves as before. It does not start (78)
+when it is handed one whose user is not there, is root, or has the uid of the
+workshop's own user or of the other socket's.
+
+`industry-workshop queue` asks on `/run/industry/mill.sock`. Only where no such
+file is there does it ask at `INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket
+that is there and refuses, or does not answer, is an error (1), and the
+command does not go on to the address. With neither it exits 78.
+
+No name of the public surface changes, and `scripts/queue` and
+`scripts/approvals` are called as before. Nothing in this release's units makes
+the socket yet. The way over `INDUSTRY_WORKSHOP_LISTEN` is deprecated: it
+leaves industry with the switch to the Interface's program, which takes that
+address.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the agent's user |
+| A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
+
+No `factory-api` item changes.
 
 ## Contract changes by date
 

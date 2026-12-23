@@ -7,7 +7,8 @@ mod annex_door;
 mod config;
 mod console;
 pub mod fragment;
-// What the Interface's program asks the workshop over a local socket.
+// What the Interface's program and the agent ask the workshop, each over a
+// local socket of its own.
 mod inside;
 mod issues_kept;
 pub mod record;
@@ -33,7 +34,10 @@ pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
 };
 pub use console::{CHUNK, Consoles, clean};
-pub use inside::{PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, program_socket, serve_program};
+pub use inside::{
+    AGENT_USER, HandedSockets, MILL_PATH, MILL_SOCKET, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
+    ProgramSocket, handed_sockets, mill_queue, serve_mill, serve_program,
+};
 pub use issues_kept::IssuesKept;
 pub use ticket_acts::{
     Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
