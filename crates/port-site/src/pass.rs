@@ -236,17 +236,38 @@ pub enum Marked {
 /// text holds no marker, so a site that answers true for it too cannot tell.
 /// One that answers false can tell now, and may have lost its first answer:
 /// it is asked about `text` once more.
+///
+/// A marker quoted in code counts too. From the GitHub plugin v2.0.1 the
+/// site reads one in a code span or a fence as plain words, but a report
+/// that quotes an older one is still taken for it by a search of its text
+/// (`industry om intake`), and a factory on an older tehas may still read
+/// it. So a text with code in it is also asked about without the signs
+/// that make it code.
 pub fn marked(site: &dyn Site, text: &str) -> Marked {
-    if !site.holds_marker(text) {
-        Marked::No
-    } else if site.holds_marker("") {
-        Marked::Untold
-    } else if site.holds_marker(text) {
-        Marked::Yes
-    } else {
-        Marked::No
+    told(|text| site.holds_marker(text), text)
+}
+
+/// [`marked`] over the port's one question.
+fn told(holds: impl Fn(&str) -> bool, text: &str) -> Marked {
+    let ask = |text: &str| {
+        if !holds(text) {
+            Marked::No
+        } else if holds("") {
+            Marked::Untold
+        } else if holds(text) {
+            Marked::Yes
+        } else {
+            Marked::No
+        }
+    };
+    match ask(text) {
+        Marked::No if text.contains(CODE_SIGNS) => ask(&text.replace(CODE_SIGNS, "")),
+        said => said,
     }
 }
+
+/// The signs that open and close a code span or a fence.
+const CODE_SIGNS: [char; 2] = ['`', '~'];
 
 #[cfg(test)]
 mod tests {
@@ -442,6 +463,31 @@ mod tests {
                 sent: tehas_ports::Sent::No,
             })
         );
+    }
+
+    /// A site that reads a marker in code as plain words, as the GitHub
+    /// plugin does from v2.0.1, does not let a quoted one out: in a fence
+    /// of either sign and in a span it is told as a marker, and plain code
+    /// is not.
+    #[test]
+    fn a_marker_quoted_in_code_is_told_as_a_marker() {
+        let site = |text: &str| {
+            text.match_indices("<!--")
+                .any(|(at, _)| !text[..at].contains(['`', '~']))
+        };
+        for text in [
+            "<!-- tehas:x -->",
+            "```\n<!-- tehas:x -->\n```\n",
+            "~~~\n<!-- tehas:x -->\n~~~\n",
+            "see `<!-- tehas:x -->` there",
+        ] {
+            assert_eq!(super::told(site, text), super::Marked::Yes, "{text}");
+        }
+        for text in ["a plain note", "```\nlet x = 1;\n```\n", "a `word`"] {
+            assert_eq!(super::told(site, text), super::Marked::No, "{text}");
+        }
+        let gone = |text: &str| text.is_empty() || !text.contains('`');
+        assert_eq!(super::told(gone, "a `word`"), super::Marked::Untold);
     }
 
     /// Each answer over a host's own sockets: a marker, a plain text, the
