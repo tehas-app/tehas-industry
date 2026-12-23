@@ -75,6 +75,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
+                  each plugin's version is asked of its repository, and
+                  run as root the check keeps what one confirmed;
                   a factory whose tag is older than the lowest tehas
                   release industry supports is refused, and so is an
                   instance.env that leaves out a setting the rules of the
@@ -905,27 +907,47 @@ pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
+/// The folder of the settings that `given` stands for: itself, or the
+/// host's own when it is the copy an upgrade makes of them for its check.
+fn settings_judged(l: &Layout, given: &Path) -> PathBuf {
+    let copy = given.starts_with(l.upgrade()) || given == l.home().join("upgrade-settings");
+    match provision::layout::load(l) {
+        Ok(Some(a)) if copy => industry_host::settings_dir(l, &a),
+        _ => given.to_owned(),
+    }
+}
+
 /// Judge the settings in `given` on a copy under `dir`, rewritten.
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
-    match settings::copy(given, dir, true) {
+    // Said after what is refused: `industry upgrade` reads the first line
+    // alone of what this check writes on stderr.
+    let mut later: Vec<String> = match settings::copy(given, dir, true) {
         Ok(rewrite) => rewrite
             .iter()
             .flat_map(|r| &r.changes)
-            .for_each(|c| say(&format!("industry upgrade rewrites {c}"))),
+            .map(|c| format!("industry upgrade rewrites {c}"))
+            .collect(),
         Err(e) => {
             say(&e);
             return code(78);
         }
-    }
+    };
     // The copy is root's own when root runs the check, and is loaded as
     // every other load of the settings is.
     match provision::layout::load_settings(&host(), dir) {
         Ok(loaded) => {
             let s = &loaded.settings;
-            s.notes.iter().for_each(|n| say(n));
+            later.extend(s.notes.iter().cloned());
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::annex_refused(s));
+            let mut notes = Vec::new();
+            refused.extend(provision::plugin_versions_refused(
+                &provision::create::System,
+                s,
+                &settings_judged(&host(), given),
+                &mut |l| notes.push(l.to_owned()),
+            ));
             // The plugin list against the kept vouched sets: an entry
             // naming a plugin an annex embeds has no entry of its own
             // (#2527 A3, the trust guard). It judges the copy, as every
@@ -935,12 +957,17 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             // apply` holds the guard against the set it vouches for,
             // before that set is written.
             refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
+            let mut doubt = |l: &str| later.push(l.to_owned());
             refused.extend(match secrets {
-                Some(secrets) => secrets_refused_in(s, dir, secrets, &mut say),
-                None => host_secrets_refused(s, dir),
+                Some(secrets) => secrets_refused_in(s, dir, secrets, &mut doubt),
+                None => host_secrets_refused(s, dir, &mut doubt),
             });
+            refused.iter().chain(&later).for_each(|l| say(l));
+            // On stdout, which `industry upgrade` says of a check that passed.
+            for n in &notes {
+                println!("industry: {n}");
+            }
             if !refused.is_empty() {
-                refused.iter().for_each(|p| say(p));
                 return code(78);
             }
             // What a factory is given for the gateway's adapter listener
@@ -955,6 +982,7 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
         }
         Err(problems) => {
             problems.to_string().lines().for_each(say);
+            later.iter().for_each(|l| say(l));
             code(78)
         }
     }
@@ -997,9 +1025,13 @@ fn secrets_refused_in(
 /// ([`upgrade::container_left`]), and so is a host the check cannot
 /// answer about: a question not answered is no clearance. A 1.0.x
 /// upgrade asks this check before it changes anything.
-fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
+fn host_secrets_refused(
+    s: &settings::Settings,
+    dir: &Path,
+    say: &mut impl FnMut(&str),
+) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    host_secrets_refused_on(&System, &status, s, dir, &Layout::system(), &mut say)
+    host_secrets_refused_on(&System, &status, s, dir, &Layout::system(), say)
 }
 
 /// `host_secrets_refused` with the machine, the process status and the
@@ -1833,6 +1865,33 @@ mod tests {
         .unwrap();
         copy_obeya_tree(&l.settings());
         (root, l)
+    }
+
+    /// The command that a plugin's refusal names is run on what a person
+    /// has: the tree they gave, or for an upgrade's copy the host's own
+    /// settings, in their folder of the checkout.
+    #[test]
+    fn an_upgrades_copy_stands_for_the_hosts_settings() {
+        let root = testing::TestDir::new("industry-settings-judged");
+        let l = Layout::under(&root);
+        provision::layout::save(
+            &l,
+            &provision::layout::Answers {
+                settings_url: "git@github.com:acme/settings.git".to_owned(),
+                settings_dir: Some("ours".to_owned()),
+                names: None,
+            },
+        )
+        .unwrap();
+        for copy in [
+            l.upgrade().join("settings"),
+            l.home().join("upgrade-settings"),
+        ] {
+            assert_eq!(settings_judged(&l, &copy), l.settings().join("ours"));
+        }
+        for given in [l.settings(), PathBuf::from("clone")] {
+            assert_eq!(settings_judged(&l, &given), given);
+        }
     }
 
     /// Every file under `root` with its bytes, so a test can say that

@@ -1034,7 +1034,9 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// adapter upstream the push must write and cannot
 /// ([`create::upstream_push`]). The install stops on the second too,
 /// before anything is asked or touched, but as a failure, exit 1: this
-/// check makes it the 78 of a setting. A create that will restart the
+/// check makes it the 78 of a setting. The plugins that are on for the
+/// factory are held to their versions after that, so that nobody drains a
+/// factory for a create that is then refused. A create that will restart the
 /// manager of the factory's user under a factory that is not drained stops
 /// next, before the machine is touched ([`restart_takes_a_drain`]).
 /// Everything else that stops the create is [`Stop::Failed`].
@@ -1052,8 +1054,11 @@ pub async fn create_factory<R: Runner, B: Backend>(
         industry_version,
     } = target;
     if let Some(f) = settings.factories.get(name) {
+        let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
-        create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+        create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
+        crate::plugin_pins::hold(runner, (settings, repo), f, &words, say)
+            .map_err(Stop::Settings)?;
         restart_takes_a_drain(runner, backend, settings, name)
             .await
             .map_err(Stop::Failed)?;
@@ -1264,6 +1269,28 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // pushed, rather than after the move. Which push carries the four lines is
     // the tag's of the release that reads it (`create::upstream_push`).
     create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+    // The plugins that are on for the factory are held to their versions
+    // here too, before the drain. Without a drain nothing is pushed.
+    let words = if target.no_drain {
+        Vec::new()
+    } else {
+        runner.kit_words()
+    };
+    // One that an upgrade which failed left drained stays so when it is
+    // refused: the refusal then says how the drain is taken back.
+    let ways_out = |e: String| {
+        Stop::Settings(if upgrade_drained(runner, name) {
+            format!(
+                "{e}\n{name} is still drained by an upgrade that failed: if the factory is right as it is, `sudo industry factory undrain {name} --repo {}` takes the drain back; no later upgrade to the same tag finishes the one that failed then",
+                std::path::absolute(repo)
+                    .unwrap_or_else(|_| repo.to_owned())
+                    .display()
+            )
+        } else {
+            e
+        })
+    };
+    crate::plugin_pins::hold(runner, (settings, repo), f, &words, say).map_err(ways_out)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).
@@ -1557,28 +1584,32 @@ pub async fn upgrade<R: Runner, B: Backend>(
         None => None,
     };
     let current = again.as_ref().map_or(settings, |a| &a.settings);
-    let to = match tag {
-        Some(tag) => tag,
-        None => current
-            .factories
-            .get(name)
-            .ok_or_else(|| {
-                Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
-            })?
-            .tag
-            .as_str(),
+    // The pushes write the entries as they are read now: changed ones are
+    // held as those above were, still before the drain.
+    let held = match current.factories.get(name) {
+        None => Err(Stop::Settings(format!(
+            "no factory {name} in {}/factories",
+            repo.display()
+        ))),
+        Some(now) if current.plugins == settings.plugins => Ok(now),
+        Some(now) => crate::plugin_pins::hold(runner, (current, repo), now, &words, say)
+            .map(|()| now)
+            .map_err(ways_out),
     };
-    let done = move_at(
-        runner,
-        backend,
-        current,
-        target,
-        (running, to, pre.as_ref(), own.as_ref()),
-        job.as_ref().map(|job| (job, clock)),
-        say,
-    )
-    .await
-    .map_err(Stop::Failed);
+    let done = match held {
+        Err(e) => Err(e),
+        Ok(now) => move_at(
+            runner,
+            backend,
+            current,
+            target,
+            (running, tag.unwrap_or(&now.tag), pre.as_ref(), own.as_ref()),
+            job.as_ref().map(|job| (job, clock)),
+            say,
+        )
+        .await
+        .map_err(Stop::Failed),
+    };
     if let Some(tag) = tag {
         // Nothing here commits a settings change (AGENTS.md rule 6), and the
         // bump stands whatever the machine did next: the reminder is said on

@@ -520,3 +520,48 @@ fn settings_check_prints_a_broken_line_without_its_secret() {
     }
     assert!(shown.is_empty(), "the token shows in {shown:#?}");
 }
+
+/// A plugin's version nobody answers for does not pass the check, and is
+/// named (#3232). It is the first line on stderr, the one an upgrade reads,
+/// also with another plugin that has something to note, which goes to stdout,
+/// and with settings that have a note of their own, which comes after.
+/// Port 1 of this machine takes no connection.
+#[test]
+fn settings_check_does_not_pass_a_plugin_version_it_could_not_ask_for() {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let dir = TestDir::new("industry-check-plugin-version");
+    testing::copy_example(&example, &dir, settings::adapter_cert_set);
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[mcp]\n");
+    for (name, version) in [("alone", ""), ("notes", "version = \"1.2.0\"\n")] {
+        text.push_str(&format!(
+            "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://127.0.0.1:1/{name}\"\n{version}commit = \"{}\"\nceiling = \"view\"\n",
+            "1".repeat(40)
+        ));
+    }
+    std::fs::write(&toml, text).unwrap();
+    let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["settings", "check", "--repo"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{stderr}");
+    let first = stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with("industry: plugin notes: never confirmed to this host")
+            && first.contains(&format!(
+                "run `sudo industry settings check --repo {}` once",
+                dir.display()
+            ))
+            && first.contains(": the tag \"v1.2.0\" of "),
+        "{stderr}"
+    );
+    assert!(stderr.contains("[mcp] is ignored"), "{stderr}");
+    assert_eq!(
+        stdout,
+        "industry: plugin alone: it names no version, so it is held by its commit alone\n"
+    );
+}

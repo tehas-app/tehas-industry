@@ -676,7 +676,7 @@ pub struct Settings {
     /// The plugins industry offers, in the order `[[plugin]]` names them;
     /// [`plugin_list`] checked each at the load, and the push writes them
     /// into each factory's `instance.env` ([`Settings::plugin_lines`]).
-    plugins: Vec<Plugin>,
+    pub plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
