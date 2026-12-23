@@ -13,7 +13,7 @@ use factory_api::factory::ReadFailure;
 use factory_api::{Limit, LimitState};
 
 use crate::archive;
-use crate::create::{self, Runner, as_user, ids, install, staging};
+use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
 use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
@@ -1124,9 +1124,9 @@ pub fn project_record<R: Runner>(
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
 /// succeeds clears that drain. One failure does not: on the way back below
 /// the 2.2 line, a `tehas update` that fails with no stop for a person and
-/// leaves the factory on the release it ran clears the drain
-/// (tehas-app/tehas-industry#3190). A factory at its tag with that mark on did not
-/// finish its upgrade; the mark is no proof that an update of the tag ever
+/// leaves the factory on the release it ran clears the drain that upgrade
+/// took (tehas-app/tehas-industry#3190). A factory at its tag with that mark
+/// on did not finish its upgrade; the mark is no proof that an update of the tag ever
 /// exited 0, so the next upgrade runs the install again before it undrains,
 /// and on the release route runs that update first: an upgrade from a
 /// checkout has no update step.
@@ -1569,36 +1569,66 @@ fn at_already<R: Runner>(
 /// the update stays for those steps.
 const PERSON_ACTS_FIRST: i32 = 78;
 
-/// The words of a way back whose `tehas update` failed, `e`, with no stop for
-/// a person (tehas-app/tehas-industry#3190): when the factory still runs
-/// `from`, nothing was switched, and the drain this upgrade took is cleared,
-/// so the factory works on its release. Anything else, a factory that reads
-/// otherwise or a clear that fails, keeps the drain and says so in `stays`.
-async fn left_running<R: Runner, B: Backend>(
+/// `e`, with what kept the factory's timers and paths from starting added
+/// when `start` fails: a factory that stays drained has them started all the
+/// same.
+fn still_drained(
+    e: String,
+    start: &impl Fn(&mut dyn FnMut(&str)) -> Result<(), String>,
+    say: &mut impl FnMut(&str),
+) -> String {
+    match start(say) {
+        Ok(()) => e,
+        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
+    }
+}
+
+/// Clear the drain an upgrade took, and wait for a poll that shows the
+/// factory free: the one road by which an upgrade ends its drain. `start`
+/// starts the factory's timers and paths. An error says whether the drain
+/// stands and what a person does next.
+async fn end_drain<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
-    from: Option<&str>,
-    e: &str,
-    stays: &str,
+    start: &impl Fn(&mut dyn FnMut(&str)) -> Result<(), String>,
     say: &mut impl FnMut(&str),
-) -> String {
-    let Some(from) = from else {
-        return format!("{e}{stays}");
-    };
-    match installed_tag(backend, name).await {
-        Ok(Some(now)) if now == from => {}
-        _ => return format!("{e}{stays}"),
-    }
-    match undrain(backend, name, say).await {
-        Ok(()) => {
-            mark_upgrade_drain(runner, name, false, say);
+) -> Result<(), String> {
+    // The mark goes before the undrain: a factory undrained under the mark
+    // would never be given a limit again. A mark that cannot be cleared
+    // keeps the drain.
+    if let Err(e) = set_upgrade_mark(runner, name, false) {
+        return Err(still_drained(
             format!(
-                "{e}; nothing was switched: {name} still runs {from}, and the drain of this upgrade is cleared, so it works on as before"
-            )
-        }
-        Err(u) => format!("{e}; the drain could not be cleared: {u}{stays}"),
+                "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
+            ),
+            start,
+            say,
+        ));
     }
+    // An undrain that fails while the drain may still stand puts the mark
+    // back. Once the clear is confirmed the drain is gone, so a failure
+    // after it leaves the mark off.
+    let cleared = match clear_drain(backend, name).await {
+        Ok(cleared) => cleared,
+        Err(e) => {
+            let e = mark_again(runner, backend, name, e, say).await;
+            return Err(still_drained(e, start, say));
+        }
+    };
+    // The undrain comes before the timers and paths start, so the first
+    // poll after them finds no drain (tehas-app/tehas-industry#3197). Then
+    // a poll is asked, and the factory is undrained once a status written
+    // since shows it free.
+    start(say).map_err(|e| {
+        format!(
+            "{e}; the drain is cleared, but the factory's timers and paths did not all start, so the undrain is not confirmed: {}",
+            no_poll()
+        )
+    })?;
+    settle(backend, name, cleared.at(), say).await?;
+    say(&cleared.said());
+    Ok(())
 }
 
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
@@ -1851,6 +1881,17 @@ async fn move_at<R: Runner, B: Backend>(
             None => Ok(None),
         }
     };
+    // The timers and paths, which the install no longer starts, through
+    // the factory's own `systemctl --user` as its user.
+    let start = |say: &mut dyn FnMut(&str)| -> Result<(), String> {
+        let ids = match pre.and_then(|p| p.ids) {
+            Some(ids) => ids,
+            None => ids(runner, &m)?,
+        };
+        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
+            say(l)
+        })
+    };
     // Whether this run saw its own `tehas update` of the tag exit 0:
     // this run's own update step's exit, never a literal and never an
     // earlier run's answer. Nothing else lets the install's root step
@@ -1992,11 +2033,23 @@ async fn move_at<R: Runner, B: Backend>(
             // that fails there switches nothing, so the factory is not left
             // drained for it. tehas's 78 is a stop a person acts on first,
             // the store's way back and root's step among them, and keeps the
-            // drain those steps are taken under.
-            if way_back && !persons && ran.ended != Ended::Exit(PERSON_ACTS_FIRST) {
-                return Err(
-                    left_running(runner, backend, name, from.as_deref(), &e, stays, say).await,
-                );
+            // drain those steps are taken under. So does a drain that stood
+            // before this run: a person's is theirs, and an earlier
+            // upgrade's says that its install is still owed.
+            if way_back
+                && !no_drain
+                && before == Held::No
+                && ran.ended != Ended::Exit(PERSON_ACTS_FIRST)
+                && let Some(from) = from.as_deref()
+                && matches!(installed_tag(backend, name).await, Ok(Some(now)) if now == from)
+            {
+                let runs = format!("{e}; nothing was switched: {name} still runs {from}");
+                return Err(match end_drain(runner, backend, name, &start, say).await {
+                    Ok(()) => format!(
+                        "{runs}, and the drain of this upgrade is cleared, so it works on as before"
+                    ),
+                    Err(u) => format!("{runs}, but its undrain did not finish: {u}"),
+                });
             }
             return Err(format!("{e}{stays}"));
         }
@@ -2021,23 +2074,6 @@ async fn move_at<R: Runner, B: Backend>(
             return Err(format!("{line}{stays}"));
         }
     }
-    // The timers and paths, which the install no longer starts, through
-    // the factory's own `systemctl --user` as its user.
-    let start = |say: &mut dyn FnMut(&str)| -> Result<(), String> {
-        let ids = match pre.and_then(|p| p.ids) {
-            Some(ids) => ids,
-            None => ids(runner, &m)?,
-        };
-        run_steps(runner, &create::start_timers(&m, ids)?, &mut |l: &str| {
-            say(l)
-        })
-    };
-    // The factory stays drained: its timers start all the same, and one
-    // that does not is added to the words.
-    let drained = |e: String, say: &mut dyn FnMut(&str)| match start(say) {
-        Ok(()) => e,
-        Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
-    };
     if !no_drain
         && let Err(e) = install(
             runner,
@@ -2074,7 +2110,7 @@ async fn move_at<R: Runner, B: Backend>(
     {
         // A failed install leaves the factory drained under the mark, and
         // its timers and paths are started all the same, once.
-        return Err(drained(format!("{e}{stays}"), &mut *say));
+        return Err(still_drained(format!("{e}{stays}"), &start, say));
     }
     // After the install the factory's timers and paths are this run's to
     // start: on the way to the undrain only after it, and on every other
@@ -2129,7 +2165,7 @@ async fn move_at<R: Runner, B: Backend>(
         return Ok(());
     }
     if let Err(e) = ready {
-        return Err(drained(e, &mut *say));
+        return Err(still_drained(e, &start, say));
     }
     if persons {
         start(&mut *say).map_err(|e| format!("{e}{stays}"))?;
@@ -2139,40 +2175,7 @@ async fn move_at<R: Runner, B: Backend>(
         return Ok(());
     }
     say(&format!("at {to}"));
-    // The mark goes before the undrain: a factory undrained under the mark
-    // would never be given a limit again. A mark that cannot be cleared
-    // keeps the drain.
-    if let Err(e) = set_upgrade_mark(runner, name, false) {
-        return Err(drained(
-            format!(
-                "{e}; the factory stays drained under the upgrade's mark (industry factory undrain {name} clears both)"
-            ),
-            &mut *say,
-        ));
-    }
-    // An undrain that fails while the drain may still stand puts the mark
-    // back. Once the clear is confirmed the drain is gone, so a failure
-    // after it leaves the mark off.
-    let cleared = match clear_drain(backend, name).await {
-        Ok(cleared) => cleared,
-        Err(e) => {
-            let e = mark_again(runner, backend, name, e, say).await;
-            return Err(drained(e, &mut *say));
-        }
-    };
-    // The undrain comes before the timers and paths start, so the first
-    // poll after them finds no drain (tehas-app/tehas-industry#3197). Then
-    // a poll is asked, and the factory is undrained once a status written
-    // since shows it free.
-    start(&mut *say).map_err(|e| {
-        format!(
-            "{e}; the drain is cleared, but the factory's timers and paths did not all start, so the undrain is not confirmed: {}",
-            no_poll()
-        )
-    })?;
-    settle(backend, name, cleared.at(), say).await?;
-    say(&cleared.said());
-    Ok(())
+    end_drain(runner, backend, name, &start, say).await
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s

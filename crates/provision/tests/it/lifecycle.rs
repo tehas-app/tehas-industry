@@ -5416,6 +5416,7 @@ async fn upgraded_with_the_pair_taken_out(
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
         key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -6613,6 +6614,8 @@ struct Upgraded {
     /// What stands at the App key's place on the machine when the run
     /// ends, under its 2.1 name ([`APP_KEY`]).
     key: Option<Vec<u8>>,
+    /// Whether the machine carries the upgrade's mark when the run ends.
+    marked: bool,
     d: Dirs,
 }
 
@@ -6650,6 +6653,7 @@ async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
         key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -7021,6 +7025,7 @@ async fn upgraded_no_pair_on(f: Fake, to: &str, current: Option<&str>) -> Upgrad
         said,
         cred_calls: f.cred_calls.lock().unwrap().clone(),
         key: key_at_end(&f),
+        marked: upgrade_marked(&f, "a").unwrap(),
         d,
     }
 }
@@ -7538,17 +7543,17 @@ const UPDATE_READ_FAILED: &str =
 
 /// The way back of a factory from 2.2 to its 2.1 tag, its pair taken out of
 /// its `factory.toml`, whose own `tehas update` cannot read the code host
-/// through the upstream its root still names (tehas-app/tehas-industry#3190):
-/// the update switches nothing, so the factory is not left drained. The
-/// upgrade fails with the update's words, clears the drain it took after
-/// the update, and says the factory runs on its release.
-#[tokio::test]
-async fn a_way_back_whose_update_cannot_read_leaves_the_factory_undrained() {
+/// through the upstream its root still names, after `set` has prepared the
+/// fake. In every end the run exits 1 with the update's words.
+async fn way_back_that_cannot_read(set: impl Fn(&Fake)) -> Upgraded {
     let u = upgraded_with_the_pair_taken_out(
         ON_TWO_TWO,
         BACK_TO_TWO_ONE,
         Some(&upstream_block()),
-        |f| update_ends_on(f, ON_TWO_TWO, BACK_TO_TWO_ONE, 1, UPDATE_READ_FAILED),
+        |f| {
+            update_ends_on(f, ON_TWO_TWO, BACK_TO_TWO_ONE, 1, UPDATE_READ_FAILED);
+            set(f);
+        },
         |_| {},
     )
     .await;
@@ -7558,28 +7563,188 @@ async fn a_way_back_whose_update_cannot_read_leaves_the_factory_undrained() {
         "the update's words: {}",
         u.e
     );
+    u
+}
+
+/// The update that cannot read switches nothing, so the factory is not left
+/// drained (tehas-app/tehas-industry#3190). The upgrade says the factory
+/// runs on its release, and clears its drain by the road of the end of an
+/// upgrade: the mark first, as a factory undrained under it gets no limit
+/// again, then the drain, then the timers and paths, and a poll is asked
+/// and waited for.
+#[tokio::test]
+async fn a_way_back_whose_update_cannot_read_leaves_the_factory_undrained() {
+    let u = way_back_that_cannot_read(|_| {}).await;
     assert!(
         u.e.contains(&format!("still runs {ON_TWO_TWO}")),
         "it says the factory runs on: {}",
         u.e
     );
     assert!(
-        !u.e.contains("stays drained"),
-        "it does not say the factory stays drained: {}",
+        u.e.contains("the drain of this upgrade is cleared"),
+        "{}",
         u.e
     );
-    let up = update_cmd(BACK_TO_TWO_ONE);
-    let at = |what: &str| u.calls.iter().position(|c| c.contains(what));
-    let update = at(&up).expect("the update ran");
+    assert!(!u.e.contains("stays drained"), "{}", u.e);
+    in_order(
+        &u.calls,
+        &[
+            "port set note a Drain upgrade",
+            "tehas@a drain --wait",
+            &update_cmd(BACK_TO_TWO_ONE),
+            "port clear note a Drain",
+            "tehas@a limit clear",
+            "tehas@a limit --json",
+            "list-unit-files",
+            "tehas@a wake",
+            "tehas@a status --json",
+        ],
+    );
+    assert!(!u.marked, "the mark is off: {:#?}", u.calls);
+}
+
+/// The mark does not come off: the drain is kept under it, and the words
+/// say so and name the command that clears both.
+#[tokio::test]
+async fn a_way_back_that_cannot_read_and_whose_mark_is_not_cleared_keeps_the_drain() {
+    let u = way_back_that_cannot_read(|f| {
+        f.port().fail(
+            Op::ClearNote,
+            Times::Once,
+            Fault::Unreachable(Said::new("permission denied")),
+        );
+    })
+    .await;
+    assert!(u.e.contains("permission denied"), "{}", u.e);
     assert!(
-        at("tehas@a drain --wait").is_some_and(|d| d < update),
-        "the drain was taken before the update: {:#?}",
-        u.calls
+        u.e.contains("the factory stays drained under the upgrade's mark"),
+        "{}",
+        u.e
     );
     assert!(
-        at("tehas@a limit clear").is_some_and(|c| c > update),
-        "the drain is cleared after the update: {:#?}",
+        u.e.contains("industry factory undrain a clears both"),
+        "{}",
+        u.e
+    );
+    assert!(!u.e.contains("is cleared"), "{}", u.e);
+    assert!(
+        !u.calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained under the mark: {:#?}",
         u.calls
+    );
+    assert!(u.marked);
+}
+
+/// The clear of the drain fails: the drain may still stand, so the mark goes
+/// on it again, and the words say so. A mark that cannot go back is said
+/// too, with the command that clears the drain.
+#[tokio::test]
+async fn a_way_back_that_cannot_read_and_whose_clear_fails_marks_its_drain_again() {
+    for goes_back in [true, false] {
+        let u = way_back_that_cannot_read(|f| {
+            f.fails.lock().unwrap().push("limit clear".to_owned());
+            if !goes_back {
+                f.port().fail(
+                    Op::SetNote,
+                    Times::Nth(1),
+                    Fault::Unreachable(Said::new("permission denied")),
+                );
+            }
+        })
+        .await;
+        assert!(u.e.contains("the drain may still stand"), "{}", u.e);
+        assert!(u.e.contains("industry factory undrain a"), "{}", u.e);
+        assert!(!u.e.contains("is cleared"), "{}", u.e);
+        assert_eq!(
+            u.e.contains("the upgrade's mark is set on it again"),
+            goes_back,
+            "{}",
+            u.e
+        );
+        assert_eq!(
+            u.e.contains("the drain stands unmarked"),
+            !goes_back,
+            "{}",
+            u.e
+        );
+        in_order(
+            &u.calls,
+            &[
+                "port clear note a Drain",
+                "tehas@a limit clear",
+                "port set note a Drain upgrade",
+            ],
+        );
+        assert_eq!(u.marked, goes_back);
+    }
+}
+
+/// The clear is confirmed and no poll comes after it: the drain is gone, so
+/// the mark stays off, and the words say that no hold stands and name the
+/// dispatch timer and the poll to ask.
+#[tokio::test(start_paused = true)]
+async fn a_way_back_that_cannot_read_with_no_poll_after_its_clear_leaves_no_mark() {
+    let u = way_back_that_cannot_read(|f| {
+        f.answer(
+            "tehas@a status --json",
+            &[
+                versions(ON_TWO_TWO, ON_TWO_TWO, Some(false)),
+                before_the_clear(no_status_limit()),
+            ],
+        );
+    })
+    .await;
+    names_the_timer(&u.e);
+    assert!(u.e.contains("`tehas limit` shows no hold"), "{}", u.e);
+    assert!(!u.e.contains("stays drained"), "{}", u.e);
+    assert!(!u.e.contains("works on as before"), "{}", u.e);
+    assert!(
+        !u.said.iter().any(|l| l.contains("undrained")),
+        "{:?}",
+        u.said
+    );
+    assert!(!u.marked);
+}
+
+/// A drain an earlier upgrade left says that its install is still owed, so
+/// a way back that cannot read keeps it and its mark: cleared, the next
+/// upgrade would take the factory as finished.
+#[tokio::test]
+async fn a_way_back_that_cannot_read_keeps_the_drain_an_earlier_upgrade_left() {
+    let u = way_back_that_cannot_read(|f| {
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.drain_note("upgrade");
+    })
+    .await;
+    assert!(
+        u.e.contains("the factory stays drained until an upgrade succeeds"),
+        "{}",
+        u.e
+    );
+    assert!(
+        !u.calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "{:#?}",
+        u.calls
+    );
+    assert!(u.marked);
+}
+
+/// With `--no-drain` the run took no drain, so one whose update cannot read
+/// clears none and says nothing of one.
+#[tokio::test]
+async fn a_way_back_with_no_drain_that_cannot_read_clears_nothing() {
+    let d = Dirs::release(BACK_TO_TWO_ONE);
+    let f = upgradable(ON_TWO_TWO, BACK_TO_TWO_ONE);
+    update_ends_on(&f, ON_TWO_TWO, BACK_TO_TWO_ONE, 1, UPDATE_READ_FAILED);
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains(UPDATE_READ_FAILED), "{e}");
+    assert!(!e.contains("drain"), "{e}");
+    assert!(!f.ran("tehas@a limit"), "{:#?}", f.calls());
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
     );
 }
 
