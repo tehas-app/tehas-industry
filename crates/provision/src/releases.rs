@@ -1549,10 +1549,10 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
 /// [`stranger_tag`]'s is; all are asked at once, within `bound`. None: git
 /// answered, and there is no such tag. A server that sends git on to another
 /// address has not answered, as the address asked is the one a person said
-/// yes to; a factory fetches a plugin by the same rule. The HEAD is asked for beside it, which
-/// a repository tells when its default branch has a commit: a server that
-/// answers 200 with nothing makes git end well with nothing told, and that is
-/// no answer.
+/// yes to; a factory fetches a plugin by the same rule. The HEAD is asked for
+/// beside it, which a repository tells when its default branch has a commit:
+/// a server that answers 200 with nothing makes git end well with nothing
+/// told, and that is no answer.
 pub(crate) fn told_tags<R: Runner + ?Sized>(
     r: &R,
     asked: &[(&str, String)],
@@ -1582,22 +1582,19 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
         .map(|q| {
             let q = q?;
             let none = || Err(std::io::Error::other("it was not asked"));
-            q.told(told.next().unwrap_or_else(none)).map_err(moved)
+            q.told(told.next().unwrap_or_else(none))
         })
         .collect()
 }
 
-/// `why` with what to do about it, when git names a redirect in it.
-fn moved(why: String) -> String {
-    let named = why
-        .rsplit_once("returned error: ")
-        .map(|(_, code)| code.trim());
-    match named {
-        Some("301" | "302" | "303" | "307" | "308") => {
-            format!("{why}; it leads to another address: write the address the repository has now")
-        }
-        _ => why,
-    }
+/// Whether `line`, the first git wrote, is its own on a redirect it did not
+/// follow. What a server wrote stands under `remote: ` and may say anything,
+/// so none of it counts.
+fn is_redirect(line: &str) -> bool {
+    line.starts_with("fatal: unable to access '")
+        && ["301", "302", "303", "307", "308"]
+            .iter()
+            .any(|code| line.ends_with(&format!(" returned error: {code}")))
 }
 
 /// The question to git of [`stranger_tag`] and [`told_tags`].
@@ -1665,7 +1662,13 @@ impl Question {
         if !out.ok() {
             // git passes on what the server wrote, which may be anything.
             let why = out.failure().replace(char::is_control, "?");
-            return Err(format!("{what}: git could not ask it: {why}"));
+            let advice = if is_redirect(&out.stderr) {
+                "; this address leads to another one, which git does not follow: \
+                 write the repository's own, which on GitLab ends in .git"
+            } else {
+                ""
+            };
+            return Err(format!("{what}: git could not ask it: {why}{advice}"));
         }
         let said = std::str::from_utf8(&out.stdout)
             .map_err(|_| format!("{what}: git's answer is not text"))?;

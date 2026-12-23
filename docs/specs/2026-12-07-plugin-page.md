@@ -95,7 +95,7 @@ ceiling = "view menu history record keep model:2000000"
 | Key | Rule |
 | --- | --- |
 | `name` | the manifest's rule: a letter, then up to 11 letters or digits; unique in the list |
-| `repo` | `https://`, no user, password, query or fragment |
+| `repo` | `https://`, no user, password, query or fragment, and no empty, `.` or `..` part |
 | `commit` | a full 40-hex commit. v2 pins full commits always; a moved tag is refused where a tag and a pin are compared |
 | `ceiling` | grant words of the manifest at `commit`, each word as `tehas plugin review` prints it for that commit, and a number at most where a word takes one. It never asks a word the manifest does not, and never more than the vetted entry of that commit names |
 

@@ -791,8 +791,8 @@ generator's `NOT_PUBLIC` as building.
   repository at this commit; else it is refused, and the refusal names the
   command that confirms it. The repositories are asked at once and get 10
   seconds; one that has not answered by then gave no answer. A redirect is
-  not followed and is no answer either, and the refusal says to write the
-  address the repository has now. An address with an empty, `.` or `..` part
+  not followed and is no answer either: write the repository's own address,
+  which on GitLab ends in `.git`. An address with an empty, `.` or `..` part
   is refused by the load. The check,
   `industry factory create` and `industry factory upgrade` refuse with 78,
   `industry upgrade` with 1. The record is
