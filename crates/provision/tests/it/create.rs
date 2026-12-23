@@ -22,7 +22,7 @@ use decision::Priority;
 use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, FOLLOW_UPS, FOLLOW_UPS_AGAIN, FOLLOW_UPS_REFUSED, From, ISOLATED, Ids, InstancePush,
+    Act, ActingApp, Boot, FOLLOW_UPS, FOLLOW_UPS_AGAIN, FOLLOW_UPS_REFUSED, From, ISOLATED, Ids, InstancePush,
     LEVEL_TOOLS, Machine, MachineAct, Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup,
     Sources, Step, USER_BOUND, boot_state, create, cycles_behind, endpoint, factory_tokens,
     factory_trees, forget_steps, grow, install, install_steps, instance_on_machine,
@@ -46,6 +46,16 @@ const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-ap
 
 /// `[adapter].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
+
+/// [`APP_ID`] in an upgrade's copy that a 2.1 release reads too, under the
+/// name both read.
+fn app_2_1() -> ActingApp {
+    ActingApp {
+        id: APP_ID,
+        adapter_app_id: false,
+    }
+}
+
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 /// The start of every token tehas's fake World mints for the App.
@@ -1066,7 +1076,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
+    let src = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -1124,7 +1134,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None)
+    let what: Vec<String> = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -1186,7 +1196,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
+    upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -1195,7 +1205,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1211,13 +1221,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
+    upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -1230,7 +1240,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // value, before the copy reaches the machine (#1773).
     for (name, value) in UPSTREAM_LINES {
         std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
-        let e = match upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None) {
+        let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
             Ok(_) => panic!("{name} set by the factory is refused"),
             Err(e) => e,
         };
@@ -3598,7 +3608,7 @@ fn upgrade_copy(d: &Dirs, own: &str) -> String {
     let path = d.repo.join("factories/acme-web/instance.env");
     std::fs::write(&path, own).unwrap();
     let f = d.release().factories["acme-web"].clone();
-    let src = upgrade_files(&f, APP_ID, false, None, "TEHAS_X=1\n", &[], &[], None).unwrap();
+    let src = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),

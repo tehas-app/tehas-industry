@@ -2430,17 +2430,40 @@ pub enum MachineTake<'a> {
     AppKey(&'a str),
 }
 
+/// The app a copy of `instance.env` that [`upgrade_files`] pushes names,
+/// and under which name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ActingApp {
+    /// The app the factory acts as.
+    pub id: u64,
+    /// Whether every tehas release that reads the copy reads the app under
+    /// the 2.2 name ([`settings::view::Pushed::adapter_app_id`]).
+    pub adapter_app_id: bool,
+}
+
+impl ActingApp {
+    /// App `id` in the copy pushed before `tehas update` moves a factory
+    /// from release `from`, when one is known, to `to`: both read it, so it
+    /// takes the 2.2 name only when both do ([`takes_adapter_app_id`]). The
+    /// way back to 2.1 keeps the 2.1 name, and the install after the update
+    /// writes the name of the tag it moved to.
+    pub fn for_move(id: u64, from: Option<&str>, to: &str) -> ActingApp {
+        ActingApp {
+            id,
+            adapter_app_id: from.is_some_and(takes_adapter_app_id) && takes_adapter_app_id(to),
+        }
+    }
+}
+
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
 /// `machine` names what the machine is given beyond the shared files
 /// ([`MachineTake`]): the four lines with the fifth login, or the App
 /// key, never both; `None` when the run owes neither.
-#[allow(clippy::too_many_arguments)]
 pub fn upgrade_files(
     f: &settings::Factory,
-    app_id: u64,
-    adapter_app_id: bool,
+    app: ActingApp,
     millwright: Option<&str>,
     tokens: &str,
     models: &[(String, String)],
@@ -2460,10 +2483,8 @@ pub fn upgrade_files(
         &text,
         &settings::view::Pushed {
             models,
-            app_id,
-            // The caller's answer for both releases that read this copy:
-            // the one `tehas update` runs from and the one it moves to.
-            adapter_app_id,
+            app_id: app.id,
+            adapter_app_id: app.adapter_app_id,
             millwright,
             concurrency: size.concurrency,
             slice_containers: f.cycles,

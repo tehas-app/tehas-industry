@@ -1574,14 +1574,7 @@ async fn move_at<R: Runner, B: Backend>(
             let was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
-                app.id,
-                // The copy is read by the release `tehas update` runs
-                // from and by the one it moves to, so it names the app
-                // the 2.2 way only when both read that name: the way
-                // back to 2.1 keeps the 2.1 name, and the install after
-                // the update writes the name of the tag it moved to.
-                from.as_deref().is_some_and(create::takes_adapter_app_id)
-                    && create::takes_adapter_app_id(to),
+                create::ActingApp::for_move(app.id, from.as_deref(), to),
                 apps.millwright.as_deref(),
                 tokens,
                 &models,
