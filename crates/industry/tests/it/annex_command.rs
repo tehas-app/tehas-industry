@@ -101,21 +101,24 @@ fn annex_apply_with_obeya_or_no_name_clears_the_view_copy_first() {
     }
 }
 
-/// A name the registry does not hold is refused with the registry's own
-/// sentence and 78, before the settings are read; a name that is not a
-/// name, the same way.
+/// A name the code has no entry for is the settings' to know (#3223), so it
+/// is refused with 78 after they are read: here they do not load, and the
+/// run says why, then the word on the name, and asks no machine. A name that
+/// is not a name, the same way.
 #[test]
 fn annex_apply_refuses_a_name_the_registry_does_not_hold() {
     let w = World::new();
     let out = w.run(&["annex", "apply", "yokoten"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{err}");
-    let said = settings::view::annex::name_refused("yokoten").unwrap();
-    assert_eq!(err, format!("industry: {said}\n"));
-    assert_eq!(
-        said,
-        "annex yokoten is not an annex industry knows; the registry holds obeya"
+    assert!(err.starts_with("industry: industry.toml"), "{err}");
+    assert!(
+        err.ends_with(
+            "industry: annex yokoten is not an annex industry knows; the registry holds obeya\n"
+        ),
+        "{err}"
     );
+    assert!(!err.contains("container"), "{err}");
     let out = w.run(&["annex", "apply", "Obeya"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{err}");

@@ -304,6 +304,9 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
                 settings::bridge::obeya_address(bridge),
             )
         }
+        annex::Plant::Own => {
+            return Err(Stop::Settings(not_run(spec).unwrap_or_default()));
+        }
     };
     Ok(Some(Plant {
         factories,
@@ -325,7 +328,33 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
 fn plant_refused(s: &Settings, spec: &Spec) -> Option<String> {
     match spec.plant {
         annex::Plant::Obeya => obeya::memory_refused(s),
+        annex::Plant::Own => annex::registered(s, spec.name).and_then(|_| not_run(spec)),
     }
+}
+
+/// The sentence for an annex the settings register and industry cannot run
+/// yet: its container's address, its routes at the workshop's door and its
+/// key are still Obeya's alone (tehas-app/tehas-industry#3182). None for one
+/// it runs. `annex apply` asks this of every annex of a run before it
+/// touches the first (#3223).
+pub fn not_run(spec: &Spec) -> Option<String> {
+    (spec.plant == annex::Plant::Own).then(|| {
+        format!(
+            "industry.toml: {} is registered, but this industry runs no annex but {} yet \
+         (tehas-app/tehas-industry#3182); take the entry out",
+            annex::section(spec.name, None),
+            annex::NAME
+        )
+    })
+}
+
+/// What the settings hold of any annex that `annex apply` would refuse, for
+/// `industry settings check`.
+pub fn refused(s: &Settings) -> Vec<String> {
+    s.registry
+        .iter()
+        .filter_map(|spec| plant_refused(s, spec))
+        .collect()
 }
 
 /// The release `[annex.<name>.release]` pins, and the public key its file

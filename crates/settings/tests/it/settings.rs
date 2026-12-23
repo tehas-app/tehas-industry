@@ -8908,7 +8908,7 @@ fn entry_repo(entry: &str) -> Repo {
 #[test]
 fn an_annex_is_registered_by_its_repo_and_program() {
     let s = entry_repo(SAMPLE).load().expect("the entry is well formed");
-    let names: Vec<&str> = s.registry.iter().map(|a| a.name.as_ref()).collect();
+    let names: Vec<&str> = s.registry.iter().map(|a| a.name).collect();
     assert_eq!(names, ["obeya", "sample"]);
     let a = s.registry.spec("sample").expect("the entry registers it");
     assert_eq!(a.repo, "acme/sample-annex");
@@ -8916,19 +8916,19 @@ fn an_annex_is_registered_by_its_repo_and_program() {
     assert_eq!(a.plant, annex::Plant::Own);
     assert_eq!(a.key_env, "INDUSTRY_ANNEX_SAMPLE_KEY");
     for (what, is, want) in [
-        ("user", &a.user, "tehas-sample"),
-        ("state", &a.state, "/var/lib/tehas-sample"),
-        ("settings_dir", &a.settings_dir, "/etc/tehas-sample"),
-        ("config", &a.config, "/etc/tehas-sample/config.json"),
-        ("secrets", &a.secrets, "/etc/tehas-sample/secrets"),
-        ("key_file", &a.key_file, "/etc/tehas-sample/key.env"),
-        ("unit", &a.unit, "tehas-sample.service"),
+        ("user", a.user, "tehas-sample"),
+        ("state", a.state, "/var/lib/tehas-sample"),
+        ("settings_dir", a.settings_dir, "/etc/tehas-sample"),
+        ("config", a.config, "/etc/tehas-sample/config.json"),
+        ("secrets", a.secrets, "/etc/tehas-sample/secrets"),
+        ("key_file", a.key_file, "/etc/tehas-sample/key.env"),
+        ("unit", a.unit, "tehas-sample.service"),
         (
             "drop_ins",
-            &a.drop_ins,
+            a.drop_ins,
             "/etc/systemd/system/tehas-sample.service.d",
         ),
-        ("served_route", &a.served_route, "/annex/sample/serves"),
+        ("served_route", a.served_route, "/annex/sample/serves"),
     ] {
         assert_eq!(is, want, "{what}");
     }
@@ -9037,10 +9037,12 @@ fn an_annex_needs_both_its_repo_and_its_program() {
 /// refused, not ignored.
 #[test]
 fn obeyas_entry_takes_no_repo_and_no_program() {
-    for key in ["repo = \"acme/obeya\"", "program = \"obeya\""] {
+    for (key, value) in [("repo", "acme/obeya"), ("program", "obeya")] {
         refused(
-            &annex_repo("https://obeya.acme.test", &format!("{key}\n")),
-            "unknown field",
+            &annex_repo("https://obeya.acme.test", &format!("{key} = {value:?}\n")),
+            &format!(
+                "industry.toml: [annex.obeya] takes no {key}: industry has its own entry for obeya"
+            ),
         );
     }
 }

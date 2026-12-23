@@ -1309,6 +1309,8 @@ setting industry.toml [annex.<name>.release] key
 setting industry.toml [annex.<name>.release] tag
 setting industry.toml [annex.<name>] grants
 setting industry.toml [annex.<name>] listen
+setting industry.toml [annex.<name>] program
+setting industry.toml [annex.<name>] repo
 setting industry.toml [annex.<name>] url
 setting industry.toml [archive] dir
 setting industry.toml [disk] hold_above

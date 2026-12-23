@@ -249,7 +249,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing program or skill exits 1. Safe to run again.
   annex apply     make an annex's container, or bring it up to date: the
                   annex NAME names, or with none every annex industry
-                  knows. A name the registry does not hold exits 78. For
+                  knows, in its code or by an [annex.NAME] entry with its
+                  repo and program. A name it does not know, or an annex
+                  it cannot run yet, exits 78 before anything runs. For
                   obeya: tehas-obeya from the release
                   [annex.obeya.release] pins, downloaded once into
                   industry's home and checked against the public key it
@@ -447,12 +449,11 @@ enum Args {
         skills: PathBuf,
     },
     AnnexApply {
-        names: Vec<&'static str>,
+        /// None for every annex of the registry.
+        name: Option<String>,
         repo: PathBuf,
         secrets: PathBuf,
     },
-    /// A name on the command line the registry refuses: its sentence, 78.
-    AnnexRefused(String),
     Remanufacture {
         name: String,
         repo: PathBuf,
@@ -608,23 +609,8 @@ fn args() -> Option<Args> {
                 }
             }
             let (repo, secrets) = (repo?, credentials(secrets)?);
-            // With a name, that annex; with none, every annex of the
-            // registry, all of them applied by its one recipe.
-            let names = match name {
-                None => settings::view::annex::Registry::default()
-                    .iter()
-                    .map(|a| a.name)
-                    .collect(),
-                Some(n) => match settings::view::annex::name_refused(&n) {
-                    Some(why) => return Some(Args::AnnexRefused(why)),
-                    None => settings::view::annex::spec(&n)
-                        .map(|a| a.name)
-                        .into_iter()
-                        .collect(),
-                },
-            };
             return Some(Args::AnnexApply {
-                names,
+                name,
                 repo,
                 secrets,
             });
@@ -933,13 +919,12 @@ async fn main() -> ExitCode {
             skills,
         } => workshop_create(&repo, &secrets, &skills),
         Args::AnnexApply {
-            names,
+            name,
             repo,
             secrets,
-        } => annex_apply(&provision::create::System, &names, &repo, &secrets),
-        Args::AnnexRefused(why) => {
-            log(&why);
-            ExitCode::from(EX_CONFIG)
+        } => {
+            let names: Vec<&str> = name.iter().map(String::as_str).collect();
+            annex_apply(&provision::create::System, &names, &repo, &secrets)
         }
         Args::Remanufacture {
             name,
@@ -1707,9 +1692,49 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     }
 }
 
-/// `annex apply`: each annex of `names` by the registry's one recipe, in
-/// the registry's order; the first that does not end well ends the command
-/// with its status. The recipe is generic and the registry holds every
+/// The entries of `names`, or of every annex of the registry when it is
+/// empty, for a run of `annex apply`; or what refuses the run, asked of every
+/// one of them before anything of the host is touched (#3223).
+///
+/// A name the code has an entry for is taken as it is, with no settings
+/// read: its kept sets go before the load, whatever that load then says. Any
+/// other name is the settings' to know, so there a load that refuses stops
+/// the run here. With no name a load that refuses leaves the built-in ones,
+/// for the same reason.
+fn annexes_of(
+    names: &[&str],
+    repo: &Path,
+) -> Result<Vec<settings::view::annex::Spec>, Vec<String>> {
+    use settings::view::annex::{Registry, spec};
+    let known: Vec<_> = names.iter().filter_map(|n| spec(n).copied()).collect();
+    if !names.is_empty() && known.len() == names.len() {
+        return Ok(known);
+    }
+    let (registry, mut refused) = match provision::layout::load_settings(&host(), repo) {
+        Ok(loaded) => (loaded.settings.registry.clone(), Vec::new()),
+        Err(_) if names.is_empty() => (Registry::default(), Vec::new()),
+        Err(problems) => (Registry::default(), problems.0),
+    };
+    let specs = if names.is_empty() {
+        registry.to_vec()
+    } else {
+        refused.extend(names.iter().filter_map(|n| registry.refused(n)));
+        names
+            .iter()
+            .filter_map(|n| registry.spec(n).copied())
+            .collect()
+    };
+    refused.extend(specs.iter().filter_map(service_containers::annex_not_run));
+    if refused.is_empty() {
+        Ok(specs)
+    } else {
+        Err(refused)
+    }
+}
+
+/// `annex apply`: each annex of `names`, or every one when it is empty, by
+/// the registry's one recipe, in the registry's order; the first that does
+/// not end well ends the command with its status. The recipe is generic and the registry holds every
 /// annex's own data, so no annex is named here (#2527 A2).
 ///
 /// Every kept vouched set of every annex of the run goes before the
@@ -1728,16 +1753,13 @@ fn annex_apply<R: provision::create::Runner>(
     repo: &Path,
     secrets: &Path,
 ) -> ExitCode {
-    let mut specs = Vec::new();
-    for name in names {
-        let Some(spec) = settings::view::annex::spec(name) else {
-            // The load refused such a name already; a name that came here
-            // another way is refused alike, and nothing is run.
-            log(&format!("{name}: the registry holds no annex {name}"));
+    let specs = match annexes_of(names, repo) {
+        Ok(specs) => specs,
+        Err(refused) => {
+            refused.iter().for_each(|p| log(p));
             return ExitCode::from(EX_CONFIG);
-        };
-        specs.push(spec);
-    }
+        }
+    };
     let l = host();
     // The plugin list is guarded against the kept sets before they go:
     // an entry naming a plugin an annex embeds has no entry of its own
@@ -1771,7 +1793,7 @@ fn annex_apply<R: provision::create::Runner>(
         return ExitCode::from(EX_CONFIG);
     }
     for spec in specs {
-        let code = annex_apply_one(runner, spec, repo, secrets);
+        let code = annex_apply_one(runner, &spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -2998,6 +3020,86 @@ mod tests {
     #[test]
     fn obeya_create_loads_the_settings_as_root() {
         refused(|repo, other| annex_apply_here(&[settings::view::annex::NAME], repo, other));
+    }
+
+    /// `annex apply` of `names` with an annex of its own in the settings:
+    /// the exit code, what it said, whether Obeya's kept set still stands,
+    /// and how often the host was asked for anything.
+    fn apply_with_a_sample(names: &[&str], entry: &str) -> (ExitCode, Vec<String>, bool, usize) {
+        let root = testing::TestDir::new("industry-apply-sample");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        let toml = repo.join(settings::INDUSTRY_FILE);
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, format!("{text}{entry}")).unwrap();
+        keep(&l, &["room"]);
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let code = annex_apply(&host, names, &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        (code, said, l_kept_set(&root).exists(), host.0.calls().len())
+    }
+
+    const SAMPLE: &str = "\n[annex.sample]\nrepo = \"acme/sample-annex\"\n\
+                          program = \"tehas-sample\"\nurl = \"https://sample.acme.test\"\n";
+
+    /// An annex the settings register and industry cannot run yet is refused
+    /// in plain words, by its name and with no name, before the first annex
+    /// of the run is touched: Obeya's kept set stands and the host was asked
+    /// for nothing (#3223).
+    #[test]
+    fn annex_apply_refuses_what_it_cannot_run_before_it_touches_the_first() {
+        for names in [&["sample"][..], &[][..]] {
+            let (code, said, kept, asked) = apply_with_a_sample(names, SAMPLE);
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", ExitCode::from(EX_CONFIG)),
+                "{said:#?}"
+            );
+            assert_eq!(
+                said,
+                [
+                    "industry.toml: [annex.sample] is registered, but this industry runs no annex \
+                     but obeya yet (tehas-app/tehas-industry#3182); take the entry out"
+                ],
+                "{names:?}"
+            );
+            assert!(kept, "{names:?}: the run touched Obeya's kept set");
+            assert_eq!(asked, 0, "{names:?}: the run asked the host");
+        }
+    }
+
+    /// A name no entry registers is refused with the names the settings'
+    /// registry holds, and touches nothing.
+    #[test]
+    fn annex_apply_refuses_an_unknown_name_with_the_settings_registry() {
+        let (code, said, kept, asked) = apply_with_a_sample(&["other"], SAMPLE);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG))
+        );
+        assert_eq!(
+            said,
+            ["annex other is not an annex industry knows; the registry holds obeya, sample"]
+        );
+        assert!(kept, "the run touched Obeya's kept set");
+        assert_eq!(asked, 0, "the run asked the host");
+    }
+
+    /// Obeya by its name goes on as before, whatever else the settings
+    /// register: its kept set goes first, and the host is asked.
+    #[test]
+    fn annex_apply_of_obeya_does_not_wait_on_another_annex() {
+        let name = settings::view::annex::NAME;
+        let (_, said, kept, asked) = apply_with_a_sample(&[name], SAMPLE);
+        assert!(!kept, "{said:#?}");
+        assert!(asked > 0, "{said:#?}");
+        assert!(!said.iter().any(|l| l.contains("sample")), "{said:#?}");
     }
 
     /// A run the settings load refuses keeps no kept set: the clear of
