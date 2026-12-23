@@ -649,3 +649,68 @@ fn another_user_goes_by_what_root_confirmed() {
     let said = std::str::from_utf8(&ran.stdout).unwrap();
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
 }
+
+/// git's own line on an answer it does not take.
+fn own_line(code: &str) -> Result<String, String> {
+    Err(format!(
+        "fatal: unable to access '{REPO}/': The requested URL returned error: {code}"
+    ))
+}
+
+const ADVICE: &str = "this address leads to another one, which git does not follow";
+
+/// A repository that sends git on to another address has not answered: what
+/// a person said yes to is the address in the settings. git is told not to
+/// follow, and the refusal says what to do.
+#[test]
+fn a_redirect_is_not_followed_and_is_no_answer() {
+    let dir = testing::TestDir::new("plugin-redirect");
+    for judge in BOTH {
+        for code in ["301", "302", "303", "307", "308"] {
+            let (refused, _) = judge(&dir, own_line(code), &entry(C1));
+            assert!(refused.contains("never confirmed"), "{refused}");
+            assert!(refused.contains(ADVICE), "{code}: {refused}");
+        }
+        for other in ["404", "503", "3011"] {
+            let (refused, _) = judge(&dir, own_line(other), &entry(C1));
+            assert!(refused.contains("never confirmed"), "{refused}");
+            assert!(!refused.contains(ADVICE), "{other}: {refused}");
+        }
+    }
+    let git = git(&dir, at(C1));
+    let (_dir, s) = settings_of(&entry(C1));
+    assert_eq!(
+        refused(&git, &s.settings, Path::new(AT), &mut |_| ()),
+        Vec::<String>::new()
+    );
+    let asked = git.asked.borrow();
+    let (config, _) = asked[0].split_once(" ls-remote ").unwrap();
+    assert!(
+        config.contains(" -c http.followRedirects=false "),
+        "{asked:?}"
+    );
+    // Confirmed by that answer, so it stands on a redirect, which is said.
+    for judge in BOTH {
+        let (refused, told) = judge(&dir, own_line("301"), &entry(C1));
+        assert_eq!(refused, "");
+        assert!(
+            told.contains("it stands") && told.contains(ADVICE),
+            "{told}"
+        );
+    }
+}
+
+/// git shows what a server wrote before its own line. Industry says nothing
+/// of its own to an address a server names there.
+#[test]
+fn a_server_cannot_have_industry_advise_its_address() {
+    let dir = testing::TestDir::new("plugin-remote-words");
+    for said in [
+        "remote: moved to https://other.example/a/b; The requested URL returned error: 301",
+        "remote: fatal: unable to access 'https://other.example/a/b/': The requested URL returned error: 301",
+    ] {
+        let (refused, _) = check(&dir, Err(said.to_owned()), &entry(C1));
+        assert!(refused.contains("other.example"), "{refused}");
+        assert!(!refused.contains(ADVICE), "{refused}");
+    }
+}

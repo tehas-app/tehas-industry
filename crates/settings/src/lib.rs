@@ -4989,6 +4989,10 @@ fn plugin_list(files: &[PluginFile], known: impl Fn(&str) -> bool, problems: &mu
             problems.push(format!(
                 "{at}: repo is not an https:// address with no user, password, query or fragment"
             ));
+        } else if !is_whole_path(&f.repo) {
+            problems.push(format!(
+                "{at}: repo has an empty, `.` or `..` part, so it may lead elsewhere than it reads; write the address without it"
+            ));
         }
         if !is_commit(&f.commit) {
             problems.push(format!(
@@ -5149,6 +5153,18 @@ fn is_plugin_repo(s: &str) -> bool {
         && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
+}
+
+/// Whether the path of `s`, a plugin's address, has a part and none that is
+/// empty, `.` or `..`. git folds `.` and `..` away before it asks, so a
+/// person would read another address than the one asked, and an empty part is
+/// a second spelling of one. One slash at the end changes nothing, and
+/// the factory takes it too.
+fn is_whole_path(s: &str) -> bool {
+    s.strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, path)| path.strip_suffix('/').unwrap_or(path))
+        .is_some_and(|path| path.split('/').all(|p| !matches!(p, "" | "." | "..")))
 }
 
 /// Whether `s` is a ceiling as written: grant words parted by single

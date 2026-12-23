@@ -9688,6 +9688,43 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
             "repo is not an https:// address",
         ),
         ("repo", "https:///a/b", "repo is not an https:// address"),
+        (
+            "repo",
+            "https://github.com/a/../b/c",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/./b",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a//b",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b//",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b/..",
+            "repo has an empty, `.` or `..` part",
+        ),
+        (
+            "repo",
+            "https://github.com",
+            "repo has an empty, `.` or `..` part",
+        ),
+        ("repo", "https://git.example.org/a.b/..c/d..git", ""),
+        ("repo", "https://github.com/a/b/", ""),
+        (
+            "repo",
+            "https://github.com/",
+            "repo has an empty, `.` or `..` part",
+        ),
         ("commit", "v1.0.0", "commit is not a full commit"),
         (
             "commit",

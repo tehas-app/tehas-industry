@@ -1547,10 +1547,12 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
 
 /// For each repository of `asked`, the commit its tag names, told as
 /// [`stranger_tag`]'s is; all are asked at once, within `bound`. None: git
-/// answered, and there is no such tag. The HEAD is asked for beside it, which
-/// a repository tells when its default branch has a commit: a server that
-/// answers 200 with nothing makes git end well with nothing told, and that is
-/// no answer.
+/// answered, and there is no such tag. A server that sends git on to another
+/// address has not answered, as the address asked is the one a person said
+/// yes to; a factory fetches a plugin by the same rule. The HEAD is asked for
+/// beside it, which a repository tells when its default branch has a commit:
+/// a server that answers 200 with nothing makes git end well with nothing
+/// told, and that is no answer.
 pub(crate) fn told_tags<R: Runner + ?Sized>(
     r: &R,
     asked: &[(&str, String)],
@@ -1560,7 +1562,9 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
         .iter()
         .map(|(url, tag)| {
             let what = format!("the tag {tag:?} of {url}");
-            Ok(Question::new(what, url, tag_of(tag)?.as_str(), &["HEAD"]))
+            let mut q = Question::new(what, url, tag_of(tag)?.as_str(), &["HEAD"]);
+            q.stay_at_its_address();
+            Ok(q)
         })
         .collect();
     let argvs: Vec<Vec<String>> = questions.iter().flatten().map(|q| q.args.clone()).collect();
@@ -1581,6 +1585,16 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
             q.told(told.next().unwrap_or_else(none))
         })
         .collect()
+}
+
+/// Whether `line`, the first git wrote, is its own on a redirect it did not
+/// follow. What a server wrote stands under `remote: ` and may say anything,
+/// so none of it counts.
+fn is_redirect(line: &str) -> bool {
+    line.starts_with("fatal: unable to access '")
+        && ["301", "302", "303", "307", "308"]
+            .iter()
+            .any(|code| line.ends_with(&format!(" returned error: {code}")))
 }
 
 /// The question to git of [`stranger_tag`] and [`told_tags`].
@@ -1629,6 +1643,12 @@ impl Question {
         }
     }
 
+    /// Has git follow no redirect.
+    fn stay_at_its_address(&mut self) {
+        let config = ["-c", "http.followRedirects=false"].map(str::to_owned);
+        self.args.splice(0..0, config);
+    }
+
     /// What git's answer says of the tag.
     fn told(&self, out: std::io::Result<crate::Output>) -> Result<Option<String>, String> {
         let what = &self.what;
@@ -1642,7 +1662,13 @@ impl Question {
         if !out.ok() {
             // git passes on what the server wrote, which may be anything.
             let why = out.failure().replace(char::is_control, "?");
-            return Err(format!("{what}: git could not ask it: {why}"));
+            let advice = if is_redirect(&out.stderr) {
+                "; this address leads to another one, which git does not follow: \
+                 write the repository's own, which on GitLab ends in .git"
+            } else {
+                ""
+            };
+            return Err(format!("{what}: git could not ask it: {why}{advice}"));
         }
         let said = std::str::from_utf8(&out.stdout)
             .map_err(|_| format!("{what}: git's answer is not text"))?;
@@ -2812,6 +2838,8 @@ mod tests {
         ] {
             assert!(args.iter().any(|a| a == config), "{config}: {args:?}");
         }
+        // Another repository of the code host may have a new name.
+        assert!(!args.iter().any(|a| a.contains("Redirect")), "{args:?}");
         for (name, value) in [
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
