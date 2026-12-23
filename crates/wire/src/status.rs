@@ -190,6 +190,12 @@ pub struct Annex {
     /// pinned.
     #[serde(deserialize_with = "crate::present")]
     pub plugins_fault: Option<String>,
+    /// Why the workshop, at its last start, kept the annex's door shut
+    /// (#3225): it has no key of its own that reads. Or that this is not
+    /// known, as the workshop's file on it can't be read. Else left out, so
+    /// no other annex's entry changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door_fault: Option<String>,
 }
 
 /// What the loop last read of a factory's adapter (#2506), from the

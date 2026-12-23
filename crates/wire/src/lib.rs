@@ -19,6 +19,7 @@
 //! What a factory prints is `factory-api`'s.
 
 pub mod alerts;
+mod annex_doors;
 pub mod disk;
 pub mod events;
 mod hold;
@@ -39,6 +40,7 @@ mod who;
 /// `api/versions/`, and the xtask's tests hold the code to them.
 pub const SERVED_APIS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/served_apis.rs"));
 
+pub use annex_doors::{SHUT_DOORS_FILE, ShutDoors, shut_doors};
 pub use hold::Hold;
 pub use line::Line;
 pub use liveness::{Alert, Beat, Part};

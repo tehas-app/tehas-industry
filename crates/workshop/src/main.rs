@@ -491,6 +491,10 @@ struct Ready {
     obeya_annex: bool,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
+    /// The annexes beside Obeya whose door is open, by name.
+    annexes: BTreeMap<String, workshop::AnnexAccess>,
+    /// The other annexes' doors that stay shut, for `industry status`.
+    shut: wire::ShutDoors,
     /// The annexes the view-list poll asks, from the registry (#2262).
     view_list_annexes: web::ViewListAnnexes,
     /// The factories whose tickets industry manages, for their milestones.
@@ -601,6 +605,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     } = workshop::obeya_boot(&settings, &s.secrets, &mut problems);
     if let Some(v) = &annex_key {
         scrub.add(v);
+    }
+    // Every other annex's door (#3225): one with no key of its own stays
+    // shut, and the workshop starts all the same.
+    let (doors, annex_keys) =
+        workshop::annex_doors(&settings, &s.secrets, annex_key.as_deref(), annex_keys);
+    for v in &doors.read {
+        scrub.add(v.expose());
+    }
+    for (name, why) in &doors.shut {
+        eprintln!("industry-workshop: annex {name}'s door stays shut: {why}");
     }
     let listen = workshop::loopback(workshop.listen).to_string();
 
@@ -762,6 +776,8 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         obeya_annex: settings::view::annex::registered(&settings, settings::view::annex::NAME)
             .is_some(),
         annex_keys,
+        annexes: doors.access,
+        shut: doors.shut,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
         shift,
         workshop,
@@ -1053,9 +1069,19 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // served, for every annex of the registry, not only Obeya's (#2528):
     // the poll itself runs only with Obeya's access below.
     app.view_list_annexes(r.view_list_annexes);
+    app.annex_keys_with(r.annex_keys);
+    app.annexes_with(r.annexes);
+    // Written at every start, with none shut too, so a reason that is no
+    // more goes with the next start.
+    let at = s.state.join(wire::SHUT_DOORS_FILE);
+    let written = serde_json::to_vec(&r.shut)
+        .map_err(|e| e.to_string())
+        .and_then(|body| settings::write_atomic(&at, &body, 0o666).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        eprintln!("industry-workshop: {}: {e}", at.display());
+    }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
-        app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
