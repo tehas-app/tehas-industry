@@ -8889,6 +8889,272 @@ fn the_word_annex_is_reserved_as_an_annex_name() {
     );
 }
 
+// --- An annex registered by settings: `repo` and `program` (#3223) ----------
+
+/// The entry of an annex that is not Obeya, as a person writes it.
+const SAMPLE: &str = "\n[annex.sample]\nrepo = \"acme/sample-annex\"\nprogram = \"tehas-sample\"\n\
+                      url = \"https://sample.acme.test\"\n";
+
+/// A repository whose `industry.toml` ends with `entry`.
+fn entry_repo(entry: &str) -> Repo {
+    let repo = Repo::new();
+    repo.write("industry.toml", &format!("{INDUSTRY}{entry}"));
+    repo
+}
+
+/// An annex industry's code does not name is registered by its entry: the
+/// settings' registry holds it after Obeya, with the repository and program
+/// written, and every other name and path follows from its own name.
+#[test]
+fn an_annex_is_registered_by_its_repo_and_program() {
+    let s = entry_repo(SAMPLE).load().expect("the entry is well formed");
+    let names: Vec<&str> = s.registry.iter().map(|a| a.name.as_ref()).collect();
+    assert_eq!(names, ["obeya", "sample"]);
+    let a = s.registry.spec("sample").expect("the entry registers it");
+    assert_eq!(a.repo, "acme/sample-annex");
+    assert_eq!(a.program, "tehas-sample");
+    assert_eq!(a.plant, annex::Plant::Own);
+    assert_eq!(a.key_env, "INDUSTRY_ANNEX_SAMPLE_KEY");
+    for (what, is, want) in [
+        ("user", &a.user, "tehas-sample"),
+        ("state", &a.state, "/var/lib/tehas-sample"),
+        ("settings_dir", &a.settings_dir, "/etc/tehas-sample"),
+        ("config", &a.config, "/etc/tehas-sample/config.json"),
+        ("secrets", &a.secrets, "/etc/tehas-sample/secrets"),
+        ("key_file", &a.key_file, "/etc/tehas-sample/key.env"),
+        ("unit", &a.unit, "tehas-sample.service"),
+        (
+            "drop_ins",
+            &a.drop_ins,
+            "/etc/systemd/system/tehas-sample.service.d",
+        ),
+        ("served_route", &a.served_route, "/annex/sample/serves"),
+    ] {
+        assert_eq!(is, want, "{what}");
+    }
+    assert_eq!(
+        annex::registered(&s, "sample").map(|a| a.url.as_str()),
+        Some("https://sample.acme.test")
+    );
+}
+
+/// The folders, the unit and the user come from the annex's name, never from
+/// `program`, so a program named without `tehas-` moves none of them.
+#[test]
+fn an_annexs_program_may_be_its_bare_name() {
+    let s = entry_repo(&SAMPLE.replace("\"tehas-sample\"", "\"sample\""))
+        .load()
+        .expect("the bare name is the annex's own");
+    let a = s.registry.spec("sample").unwrap();
+    assert_eq!(a.program, "sample");
+    assert_eq!(a.unit, "tehas-sample.service");
+    assert_eq!(a.user, "tehas-sample");
+}
+
+/// `program` names a file industry installs, so it is the annex's own name,
+/// with or without `tehas-`, and nothing else.
+#[test]
+fn an_annexs_program_is_named_for_the_annex() {
+    for bad in [
+        "",
+        "bash",
+        "tehas-obeya",
+        "industry",
+        "../sample",
+        "sample/x",
+        "/bin/sample",
+        "tehas-sample.service",
+        "Sample",
+        "sample ",
+        "-sample",
+        "tehas-sample-2",
+    ] {
+        let repo = entry_repo(&SAMPLE.replace("\"tehas-sample\"", &format!("{bad:?}")));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: annex \"sample\" program {bad:?} is not the annex's own: \
+                 sample or tehas-sample"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_annexs_repo_is_an_owner_and_a_name() {
+    for bad in [
+        "",
+        "sample",
+        "acme/",
+        "/sample",
+        "acme/sample/x",
+        "../sample",
+        "acme/..",
+        "-acme/sample",
+        "https://github.com/acme/sample",
+        "acme/sam ple",
+    ] {
+        let repo = entry_repo(&SAMPLE.replace("\"acme/sample-annex\"", &format!("{bad:?}")));
+        refused(
+            &repo,
+            &format!("industry.toml: annex \"sample\" repo {bad:?} is not owner/repo"),
+        );
+    }
+}
+
+/// An entry with one of the two is refused for the other; an entry with
+/// neither names an annex industry does not know, as before, and is told
+/// what would register it.
+#[test]
+fn an_annex_needs_both_its_repo_and_its_program() {
+    let without = |line: &str| {
+        let text: String = SAMPLE
+            .split_inclusive('\n')
+            .filter(|l| !l.starts_with(line))
+            .collect();
+        entry_repo(&text)
+    };
+    refused(
+        &without("repo"),
+        "industry.toml: [annex.sample] needs repo: owner/repo, where its releases are",
+    );
+    refused(
+        &without("program"),
+        "industry.toml: [annex.sample] needs program: sample or tehas-sample",
+    );
+    let neither = entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\n");
+    refused(
+        &neither,
+        "annex sample is not an annex industry knows; the registry holds obeya",
+    );
+    refused(
+        &neither,
+        "[annex.sample] with its repo and program registers it",
+    );
+}
+
+/// Obeya is the code's own entry: settings that say where it comes from are
+/// refused, not ignored.
+#[test]
+fn obeyas_entry_takes_no_repo_and_no_program() {
+    for key in ["repo = \"acme/obeya\"", "program = \"obeya\""] {
+        refused(
+            &annex_repo("https://obeya.acme.test", &format!("{key}\n")),
+            "unknown field",
+        );
+    }
+}
+
+/// A registered annex's container and view site are names on the same host
+/// as the factories': no project may hold either one.
+#[test]
+fn a_project_may_not_share_a_name_with_an_annex() {
+    for name in ["sample", "sample-view"] {
+        let repo = entry_repo(SAMPLE);
+        repo.factory(name);
+        refused(
+            &repo,
+            &format!("factories/{name}: {name}.<domain> is annex sample's name"),
+        );
+        // Without the entry the name is a project's to take.
+        let repo = Repo::new();
+        repo.factory(name);
+        repo.load().expect("no annex holds the name");
+    }
+}
+
+/// A project refused for another fault still holds its name.
+#[test]
+fn a_refused_projects_name_is_still_taken() {
+    let repo = entry_repo(SAMPLE);
+    repo.factory("sample");
+    repo.write("factories/sample/factory.toml", "nonsense = 1\n");
+    refused(
+        &repo,
+        "factories/sample: sample.<domain> is annex sample's name",
+    );
+}
+
+/// One annex may not be named as another's view site, nor as a container of
+/// industry's own, and a name leaves room for `tehas-` in a user's 32
+/// characters.
+#[test]
+fn an_annexs_name_is_its_own_on_the_host() {
+    let named = |name: &str| SAMPLE.replace("sample", name);
+    refused(
+        &entry_repo(&format!("{SAMPLE}{}", named("sample-view"))),
+        "industry.toml: annex \"sample-view\" is named as annex sample's view site",
+    );
+    refused(
+        &entry_repo(&named("obeya-view")),
+        "obeya-view.<domain> is industry's own name",
+    );
+    refused(
+        &entry_repo(&named("workshop")),
+        "industry.toml: annex \"workshop\" is named as industry's own container",
+    );
+    let longest = "a".repeat(26);
+    entry_repo(&named(&longest))
+        .load()
+        .expect("26 characters fit");
+    refused(
+        &entry_repo(&named(&"a".repeat(27))),
+        "is longer than 26 characters",
+    );
+}
+
+/// The plant's own table of an annex industry has no reader for is handed on
+/// as written, and is refused over its size.
+#[test]
+fn an_annexs_plant_table_is_handed_on_and_bounded() {
+    let with = |plant: &str| entry_repo(&format!("{SAMPLE}\n[annex.sample.plant]\n{plant}"));
+    let s = with("depth = 3\nwords = [\"a\", \"b\"]\n[annex.sample.plant.deep]\non = true\n")
+        .load()
+        .expect("industry reads none of it");
+    let plant = annex::registered(&s, "sample")
+        .and_then(|a| a.plant.clone())
+        .expect("the table is kept");
+    let want: toml::Table = "depth = 3\nwords = [\"a\", \"b\"]\n[deep]\non = true\n"
+        .parse()
+        .unwrap();
+    assert_eq!(plant, want);
+    let s = entry_repo(SAMPLE).load().unwrap();
+    assert_eq!(annex::registered(&s, "sample").unwrap().plant, None);
+    with(&format!("text = \"{}\"\n", "x".repeat(16_000)))
+        .load()
+        .expect("under 16 KiB");
+    refused(
+        &with(&format!("text = \"{}\"\n", "x".repeat(16 * 1024))),
+        "industry.toml: [annex.sample.plant] is over 16 KiB",
+    );
+}
+
+/// A factory's list may name an annex the settings register, and the text
+/// alone gives its pin.
+#[test]
+fn a_registered_annex_is_listed_and_pinned_like_obeya() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let text = format!(
+        "{}{SAMPLE}\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
+        text.replace(
+            "pool = \"main\"\n",
+            "pool = \"main\"\nannexes = [\"sample\"]\n",
+        )
+    );
+    repo.write("industry.toml", &text);
+    repo.write(
+        "sample.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let s = repo.load().expect("the list names a registered annex");
+    assert_eq!(annex::listed(&s, "acme-web"), ["sample"]);
+    assert_eq!(
+        annex::pins(&text).unwrap().into_iter().collect::<Vec<_>>(),
+        [("sample".to_owned(), "v0.1.0".to_owned())]
+    );
+}
+
 #[test]
 fn an_annex_url_must_be_an_origin() {
     refused(
