@@ -1679,9 +1679,11 @@ cleared. Read the output, fix the cause, and run `industry factory upgrade
 `tehas setup` that stopped) is set up again by that run, which then
 undrains it. If the factory is right as it is, run `industry factory
 undrain <project>`. One failure undrains the factory itself: on the way back
-to 2.1, a `tehas update` that ends without switching anything, unless it stops
-with exit 78 for you to act first or the factory was drained before. The error
-then says that the factory still runs its 2.2 release.
+to 2.1, a `tehas update` that ends by itself without switching anything, unless
+it stops with exit 78 for you to act first or the factory was drained before.
+The error then says that the factory still runs its 2.2 release. An update cut
+off by its time limit or a signal may have stopped halfway, so the factory
+stays drained.
 
 **The upgrade stops on a component that `install.sh --check` reports as
 DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's

@@ -7525,13 +7525,19 @@ const BACK_TO_TWO_ONE: &str = "v2.1.8";
 /// The factory's `tehas update --to <to>` ends with `code` and its line
 /// `said`, and switches nothing: the factory goes on reporting `from`.
 fn update_ends_on(f: &Fake, from: &str, to: &str, code: i32, said: &'static str) {
+    update_ends_as(f, from, to, Ended::Exit(code), said);
+}
+
+/// [`update_ends_on`], the update ending as `ended`.
+fn update_ends_as(f: &Fake, from: &str, to: &str, ended: Ended, said: &'static str) {
     f.answer("tehas@a api --json", &[api(from)]);
     let up = update_cmd(to);
     f.port().guest(move |_, run, _, _| {
         let update = run.cmd.program() == "bash" && run.cmd.args().join(" ").contains(&up);
         update.then(|| Ran {
             said: said.to_owned(),
-            ..ran(code, b"")
+            ended,
+            ..ran(1, b"")
         })
     });
 }
@@ -7781,6 +7787,41 @@ async fn a_way_back_whose_update_stops_for_a_person_stays_drained() {
         "never undrained: {:#?}",
         u.calls
     );
+}
+
+/// The same way back, whose update is cut off by its time limit or a
+/// signal: it did not end by itself, so it may have stopped halfway, and the
+/// factory stays drained under the upgrade's mark though it still reports
+/// the release it ran.
+#[tokio::test]
+async fn a_way_back_whose_update_is_cut_off_stays_drained() {
+    for (ended, words) in [
+        (Ended::GuestLimit, "ended by its limit"),
+        (Ended::Signal, "ended by a signal"),
+    ] {
+        let u = upgraded_with_the_pair_taken_out(
+            ON_TWO_TWO,
+            BACK_TO_TWO_ONE,
+            Some(&upstream_block()),
+            |f| update_ends_as(f, ON_TWO_TWO, BACK_TO_TWO_ONE, ended, ""),
+            |_| {},
+        )
+        .await;
+        assert_eq!(u.code, 1, "{}", u.e);
+        assert!(u.e.contains(words), "{}", u.e);
+        assert!(
+            u.e.contains("the factory stays drained until an upgrade succeeds"),
+            "{}",
+            u.e
+        );
+        assert!(!u.e.contains("nothing was switched"), "{}", u.e);
+        assert!(
+            !u.calls.iter().any(|c| c.contains("tehas@a limit clear")),
+            "never undrained: {:#?}",
+            u.calls
+        );
+        assert!(u.marked);
+    }
 }
 
 /// An update of a 2.2 release back below the 2.2 line that switches the

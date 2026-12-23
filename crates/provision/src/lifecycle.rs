@@ -1123,8 +1123,8 @@ pub fn project_record<R: Runner>(
 /// drained before the upgrade stays drained. Any failure leaves it drained,
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
 /// succeeds clears that drain. One failure does not: on the way back below
-/// the 2.2 line, a `tehas update` that fails with no stop for a person and
-/// leaves the factory on the release it ran clears the drain that upgrade
+/// the 2.2 line, a `tehas update` that ends by itself, with no stop for a
+/// person, and leaves the factory on the release it ran clears the drain that upgrade
 /// took (tehas-app/tehas-industry#3190). A factory at its tag with that mark
 /// on did not finish its upgrade; the mark is no proof that an update of the tag ever
 /// exited 0, so the next upgrade runs the install again before it undrains,
@@ -2031,7 +2031,9 @@ async fn move_at<R: Runner, B: Backend>(
             // the first read of the code host after the drain, and it reads
             // through the upstream the factory's root still names. A read
             // that fails there switches nothing, so the factory is not left
-            // drained for it. tehas's 78 is a stop a person acts on first,
+            // drained for it. An update cut off by its time limit or a
+            // signal did not end by itself: it may have stopped halfway, so
+            // it keeps the drain. tehas's 78 is a stop a person acts on first,
             // the store's way back and root's step among them, and keeps the
             // drain those steps are taken under. So does a drain that stood
             // before this run: a person's is theirs, and an earlier
@@ -2039,7 +2041,7 @@ async fn move_at<R: Runner, B: Backend>(
             if way_back
                 && !no_drain
                 && before == Held::No
-                && ran.ended != Ended::Exit(PERSON_ACTS_FIRST)
+                && matches!(ran.ended, Ended::Exit(c) if c != PERSON_ACTS_FIRST)
                 && let Some(from) = from.as_deref()
                 && matches!(installed_tag(backend, name).await, Ok(Some(now)) if now == from)
             {
