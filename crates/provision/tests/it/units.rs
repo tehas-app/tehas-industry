@@ -208,3 +208,24 @@ fn every_file_of_deploy_system_is_written() {
     }
     assert_eq!(seen, written.len(), "{written:?}");
 }
+
+/// An annex the settings register keeps its releases in a folder no other
+/// part of industry has, whatever its name: one named `gate` or `upgrade`
+/// has neither the gate user's home nor root's upgrade folder (#3223).
+/// Obeya's folder is where it was.
+#[test]
+fn an_annexs_releases_are_in_a_folder_of_its_own() {
+    let l = provision::layout::Layout::under(std::path::Path::new("/r"));
+    for name in ["gate", "upgrade", "sample"] {
+        let at = l.annex_releases(name);
+        assert_eq!(
+            at,
+            std::path::Path::new("/r/var/lib").join(format!("industry-annex-{name}"))
+        );
+        assert!(at != l.gate_home() && at != l.upgrade(), "{name}");
+    }
+    assert_eq!(
+        l.annex_releases(settings::view::annex::NAME),
+        std::path::Path::new("/r/var/lib/industry-obeya")
+    );
+}

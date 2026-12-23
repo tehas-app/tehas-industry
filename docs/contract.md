@@ -1384,6 +1384,19 @@ generator's `NOT_PUBLIC` as building.
   the files change. The two settings stay building with the listener (the
   generator's `NOT_PUBLIC`).
 
+- An annex registered by settings (#3223): an `[annex.<name>]` entry with
+  `repo` (`owner/repo`) registers an annex industry has no entry of its own
+  for. `program` is `<name>`, the default, `tehas-<name>` or `<name>-<word>`,
+  never `<name>-view` nor another annex's name or program, and at most 64
+  characters. A name starts with a letter, is at most 26 characters and is
+  none of industry's own names nor a project's `<project>-host`, and no
+  project may be named `<name>` or `<name>-view`. The `url` is on a host of
+  its own: not the landing site's, a dashboard's or another annex's. The `[annex.<name>.plant]` table of such an
+  annex is its own: industry hands it on unread and refuses one over 16 KiB.
+  Obeya's entry stays industry's own and takes neither key. Until industry
+  runs such an annex (#3182), `industry settings check` and `industry annex
+  apply` refuse it with 78 before anything of the host is touched; with no
+  name the apply then refuses the whole run and says which name still works.
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
   /plugin/<name>/<path>` with the annex's embedded plugin files when the
@@ -3675,11 +3688,13 @@ runs Obeya, whose path is "Obeya from 2.0".
 The command that makes Obeya's container, or brings it up to date, is
 `industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
 item 10): with `obeya`, Obeya's; with no name, every annex industry
-knows, which is Obeya alone. It does what `industry obeya create` did,
+knows. It does what `industry obeya create` did,
 step for step, with the same flags and exits. A name the registry does
 not hold exits 78 with the registry's sentence, `annex <name> is not an
-annex industry knows; the registry holds obeya`, before the settings are
-read. 2.0's `industry obeya create` and `industry obeya` are no command:
+annex industry knows; the registry holds obeya`. In 2.1 and 2.2 that came
+before the settings were read; since 2.3 the settings may register an annex
+(#3223), so any name but Obeya's is refused after they are read, and settings
+that do not load are said instead. 2.0's `industry obeya create` and `industry obeya` are no command:
 each exits 64 with the usage and runs nothing. On a host init set up,
 `sudo industry annex apply [NAME]` runs it as root with millwright's
 layer, as `obeya create` ran. The refusal of a missing

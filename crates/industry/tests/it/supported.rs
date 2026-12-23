@@ -500,6 +500,35 @@ fn settings_check_refuses_obeyas_vipune_memory() {
     assert!(!said.contains("the settings are good"), "{said}");
 }
 
+/// An annex the settings register loads, and the check refuses it in plain
+/// words while industry cannot run it (#3223). A name with no entry in the
+/// code, and none of the two keys, is refused by the load.
+#[test]
+fn settings_check_refuses_an_annex_industry_cannot_run_yet() {
+    let d = TestDir::new("industry-check-annex");
+    let repo = d.path().join("settings");
+    copy_example(&repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let with = |keys: &str| {
+        let entry = format!("\n[annex.sample]\nurl = \"https://sample.example.org\"\n{keys}");
+        std::fs::write(&toml, format!("{text}{entry}")).unwrap();
+        check(&repo)
+    };
+    let sentence = "industry.toml: [annex.sample] is registered, but this industry runs no annex \
+                    but obeya yet (tehas-app/tehas-industry#3182); take the entry out";
+    let (code, said) = with("repo = \"example-org/sample\"\nprogram = \"tehas-sample\"\n");
+    assert_eq!(code, Some(78), "{said}");
+    assert_eq!(said.matches(sentence).count(), 1, "{said}");
+    let (code, said) = with("");
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains("annex sample is not an annex industry knows"),
+        "{said}"
+    );
+    assert!(!said.contains(sentence), "{said}");
+}
+
 /// `settings check` says the upstream a factory is given for the gateway's
 /// adapter listener, its name and port and the pins of the current and
 /// the next certificate, as the two lines of instance.env (#1773).

@@ -91,7 +91,7 @@ pub fn config_json(o: &Obeya, pair: annex::Pair<'_>) -> Result<String, Stop> {
 /// front until an Obeya that builds it (tehas-app/tehas-annex-obeya#571,
 /// tehas-industry#2479). None for any other memory, or with no
 /// `[annex.obeya]`.
-pub fn memory_refused(s: &Settings) -> Option<String> {
+pub(crate) fn memory_refused(s: &Settings) -> Option<String> {
     let o = Obeya::of(s)?;
     (o.section.memory == settings::view::Memory::Vipune).then(|| {
         format!(

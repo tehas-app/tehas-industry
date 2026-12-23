@@ -189,7 +189,7 @@
 //!
 //! The annexes are optional too: plants of ours that industry includes,
 //! each an `[annex.<name>]` entry (epic #2155, [`view::annex`]). Obeya is
-//! the one industry knows, and the one it runs (tehas-obeya's spec
+//! the one industry has its own entry for, and the one it runs (tehas-obeya's spec
 //! `2026-11-18-obeya.md`). Its entry is needed once Obeya is on for any
 //! factory: it needs `[workshop]` and `[gateway]`, shares millwright's pool,
 //! and the workshop then needs its key in industry's secrets.
@@ -216,7 +216,21 @@
 //! pool = "main"                  # the gateway pool of its model calls
 //! attachments = false            # optional, this is the default
 //! memory = "local"               # optional, "local" (the default); "vipune" is refused until an Obeya builds it
+//!
+//! [annex.sample]                 # an annex industry has no entry of its own for
+//! repo = "example-org/sample"    # needed: owner/repo, where its releases are
+//! program = "tehas-sample"       # optional: the program they hold; sample is the default, and
+//!                                # tehas-sample or sample-<word> may be written
+//! url = "http://sample.tehas"    # and the rest as Obeya's
+//!
+//! [annex.sample.plant]           # optional: its own settings, handed on unread, at most 16 KiB
+//! depth = 3
 //! ```
+//!
+//! An annex is registered by its `repo` (#3223); its folders,
+//! unit, user and key follow from its name, which no project may share, nor
+//! `<name>-view`. Industry does not run one yet (#3182): the settings check
+//! and `industry annex apply` refuse it, and say so.
 //!
 //! Obeya is released from its own repository, signed with its own key.
 //! `[annex.obeya.release]` pins the tag and names the public key's file, a
@@ -617,7 +631,7 @@ pub fn workshop_files<'a>(
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub backend: Backend,
     pub pools: BTreeMap<String, Pool>,
@@ -2457,6 +2471,7 @@ struct IndustryFile {
     /// The annex registry, `[annex.<name>]` (epic #2155 item 2), keyed by
     /// the written name; `annex_registry` reads and checks it.
     #[serde(default)]
+    #[serde(deserialize_with = "annex_files")]
     annex: BTreeMap<String, AnnexFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
@@ -2657,6 +2672,11 @@ struct LimitsFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnnexFile {
+    /// Where the annex's releases are, which registers an annex industry's
+    /// code does not name, and the program they hold where it is not the
+    /// annex's name (#3223).
+    repo: Option<String>,
+    program: Option<String>,
     url: String,
     /// Where the plant listens in the container industry runs it in
     /// (#2263): any plant industry runs has one.
@@ -2667,6 +2687,68 @@ struct AnnexFile {
     release: Option<AnnexReleaseFile>,
     /// `[annex.<name>.plant]`, the plant's own settings (#2263).
     plant: Option<PlantFile>,
+    /// The same table of an annex the settings register, as written.
+    #[serde(skip)]
+    own_plant: Option<toml::Table>,
+}
+
+/// An `[annex.<name>]` entry the code has no entry for: [`AnnexFile`]'s
+/// keys, with a plant table industry does not read (#3223).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnAnnexFile {
+    repo: Option<String>,
+    program: Option<String>,
+    url: String,
+    listen: Option<String>,
+    #[serde(default)]
+    grants: Vec<String>,
+    limits: Option<LimitsFile>,
+    release: Option<AnnexReleaseFile>,
+    plant: Option<toml::Table>,
+}
+
+/// The `[annex.<name>]` entries, each read by the shape its name calls for:
+/// a built-in annex's plant table has a reader, another's is kept as it is.
+fn annex_files<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, AnnexFile>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = BTreeMap<String, AnnexFile>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<BTreeMap<String, AnnexFile>, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                let entry = if view::annex::spec(&name).is_some() {
+                    map.next_value::<AnnexFile>()?
+                } else {
+                    let a = map.next_value::<OwnAnnexFile>()?;
+                    AnnexFile {
+                        repo: a.repo,
+                        program: a.program,
+                        url: a.url,
+                        listen: a.listen,
+                        grants: a.grants,
+                        limits: a.limits,
+                        release: a.release,
+                        plant: None,
+                        own_plant: a.plant,
+                    }
+                };
+                out.insert(name, entry);
+            }
+            Ok(out)
+        }
+    }
+    from.deserialize_map(Entries)
 }
 
 /// `[annex.<name>.plant]`: the settings a plant reads, which industry
@@ -4565,7 +4647,25 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
-    let registry = view::annex::Registry::default();
+    let (registry, unregistered) = view::annex::Registry::of(&file.annex);
+    problems.extend(unregistered);
+    // A registered annex's container and view site are names on the host the
+    // factories' are on, a refused factory's too. A built-in annex's are
+    // refused where the factories are read.
+    for name in factories.keys().chain(refused.keys()) {
+        if let Some(a) = registry.holds(name) {
+            problems.push(format!(
+                "factories/{name}: {name}.<domain> is annex {}'s name; pick another project name",
+                a.name
+            ));
+        }
+        let site = format!("{name}{HOST_LABEL}");
+        if registry.spec(&site).is_some() {
+            problems.push(format!(
+                "industry.toml: annex {site:?} is named as factory {name}'s host site; pick another"
+            ));
+        }
+    }
     let (annexes, obeya) = annex_registry(
         &registry,
         file.annex,
@@ -4621,6 +4721,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
+    problems.extend(shared_annex_hosts(
+        &registry,
+        &annexes,
+        workshop.as_ref().and_then(|w| w.url.as_deref()),
+        &factories,
+    ));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk = disk(file.disk.unwrap_or_default(), &mut problems);
     let sandbox = match file.sandbox {
@@ -6941,7 +7047,16 @@ fn annex_registry(
     let mut obeya_section = None;
     for (name, a) in file {
         if let Some(why) = registry.refused(&name) {
-            problems.push(format!("industry.toml: {why}"));
+            // An entry with either key has its own sentence already.
+            if a.repo.is_none() && a.program.is_none() {
+                problems.push(format!("industry.toml: {why}"));
+                if is_name(&name) {
+                    problems.push(format!(
+                        "industry.toml: {} with its repo, owner/repo, registers it",
+                        view::annex::section(&name, None)
+                    ));
+                }
+            }
             continue;
         }
         let start = problems.len();
@@ -7006,10 +7121,11 @@ fn annex_registry(
             grants: a.grants,
             release,
             limits,
+            plant: a.own_plant,
         };
         // One checker per plant's own settings: the registry entry says
-        // whose plant this annex is, and an annex whose entry reads no
-        // plant table refuses one (#2527 A2).
+        // whose plant this annex is (#2527 A2). The table of an annex the
+        // settings register is kept unread, up to its size (#3223).
         match registry.spec(&name).map(|s| s.plant) {
             Some(view::annex::Plant::Obeya) => {
                 let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
@@ -7017,18 +7133,65 @@ fn annex_registry(
                     obeya_section = section;
                 }
             }
-            _ => {
-                if a.plant.is_some() {
-                    problems.push(format!(
-                        "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
-                        view::annex::section(&name, Some(view::annex::PLANT))
-                    ));
-                }
+            Some(view::annex::Plant::Own) => {
+                problems.extend(
+                    entry
+                        .plant
+                        .as_ref()
+                        .and_then(|p| view::annex::plant_too_large(&name, p)),
+                );
             }
+            None => {}
         }
         out.insert(name, entry);
     }
     (out, obeya_section)
+}
+
+/// Each annex the settings register whose url is on a host that is not its
+/// own: the landing site's, a dashboard's or another annex's. Cookies go by
+/// host, and what is asked of one site would be answered by the other.
+/// Obeya's own url is checked where its section is.
+fn shared_annex_hosts(
+    registry: &view::annex::Registry,
+    annexes: &BTreeMap<String, view::annex::Annex>,
+    landing: Option<&str>,
+    factories: &BTreeMap<String, Factory>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, a) in annexes {
+        if registry.spec(name).map(|s| s.plant) != Some(view::annex::Plant::Own) {
+            continue;
+        }
+        // A url with no host is refused where the entry is read.
+        let Some(host) = origin_host(&a.url) else {
+            continue;
+        };
+        let sites = landing
+            .map(str::to_owned)
+            .into_iter()
+            .chain(
+                factories
+                    .keys()
+                    .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
+            )
+            .chain(
+                annexes
+                    .iter()
+                    .filter(|(other, _)| *other != name)
+                    .map(|(_, b)| b.url.clone()),
+            );
+        if let Some(other) = sites
+            .into_iter()
+            .find(|other| origin_host(other) == Some(host))
+        {
+            out.push(format!(
+                "industry.toml: annex {name:?} url {:?} is on the host of {other:?}; an annex needs a host of its own",
+                a.url
+            ));
+        }
+    }
+    out
 }
 
 /// A `[annex.<name>.limits]` over the defaults: the two fields, each
