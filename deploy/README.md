@@ -1264,7 +1264,10 @@ cycles, create it, then undrain it with `sudo industry factory undrain
 <project>`. A factory held by a limit a person set until cleared, or by
 one in a state industry does not know, is never drained by the create: it
 stops as `factory drain` does, and the limit stays. A create that restarts
-nothing, and a machine with no instance yet, are not asked about a drain. `factory upgrade --no-drain` runs no root
+nothing, and a machine with no instance yet, are not asked about a drain.
+Nor is a machine that was stopped with `incus stop`, whose cycles the
+restart can end: start it and drain the factory first
+(tehas-app/tehas-industry#3219). `factory upgrade --no-drain` runs no root
 step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
