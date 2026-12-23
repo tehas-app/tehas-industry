@@ -377,6 +377,15 @@ fn applied(r: &Recipe) -> String {
     format!("{}.applied", r.state)
 }
 
+/// Whether the container of `on` answers that it has `address`.
+pub(crate) fn found_at<R: Runner>(run: &R, on: Service, address: Ipv4Addr) -> bool {
+    let want = address.to_string();
+    root(&["hostname", "-I"])
+        .ok()
+        .and_then(|ask| machine::asked(run, on, &ask))
+        .is_some_and(|has| has.split_whitespace().any(|a| a == want))
+}
+
 /// Refused unless the container is at `address`, filtered there: Caddy lets
 /// that one into the workshop, and nothing else.
 fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<(), Stop> {
@@ -396,15 +405,10 @@ fn check_address<R: Runner>(r: &Recipe, run: &R, address: Ipv4Addr) -> Result<()
             r.container_words
         )));
     }
-    let hostname = root(&["hostname", "-I"]).map_err(Stop::Failed)?;
-    let has = machine::asked(run, r.service, &hostname);
-    let want = address.to_string();
-    if has
-        .as_deref()
-        .is_some_and(|h| h.split_whitespace().any(|a| a == want))
-    {
+    if found_at(run, r.service, address) {
         return Ok(());
     }
+    let want = address.to_string();
     Err(Stop::Failed(format!(
         "{} is not at {want}, the address Caddy knows it by. \
          Nothing else on the bridge may hold it: then restart it with incus restart \

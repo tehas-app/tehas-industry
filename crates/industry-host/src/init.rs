@@ -300,9 +300,10 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-        let sites = settings::view::Sites::of(s, bridge.0);
-        names::apply(r, l, domain, bridge, &sites, say).map_err(Stop::Failed)?;
+        names::write(r, l, domain, s, say).map_err(|e| match e {
+            service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
+            service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
+        })?;
     } else if !s.developers.is_empty() {
         say(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",

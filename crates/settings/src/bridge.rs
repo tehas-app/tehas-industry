@@ -30,7 +30,9 @@ pub(crate) fn bridge_at(listen: Option<SocketAddr>) -> Result<(Ipv4Addr, u8), St
 /// bridge's. Fixed by the settings, so `init` names it to Caddy before its
 /// container exists, and `annex apply` pins it on the container's network
 /// device. Caddy lets this one address reach the workshop's
-/// `/annex/obeya/*`, and shuts every other site to it.
+/// `/annex/obeya/*`, and shuts every other site to it. The 16 addresses
+/// below it, the bridge's own left out, are the slots' of the annexes the
+/// settings register (#3224; service-containers' `names`).
 pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[2]
 }

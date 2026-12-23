@@ -190,6 +190,18 @@ incus exec obeya -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<su
 incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/annex/obeya/who
 ```
 
+An annex the settings register gets the same from its entry: a site,
+`<annex>.<suffix>`, an address on the bridge from its `slot`, and an
+exception for that address on `/annex/<annex>/` alone. Every other site
+answers the address with 403, whichever machine has it, another annex's site
+too. Each time `init` or another command writes the names, it asks the host:
+the exception is written only when the annex's container runs, has that
+address, and is isolated, pinned and filtered there. Where it is not so, the
+exception is left out, or taken out, and that is said. Nothing asks between
+those runs: after removing such a container by hand, run `init`. The rule is
+about an address; what an annex may do at the workshop, its key decides.
+Industry does not run such an annex yet (tehas-app/tehas-industry#3224).
+
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
 bridge there and sends ticket links on to the host site, with no session

@@ -2502,11 +2502,7 @@ pub(crate) fn names_again<R: Runner>(
     else {
         return Ok(());
     };
-    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let sites = settings::view::Sites::of(s, bridge.0);
-    crate::names::apply(r, l, &domain, bridge, &sites, say)
-        .map(|_| ())
-        .map_err(Stop::Failed)
+    crate::names::write(r, l, &domain, s, say).map(|_| ())
 }
 
 const WORKSHOP: [(&str, &str); 7] = [
