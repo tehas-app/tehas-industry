@@ -21,9 +21,6 @@
 //! or none, fails.
 //!
 //! What no case here reaches, and why:
-//! - a ticket card's "no merged pull request": the card rule gives a rate
-//!   only to a card with changed lines;
-//! - the Achievements panel of no factory: the router always names one;
 //! - in the Markdown, the depth limit of marks inside marks, since a mark
 //!   cannot hold itself and there are fewer kinds than the limit, and the
 //!   link found inside a link's text, since that text ends at the first `]`
@@ -64,10 +61,8 @@ use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::{Act, Card, Cards, Closed, Known, Store};
+use workshop_sync::{Act, Known, Store};
 
-use crate::achievements_panel::history_lines;
-use crate::ports_fake::{closed_by, closed_items};
 use crate::route_snapshots::{hand_off, raw, take_hand_off};
 use crate::support::{FACTORY as WEB, OFF as API, Quiet, REPO};
 
@@ -260,11 +255,6 @@ async fn every_file_is_served_as_frozen() {
     }
 }
 
-#[test]
-fn the_cards_are_built_as_frozen() {
-    same("cards", &cards_built());
-}
-
 /// Whether `path` is one of [`ADDED`], under its plain name or its hashed one.
 fn added(path: &str) -> bool {
     ADDED.iter().any(|name| {
@@ -318,7 +308,6 @@ async fn dump_the_frozen_pages() {
     let v = json!({
         "pages": pages_drawn().await.0,
         "assets": assets_served(paths_written()).await,
-        "cards": cards_built(),
     });
     let text = serde_json::to_string_pretty(&v).unwrap();
     std::fs::write(file(), format!("{text}\n")).unwrap();
@@ -533,11 +522,9 @@ impl Rig {
     async fn panels(&self, d: &mut Drawn, name: &str, path: &str) {
         let (_, text) = self.ask(INDUSTRY, path, self.cookie.as_deref()).await;
         let mut rest: Value = serde_json::from_str(&text).unwrap();
-        for panel in ["achievements", "panel"] {
-            if let Some(html) = rest.as_object_mut().unwrap().remove(panel) {
-                let name = format!("{path} {panel}, {name}");
-                d.put(&name, json!({}), html.as_str().unwrap());
-            }
+        if let Some(html) = rest.as_object_mut().unwrap().remove("panel") {
+            let name = format!("{path} panel, {name}");
+            d.put(&name, json!({}), html.as_str().unwrap());
         }
         if rest != json!({}) {
             d.put(&format!("{path} beside the panel, {name}"), rest, "");
@@ -587,7 +574,7 @@ async fn pages_drawn() -> Drawn {
     not_read(&mut d).await;
     statuses(&mut d).await;
     token_use(&mut d).await;
-    finished(&mut d).await;
+    fewer(&mut d).await;
     each_page(&mut d);
     ticket_parts(&mut d);
     markdown_drawn(&mut d);
@@ -604,17 +591,6 @@ async fn signed_in(d: &mut Drawn) {
     app.set_usage(serde_json::from_value(full_usage()).unwrap(), NOW - 20)
         .unwrap();
     app.board().set_activity(acts());
-    let (closed, lines) = (full_closed(), full_lines());
-    for (f, issues) in &closed {
-        let items = closed_items(issues.as_array().unwrap());
-        app.board()
-            .closed_read(f, Closed::read(items, NOW - 8 * DAY), NOW - 8 * MIN);
-    }
-    for (f, runs) in &lines {
-        let runs = runs.as_array();
-        let read = history_lines(runs.cloned().unwrap_or_default(), runs.is_none());
-        app.board().history_read(f, read, NOW - 9 * MIN);
-    }
     app.obeya_with(
         ObeyaAccess::new("http://obeya.tehas".into(), "obeya-key-not-real".into())
             .with_factories([WEB.to_owned()]),
@@ -675,9 +651,6 @@ async fn not_read(d: &mut Drawn) {
     r.app.set_known(known());
     r.app.board().usage_failed();
     r.app.board().activity_failed(format!("no memory: {BAD}"));
-    r.app
-        .board()
-        .closed_failed(WEB, "no answer".to_owned(), NOW - MIN);
     r.landing(d, "every first read failed").await;
     r.page(d, "factory, nothing read", INDUSTRY, "/factory/acme-web")
         .await;
@@ -862,56 +835,16 @@ async fn token_use(d: &mut Drawn) {
     d.put("landing, with a live line", record, &html);
 }
 
-/// The Achievements panel past its limits, after a failed read and with the
-/// history switched off.
-async fn finished(d: &mut Drawn) {
-    let closed = |r: &Rig, f: &str, issues: &[Value]| {
-        let read = Closed::read(closed_items(issues), NOW - 8 * DAY);
-        r.app.board().closed_read(f, read, NOW - DAY);
-    };
-    let done = |from: u64, n: u64, labels: &[&str]| -> Vec<Value> {
-        (from..from + n)
-            .map(|i| issue(i, "Done", "", NOW - DAY - i as i64, labels, &[], None))
-            .collect()
-    };
-
-    // 24 cards and a line for the rest; 24 cards and none left.
+/// A landing page whose activity did not read after it once did, and one of
+/// a single factory, which has no switch between factories.
+async fn fewer(d: &mut Drawn) {
     let r = Rig::new(false).await;
     r.app.set_known(known());
-    let mut many = done(100, 26, &[]);
-    many.extend(done(200, 25, &["epic"]));
-    closed(&r, WEB, &many);
-    closed(&r, API, &done(300, 24, &[]));
-    for f in [WEB, API] {
-        let path = format!("/factory/{f}/usage.json");
-        r.panels(d, "cards at the limit", &path).await;
-    }
-
-    // Reads that failed after one worked, one card closed since.
-    let r = Rig::new(false).await;
-    r.app.set_known(known());
-    let mut cards = done(1, 1, &[]);
-    cards.push(issue(2, "Since", "", NOW - MIN, &[], &[], None));
-    closed(&r, WEB, &cards);
-    r.app
-        .board()
-        .closed_failed(WEB, format!("{BAD} {}", "x".repeat(120)), NOW - 10 * MIN);
-    r.app
-        .board()
-        .history_failed(API, "the gate did not answer".to_owned(), NOW - 3 * HOUR);
     r.app.board().set_activity(Vec::new());
     r.app.board().activity_failed("locked".to_owned());
     r.landing(d, "the last reads failed").await;
 
-    // No `[archive]`.
     let r = Rig::new(false).await;
-    r.app.set_known(known());
-    r.app.history_off();
-    closed(&r, WEB, &done(1, 2, &[]));
-    closed(&r, API, &done(3, 1, &["epic"]));
-    r.landing(d, "history not set up").await;
-
-    // One factory alone has no switch between factories.
     r.app.set_known(Known {
         factories: [WEB.to_owned()].into(),
         ..Known::default()
@@ -956,7 +889,7 @@ fn each_page(d: &mut Drawn) {
         ("room", pages::room(shell)),
         (
             "factory",
-            pages::factory(ODD, "<i>use</i>", "<i>won</i>", true, shell),
+            pages::factory(ODD, "<i>use</i>", "", true, shell),
         ),
         (
             "factory, no milestones",
@@ -1341,126 +1274,6 @@ fn acts() -> Vec<Act> {
     out
 }
 
-/// A ticket as the closed issues' read gives it, closed at `at`. `pr` is the
-/// lines its merged pull request changed.
-fn issue(
-    n: u64,
-    title: &str,
-    body: &str,
-    at: i64,
-    labels: &[&str],
-    parts: &[u64],
-    pr: Option<u64>,
-) -> Value {
-    let at = when(at);
-    let prs: Vec<Value> = pr
-        .map(|l| json!({"number": n + 1_000, "merged": true, "mergedAt": at, "additions": l, "deletions": 0}))
-        .into_iter()
-        .collect();
-    json!({"__typename": "Issue", "number": n, "title": title, "state": "CLOSED",
-        "stateReason": "COMPLETED", "closedAt": at, "body": body,
-        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
-        "subIssues": {"nodes": parts.iter().map(|p| json!({"number": p})).collect::<Vec<_>>()},
-        "closedByPullRequestsReferences": {"nodes": prs}})
-}
-
-/// A run of `issue` of `seconds`, which ended as `outcome`.
-fn run(kind: &str, issue: u64, seconds: i64, outcome: &str) -> Value {
-    json!({"kind": kind, "issue": issue, "started": when(NOW - DAY - seconds),
-           "ended": when(NOW - DAY), "outcome": outcome})
-}
-
-fn when(at: i64) -> String {
-    let t = chrono::DateTime::from_timestamp(at, 0).unwrap();
-    t.format("%Y-%m-%dT%H:%M:%SZ").to_string()
-}
-
-/// What each factory closed: cards of every medal and rate, an epic counted
-/// by its parts and one by its own lines, and issues no cycle worked on.
-fn full_closed() -> BTreeMap<String, Value> {
-    let web = json!([
-        issue(
-            20,
-            "Checkout rework",
-            "## Why\n\nThe cart and the payment step, together.",
-            NOW - 2 * HOUR,
-            &["epic"],
-            &[21, 22, 90],
-            None
-        ),
-        issue(
-            21,
-            "Cart totals",
-            "Worked out **once**.",
-            NOW - 3 * HOUR,
-            &[],
-            &[],
-            Some(1_234)
-        ),
-        issue(
-            22,
-            BAD,
-            &format!("{BAD} {}", "more words ".repeat(40)),
-            NOW - 50,
-            &[],
-            &[],
-            Some(5)
-        ),
-        issue(23, "One line", "", NOW - 2 * DAY, &[], &[], Some(1)),
-        issue(24, "Took four tries", "", NOW - 3 * DAY, &[], &[], None),
-        issue(25, " ", "", NOW - 4 * DAY, &[], &[], Some(9)),
-        issue(
-            26,
-            "By its own lines",
-            "",
-            NOW - 5 * DAY,
-            &[],
-            &[91],
-            Some(40)
-        ),
-        issue(27, "By hand", "", NOW - DAY, &[], &[], None),
-        issue(28, "By hand too", "", NOW - DAY, &[], &[], None)
-    ]);
-    let api = json!([issue(
-        40,
-        "No history",
-        "Text.",
-        NOW - DAY,
-        &[],
-        &[],
-        Some(3)
-    )]);
-    let plans = json!([issue(50, "By hand", "", NOW - DAY, &[], &[], None)]);
-    [(WEB, web), (API, api), ("plans", plans)]
-        .map(|(f, v)| (f.to_owned(), v))
-        .into()
-}
-
-/// Each factory's history, null for the one that has none.
-fn full_lines() -> BTreeMap<String, Value> {
-    let web = json!([
-        run("plan", 20, 20 * MIN, "done"),
-        run("work", 21, 90 * MIN, "closed"),
-        run("work", 22, HOUR, "failed"),
-        run("work", 22, HOUR, "failed-differently"),
-        run("work", 22, HOUR, "closed"),
-        run("work", 22, HOUR, "merged"),
-        run("work", 22, HOUR, "finished"),
-        run("work", 22, HOUR, "closed"),
-        run("work", 23, HOUR, "failed"),
-        run("work", 23, HOUR, "closed"),
-        run("work", 24, HOUR, "failed"),
-        run("work", 25, 5, "closed"),
-        run("work", 26, 2 * HOUR, "closed"),
-        {"kind": "telemetry-rename", "issue": 22},
-        "no line of history"
-    ]);
-    let plans = json!([run("plan", 51, HOUR, "done")]);
-    [(WEB, web), (API, json!(null)), ("plans", plans)]
-        .map(|(f, v)| (f.to_owned(), v))
-        .into()
-}
-
 /// A ticket's JSON with each stage, each part of the box, each row of the
 /// chat and each entry of the logbook.
 fn full_ticket() -> Value {
@@ -1544,86 +1357,5 @@ fn locked_ticket() -> Value {
         "actions": [{"kind": BAD, "text": BAD, "enabled": false}],
         "chat": [{"kind": "say", "id": 1, "at": NOW, "who": "jules", "text": "hi"}],
         "logbook": [{"kind": BAD, "at": null, "who": "x", "url": "javascript:x", "more": 3}],
-    })
-}
-
-// --- the cards -----------------------------------------------------------------
-
-/// The cards built from the reads of `achievements-panel.json`, and of the
-/// full landing page here, as the Interface's `model::achievements::Cards`
-/// writes them: its drawing tests start from these and not from the rule.
-fn cards_built() -> Map<String, Value> {
-    let f = fixture("achievements-panel.json");
-    let by_factory = |v: &Value| -> BTreeMap<String, Value> {
-        v.as_object().unwrap().clone().into_iter().collect()
-    };
-    let usage = full_usage();
-    let build =
-        |closed: &BTreeMap<String, Value>, lines: &BTreeMap<String, Value>, tokens: &Value| {
-            let issues = closed
-                .iter()
-                .map(|(f, v)| (f.clone(), v.as_array().unwrap().clone()))
-                .collect();
-            let read: BTreeMap<String, _> = lines
-                .iter()
-                .filter_map(|(f, v)| Some((f.clone(), history_lines(v.as_array()?.clone(), false))))
-                .collect();
-            let histories = read.iter().map(|(f, l)| (f.clone(), Some(l))).collect();
-            let tokens = by_factory(tokens)
-                .into_iter()
-                .map(|(f, v)| {
-                    (
-                        f,
-                        workshop_sync::read_tokens(&serde_json::from_value(v).unwrap()),
-                    )
-                })
-                .collect();
-            cards_json(&workshop_sync::cards(
-                &closed_by(&issues),
-                &histories,
-                &tokens,
-                NOW,
-            ))
-        };
-    [
-        (
-            "achievements-panel.json",
-            build(
-                &by_factory(&f["issues"]),
-                &by_factory(&f["lines"]),
-                &f["tokens"],
-            ),
-        ),
-        (
-            "everything read",
-            build(&full_closed(), &full_lines(), &usage["by_issue"]),
-        ),
-    ]
-    .map(|(name, v)| (name.to_owned(), v))
-    .into_iter()
-    .collect()
-}
-
-fn cards_json(c: &Cards) -> Value {
-    let tokens = |t: &Option<workshop_sync::Tokens>| {
-        t.map(|t| json!({"input": t.input, "output": t.output}))
-    };
-    let card = |c: &Card| {
-        json!({"factory": c.factory, "issue": c.issue, "title": c.title,
-            "description": c.description, "closed_at": c.closed_at, "epic": c.epic,
-            "parts": c.parts, "parts_done": c.parts_done, "hours": c.hours,
-            "seconds": c.seconds, "throughput": c.throughput, "lines": c.lines,
-            "parts_per_day": c.parts_per_day, "success": c.success,
-            "mark": format!("{:?}", c.mark), "tokens": tokens(&c.tokens)})
-    };
-    let heads = c.heads.iter().map(|h| {
-        json!({"factory": h.factory, "epics": h.epics, "tickets": h.tickets,
-            "uncredited": h.uncredited, "hours": h.hours, "tokens": tokens(&h.tokens),
-            "success": h.success, "unreadable": h.unreadable})
-    });
-    json!({
-        "epics": c.epics.iter().map(card).collect::<Vec<_>>(),
-        "tickets": c.tickets.iter().map(card).collect::<Vec<_>>(),
-        "heads": heads.collect::<Vec<_>>(),
     })
 }

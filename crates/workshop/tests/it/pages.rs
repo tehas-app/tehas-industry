@@ -761,47 +761,13 @@ async fn a_factorys_usage_json_is_the_panel_and_nothing_else() {
     assert_eq!(a.status, 200);
     assert!(a.kind.starts_with("application/json"), "{}", a.kind);
     let v: Value = serde_json::from_slice(&a.body).unwrap();
-    // The panel and the achievements: the two blocks a factory's page swaps in.
-    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["achievements", "panel"]);
-    assert!(v["achievements"].as_str().unwrap().contains("achievements"));
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["panel"]);
     let text = a.text();
     for never in [OTHER_FACTORY, OTHER_MODEL, HIDDEN_ERROR, "\"factory\""] {
         assert!(!text.contains(never), "{never} in {text}");
     }
     assert!(v["panel"].as_str().unwrap().contains("usage-graph"));
-}
-
-#[tokio::test]
-async fn a_factorys_head_line_holds_its_own_tokens_and_no_other_factories() {
-    // The gate's `by_issue` carries a row for every factory that spent tokens.
-    // The head line of a factory's page must add only its own: another
-    // factory's numbers under this factory's name would be a figure no one
-    // spent, and a leak the name check above cannot see.
-    let s = server().await;
-    assert!(
-        usage()["by_issue"][OTHER_FACTORY]["7"]["input"] == 4000,
-        "the fixture must hold a second factory's rows to prove anything"
-    );
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/factory/acme-web", HOST).await.text();
-    let said = head_of(&html).expect("a head line");
-    // acme-web's one row: 1,200 input and 300 output.
-    assert!(
-        said.contains("<b>1,500</b> tokens for the 7 days (300 output, 1,200 input)"),
-        "{said}"
-    );
-    // None of acme-api's 4,900, and none of the two figures it is made of.
-    for never in ["4,900", "4,000", "900"] {
-        assert!(!said.contains(never), "{never} in {said}");
-    }
-    // Its poll says the same as its page: both are drawn from the narrowed read.
-    let a = s.get("/factory/acme-web/usage.json", HOST).await;
-    let v: Value = serde_json::from_slice(&a.body).unwrap();
-    let polled = head_of(v["achievements"].as_str().unwrap()).expect("a head line");
-    assert_eq!(polled, said, "the poll's head line is the page's");
 }
 
 #[tokio::test]
@@ -1035,99 +1001,26 @@ fn the_labelled_texts_name_no_provider() {
     assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
 }
 
-// --- the achievements panel on the server -------------------------------------
+// --- the achievements are gone ------------------------------------------------
 
+/// 2.3 has no Achievements panel: neither the landing page nor a factory's
+/// draws one, read or not, and no menu leads to it.
 #[tokio::test]
-async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints() {
+async fn no_page_draws_the_achievements() {
     let s = server().await;
-    s.app.feed_status(status());
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/", "industry.example.org").await.text();
-    let at = |needle: &str| {
-        html.find(needle)
-            .unwrap_or_else(|| panic!("{needle}: {html}"))
-    };
-    // The order the design gives: pools, tokens, millwright's activity, the
-    // achievements, then the endpoints. The id and the first heading are what
-    // `pages::tabs` turns into a menu item, so both must be in the panel.
-    assert!(
-        at("id=\"activity\"") < at("id=\"achievements\""),
-        "the achievements come after the activity: {html}"
-    );
-    // The endpoints section only exists when the settings name pools; this
-    // fixture names none, so compare against it only when it is drawn.
-    if let Some(endpoints) = html.find("id=\"endpoints\"") {
-        assert!(
-            at("id=\"achievements\"") < endpoints,
-            "the achievements come before the endpoints: {html}"
-        );
+    for read in [false, true] {
+        if read {
+            s.app.feed_status(status());
+            s.app.feed_usage(usage(), seconds_now()).unwrap();
+        }
+        for path in ["/", "/factory/acme-web"] {
+            let html = s.get(path, HOST).await.text();
+            assert!(html.contains("id=\"usage\""), "{path}: {html}");
+            for never in ["chievements", "\"ach-", " ach-"] {
+                assert!(!html.contains(never), "{path}, {never}: {html}");
+            }
+        }
     }
-    assert!(html.contains("<h2>Achievements</h2>"), "{html}");
-    assert!(html.contains("Rework the footer"), "{html}");
-    // No sign-in is set up here, so no landing origin: the card's number
-    // stands alone.
-    assert!(
-        html.contains("<span class=\"ach-issue\">#31</span>"),
-        "{html}"
-    );
-}
-
-#[tokio::test]
-async fn a_factorys_page_holds_the_panel_and_its_poll_returns_it() {
-    let s = server().await;
-    s.app.feed_usage(usage(), seconds_now()).unwrap();
-    read_one(&s.app);
-    let html = s.get("/factory/acme-web", HOST).await.text();
-    assert!(html.contains("id=\"achievements\""), "{html}");
-    assert!(html.contains("Rework the footer"), "{html}");
-    // A factory's page holds that factory alone, so it has no tabs of its own.
-    assert!(!html.contains("name=\"achievements\""), "{html}");
-    // No card names a factory: on its own page every card is that page's own,
-    // so the chip the landing page adds would be wrong here.
-    let grid = html
-        .find("ach-grid")
-        .unwrap_or_else(|| panic!("no card on the page: {html}"));
-    assert!(
-        !html[grid..].contains("ach-factory"),
-        "a card named a factory on its own page: {html}"
-    );
-    // Its poll carries the block beside the token panel, so the script swaps
-    // both from one answer.
-    let a = s.get("/factory/acme-web/usage.json", HOST).await;
-    assert_eq!(a.status, 200);
-    let v: Value = serde_json::from_slice(&a.body).unwrap();
-    assert!(
-        v["achievements"]
-            .as_str()
-            .unwrap()
-            .contains("Rework the footer"),
-        "{v}"
-    );
-}
-
-#[tokio::test]
-async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
-    let s = server().await;
-    read_one(&s.app);
-    let html = s.get("/", HOST).await.text();
-    assert!(html.contains("Rework the footer"), "{html}");
-    assert!(!html.contains("did not read"), "nothing has failed: {html}");
-    // The next pass of GitHub fails. The card stays, and the panel says the
-    // read failed and when, rather than drawing no card at all.
-    s.app.board().closed_failed(
-        FACTORY,
-        "GitHub answered 502 to the closed issues query".to_owned(),
-        seconds_now() - 600,
-    );
-    let html = s.get("/", HOST).await.text();
-    assert!(html.contains("Rework the footer"), "kept its cards: {html}");
-    assert!(
-        html.contains("acme-web's closed issues did not read (10 min ago)"),
-        "and said so: {html}"
-    );
-    // The card itself says its read is the last one that worked.
-    assert!(html.contains("read failed 10 min ago"), "{html}");
 }
 
 #[tokio::test]
@@ -1136,82 +1029,12 @@ async fn an_answer_whose_tokens_half_read_is_refused_whole() {
     // read, so no factory is drawn as one that spent nothing, and the page
     // keeps the last answer that read.
     let s = server().await;
-    read_one(&s.app);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let mut answer = usage();
     answer["by_issue"][FACTORY]["31"]["input"] = serde_json::json!("1200");
     assert!(s.app.feed_usage(answer, seconds_now()).is_err());
     let html = s.get("/", HOST).await.text();
-    assert!(
-        html.contains("<b>1,500</b> tokens"),
-        "the last answer's: {html}"
-    );
-}
-
-#[tokio::test]
-async fn the_panel_says_so_before_any_read() {
-    let s = server().await;
-    let html = s.get("/", "industry.example.org").await.text();
-    assert!(html.contains("<h2>Achievements</h2>"), "{html}");
-    assert!(
-        html.contains("have not been read yet"),
-        "no cards before the first read: {html}"
-    );
-    assert!(!html.contains("ach-card"), "{html}");
-}
-
-/// The head line of a drawn panel: the sentence naming what finished, or
-/// `None` when the panel has none because nothing was read.
-fn head_of(html: &str) -> Option<&str> {
-    let start = html.find("<p class=\"ach-head\">")? + "<p class=\"ach-head\">".len();
-    let rest = &html[start..];
-    Some(&rest[..rest.find("</p>").expect("a closed head line")])
-}
-
-/// One factory's two reads, both of which worked: an issue closed a day ago
-/// that its history shows the factory worked on an hour ago.
-fn read_one(app: &App) {
-    let now = seconds_now();
-    app.board().closed_read(
-        FACTORY,
-        workshop_sync::Closed::read(
-            crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
-            now,
-        ),
-        now,
-    );
-    app.board().history_read(
-        FACTORY,
-        crate::achievements_panel::history_lines(
-            // Work time: only an issue with a cycle of seconds above 0 is a
-            // card.
-            vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
-                        "started": iso_ago(5_400), "ended": iso_ago(3_600)})],
-            false,
-        ),
-        now,
-    );
-}
-
-/// An issue as the closed-issue read gives it: closed a day ago, which is in
-/// the panel's window.
-fn closed_issue(n: u64, title: &str) -> Value {
-    json!({"__typename": "Issue", "number": n, "title": title, "state": "CLOSED",
-           "stateReason": "COMPLETED", "closedAt": iso_ago(86_400), "body": "",
-           "labels": {"nodes": []}, "subIssues": {"nodes": []},
-           "closedByPullRequestsReferences": {"nodes": []}})
-}
-
-/// `secs` seconds before now, as the gate's history prints a moment.
-fn iso_ago(secs: i64) -> String {
-    let at = seconds_now() - secs.max(0);
-    // The gate prints RFC 3339; the panel reads only that, so the fixture must
-    // print it too rather than lean on the panel's tolerance. chrono is the
-    // crate's own dependency and `workshop_sync::time` is its mirror, so the
-    // calendar is not hand-rolled here.
-    chrono::DateTime::from_timestamp(at, 0)
-        .expect("a moment the panel reads")
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    assert!(html.contains("usage-graph"), "the last answer's: {html}");
 }
 
 // --- The live stream of tokens per second ---------------------------------------

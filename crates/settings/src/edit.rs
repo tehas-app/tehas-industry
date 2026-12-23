@@ -1,5 +1,5 @@
-//! `industry factory add`, `industry factory set` and `industry pool set`
-//! (spec, "Commands"): they change this repository's settings files and
+//! `industry factory add`, `industry factory set`, `industry pool set`
+//! (spec, "Commands") and `industry plugin disable` (#3232): they change this repository's settings files and
 //! nothing else. The change is then reviewed and merged like any other, so
 //! no command here touches a machine.
 //!
@@ -13,16 +13,13 @@
 //! name stops the command with its path. The settings themselves are read
 //! from a copy of the reader's own, as root's loads read them
 //! (`provision::layout::load_settings`).
-//!
-//! [`Retag`] moves a factory's tag in a settings checkout. Only the tests
-//! use it since fleet's push went (#1932).
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, Decor, DocumentMut, Item, RawString, Table, TableLike, Value};
 
 use crate::checkout;
 use crate::rewrite::unfollowed;
@@ -260,8 +257,8 @@ fn read_copy(repo: &Path) -> Result<crate::Settings, Refused> {
 
 /// The settings must load before a change, so a change is never blamed for
 /// a problem that was there already.
-fn load_before(repo: &Path) -> Result<(), String> {
-    read_copy(repo).map(|_| ()).map_err(|r| match r {
+fn load_before(repo: &Path) -> Result<crate::Settings, String> {
+    read_copy(repo).map_err(|r| match r {
         Refused::Tree(e) => e,
         Refused::Settings(p) => {
             format!("the settings are malformed already; fix these first:\n{p}")
@@ -421,6 +418,139 @@ pub fn pool_set(
     Ok(repo.join("industry.toml"))
 }
 
+/// One line of a list as it is written: what stands above its values, the
+/// values with the text before each but the first, and what stands behind.
+#[derive(Default)]
+struct Line {
+    above: String,
+    values: Vec<(String, Value)>,
+    behind: String,
+}
+
+/// Takes the values `gone` names out of `list`. A comment belongs to the
+/// line it stands above or behind, and goes when every value of that line
+/// goes; the layout around the list stays.
+fn take_out(list: &mut Array, gone: impl Fn(&str) -> bool) {
+    let said = |r: Option<&RawString>| r.and_then(RawString::as_str).unwrap_or("").to_owned();
+    // The text between two values, the comma left out. Its part up to the
+    // line's end belongs to the line before it, the rest to the one after.
+    let mut head = String::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut gap = String::new();
+    for v in list.iter() {
+        gap += &said(v.decor().prefix());
+        let value = (gap.clone(), v.clone());
+        match (gap.find('\n'), lines.last_mut()) {
+            (None, Some(line)) => line.values.push(value),
+            (at, last) => {
+                let (behind, above) = gap.split_at(at.unwrap_or(gap.len()));
+                *last.map_or(&mut head, |l| &mut l.behind) = behind.to_owned();
+                lines.push(Line {
+                    above: above.to_owned(),
+                    values: vec![value],
+                    ..Line::default()
+                });
+            }
+        }
+        gap = said(v.decor().suffix());
+    }
+    gap += &said(Some(list.trailing()));
+    let (behind, below) = gap.split_at(gap.find('\n').unwrap_or(gap.len()));
+    if let Some(last) = lines.last_mut() {
+        last.behind = behind.to_owned();
+    }
+
+    let mut kept = Array::new();
+    // What stands behind the last line written, or behind the bracket.
+    let mut after = head;
+    for mut line in lines {
+        line.values.retain(|(_, v)| !v.as_str().is_some_and(&gone));
+        if line.values.is_empty() {
+            continue;
+        }
+        let mut before = Some(after + &line.above);
+        for (space, mut v) in line.values {
+            *v.decor_mut() = Decor::new(before.take().unwrap_or(space), "");
+            kept.push_formatted(v);
+        }
+        after = line.behind;
+    }
+    // A comment ends its line, also when the last line of the list went.
+    let ends = if below.is_empty() && after.contains('#') {
+        "\n"
+    } else {
+        below
+    };
+    kept.set_trailing(after + ends);
+    kept.set_trailing_comma(list.trailing_comma() && !kept.is_empty());
+    *kept.decor_mut() = list.decor().clone();
+    *list = kept;
+}
+
+/// `industry.toml` with plugin `name` taken off the factories `off`. The
+/// rest of the entry stays, an empty list among it: the yes to its commit is
+/// not taken back.
+fn edit_plugin_off(text: &str, name: &str, off: &[String]) -> Result<String, String> {
+    let mut doc = parse(text, "industry.toml")?;
+    let entry = doc
+        .get_mut("plugin")
+        .and_then(Item::as_array_of_tables_mut)
+        .and_then(|all| {
+            all.iter_mut()
+                .find(|p| p.get("name").and_then(Item::as_str) == Some(name))
+        })
+        .ok_or_else(|| {
+            format!("industry.toml: no [[plugin]] table is {name}; change it by hand")
+        })?;
+    let on = entry
+        .get_mut("factories")
+        .and_then(Item::as_array_mut)
+        .ok_or_else(|| format!("industry.toml: plugin {name}: factories is not a list"))?;
+    take_out(on, |f| off.iter().any(|o| o == f));
+    Ok(doc.to_string())
+}
+
+/// Turn plugin `name` off for `factories`, or for every one it is on for.
+/// Returns those it was on for; with none the file is not written.
+pub fn plugin_off(
+    repo: &Path,
+    name: &str,
+    factories: Option<&[String]>,
+) -> Result<Vec<String>, String> {
+    let s = load_before(repo)?;
+    let plugin = s.plugins.iter().find(|p| p.name == name).ok_or_else(|| {
+        let listed: Vec<&str> = s.plugins.iter().map(|p| p.name.as_str()).collect();
+        match listed.as_slice() {
+            [] => format!("industry.toml has no [[plugin]] {name}; it lists none"),
+            all => format!(
+                "industry.toml has no [[plugin]] {name}; it lists {}",
+                all.join(", ")
+            ),
+        }
+    })?;
+    if let Some(f) = factories
+        .unwrap_or_default()
+        .iter()
+        .find(|f| !s.factories.contains_key(*f))
+    {
+        return Err(format!("no factory {f} in the settings"));
+    }
+    let off: Vec<String> = plugin
+        .factories
+        .iter()
+        .filter(|f| factories.is_none_or(|named| named.contains(f)))
+        .cloned()
+        .collect();
+    if off.is_empty() {
+        return Ok(off);
+    }
+    let (folder, file_name) = checkout::folder(repo, crate::INDUSTRY_FILE)?;
+    let (text, kept) = folder.read(&file_name)?;
+    let changed = edit_plugin_off(&text, name, &off)?;
+    write_checked(repo, &folder, &file_name, &kept, &text, &changed)?;
+    Ok(off)
+}
+
 /// `industry.toml` with the gateway's `adapter_cert` set to `cert`, keeping
 /// the comments and layout around the line. Fails unless the key is there
 /// to set: an edit never gives a new name to a setting the file does not
@@ -510,74 +640,6 @@ fn ask_the_copy(repo: &Path) -> Result<(), String> {
         folder.write(&file_name, &asked, &kept)?;
     }
     Ok(())
-}
-
-/// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
-/// exactly one such line names `from`, so a record that does not match the
-/// file never changes it.
-pub fn retag(text: &str, from: &str, to: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len() + to.len());
-    let mut found = 0;
-    let mut top = true;
-    for line in text.split_inclusive('\n') {
-        let bare = line.trim();
-        if bare.starts_with('[') {
-            top = false;
-        }
-        let tag = top && bare.split_once('=').is_some_and(|(k, _)| k.trim() == "tag");
-        if !tag {
-            out.push_str(line);
-            continue;
-        }
-        let value = bare.split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
-        if value != format!("\"{from}\"") {
-            return Err(format!("it says tag = {value}, not {from:?}"));
-        }
-        found += 1;
-        let end = if line.ends_with('\n') { "\n" } else { "" };
-        out.push_str(&format!("tag = \"{to}\"{end}"));
-    }
-    match found {
-        1 => Ok(out),
-        0 => Err("it names no tag".to_owned()),
-        _ => Err("it names the tag more than once".to_owned()),
-    }
-}
-
-/// A factory's `factory.toml` in a settings checkout, read and retagged but
-/// not written, so that every file of a change is checked before any is.
-pub struct Retag {
-    /// the checkout the file is in, as it was given
-    repo: PathBuf,
-    /// the file's path below the checkout, as the error names it
-    file: String,
-    text: String,
-    kept: checkout::Kept,
-}
-
-impl Retag {
-    /// Read `factories/<name>/factory.toml` in `repo` and move its tag from
-    /// `from` to `to` ([`retag`]). The error names the file.
-    pub fn read(repo: &Path, name: &str, from: &str, to: &str) -> Result<Retag, String> {
-        let file = crate::factory_file(name);
-        let (folder, file_name) =
-            checkout::folder(repo, &file).map_err(|e| format!("{file}: {e}"))?;
-        let (text, kept) = folder.read(&file_name)?;
-        let text = retag(&text, from, to).map_err(|e| format!("{file}: {e}"))?;
-        Ok(Retag {
-            repo: repo.to_owned(),
-            file,
-            text,
-            kept,
-        })
-    }
-
-    /// Write the retagged file, the way through the checkout checked again
-    /// just before the write.
-    pub fn write(&self) -> Result<(), String> {
-        let (folder, file_name) = checkout::folder(&self.repo, &self.file)?;
-        folder.write(&file_name, &self.text, &self.kept)
-    }
 }
 
 #[cfg(test)]
@@ -713,5 +775,29 @@ concurrency = 1
             }
         }
         assert!(shown.is_empty(), "the token shows in {shown:#?}");
+    }
+
+    /// A rename replaces a link, never follows one: a link put in the
+    /// file's place after the read is taken away, and what it named is left
+    /// alone.
+    #[test]
+    fn a_link_put_in_its_place_after_the_read_is_replaced_not_followed() {
+        let root = testing::TestDir::new("settings-edit-link");
+        let file = root.join("industry.toml");
+        std::fs::write(&file, INDUSTRY).unwrap();
+        let (folder, name) = checkout::folder(&root, "industry.toml").unwrap();
+        let (_, kept) = folder.read(&name).unwrap();
+        let elsewhere = testing::TestDir::new("settings-edit-link-outside");
+        let outside = elsewhere.join("file");
+        std::fs::write(&outside, "never written\n").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        folder.write(&name, "changed\n", &kept).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "never written\n"
+        );
+        assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "changed\n");
     }
 }

@@ -68,10 +68,7 @@ const COPIES_FROM: Version = Version { major: 7, minor: 7 };
 /// How long a cursor is allowed to be on its line: a cursor is three groups
 /// of digits, so this is room to spare. The file is the operator's to read,
 /// so it is read narrowly, as `first_line` bounds what it keeps of
-/// a command's answer. [`read_cursor_at`] and [`write_cursor_at`] hold this
-/// and the directory's mode for every cursor file, the archive's own and
-/// `history`'s lines cursor, which sit in one directory and take the same
-/// edit by the same hand.
+/// a command's answer.
 pub const CURSOR_MAX: usize = 64;
 
 /// The mode of a project's history directory, so the cursor and the copies
@@ -151,16 +148,7 @@ pub fn cursor_path(dir: &Path, project: &str) -> PathBuf {
 /// exiting 64 on the export: the operator's mistake is an editor left open on
 /// this path, so the name said is this path's.
 fn read_cursor(dir: &Path, project: &str) -> Result<Cursor, String> {
-    read_cursor_at(&cursor_path(dir, project))
-}
-
-/// The cursor on the first line of `path`, or [`Cursor::first`] when the file
-/// is not there: the one way any cursor file is read, so the length bound
-/// above is a rule of this module and not of a caller that happened to
-/// remember it. A file whose line is not a cursor is refused here, where it
-/// is read, and not by tehas exiting 64 on the export: the operator's mistake
-/// is an editor left open on this path, so the name said is this path's.
-pub fn read_cursor_at(path: &Path) -> Result<Cursor, String> {
+    let path = &cursor_path(dir, project);
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let line = text.lines().next().unwrap_or_default().trim();
@@ -233,28 +221,23 @@ pub(crate) fn write_in(folder: &Path, name: &str, text: &[u8]) -> Result<(), Str
     .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Write `project`'s cursor in `dir`: a file of this process alone at mode
-/// 600, then a rename onto the name. A reader sees the old line or the new
-/// one, never half of either, and two runs of one project never stage into
-/// the same file. `main.rs` holds this project's archive lock for the whole
-/// run, so no second writer is here today; the unique name is what makes the
-/// promise need no such assumption.
+/// Write `project`'s cursor in `dir`, its history directory made and put at
+/// [`HISTORY_DIR_MODE`]: a file of this process alone at mode 600, then a
+/// rename onto the name. A reader sees the old line or the new one, never
+/// half of either, and two runs of one project never stage into the same
+/// file. `main.rs` holds this project's archive lock for the whole run, so
+/// no second writer is here today; the unique name is what makes the promise
+/// need no such assumption.
 fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String> {
-    write_cursor_at(&history_dir(dir, project), CURSOR, cursor)
-}
-
-/// Write `cursor` to `name` in `history`: the directory made and put at
-/// [`HISTORY_DIR_MODE`], the file replaced whole at mode 600. A reader sees
-/// the old line or the new one, never half of either.
-pub fn write_cursor_at(history: &Path, name: &str, cursor: &Cursor) -> Result<(), String> {
+    let history = &history_dir(dir, project);
     make_folder(history)?;
     set_mode(history, HISTORY_DIR_MODE)?;
-    write_in(history, name, cursor.text().as_bytes())
+    write_in(history, CURSOR, cursor.text().as_bytes())
 }
 
 /// The mode of `path`, said rather than failed: an archive on a filesystem
 /// that cannot take a mode still holds its copies.
-pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, Permissions::from_mode(mode))
         .map_err(|e| format!("{}: {e}", path.display()))
 }

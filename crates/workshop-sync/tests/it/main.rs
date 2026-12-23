@@ -2,8 +2,6 @@
 //! module. A test file of its own would link a program of its own, with
 //! every dependency in it again.
 
-mod achievements;
-mod achievements_kept;
 mod fields;
 mod flow;
 mod milestones;

@@ -36,16 +36,12 @@ pub enum Gated {
         name: String,
         dry_run: bool,
     },
-    /// The factory's finished cycles, read a whole window at a time and kept
-    /// under its history in the archive, for the achievements panel. No options:
-    /// tehas chooses the range from the cursor this command keeps.
-    History(String),
     /// What the factory's `tehas status --json` prints, for the ticket
     /// page's progress line: where each running cycle and planning turn is.
     FactoryStatus(String),
     /// What the factory's `tehas history --json --issue <n>` prints: one
     /// ticket's cycles and planning turns, for the same line. It reads the
-    /// factory's store and keeps nothing, unlike `History`.
+    /// factory's store and keeps nothing.
     IssueHistory {
         name: String,
         issue: u64,
@@ -135,7 +131,6 @@ impl Gated {
             | Gated::Undrain(n)
             | Gated::Hold(n)
             | Gated::Api(n)
-            | Gated::History(n)
             | Gated::FactoryStatus(n)
             | Gated::Order(n)
             | Gated::OrderClear(n)
@@ -181,8 +176,7 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// The request in `command`: exactly `status --json`, `usage --json <p>`,
 /// `live --json`, `factory drain <p>`, `factory undrain <p>`,
 /// `factory hold <p>`, `factory api <p>`, `factory disk <p> [--full]`,
-/// `factory clean <p> [--dry-run]`, `factory history <p>` (no options: tehas
-/// chooses the range from the cursor this command keeps), `factory status
+/// `factory clean <p> [--dry-run]`, `factory status
 /// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
 /// order <p> clear`, `factory order <p> --issues <list> --only`, `factory
 /// plugin-skills <p> --chat <c>` or `factory plugin-approve <p> <name>
@@ -224,7 +218,6 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             name,
             dry_run: true,
         }),
-        ["factory", "history", p] => factory(p).map(Gated::History),
         ["factory", "status", p] => factory(p).map(Gated::FactoryStatus),
         ["factory", "history", p, "--issue", n] => {
             let name = factory(p)?;
@@ -309,7 +302,7 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })
         }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat>, plugin-approve <name> <commit>, answer <n> <choice> --by <login>, answer <n> --text - --by <login> or question <n> of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat>, plugin-approve <name> <commit>, answer <n> <choice> --by <login>, answer <n> --text - --by <login> or question <n> of a project",
             shown(command)
         )),
     }

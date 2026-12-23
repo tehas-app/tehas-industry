@@ -1,6 +1,6 @@
 //! What the workshop keeps between requests and passes, and the channels
 //! its streams hear changes on: each factory's tab and its last sync, the
-//! status, the landing page's reads (usage, activity, achievements) and the
+//! status, the landing page's reads (usage, activity) and the
 //! factories' own reads for the progress line. The App holds one [`Board`];
 //! the passes write it and the routes read it. It is the one place the
 //! events of I11 will be raised from.
@@ -14,7 +14,6 @@ use tokio::sync::{Notify, broadcast};
 use wire::View as Status;
 use wire::{Answer, LIVE_SECONDS, LiveLine};
 
-use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::store::Store;
 use net::now;
@@ -36,9 +35,6 @@ pub struct Board {
     pub known: Mutex<Known>,
     pub usage: Mutex<KeptUsage>,
     pub activity: Mutex<activity::Kept>,
-    /// The achievements reads: the closed issues and the history lines of each
-    /// factory, each with the failure of its own.
-    pub achievements: Mutex<Achievements>,
     pub floor_read: Mutex<FloorRead>,
 }
 
@@ -78,7 +74,6 @@ impl Board {
                 ..KeptUsage::default()
             }),
             activity: Mutex::new(activity::Kept::default()),
-            achievements: Mutex::new(Achievements::default()),
             floor_read: Mutex::new(FloorRead::default()),
         }
     }
@@ -224,29 +219,6 @@ impl Board {
         lock(&self.activity).failed = Some(why);
     }
 
-    /// The closed issues `factory` has now, read at `at`: the last good read
-    /// of the achievements panel, replacing the failure of an earlier one.
-    pub fn closed_read(&self, factory: &str, closed: achievements::Closed, at: i64) {
-        lock(&self.achievements).set_closed(factory, closed, at);
-    }
-
-    /// The closed-issue read of `factory` failed: the cards it last gave stay,
-    /// with the failure and its time.
-    pub fn closed_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).closed_failed(factory, why, at);
-    }
-
-    /// The history lines `factory` gave at `at`.
-    pub fn history_read(&self, factory: &str, lines: achievements::Lines, at: i64) {
-        lock(&self.achievements).set_history(factory, lines, at);
-    }
-
-    /// The history read of `factory` failed: the lines it last gave stay, with
-    /// the failure and its time.
-    pub fn history_failed(&self, factory: &str, why: String, at: i64) {
-        lock(&self.achievements).history_failed(factory, why, at);
-    }
-
     /// The gate gave no answer this time: the last one stays.
     pub fn usage_failed(&self) {
         lock(&self.usage).failed = true;
@@ -315,22 +287,6 @@ impl Board {
                 None
             }
         }
-    }
-
-    /// What the page keeps of `factory`'s achievements: its closed issues and
-    /// history lines, each with its own failure, and when they were read.
-    /// None before the factory's first pass. This is the surface the page
-    /// draws from: one factory per tab, with no clone of the other factories.
-    pub fn achievements_view(&self, factory: &str) -> Option<achievements::Factory> {
-        lock(&self.achievements).factories.get(factory).cloned()
-    }
-
-    /// The achievements reads of every factory, for a view that walks them
-    /// all: the panel's All tab. The per-factory [`Self::achievements_view`]
-    /// is the surface a factory's own tab draws from, so a page that names
-    /// one factory does not copy the store of every other.
-    pub fn achievements_kept(&self) -> Achievements {
-        lock(&self.achievements).clone()
     }
 
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):

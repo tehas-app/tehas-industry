@@ -611,11 +611,12 @@ of root's by an earlier release left folders of its own, and a run stops with
 "Permission denied" or "Operation not permitted", `sudo chown -R
 industry:industry <dir>` gives them back.
 
-The workshop's achievements panel reads each factory's history through the
-gate's `factory history <project>`, which needs `[archive]` as well. Without
-the section the workshop does not ask for it: it says once as it starts that
-achievements history is off, and the panel says history is not set up in
-place of hours, throughput and success.
+Industry 2.2 and before kept three more files in that directory for the
+workshop's achievements panel: `lines.jsonl`, the factory's finished cycles
+of the last eight days, `lines.cursor` and `history.lock`. Since 2.3 the
+panel is gone and no command reads, moves or deletes them. Delete them by
+hand once no industry 2.2 runs on the host; `cursor`, `archive.lock` and
+`cycles` beside them are the archive's own and stay.
 
 What it does, in order:
 
@@ -1115,7 +1116,7 @@ image (tehas `host/docs/new-project.md`). `create` and `upgrade` push it into
 the instance with the other files, mode 600. It is the only file of its build
 that reaches the machine, so a `COPY` of a file beside it finds nothing.
 
-`industry factory add`, `factory set` and `pool set` write into a settings
+`industry factory add`, `factory set`, `pool set` and `plugin disable` write into a settings
 checkout. Commit the change there and open a pull request on the settings
 repository.
 
