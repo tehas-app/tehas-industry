@@ -1442,7 +1442,7 @@ fn queue_cli_names_a_bad_move() {
 
 const INDUSTRY: &str = "industry.example.org";
 
-fn managed(release: bool) -> workshop_sync::milestones::Setup {
+pub(crate) fn managed(release: bool) -> workshop_sync::milestones::Setup {
     workshop_sync::milestones::Setup {
         factory: FACTORY.to_owned(),
         repo: "acme/acme-web".to_owned(),
@@ -1719,15 +1719,15 @@ async fn a_labels_factory_has_no_milestones_view() {
 /// reaches them: current 0.9 (#1), next 0.10 (#2) and the backlog 0.11
 /// (#3), tagged 0.9.1, and epic #40 with its parts #41 and #42; jules
 /// signed in. The sites over `inner`, the World's site or a faulty one.
-fn milestones_world(
+pub(crate) fn milestones_world(
     jules: &Person,
     inner: impl FnOnce(&tehas_ports::fake::World) -> Arc<dyn tehas_ports::Site>,
 ) -> (tehas_ports::fake::World, workshop_sync::milestones::Sites) {
     use tehas_ports::{AccountKind, Standing, TicketKey};
     // jules is known to the World by the key of their own session.
     let world = tehas_ports::fake::World::new()
-        .with_account("jules", AccountKind::Person, Standing::Write)
-        .person(jules.key(), "jules");
+        .with_account(&jules.login, AccountKind::Person, Standing::Write)
+        .person(jules.key(), &jules.login);
     world.put_file("main", "Cargo.toml", b"version = \"0.9.1\"\n");
     let head = world.head("main").unwrap();
     world.clone().tag("v0.9.1", &head);

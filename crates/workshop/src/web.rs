@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -73,7 +73,10 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod framed;
+mod from_program;
 pub(crate) use framed::NoFrame;
+pub(crate) use from_program::{LOOK_FIRST, Pressed};
+use logbook::untouched;
 mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
@@ -93,6 +96,8 @@ mod view_page;
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
 pub(crate) use reader::Reads;
+/// What a release from the program is told that names no version.
+const NO_VERSION: &str = "The page did not say which version it showed. Load it again.";
 /// What the press of a wait is told whose row asks something else now.
 const OTHER_WAIT: &str = "This ticket's row asks something else now than the page showed. \
      Nothing was sent. Load the page again.";
@@ -101,6 +106,9 @@ const WAIT_UNREAD: &str = "What waits could not be read just now. Nothing was se
 /// What a press is told that is done, when the ticket cannot be shown after it.
 const DONE_UNSEEN: &str = "The press is done, but the ticket could not be shown again. Load the \
      page again.";
+/// What a move is answered with that was kept, when the queue does not read
+/// after it.
+const MOVED_UNSEEN: &str = "The move is kept, but the queue could not be shown again.";
 /// What a press of a cut another press has taken is answered with: one
 /// press is ended by one press, and nothing is posted twice.
 pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
@@ -486,6 +494,8 @@ pub struct App {
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
     issue_fresh: AtomicI64,
+    /// How long a press from the program is waited for, in milliseconds.
+    press_wait: AtomicU64,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
     /// The factories' own reads for the progress line, once `serve` sets
@@ -636,7 +646,7 @@ fn domain_of(host: &str) -> Option<String> {
 
 /// A viewer id as the page makes it. Checked so it can go into a log line
 /// or an event without escaping.
-fn is_viewer(id: &str) -> bool {
+pub(crate) fn is_viewer(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
@@ -2359,6 +2369,7 @@ impl App {
             millwright_apart: OnceLock::new(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
+            press_wait: AtomicU64::new(from_program::PRESS_WAIT),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
             consoles: OnceLock::new(),
@@ -2401,6 +2412,12 @@ impl App {
     /// again behind the page, in seconds. Tests shorten it.
     pub fn issues_fresh_for(&self, secs: i64) {
         self.issue_fresh.store(secs, Ordering::Relaxed);
+    }
+
+    /// How long a press from the Interface's program is waited for. Tests
+    /// shorten it.
+    pub fn presses_wait(&self, millis: u64) {
+        self.press_wait.store(millis, Ordering::Relaxed);
     }
 
     /// The factories' own reads for the ticket pages' progress line: their
@@ -4448,7 +4465,7 @@ impl App {
         let issue = match issue {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+            Err(e) => return Err(untouched(StatusCode::BAD_GATEWAY, &e)),
         };
         // A question the sync has not seen yet is read now, with a shorter
         // bound, since it comes after the other reads.
@@ -4901,7 +4918,7 @@ impl App {
         let issue = match self.read_issue(t, setup, n, Age::Now).await {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+            Err(e) => return Err(untouched(StatusCode::BAD_GATEWAY, &e)),
         };
         check(&issue)?;
         // A press of the same action GitHub took part of is finished first,
@@ -4950,7 +4967,7 @@ impl App {
         let pending = self
             .store
             .pending(f, n)
-            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         if pending
             .as_ref()
             .is_some_and(|p| ticket_chat::repeats(p, action, now()))
@@ -5044,7 +5061,7 @@ impl App {
         let pending = self
             .store
             .pending(f, n)
-            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         if pending
             .as_ref()
             .is_some_and(|p| ticket_chat::repeats(p, &action, now()))
@@ -5073,7 +5090,7 @@ impl App {
             // The workshop sends only what tehas takes, so a refused argument
             // is a factory that reads the verb otherwise: nothing was kept.
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
-                return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
+                return Err(untouched(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
             Err(workshop_sync::AnswerFault::Unknown) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
@@ -5084,7 +5101,7 @@ impl App {
             }
             Err(workshop_sync::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
-                return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
+                return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::MAYBE_KEPT));
             }
         }
         self.keep_press(t, f, n, login, &action, None);
@@ -5113,7 +5130,7 @@ impl App {
         let issue = match self.read_issue(t, setup, n, Age::Now).await {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+            Err(e) => return Err(untouched(StatusCode::BAD_GATEWAY, &e)),
         };
         // A close GitHub took part of is finished first, as any press, and
         // by the one press that takes its cut.
@@ -5127,10 +5144,12 @@ impl App {
         // the rule asks it.
         let of_found = match (reason, of) {
             (queue::ticket::Reason::Duplicate, Some(m)) if *m != n => {
-                let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
+                let site = t
+                    .site(f)
+                    .map_err(|e| untouched(StatusCode::BAD_GATEWAY, &e))?;
                 ticket_port::is_ticket(&site, *m)
                     .await
-                    .map_err(|o| refuse(StatusCode::BAD_GATEWAY, &ticket_port::says(&o)))?
+                    .map_err(|o| untouched(StatusCode::BAD_GATEWAY, &ticket_port::says(&o)))?
             }
             _ => true,
         };
@@ -5205,7 +5224,7 @@ impl App {
         of: Option<u64>,
     ) -> Result<String, Box<Response<Out>>> {
         let Some(step) = ticket_chat::port_step(step, of) else {
-            return Err(refuse(
+            return Err(untouched(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the press names a label or a ticket the workshop cannot write",
             ));
@@ -5227,7 +5246,7 @@ impl App {
         let cut = self
             .store
             .cut(f, n, login)
-            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         match cut {
             Some(c) if c.stale(now()) => {
                 if let Err(e) = self.store.clear_cut(f, n, login) {
@@ -5253,7 +5272,7 @@ impl App {
         let taken = self
             .store
             .take_cut(f, n, login, cut.at)
-            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+            .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         if taken {
             Ok(())
         } else {
@@ -5302,7 +5321,9 @@ impl App {
     ) -> Result<String, Box<Response<Out>>> {
         let f = setup.factory.as_str();
         let login = person.login.as_str();
-        let site = t.site(f).map_err(|e| refuse(StatusCode::BAD_GATEWAY, &e))?;
+        let site = t
+            .site(f)
+            .map_err(|e| untouched(StatusCode::BAD_GATEWAY, &e))?;
         let key = self.hold_person(person);
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
@@ -5313,7 +5334,8 @@ impl App {
                 self.refused_by_provider(auth, person);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
-            refuse(StatusCode::BAD_GATEWAY, &says)
+            // Of one that may have begun, `begun` takes this mark away.
+            untouched(StatusCode::BAD_GATEWAY, &says)
         };
         // What is left to finish, the note as first pressed kept to find it by.
         let keep = |mut cut: ticket_chat::Cut| {
@@ -5459,12 +5481,12 @@ impl App {
                 .store
                 .order(f)
                 .map(|o| queue::reconcile(&o, &view))
-                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+                .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
             let after = queue::apply(&order, &view, &Move::Pin { pin, at: 0 })
                 .map_err(|why| refuse(StatusCode::CONFLICT, &why))?;
             self.store
                 .set_order(f, &after)
-                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+                .map_err(|e| untouched(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
         }
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
         Ok(())
@@ -5727,6 +5749,10 @@ impl App {
         let Ok(what) = serde_json::from_slice::<Press>(body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
+        // The program names the version of every release it asks for.
+        if person.by_handle() && what.names_no_version() {
+            return error(StatusCode::BAD_REQUEST, NO_VERSION);
+        }
         let Some(sites) = m.sites.get(name) else {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -5751,12 +5777,12 @@ impl App {
             }
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                error(StatusCode::BAD_GATEWAY, &why)
+                *untouched(StatusCode::BAD_GATEWAY, &why)
             }
             Err(Refused::Begun { why, signed_out }) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 if signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, person);
                 }
                 let said = format!(
                     "It is not known how much of this was done: {why}. Look at the milestones \
@@ -6417,14 +6443,14 @@ impl App {
             };
             let order = match self.store.order(f) {
                 Ok(o) => queue::reconcile(&o, &view),
-                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+                Err(e) => return *untouched(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
             let after = match queue::apply(&order, &view, &m) {
                 Ok(a) => a,
                 Err(why) => return error(StatusCode::CONFLICT, &why),
             };
             if let Err(e) = self.store.set_order(f, &after) {
-                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+                return *untouched(StatusCode::INTERNAL_SERVER_ERROR, &e);
             }
             format!(
                 "{name} {}",
@@ -6438,7 +6464,13 @@ impl App {
         }
         tab.sync.notify_one();
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
-        self.queue_answer(f)
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: the queue after a move: {e}");
+                error(StatusCode::INTERNAL_SERVER_ERROR, MOVED_UNSEEN)
+            }
+        }
     }
 
     fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
@@ -6543,7 +6575,7 @@ impl App {
 fn not_said(f: &str, why: &str) -> Response<Out> {
     eprintln!("industry-workshop: {f}: a message: {why}");
     let said = "The message was not sent. Send it again.";
-    error(StatusCode::INTERNAL_SERVER_ERROR, said)
+    *untouched(StatusCode::INTERNAL_SERVER_ERROR, said)
 }
 
 /// The body, or the answer when it is too big or cannot be read. The

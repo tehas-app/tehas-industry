@@ -818,9 +818,9 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
         let what = if kind == Kind::Minor {
-            Press::Release
+            Press::Release { version: None }
         } else {
-            Press::Patch
+            Press::Patch { version: None }
         };
         let key = self.hold_person(person);
         let done = workshop_sync::milestones::press(

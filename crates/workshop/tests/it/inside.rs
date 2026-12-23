@@ -38,7 +38,7 @@ use workshop_sync::{
 };
 
 use crate::route_snapshots::raw;
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, item};
+use crate::support::{Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
 
 /// Half a minute after the fixture of the token use was made.
 const NOW: i64 = 1_793_534_437;
@@ -114,7 +114,10 @@ pub(crate) struct Workshop {
     pub(crate) socket: PathBuf,
     /// What `hello` names as the people's address: free, for the program.
     listen: SocketAddr,
-    /// The people a handle on the socket names: nobody, until a test says.
+    /// What the agents of the factories heard.
+    pub(crate) agent: Arc<Double>,
+    /// The people a handle on the socket names, beside those the workshop
+    /// has signed in: nobody, until a test says.
     pub(crate) people: Arc<Mutex<BTreeMap<String, Person>>>,
     /// Who the session cookie of [`Workshop::at`] is of.
     pub(crate) person: Option<Person>,
@@ -142,7 +145,9 @@ impl Workshop {
         let dir = TestDir::new("inside");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
-        let tab = |f: &&str| -> (String, Arc<dyn Sink>) { ((*f).to_owned(), Arc::new(Quiet)) };
+        let agent = Arc::new(Double::default());
+        let tab =
+            |f: &&str| -> (String, Arc<dyn Sink>) { ((*f).to_owned(), Arc::clone(&agent) as _) };
         let app = App::new(
             Arc::clone(&store),
             notify,
@@ -155,14 +160,17 @@ impl Workshop {
         let socket = dir.path().join("ui.sock");
         let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
-        let named = Arc::clone(&people);
+        let (named, signed_in) = (Arc::clone(&people), app.people());
         if let Some(uid) = uid {
             let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
             tokio::spawn(serve_program(
                 Arc::clone(&app),
                 ProgramSocket { listener, uid },
                 listen,
-                Arc::new(move |handle| named.lock().unwrap().get(handle).cloned()),
+                Arc::new(move |handle| {
+                    let named = named.lock().unwrap().get(handle).cloned();
+                    named.or_else(|| signed_in.person(handle, workshop::Moment::now()))
+                }),
             ));
         }
         Workshop {
@@ -172,6 +180,7 @@ impl Workshop {
             addr,
             socket,
             listen,
+            agent,
             people,
             person: None,
         }

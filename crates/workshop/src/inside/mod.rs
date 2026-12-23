@@ -11,14 +11,14 @@
 //! that is no text, is not. The socket is internal: both sides come of one
 //! release, and nothing outside it may lean on these paths.
 //!
-//! No call writes anything, but for the public addresses that are passed on
-//! ([`public`]): those do what they do at the people's address. The code for
-//! an annex's page is kept in memory alone ([`frame`]). The chat's stream has
-//! its window here while it is held, and a ticket is read from the code host
-//! when what is kept of it is old. A sign-in whose token the code host takes no
-//! more, or whose time is over, ends with the call that finds it out. A call
-//! that is for a person, or of one factory's repository, asks first who may
-//! read it ([`who`]).
+//! What writes is a person's presses ([`presses`]) and the public addresses
+//! that are passed on ([`public`]): both do what they do at the people's
+//! address. The code for an annex's page is kept in memory alone ([`frame`]).
+//! The chat's stream has its window here while it is held, and a ticket is read
+//! from the code host when what is kept of it is old. A sign-in whose token the
+//! code host takes no more, or whose time is over, ends with the call that
+//! finds it out. A call that is for a person, or of one factory's repository,
+//! asks first who may read it ([`who`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
@@ -32,6 +32,7 @@ mod mill;
 mod peer;
 mod people;
 mod plans;
+mod presses;
 mod public;
 mod tickets;
 mod who;
@@ -101,14 +102,20 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/people/reads/{f}", get(people::h_reads))
         .route("/v1/factories", get(chat::h_factories))
         .route("/v1/people/frame", post(frame::h_frame))
-        .route("/v1/f/{f}/milestones", get(plans::h_milestones))
+        .route(
+            "/v1/f/{f}/milestones",
+            get(plans::h_milestones).post(presses::h_milestones),
+        )
         .route("/v1/f/{f}/releases", get(plans::h_releases))
         .route("/v1/f/{f}/ticket/{n}", get(tickets::h_ticket))
         .route("/v1/f/{f}/ticket/{n}/events", get(tickets::h_events))
+        .route("/v1/f/{f}/ticket/{n}/act", post(presses::h_act))
+        .route("/v1/f/{f}/say", post(presses::h_say))
+        .route("/v1/f/{f}/control", post(presses::h_control))
         .route("/v1/f/{f}/lines", get(chat::h_lines))
         .route("/v1/f/{f}/events", get(chat::h_events))
-        .route("/v1/f/{f}/queue", get(chat::h_queue))
-        .route("/v1/f/{f}/waits", get(chat::h_waits))
+        .route("/v1/f/{f}/queue", get(chat::h_queue).post(presses::h_move))
+        .route("/v1/f/{f}/waits", get(chat::h_waits).post(presses::h_wait))
         .fallback(nothing)
         .method_not_allowed_fallback(nothing)
         .with_state(state)
