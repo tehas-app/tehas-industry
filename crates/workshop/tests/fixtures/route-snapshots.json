@@ -107,25 +107,6 @@
   "body": "<stream \"event: head\\ndata: \\\"<div class=\\\\\\\"tk-head\\\\\\\" data-part=\\\\\\\"head\\\\\\\" data-partial><h1>#1 Add the snapshot</h1><span class=\\\\\\\"tk-state\\\\\\\" data-tone=\\\\\\\"idle\\\\\\\">Not assigned</span></div>\\\"\\n\\n\">"
  },
  {
-  "name": "chat ticket say",
-  "status": 403,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403}"
- },
- {
   "name": "chat ticket act",
   "status": 403,
   "headers": [
@@ -3225,25 +3206,6 @@
    ]
   ],
   "body": "<stream \"event: head\\ndata: \\\"<div class=\\\\\\\"tk-head\\\\\\\" data-part=\\\\\\\"head\\\\\\\" data-partial><h1>#42 The host&#39;s ticket</h1><span class=\\\\\\\"tk-state\\\\\\\" data-tone=\\\\\\\"idle\\\\\\\">Not assigned</span></div>\\\"\\n\\n\">"
- },
- {
-  "name": "host ticket say",
-  "status": 400,
-  "headers": [
-   [
-    "content-type",
-    "application/problem+json"
-   ],
-   [
-    "cache-control",
-    "no-cache"
-   ],
-   [
-    "x-content-type-options",
-    "nosniff"
-   ]
-  ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the message has no text\",\"status\":400}"
  },
  {
   "name": "host ticket act",

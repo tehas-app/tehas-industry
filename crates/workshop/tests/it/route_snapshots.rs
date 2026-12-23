@@ -1112,14 +1112,6 @@ fn cases() -> Vec<Case> {
             None,
         ),
         case(
-            "chat ticket say",
-            "POST",
-            CHAT,
-            "/api/acme-web/ticket/1/say",
-            COOKIE,
-            empty(),
-        ),
-        case(
             "chat ticket act",
             "POST",
             CHAT,
@@ -1347,9 +1339,9 @@ fn cases() -> Vec<Case> {
             "shell ticket press from another site",
             "POST",
             INDUSTRY,
-            "/api/acme-web/ticket/1/say",
+            "/api/acme-web/ticket/1/act",
             &[("cookie", "%COOKIE"), ("origin", CHAT_ORIGIN)],
-            Some(json!({"text": "x"})),
+            Some(json!({"kind": "top"})),
         ),
         case(
             "factory usage.json gate",
@@ -2041,14 +2033,6 @@ fn cases() -> Vec<Case> {
             "/api/ticket/42/events",
             HOSTC,
             None,
-        ),
-        case(
-            "host ticket say",
-            "POST",
-            HOST_SITE,
-            "/api/ticket/42/say",
-            HOSTW,
-            empty(),
         ),
         case(
             "host ticket act",

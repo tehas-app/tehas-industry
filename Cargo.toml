@@ -62,7 +62,6 @@ base64 = "0.22"
 # over the blake2b-512 of the file (tests of the made releases).
 blake2 = "0.10"
 bytes = "1"
-calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 comrak = { version = "=0.28.0", default-features = false }
 flate2 = "1"
@@ -86,10 +85,8 @@ minisign-verify = "0.2"
 # (getgid); and the agent's wait for its stream's hang-up (poll). Nothing
 # else of nix is used, and no unsafe.
 nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll"] }
-pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
-quick-xml = "0.42.0"
 regex = "1"
 ring = "0.17"
 rpassword = "7"
@@ -117,7 +114,6 @@ toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
-zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 
 [workspace.package]
 edition = "2024"

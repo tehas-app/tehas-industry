@@ -268,34 +268,6 @@ fn added(path: &str) -> bool {
     })
 }
 
-/// A press answers with its view and that view's parts by name, which is the
-/// one way a part reaches the page that [`ticket_parts`] does not draw.
-#[tokio::test]
-async fn a_press_answers_with_the_parts_of_its_view() {
-    let r = Rig::new(true).await;
-    let origin = format!("http://{INDUSTRY}");
-    let with = [
-        ("cookie", r.cookie.as_deref().unwrap()),
-        ("origin", origin.as_str()),
-    ];
-    let path = "/api/acme-web/ticket/42/say";
-    let said = Some(json!({"text": "Read #3 <b>first</b>."}));
-    let (status, _, body) = raw(r.addr, "POST", INDUSTRY, path, &with, said).await;
-    let mut view: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(status, 200, "{view}");
-    let parts = view.as_object_mut().unwrap().remove("parts").unwrap();
-    let drawn: Map<String, Value> = workshop::parts(&view)
-        .into_iter()
-        .map(|(name, html)| (name.to_owned(), json!(html)))
-        .collect();
-    assert_eq!(drawn.len(), 4);
-    assert!(
-        parts["chat"].as_str().unwrap().contains("&lt;b&gt;first"),
-        "{parts}"
-    );
-    assert_eq!(parts, Value::Object(drawn));
-}
-
 /// Writes the fixture: `PAGES_FROZEN=write cargo test -p workshop --test it
 /// pages_frozen:: -- --ignored`. Only for a change that means to change what
 /// a person sees or loads, never for a move or a repin, which this proves.

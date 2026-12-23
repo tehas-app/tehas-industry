@@ -1,19 +1,18 @@
 //! The workshop's GitHub sync: each factory's queue, tickets, fields and
-//! milestones kept in step with GitHub, the ticket chats and the assistant,
+//! milestones kept in step with GitHub, the ticket pages,
 //! Obeya's answers, the passes beside the sessions, the store they keep,
 //! and the board the passes write and the routes read. GitHub and the gate
 //! are reached through the stand-ins of the ports module, the one place I4
 //! swaps. The pages and routes are the workshop's.
 //!
-//! Five modules stay public: what is read from GitHub ([`github`]), the
-//! milestones ([`milestones`]), the ticket chats ([`ticket_chat`]) and their
-//! assistant ([`assistant`]), and Obeya's answers ([`obeya`]). The others are
+//! Four modules stay public: what is read of the open work
+//! ([`open_work`]), the milestones ([`milestones`]), the ticket pages
+//! ([`ticket_chat`]) and Obeya's answers ([`obeya`]). The others are
 //! crate-private, and every item a reader names from them has a name here at
 //! the root. Where two of them declare the same name, the root spells it with
 //! its module's word (`BoardChange` and `ProgressChange`); each keeps its
 //! declared name in its own module.
 
-pub mod assistant;
 pub mod milestones;
 pub mod obeya;
 pub mod open_work;
@@ -45,7 +44,7 @@ pub use flow::{
 };
 pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};
-pub use ports::{AnswerFault, Answering, Floor, Orders, Reads};
+pub use ports::{AnswerFault, Answering, Floor, Orders};
 pub use progress::{
     Change as ProgressChange, Facts, Place, change_of_link, doing, line, ordinal, place_of,
 };

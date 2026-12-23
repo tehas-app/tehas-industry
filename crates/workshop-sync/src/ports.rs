@@ -1,6 +1,5 @@
 //! The stand-ins for what the workshop reaches outside itself: the
-//! assistant's tools' reads, and the factory's start order and its own
-//! reads through the gate. Each is a trait, so tests can stand in, and each
+//! factory's start order and its own reads through the gate. Each is a trait, so tests can stand in, and each
 //! is implemented beside its adapter (the gate). This is the one place I4
 //! swaps for tehas's ports (plan `docs/plans/2026-11-21-coding-standard-v2.md`,
 //! I7, "What waits for I4"). GitHub's web flow for a sign-in went to the
@@ -9,7 +8,6 @@
 
 use factory_api::OrderShow;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
-use tehas_ports::WorkItem;
 
 use crate::ticket_chat::Fut;
 
@@ -70,19 +68,4 @@ pub trait Floor: Send + Sync {
             ))
         })
     }
-}
-
-/// All the tools can reach. Reads only: there is nothing here to write with.
-/// A ticket comes through the board (`tehas_ports::Board::work_item`, I4
-/// slice 17); the factory's status and the gateway's tokens have no port,
-/// so this stays for them.
-pub trait Reads: Send + Sync {
-    /// Ticket `n` of the page's project, as the board reads it; None when
-    /// there is no such ticket.
-    fn ticket(&self, n: u64) -> Fut<'_, Option<WorkItem>>;
-    /// The factory's status, as its MCP server gives it.
-    fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer>;
-    /// The tokens the gateway counted for ticket `n`, input and output, when
-    /// the gate's usage has a row for it.
-    fn tokens(&self, n: u64) -> Option<(u64, u64)>;
 }

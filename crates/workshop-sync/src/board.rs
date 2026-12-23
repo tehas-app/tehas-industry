@@ -392,8 +392,6 @@ pub enum Change {
     /// or a sync that read its millwright acts or logbook changed: every
     /// chat about it hears.
     Ticket(String, u64),
-    /// A message in one person's chat about a ticket: only theirs hears.
-    Chat(String, u64, String),
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,

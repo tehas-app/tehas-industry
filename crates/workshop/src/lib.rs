@@ -4,7 +4,6 @@
 
 mod alerts;
 mod annex_door;
-mod attach;
 mod config;
 mod console;
 pub mod fragment;
@@ -29,7 +28,6 @@ pub mod web;
 // takes its module word at the root.
 pub use alerts::said;
 pub use annex_door::{AnnexAccess, AnnexDoors, annex_doors};
-pub use attach::{Format, Images, Ocr, See, VISION_WAIT, Vision, format_of, read_document};
 pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
 };

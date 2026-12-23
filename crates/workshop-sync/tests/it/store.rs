@@ -6,8 +6,8 @@ use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
 use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
-use workshop_sync::ticket_chat::PENDING_STALE;
-use workshop_sync::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
+use workshop_sync::ticket_chat::{PENDING_STALE, thread};
+use workshop_sync::{ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, Store};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -404,23 +404,29 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
     store
-        .chat_answer("alpha", 7, "ann", 12, "Still waiting.", true)
+        .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "ann held this")
         .unwrap();
-    assert_eq!(store.chat("alpha", 7, "ann").unwrap().len(), 3);
+    let rows = store.chat("alpha", 7, "ann").unwrap();
+    assert_eq!(rows.len(), 3);
+    // The rows of the chat a ticket had before 2.3 are kept and drawn for
+    // nobody, the person they are of among them.
+    let drawn = thread(&rows, &store.presses("alpha", 7).unwrap(), &[], "ann");
+    let texts: Vec<&str> = drawn.iter().filter_map(|r| r["text"].as_str()).collect();
+    assert_eq!(texts, ["ann held this"], "{drawn:?}");
 }
 
 /// And one whose chat table is from before answers said what shaped them,
 /// which v1.0.0 added the column to when it opened it: the answer from
-/// before reads as one nothing shaped, and a new one says what it is.
+/// before reads as one nothing shaped, and is kept beside a new press.
 #[test]
 fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
     let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     store
-        .chat_answer("alpha", 7, "ann", 12, "New.", true)
+        .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "New.")
         .unwrap();
     assert_eq!(
         said(&store.chat("alpha", 7, "ann").unwrap()),
-        [("An answer from before.", false), ("New.", true)]
+        [("An answer from before.", false), ("New.", false)]
     );
     assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
 }
@@ -677,22 +683,19 @@ fn the_store_keeps_by_the_keep_rules() {
 fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     let d = dir();
     let store = open(&d.path().join("chat.db"));
-    let old = store
-        .chat_answer("alpha", 7, "JuleS", 10, "Kept before 2.0.", false)
+    store
+        .chat_add("alpha", 7, "JuleS", 10, ChatKind::Press, "Kept before 2.0.")
         .unwrap();
     store
-        .chat_answer("alpha", 7, "jules", 11, "Said after.", false)
+        .chat_add("alpha", 7, "jules", 11, ChatKind::Press, "Said after.")
         .unwrap();
     store
-        .chat_answer("alpha", 7, "jule", 12, "Someone else.", false)
+        .chat_add("alpha", 7, "jule", 12, ChatKind::Press, "Someone else.")
         .unwrap();
     assert_eq!(
         said(&store.chat("alpha", 7, "jules").unwrap()),
         [("Kept before 2.0.", false), ("Said after.", false)]
     );
-    let row = store.chat_row("alpha", 7, "jules", old).unwrap().unwrap();
-    assert_eq!(row.text, "Kept before 2.0.");
-    assert!(store.chat_row("alpha", 7, "jule", old).unwrap().is_none());
 }
 
 /// A cut is the end of one press: the take has one winner, and a take of
