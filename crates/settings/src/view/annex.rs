@@ -1,8 +1,9 @@
 //! One module owns what industry knows about annexes: the names, the key,
 //! the header and the pins (#2259, epic #2155 item 1).
 //!
-//! An annex is one of our plants that industry includes: Obeya today, and
-//! only Obeya until a second one comes (#2260). Every other crate asks
+//! An annex is one of our plants that industry includes: Obeya, whose entry
+//! is written here (#2260), and those the settings register (#3223), which
+//! industry does not run yet (#3182). Every other crate asks
 //! this module rather than naming an annex itself: the architecture check
 //! `annex-names` counts the names outside this file, at a floor with a
 //! written owner each, and the count can only fall.
@@ -112,7 +113,7 @@ pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
 /// What one `[annex.<name>]` entry says: where the plant is, what it may
 /// ask of a factory, the release industry runs of it when it runs one,
 /// and what one person may use.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Annex {
     /// `[annex.<name>] url`: the origin the workshop reaches the plant at.
     pub url: String,
@@ -168,6 +169,9 @@ const DRESS: &str = "tehas-";
 /// The longest name an annex registered by settings may have: a Linux user
 /// name holds 32 characters, and its user is [DRESS] and the name.
 const NAME_MAX: usize = 32 - DRESS.len();
+
+/// The longest name a program industry installs may have.
+const PROGRAM_MAX: usize = 64;
 
 /// The most a plant table industry only hands on may hold, in bytes of TOML.
 const PLANT_MAX: usize = 16 * 1024;
@@ -317,7 +321,7 @@ const BUILT_IN: [&Spec; 1] = [&OBEYA];
 
 /// The registry: every annex industry knows, each with the data its recipe
 /// reads (#2527 A2), in the order they are applied and shown. Every
-/// `[annex.<name>]` must name one of these, and every `[workshop] annexes`
+/// `[annex.<name>]` is one of these, by its name or by its `repo`, and every `[workshop] annexes`
 /// entry must be registered under one. A value the load gives the settings
 /// (`Settings::registry`), so a reader that has the settings asks theirs:
 /// the built-in ones, then each the settings register (#3223). Read as a slice of
@@ -457,6 +461,11 @@ fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Ve
     let entry = section(name, None);
     let dressed = format!("{DRESS}{name}");
     let mut problems = Vec::new();
+    if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        problems.push(format!(
+            "industry.toml: annex {name:?} starts with no letter, as its container's name must"
+        ));
+    }
     if name.len() > NAME_MAX {
         problems.push(format!(
             "industry.toml: annex {name:?} is longer than {NAME_MAX} characters: its user on the host \
@@ -482,6 +491,11 @@ fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Ve
         problems.push(format!(
             "industry.toml: annex {name:?} program {program:?} is not the annex's own: \
              {name}, {dressed} or {name}-<word>, never {name}{VIEW_LABEL}"
+        ));
+    }
+    if program.len() > PROGRAM_MAX {
+        problems.push(format!(
+            "industry.toml: annex {name:?} program is longer than {PROGRAM_MAX} characters"
         ));
     }
     let (Some(repo), true) = (repo, problems.is_empty()) else {

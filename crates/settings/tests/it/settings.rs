@@ -9163,6 +9163,65 @@ fn an_annexs_name_is_its_own_on_the_host() {
     );
 }
 
+/// A name that can be no container's, and a program longer than industry
+/// installs, are refused at the load and not when the annex is applied.
+#[test]
+fn an_annexs_name_and_program_can_be_installed() {
+    refused(
+        &entry_repo(&SAMPLE.replace("sample", "9sample")),
+        "industry.toml: annex \"9sample\" starts with no letter, as its container's name must",
+    );
+    let program = |n: usize| {
+        SAMPLE.replace(
+            "\"tehas-sample\"",
+            &format!("{:?}", format!("sample-{}", "a".repeat(n - 7))),
+        )
+    };
+    entry_repo(&program(64)).load().expect("64 characters fit");
+    refused(
+        &entry_repo(&program(65)),
+        "industry.toml: annex \"sample\" program is longer than 64 characters",
+    );
+}
+
+/// `<factory>-host` is a factory's own site, so no annex may be named so.
+#[test]
+fn an_annex_may_not_be_named_as_a_factorys_host_site() {
+    let repo = entry_repo(&SAMPLE.replace("sample", "acme-web-host"));
+    repo.factory("acme-web");
+    refused(
+        &repo,
+        "industry.toml: annex \"acme-web-host\" is named as factory acme-web's host site",
+    );
+}
+
+/// An annex answers on a host of its own: not another annex's, nor the
+/// landing site's, nor a dashboard's.
+#[test]
+fn an_annexs_url_is_on_a_host_of_its_own() {
+    let sample_at = |url: &str| SAMPLE.replace("https://sample.acme.test", url);
+    let with = |url: &str| {
+        let repo = annex_repo("https://obeya.acme.test", "");
+        let path = repo.path().join("industry.toml");
+        let text = std::fs::read_to_string(path).unwrap();
+        repo.write("industry.toml", &format!("{text}{}", sample_at(url)));
+        repo
+    };
+    let s = with("https://sample.acme.test")
+        .load()
+        .expect("its own host");
+    let landing = s.workshop.as_ref().and_then(|w| w.url.clone());
+    // Another port of the same host shares its cookies.
+    let mut taken = vec!["https://obeya.acme.test:8443".to_owned()];
+    taken.extend(landing);
+    for url in taken {
+        refused(
+            &with(&url),
+            &format!("industry.toml: annex \"sample\" url {url:?} is on the host of"),
+        );
+    }
+}
+
 /// The plant's own table of an annex industry has no reader for is handed on
 /// as written, and is refused over its size.
 #[test]

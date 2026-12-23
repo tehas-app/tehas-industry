@@ -2616,8 +2616,9 @@ the owner's steps, done once and again for each new Obeya release:
    ```
 
    `industry annex apply` with no name applies every annex industry
-   knows, which is Obeya alone; a name it does not know is refused with
-   78. 2.0's `industry obeya create` is no command since 2.1.
+   knows. It runs Obeya alone, so with another annex registered in the
+   settings it refuses the run and says so; name `obeya` then. A name it does
+   not know is refused with 78. 2.0's `industry obeya create` is no command since 2.1.
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
 `.sha256` and `.minisig`. The tarball holds the program `tehas-obeya` and,

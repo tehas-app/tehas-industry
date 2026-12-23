@@ -107,9 +107,16 @@ impl Layout {
     /// Where `industry annex apply` keeps the releases of the annex `annex`,
     /// a folder per tag: root's alone, for the reason [`Layout::upgrade`]
     /// is. Root reads the program it unpacks there and installs it in the
-    /// annex's container (#2527 A2).
+    /// annex's container (#2527 A2). Obeya's folder is `industry-obeya`; an
+    /// annex the settings register has `industry-annex-<name>`, which no name
+    /// a person writes there can make another folder of industry's (#3223):
+    /// one named `gate` would else have [`Layout::gate_home`].
     pub fn annex_releases(&self, annex: &str) -> PathBuf {
-        self.at(&format!("var/lib/industry-{annex}"))
+        if settings::view::annex::spec(annex).is_some() {
+            self.at(&format!("var/lib/industry-{annex}"))
+        } else {
+            self.at(&format!("var/lib/industry-annex-{annex}"))
+        }
     }
 
     /// The gate user's home, which holds only its `authorized_keys`.

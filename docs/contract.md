@@ -3686,11 +3686,13 @@ runs Obeya, whose path is "Obeya from 2.0".
 The command that makes Obeya's container, or brings it up to date, is
 `industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
 item 10): with `obeya`, Obeya's; with no name, every annex industry
-knows, which is Obeya alone. It does what `industry obeya create` did,
+knows. It does what `industry obeya create` did,
 step for step, with the same flags and exits. A name the registry does
 not hold exits 78 with the registry's sentence, `annex <name> is not an
-annex industry knows; the registry holds obeya`, before the settings are
-read. 2.0's `industry obeya create` and `industry obeya` are no command:
+annex industry knows; the registry holds obeya`. In 2.1 and 2.2 that came
+before the settings were read; since 2.3 the settings may register an annex
+(#3223), so any name but Obeya's is refused after they are read, and settings
+that do not load are said instead. 2.0's `industry obeya create` and `industry obeya` are no command:
 each exits 64 with the usage and runs nothing. On a host init set up,
 `sudo industry annex apply [NAME]` runs it as root with millwright's
 layer, as `obeya create` ran. The refusal of a missing

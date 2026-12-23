@@ -1710,11 +1710,19 @@ fn annexes_of(
     if !names.is_empty() && known.len() == names.len() {
         return Ok(known);
     }
-    let (registry, mut refused) = match provision::layout::load_settings(&host(), repo) {
-        Ok(loaded) => (loaded.settings.registry.clone(), Vec::new()),
-        Err(_) if names.is_empty() => (Registry::default(), Vec::new()),
-        Err(problems) => (Registry::default(), problems.0),
-    };
+    let (registry, mut refused): (_, Vec<String>) =
+        match provision::layout::load_settings(&host(), repo) {
+            Ok(loaded) => (loaded.settings.registry.clone(), Vec::new()),
+            Err(_) if names.is_empty() => (Registry::default(), Vec::new()),
+            Err(problems) => {
+                // What the settings register is not known here, so only a name
+                // that can be no annex's has a word of its own.
+                let mut refused = problems.0;
+                let bad = names.iter().filter(|n| !settings::is_name(n));
+                refused.extend(bad.filter_map(|n| Registry::default().refused(n)));
+                return Err(refused);
+            }
+        };
     let specs = if names.is_empty() {
         registry.to_vec()
     } else {

@@ -631,7 +631,7 @@ pub fn workshop_files<'a>(
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub backend: Backend,
     pub pools: BTreeMap<String, Pool>,
@@ -4659,6 +4659,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                 a.name
             ));
         }
+        let site = format!("{name}{HOST_LABEL}");
+        if registry.spec(&site).is_some() {
+            problems.push(format!(
+                "industry.toml: annex {site:?} is named as factory {name}'s host site; pick another"
+            ));
+        }
     }
     let (annexes, obeya) = annex_registry(
         &registry,
@@ -4715,6 +4721,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
+    problems.extend(shared_annex_hosts(
+        &registry,
+        &annexes,
+        workshop.as_ref().and_then(|w| w.url.as_deref()),
+        &factories,
+    ));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk = disk(file.disk.unwrap_or_default(), &mut problems);
     let sandbox = match file.sandbox {
@@ -7112,8 +7124,8 @@ fn annex_registry(
             plant: a.own_plant,
         };
         // One checker per plant's own settings: the registry entry says
-        // whose plant this annex is, and an annex whose entry reads no
-        // plant table refuses one (#2527 A2).
+        // whose plant this annex is (#2527 A2). The table of an annex the
+        // settings register is kept unread, up to its size (#3223).
         match registry.spec(&name).map(|s| s.plant) {
             Some(view::annex::Plant::Obeya) => {
                 let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
@@ -7134,6 +7146,46 @@ fn annex_registry(
         out.insert(name, entry);
     }
     (out, obeya_section)
+}
+
+/// Each annex the settings register whose url is on a host that is not its
+/// own: the landing site's, a dashboard's or another annex's. Cookies go by
+/// host, and what is asked of one site would be answered by the other.
+/// Obeya's own url is checked where its section is.
+fn shared_annex_hosts(
+    registry: &view::annex::Registry,
+    annexes: &BTreeMap<String, view::annex::Annex>,
+    landing: Option<&str>,
+    factories: &BTreeMap<String, Factory>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, a) in annexes {
+        if registry.spec(name).map(|s| s.plant) != Some(view::annex::Plant::Own) {
+            continue;
+        }
+        let host = origin_host(&a.url);
+        let sites = landing
+            .map(str::to_owned)
+            .into_iter()
+            .chain(
+                factories
+                    .keys()
+                    .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
+            )
+            .chain(
+                annexes
+                    .iter()
+                    .filter(|(other, _)| *other != name)
+                    .map(|(_, b)| b.url.clone()),
+            );
+        if let Some(other) = sites.into_iter().find(|other| origin_host(other) == host) {
+            out.push(format!(
+                "industry.toml: annex {name:?} url {:?} is on the host of {other:?}; an annex needs a host of its own",
+                a.url
+            ));
+        }
+    }
+    out
 }
 
 /// A `[annex.<name>.limits]` over the defaults: the two fields, each
