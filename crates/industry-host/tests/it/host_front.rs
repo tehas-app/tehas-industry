@@ -80,7 +80,10 @@ fn a_fresh_host_install_takes_the_version_the_pin_names() {
     let d = testing::TestDir::new("industry-front-carried");
     let l = Layout::under(d.path());
     let carried = pinned().unwrap();
-    assert_eq!(carried.tag, "v2.2.2-rc.1", "the front industry puts on a host");
+    assert_eq!(
+        carried.tag, "v2.2.2-rc.1",
+        "the front industry puts on a host"
+    );
     // The tag and the member name come from the carried pin. Its hash is
     // this test's own, since the fake release holds the bytes below and
     // not the real front; `init` passes `pinned()` unchanged.
