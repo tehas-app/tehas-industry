@@ -2667,6 +2667,8 @@ struct AnnexFile {
     grants: Vec<String>,
     limits: Option<LimitsFile>,
     release: Option<AnnexReleaseFile>,
+    /// The number of its address on the bridge (#3224).
+    slot: Option<i64>,
     /// `[annex.<name>.plant]`, the plant's own settings (#2263).
     plant: Option<PlantFile>,
     /// The same table of an annex the settings register, as written.
@@ -2687,6 +2689,7 @@ struct OwnAnnexFile {
     grants: Vec<String>,
     limits: Option<LimitsFile>,
     release: Option<AnnexReleaseFile>,
+    slot: Option<i64>,
     plant: Option<toml::Table>,
 }
 
@@ -2721,6 +2724,7 @@ fn annex_files<'de, D: serde::Deserializer<'de>>(
                         grants: a.grants,
                         limits: a.limits,
                         release: a.release,
+                        slot: a.slot,
                         plant: None,
                         own_plant: a.plant,
                     }
@@ -4715,7 +4719,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         &registry,
         &annexes,
         workshop.as_ref().and_then(|w| w.url.as_deref()),
-        &factories,
+        file.front.as_ref().map(|f| f.domain.as_str()),
     ));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk = disk(file.disk.unwrap_or_default(), &mut problems);
@@ -7141,6 +7145,11 @@ fn annex_registry(
 ) {
     let mut out = BTreeMap::new();
     let mut obeya_section = None;
+    let numbered = file
+        .iter()
+        .map(|(name, a)| (name.as_str(), (a.slot, a.release.is_some())))
+        .collect();
+    problems.extend(view::annex::slots_refused(&numbered));
     for (name, a) in file {
         if let Some(why) = registry.refused(&name) {
             // An entry with either key has its own sentence already.
@@ -7159,6 +7168,11 @@ fn annex_registry(
         if !is_origin(&a.url) {
             problems.push(format!(
                 "industry.toml: annex {name:?} url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+                a.url
+            ));
+        } else if has_default_port(&a.url) {
+            problems.push(format!(
+                "industry.toml: annex {name:?} url {:?} names its scheme's default port: leave the port out",
                 a.url
             ));
         }
@@ -7217,6 +7231,7 @@ fn annex_registry(
             grants: a.grants,
             release,
             limits,
+            slot: a.slot.and_then(view::annex::slot),
             plant: a.own_plant,
         };
         // One checker per plant's own settings: the registry entry says
@@ -7245,15 +7260,27 @@ fn annex_registry(
 }
 
 /// Each annex the settings register whose url is on a host that is not its
-/// own: the landing site's, a dashboard's or another annex's. Cookies go by
-/// host, and what is asked of one site would be answered by the other.
+/// own. Under the landing site's domain or the front's, `domains`, that is
+/// the annex's own name alone: every other name there is a factory's, a
+/// preview's or industry's, today or one day, and the proxy sends a name with
+/// no site of its own to the machine it names. An annex can be named as none
+/// of those ([`view::annex::Registry::of`]) but the sign-in's under the
+/// front's, which is compared here. Where one domain lies in the other, the
+/// inner one decides. Elsewhere it is any host but the landing site's and
+/// another annex's. Cookies go by host, and what is asked
+/// of one site would be answered by the other.
 /// Obeya's own url is checked where its section is.
 fn shared_annex_hosts(
     registry: &view::annex::Registry,
     annexes: &BTreeMap<String, view::annex::Annex>,
     landing: Option<&str>,
-    factories: &BTreeMap<String, Factory>,
+    front: Option<&str>,
 ) -> Vec<String> {
+    let industry = landing
+        .and_then(|l| dashboard_origin(l, INDUSTRY_NAME))
+        .and_then(|l| origin_host(&l)?.split_once('.').map(|(_, d)| d.to_owned()));
+    let domains = [industry.as_deref(), front];
+    let login = front.map(|d| format!("https://{LOGIN_NAME}.{d}"));
     let mut out = Vec::new();
     for (name, a) in annexes {
         if registry.spec(name).map(|s| s.plant) != Some(view::annex::Plant::Own) {
@@ -7263,27 +7290,44 @@ fn shared_annex_hosts(
         let Some(host) = origin_host(&a.url) else {
             continue;
         };
-        let sites = landing
-            .map(str::to_owned)
+        let entry = format!("industry.toml: annex {name:?} url {:?}", a.url);
+        // A browser reads a host whose last label is a number as an IPv4
+        // address, and one address has many spellings. Each starts with a
+        // digit, and no public domain's last label does.
+        if host
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            out.push(format!("{entry} is on an address; an annex needs a name"));
+            continue;
+        }
+        let others = annexes
+            .iter()
+            .filter(|(other, _)| *other != name)
+            .map(|(_, b)| b.url.as_str());
+        if let Some(other) = landing
             .into_iter()
-            .chain(
-                factories
-                    .keys()
-                    .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
-            )
-            .chain(
-                annexes
-                    .iter()
-                    .filter(|(other, _)| *other != name)
-                    .map(|(_, b)| b.url.clone()),
-            );
-        if let Some(other) = sites
-            .into_iter()
+            .chain(login.as_deref())
+            .chain(others)
             .find(|other| origin_host(other) == Some(host))
         {
             out.push(format!(
-                "industry.toml: annex {name:?} url {:?} is on the host of {other:?}; an annex needs a host of its own",
-                a.url
+                "{entry} is on the host of {other:?}; an annex needs a host of its own"
+            ));
+            continue;
+        }
+        let under =
+            |d: &&str| host == *d || host.strip_suffix(*d).is_some_and(|h| h.ends_with('.'));
+        if let Some(d) = domains
+            .into_iter()
+            .flatten()
+            .filter(under)
+            .max_by_key(|d| d.len())
+            && host != format!("{name}.{d}")
+        {
+            out.push(format!(
+                "{entry} is not on {name}.{d}, its own name under {d}: the others there are industry's and its factories'"
             ));
         }
     }
@@ -7331,8 +7375,7 @@ fn annex_limits(
 /// one is written at all), and its plant table, checked here. Obeya runs in a
 /// container industry makes, so its entry needs `listen` and its plant
 /// table, a `[workshop]` that holds the sign-ins it uses and a
-/// `[gateway]` its model calls go through; its url names no default
-/// port, its pool has model servers, its model is in the catalog, and a
+/// `[gateway]` its model calls go through; its pool has model servers, its model is in the catalog, and a
 /// pin is no older than [`OBEYA_LOWEST`]. The section is what its
 /// `config.json` is written from, as 2.0's `[obeya]` was.
 fn obeya(
@@ -7358,12 +7401,6 @@ fn obeya(
     if !listen_written {
         problems.push(format!(
             "industry.toml: {entry} needs listen: where Obeya listens in the container industry runs"
-        ));
-    }
-    if is_origin(&a.url) && has_default_port(&a.url) {
-        problems.push(format!(
-            "industry.toml: annex {name:?} url {:?} names its scheme's default port: leave the port out",
-            a.url
         ));
     }
     if let Some(r) = &a.release {

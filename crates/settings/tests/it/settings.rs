@@ -9304,7 +9304,7 @@ fn an_annex_may_not_be_named_as_a_factorys_host_site() {
 }
 
 /// An annex answers on a host of its own: not another annex's, nor the
-/// landing site's, nor a dashboard's.
+/// landing site's, and under industry's domain on its own name alone.
 #[test]
 fn an_annexs_url_is_on_a_host_of_its_own() {
     let sample_at = |url: &str| SAMPLE.replace("https://sample.acme.test", url);
@@ -9331,11 +9331,102 @@ fn an_annexs_url_is_on_a_host_of_its_own() {
         // Another port of the same host shares its cookies.
         "https://obeya.acme.test:8443",
         "https://industry.acme.test",
-        "https://acme-web.acme.test",
     ] {
         refused(
             &with(url),
             &format!("industry.toml: annex \"sample\" url {url:?} is on the host of"),
+        );
+    }
+    let under = |url: &str, domain: &str| {
+        format!(
+            "industry.toml: annex \"sample\" url {url:?} is not on sample.{domain}, its own name under {domain}: the others there are industry's and its factories'"
+        )
+    };
+    for host in [
+        "acme-web",
+        "chat",
+        "gateway",
+        "sandbox",
+        "workshop",
+        "acme-web-host",
+        "obeya-view",
+        "sample-view",
+        // A name nobody has goes to the machine of that name, one day.
+        "other",
+        // A preview of the factory's.
+        "docs.acme-web",
+        "docs.sample",
+    ] {
+        let url = format!("https://{host}.acme.test");
+        refused(&with(&url), &under(&url, "acme.test"));
+    }
+    refused(
+        &with("https://acme.test"),
+        &under("https://acme.test", "acme.test"),
+    );
+    // The front's domain in the landing site's: its names are the front's,
+    // and its own name is the parent of each of its sites.
+    let nested = |name: &str, url: &str| {
+        let repo = with("https://sample.acme.test");
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        let front = FRONT.replace("example.org", "pub.acme.test");
+        let sample = sample_at("https://sample.acme.test");
+        let named = sample_at(url).replace("sample", name);
+        repo.write(
+            "industry.toml",
+            &format!("{}{front}", text.replace(&sample, &named)),
+        );
+        repo
+    };
+    nested("sample", "https://sample.pub.acme.test")
+        .load()
+        .expect("its own name under the front's");
+    refused(
+        &nested("pub", "https://pub.acme.test"),
+        "is not on pub.pub.acme.test, its own name under pub.acme.test",
+    );
+    // Another domain that only ends in the same letters is not industry's.
+    for url in ["https://sample.acme.test:8443", "https://an-acme.test"] {
+        with(url).load().unwrap_or_else(|p| panic!("{url}: {p:#?}"));
+    }
+}
+
+/// The front has a domain of its own, with a site for each factory and the
+/// sign-in's.
+#[test]
+fn an_annexs_url_under_the_fronts_domain_is_on_its_own_name() {
+    let named = |name: &str, url: &str| {
+        let entry = SAMPLE
+            .replace("https://sample.acme.test", url)
+            .replace("sample", name);
+        entry_repo(&format!("{FRONT}{entry}"))
+    };
+    named("sample", "https://sample.example.org")
+        .load()
+        .expect("its own name");
+    refused(
+        &named("sample", "https://acme-web.example.org"),
+        "is not on sample.example.org, its own name under example.org",
+    );
+    refused(
+        &named("login", "https://login.example.org"),
+        "is on the host of \"https://login.example.org\"",
+    );
+}
+
+/// One IPv4 address has many spellings, which two annexes could share.
+#[test]
+fn an_annexs_url_is_on_a_name_and_no_address() {
+    for url in [
+        "https://192.0.2.7",
+        "https://192.519",
+        "http://0xc0000207:8493",
+    ] {
+        refused(
+            &entry_repo(&SAMPLE.replace("https://sample.acme.test", url)),
+            &format!(
+                "industry.toml: annex \"sample\" url {url:?} is on an address; an annex needs a name"
+            ),
         );
     }
 }
@@ -9373,7 +9464,7 @@ fn a_registered_annex_is_listed_and_pinned_like_obeya() {
     let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let text = format!(
-        "{}{SAMPLE}\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
+        "{}{SAMPLE}slot = 1\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
         text.replace(
             "pool = \"main\"\n",
             "pool = \"main\"\nannexes = [\"sample\"]\n",
@@ -9390,6 +9481,145 @@ fn a_registered_annex_is_listed_and_pinned_like_obeya() {
         annex::pins(&text).unwrap().into_iter().collect::<Vec<_>>(),
         [("sample".to_owned(), "v0.1.0".to_owned())]
     );
+}
+
+/// `sample` and `other`, each run by industry, with the lines `sample` and
+/// `other` in its entry.
+fn two_annexes(sample: &str, other: &str) -> Repo {
+    let release =
+        |name: &str| format!("\n[annex.{name}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n");
+    let second = SAMPLE.replace("sample", "other");
+    let repo = entry_repo(&format!(
+        "{SAMPLE}{sample}{}{second}{other}{}",
+        release("sample"),
+        release("other")
+    ));
+    repo.write("sample.pub", "a placeholder\n");
+    repo
+}
+
+/// The number of an annex's address is a person's to give, and stays its own
+/// whatever other annex comes or goes (#3224).
+#[test]
+fn an_annexs_slot_is_the_number_written() {
+    let slots = |r: &Repo| {
+        let s = r.load().unwrap_or_else(|p| panic!("{p:#?}"));
+        ["other", "sample"].map(|a| annex::registered(&s, a).and_then(|a| a.slot))
+    };
+    assert_eq!(
+        slots(&two_annexes("slot = 16\n", "slot = 1\n")),
+        [Some(1), Some(16)]
+    );
+    // One that runs elsewhere needs none.
+    assert_eq!(slots(&entry_repo(SAMPLE)), [None, None]);
+}
+
+#[test]
+fn a_slot_that_is_none_or_taken_is_refused_and_a_free_one_named() {
+    for (sample, other, why) in [
+        (
+            "",
+            "slot = 1\n",
+            "[annex.sample] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: 2 is free",
+        ),
+        (
+            "slot = 1\n",
+            "slot = 1\n",
+            "[annex.other] and [annex.sample] both have slot 1: give the one you added another, 2 is free",
+        ),
+        (
+            "slot = 0\n",
+            "slot = 2\n",
+            "[annex.sample] slot 0 is not a number from 1 to 16: 1 is free",
+        ),
+        (
+            "slot = 17\n",
+            "slot = 1\n",
+            "[annex.sample] slot 17 is not a number from 1 to 16: 2 is free",
+        ),
+        (
+            "slot = 257\n",
+            "slot = 1\n",
+            "[annex.sample] slot 257 is not a number from 1 to 16: 2 is free",
+        ),
+        (
+            "slot = -1\n",
+            "slot = 1\n",
+            "[annex.sample] slot -1 is not a number from 1 to 16: 2 is free",
+        ),
+    ] {
+        let found = two_annexes(sample, other).load().unwrap_err();
+        assert_eq!(found, [format!("industry.toml: {why}")]);
+    }
+}
+
+/// The free number named is free for good: not one that an entry with another
+/// fault has written, nor one that another annex is told too.
+#[test]
+fn no_free_slot_is_named_that_somebody_has_or_is_told() {
+    let needs = |annex: &str, n: u8| {
+        format!(
+            "industry.toml: [annex.{annex}] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: {n} is free"
+        )
+    };
+    let found = two_annexes("", "").load().unwrap_err();
+    assert_eq!(found, [needs("other", 1), needs("sample", 2)]);
+
+    let repo = two_annexes("", "slot = 1\n");
+    rewrite_industry(&repo, "acme/other-annex", "no repository");
+    let found = repo.load().unwrap_err();
+    assert!(found.contains(&needs("sample", 2)), "{found:#?}");
+}
+
+/// Seventeen annexes have sixteen numbers.
+#[test]
+fn where_no_slot_is_free_that_is_said() {
+    let annexes: String = (1..=17)
+        .map(|n| {
+            let slot = if n < 17 { format!("slot = {n}\n") } else { String::new() };
+            format!(
+                "\n[annex.a{n}]\nrepo = \"acme/a{n}\"\nurl = \"https://a{n}.acme.test\"\n{slot}[annex.a{n}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n"
+            )
+        })
+        .collect();
+    let repo = entry_repo(&annexes);
+    repo.write("sample.pub", "a placeholder\n");
+    refused(
+        &repo,
+        "[annex.a17] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: none of the 16 is free; take an annex out first",
+    );
+}
+
+/// An address is given only to an annex industry runs, and Obeya's is its
+/// own.
+#[test]
+fn a_slot_where_none_belongs_is_refused() {
+    refused(
+        &entry_repo(&format!("{SAMPLE}slot = 1\n")),
+        "industry.toml: [annex.sample] has a slot and no release: only an annex industry runs has an address on the bridge",
+    );
+    refused(
+        &annex_repo("https://obeya.acme.test", "slot = 1\n"),
+        "industry.toml: [annex.obeya] takes no slot: its address on the bridge is its own",
+    );
+}
+
+/// A browser leaves its scheme's own port out of an origin, so an url that
+/// names it would match no page (#3281).
+#[test]
+fn an_annexs_url_names_no_default_port() {
+    let at = |url: &str| entry_repo(&SAMPLE.replace("https://sample.acme.test", url));
+    for url in ["https://sample.acme.test:443", "http://sample.acme.test:80"] {
+        assert_eq!(
+            at(url).load().unwrap_err(),
+            [format!(
+                "industry.toml: annex \"sample\" url {url:?} names its scheme's default port: leave the port out"
+            )]
+        );
+    }
+    for url in ["https://sample.acme.test:80", "http://sample.acme.test:443"] {
+        at(url).load().unwrap_or_else(|p| panic!("{url}: {p:#?}"));
+    }
 }
 
 /// The text alone refuses an entry the load refuses, with the same
