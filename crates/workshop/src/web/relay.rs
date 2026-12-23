@@ -449,8 +449,8 @@ impl App {
         super::annex_view::serves_version(dir, pinned, annex, version)
     }
 
-    /// A frame session of `person` at the annex of `seat` for the relayed calls, as the annex's
-    /// own sign-in hands one: the one kept for them while it lives, or a
+    /// A frame session of `person` at the annex of `seat` for the relayed
+    /// calls, as the annex's own sign-in hands one: the one kept for them while it lives, or a
     /// new one, made and taken here in one step, so no frame holds its
     /// code. The person's sign-out ends it with their other frames.
     fn relay_session(&self, auth: &Auth, seat: Seat<'_>, person: &auth::Person) -> Option<String> {
@@ -1274,7 +1274,7 @@ mod tests {
     #[tokio::test]
     async fn each_annexs_calls_reach_its_own_plant_alone() {
         let (r, others_heard) = rig_of_two(
-            json_answer(200, r#"{"of":"obeya"}"#, ""),
+            json_answer(200, r#"{"of":"first"}"#, ""),
             json_answer(200, r#"{"of":"other"}"#, ""),
         )
         .await;
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(text(a).await, r#"{"of":"other"}"#);
         assert!(heads(&r.heard).is_empty(), "Obeya heard another's call");
         let a = read(&r, "/relay/obeya/f/acme-web/board").await;
-        assert_eq!(text(a).await, r#"{"of":"obeya"}"#);
+        assert_eq!(text(a).await, r#"{"of":"first"}"#);
         let (obeyas, others) = (heads(&r.heard), heads(&others_heard));
         assert_eq!((obeyas.len(), others.len()), (1, 1));
         let key = settings::view::annex::ANNEX_KEY_HEADER;
@@ -1301,14 +1301,25 @@ mod tests {
         }
         // A press that names its person hands the annex nothing of it either,
         // however the browser writes the header.
-        let press = call(&r, Method::POST, "/relay/plant-b/a")
-            .header(METHOD_HEADER, "POST")
-            .header("X-Industry-LOGIN", "jules");
-        let a = ask(&r, press, b"{}".to_vec()).await;
+        let press = |as_: &str| {
+            let named = settings::view::annex::LOGIN_HEADER.to_uppercase();
+            call(&r, Method::POST, "/relay/plant-b/a")
+                .header(METHOD_HEADER, "POST")
+                .header(named, as_)
+        };
+        let a = ask(&r, press("jules"), b"{}".to_vec()).await;
         assert_eq!(a.status(), StatusCode::OK);
         let last = heads(&others_heard).pop().unwrap();
         assert!(last.starts_with("POST /api/a "), "{last}");
         assert!(!last.to_ascii_lowercase().contains("login"), "{last}");
+        // One made as somebody else is refused before the annex hears of it.
+        let before = heads(&others_heard).len();
+        let a = ask(&r, press("robin"), b"{}".to_vec()).await;
+        assert_eq!(
+            (a.status(), word(&a)),
+            (StatusCode::CONFLICT, Some("refused"))
+        );
+        assert_eq!(heads(&others_heard).len(), before);
         // Each session is the person's at that annex and at no other.
         let session = |head: &str| header_in(head, SESSION_HEADER).unwrap();
         let (at_obeya, at_other) = (session(&obeyas[0]), session(&others[0]));
