@@ -481,6 +481,12 @@ pub fn unset<R: Runner>(
     take_out(r, l, &layer, &text, &gone, "names", say)
 }
 
+/// Whether `workshop create` reads `layer`: the shared one with
+/// millwright's over it ([`elevate_workshop`]).
+fn workshop_reads(layer: &str) -> bool {
+    layer == self::layer(None) || layer == self::layer(Some(settings::MILLWRIGHT))
+}
+
 /// Remove line `n` of one layer, as [`unset`] removes a name: for a line that
 /// [`list`] tells by its number. Only the number is said, and it alone is on
 /// the command line, since the line's name may be a part of a value. Only a
@@ -523,7 +529,9 @@ fn unset_layer(factory: Option<&str>) -> Result<String, String> {
 }
 
 /// Write the layer, which is there, as `text`, which no longer holds `gone`,
-/// and restart its readers once. `what` is the word for what went.
+/// and restart its readers once. `what` is the word for what went. When the
+/// workshop reads the layer, its container then loses its copy of each
+/// sign-in that went, so none is left there (tehas-app/tehas-industry#3162).
 fn take_out<R: Runner>(
     r: &R,
     l: &Layout,
@@ -538,6 +546,10 @@ fn take_out<R: Runner>(
         say(&format!("{g} removed from {layer}"));
     }
     restart_readers(r, layer, say).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    if workshop_reads(layer) {
+        service_containers::workshop::forget_sign_in(r, gone, say)
+            .map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    }
     // A name is often removed because it leaked; the copy still holds it.
     if let Some(k) = kept {
         say(&format!(
@@ -584,11 +596,30 @@ fn restart_readers<R: Runner>(
             out = restart()?;
         }
         if !out.ok() {
+            // Before the first `init` the units are not there yet; init
+            // starts them with the layer as it stands
+            // (tehas-app/tehas-industry#3111).
+            if not_installed(r, unit) {
+                say(&format!(
+                    "{unit} is not installed yet: sudo industry init starts it with the secrets as they are"
+                ));
+                continue;
+            }
             return Err(format!("{unit} did not restart: {}", out.failure()));
         }
         say(&format!("{unit} restarted"));
     }
     Ok(())
+}
+
+/// Whether systemd has no unit file of `unit`, by its load state. A
+/// question that cannot be answered is no such word, so a failed restart
+/// stays an error.
+fn not_installed<R: Runner>(r: &R, unit: &str) -> bool {
+    let show = argv_owners::systemd_argv("show", &["--property=LoadState", "--value"], unit);
+    let args: Vec<String> = show[1..].iter().map(|s| (*s).to_owned()).collect();
+    r.ask(show[0], &args)
+        .is_ok_and(|o| o.ok() && String::from_utf8_lossy(&o.stdout).trim() == "not-found")
 }
 
 /// Whether a failed `systemctl` said the unit hit its start limit. systemctl

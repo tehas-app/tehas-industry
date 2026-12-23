@@ -4576,6 +4576,24 @@ fn plugins_due<'a>(open: bool, now: Option<&'a Upstream>, release: &str) -> Opti
     }
 }
 
+/// Whether an install from a release runs the release's plugins part, and
+/// with what: `upstream` is what the settings give the factory at `release`,
+/// its tag, and `words` the kit's feature words the push is held to. An
+/// upgrade runs it where [`plugins_due`] says; a create only on the
+/// upstream's path or for a release of the 2.2 line ([`crosses_2_2`]). The
+/// install asks it, and so does the create's question before it touches the
+/// machine ([`restart_ahead`]): the user manager's restart follows the part.
+fn install_plugins<'a>(
+    upstream: Option<&'a Upstream>,
+    words: &[&str],
+    release: &str,
+    upgrade: bool,
+) -> Option<Plugins<'a>> {
+    let open = upstream.is_some() || words.contains(&factory_api::ADAPTER_UPSTREAM);
+    plugins_due(open, upstream, release)
+        .filter(|_| upgrade || upstream.is_some() || crosses_2_2(release))
+}
+
 /// Where root makes the work directory of the upgrade's root step: root's
 /// home, root's alone on every image, so no other user can reach what is
 /// unpacked in it.
@@ -4889,6 +4907,22 @@ fn manager_lacks_the_group<R: Runner>(
     m: &Machine<'_>,
     unit: &str,
 ) -> Result<bool, String> {
+    let Some(groups) = manager_groups(runner, m, unit)? else {
+        return Ok(false);
+    };
+    let own = own_instance_id(runner, m)?;
+    let gid = instance_gid(runner, m, &own)?;
+    Ok(!groups.contains(&gid))
+}
+
+/// The groups the factory user's manager `unit` runs with, or `None` when
+/// no manager runs: a manager with no main pid does not run, and a status
+/// that cannot be read is a pid that is gone. Nothing here starts one.
+fn manager_groups<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<Option<Vec<u32>>, String> {
     let asked = format!("ask the main pid of {unit}");
     let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
     let ran = m
@@ -4902,7 +4936,7 @@ fn manager_lacks_the_group<R: Runner>(
     // answers nothing: either way no manager runs. An answer that is
     // neither is not a machine industry knows, and the command stops.
     if pid.is_empty() || pid == b"0" {
-        return Ok(false);
+        return Ok(None);
     }
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
@@ -4917,13 +4951,87 @@ fn manager_lacks_the_group<R: Runner>(
     if !ran.ended.ok() {
         // A status the machine cannot read is a pid that is gone: its
         // manager stopped, and no manager runs to restart.
-        return Ok(false);
+        return Ok(None);
     }
-    let groups = process_groups(&ran.stdout)
-        .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))?;
-    let own = own_instance_id(runner, m)?;
-    let gid = instance_gid(runner, m, &own)?;
-    Ok(!groups.contains(&gid))
+    process_groups(&ran.stdout)
+        .map(Some)
+        .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))
+}
+
+/// The unit of the factory user's systemd manager when `industry factory
+/// create` of `name` will restart it on a machine whose instance is there,
+/// asked before the create touches the machine
+/// (tehas-app/tehas-industry#3147). The restart ends every unit of the
+/// manager, the cycles among them, so the command's create asks for a
+/// drain first (AGENTS.md rule 3).
+///
+/// `None` where no restart can come: a factory from a checkout, or one
+/// whose install runs no plugins part ([`install_plugins`]); a machine with
+/// no instance yet, where no cycle has run and none is asked about; and a
+/// manager that does not run, or that holds the group of the factory's own
+/// instance already, the group the part keeps. A manager that runs without
+/// it, or on a machine that records no such instance or group yet, as one
+/// that comes from 2.1, is restarted after the part: that is the unit
+/// given back. The caller has found the machine running.
+pub fn restart_ahead<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let Some(f) = settings.factories.get(name) else {
+        return Ok(None);
+    };
+    let settings::Backend::Incus {
+        user,
+        image,
+        source,
+        ..
+    } = &settings.backend;
+    if !matches!(source, settings::Source::Release { .. }) {
+        return Ok(None);
+    }
+    let words = runner.kit_words();
+    let upstream = upstream_push(settings, f, &words, &f.tag)?;
+    if install_plugins(upstream.as_ref(), &words, &f.tag, false).is_none() {
+        return Ok(None);
+    }
+    let m = Machine {
+        name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    };
+    if !instance_there(runner, &m)? {
+        return Ok(None);
+    }
+    let unit = user_manager_unit(ids(runner, &m)?.uid);
+    let Some(groups) = manager_groups(runner, &m, &unit)? else {
+        return Ok(None);
+    };
+    // No record of the instance, or no group of it, is what the plugins
+    // part makes, and the manager that runs now cannot hold it.
+    let holds = own_instance_id(runner, &m)
+        .and_then(|own| instance_gid(runner, &m, &own))
+        .is_ok_and(|gid| groups.contains(&gid));
+    Ok((!holds).then_some(unit))
+}
+
+/// Whether the factory's instance directory is on the machine
+/// ([`instance_on_machine`]): an earlier create pushed it, and cycles may
+/// have run from it. `test` says 1 when it is not there; any other end
+/// stops the command.
+fn instance_there<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
+    let path = instance_on_machine(m.user);
+    let what = format!("ask whether {path} is there");
+    let ran = m
+        .exec(runner, &root_ask("test", &["-e", &path])?)
+        .map_err(|e| format!("{what}: {e}"))?;
+    match ran.ended {
+        Ended::Exit(0) => Ok(true),
+        Ended::Exit(1) => Ok(false),
+        _ => Err(format!("{what}: {}", ran.failure())),
+    }
 }
 
 /// The id of the factory's own instance: the one record of
@@ -5557,8 +5665,7 @@ pub fn install<R: Runner>(
             // nothing: its update moved the machine, and the root step
             // renders the root's unit from the release.
             let host_road = crosses_2_2(&f.tag);
-            let plugins = plugins_due(client.touched(), upstream.as_ref(), &f.tag)
-                .filter(|_| upgrade || client.on() || host_road);
+            let plugins = install_plugins(upstream.as_ref(), &words, &f.tag, upgrade);
             if upgrade && plugins.is_some() && !updated {
                 return Err(format!(
                     "the upgrade ran no `tehas update` of {name} to {} that exited 0: \

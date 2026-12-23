@@ -3531,7 +3531,8 @@ mod checkout {
     }
 
     /// One that 2.1 made is no other: it stands, and nothing is minted or
-    /// written while it is at the host's commit.
+    /// written while it is at the host's commit and the pull's own files
+    /// are there (the fake's tests of them pass).
     #[test]
     fn a_checkout_at_the_hosts_commit_is_kept_and_mints_nothing() {
         let w = full_world();
@@ -3543,6 +3544,83 @@ mod checkout {
         );
         assert!(f.app.borrow().minted().is_empty());
         assert!(gits(&f).is_empty(), "{:#?}", gits(&f));
+    }
+
+    /// A checkout that 2.1 made stands at the host's commit, and its
+    /// container holds no files of the settings pull's own: 2.1's pull kept
+    /// its login elsewhere. The run writes them, a token that reads the
+    /// settings' files, before the pull's timer and its first start, so the
+    /// first pull of an upgrade from 2.1 finds its credential
+    /// (tehas-app/tehas-industry#3171). Nothing is cloned or pulled for the
+    /// checkout itself, and no token is on a command line.
+    #[test]
+    fn a_checkout_at_the_hosts_commit_gets_the_pulls_files_before_the_first_pull() {
+        for missing in ["user", "token"] {
+            let w = full_world();
+            let f = standing(&w, "aaaa", "aaaa");
+            f.answer(&[&format!("test -s {PAIR}/{missing}")], 1, "");
+            let said = run(&f, &w).unwrap();
+            assert!(
+                said.contains(&"the settings checkout: already there".to_owned()),
+                "{said:#?}"
+            );
+            assert_eq!(
+                f.app.borrow().minted(),
+                [(Scope::Files, ProjectName::new("acme/settings"))],
+                "{missing}"
+            );
+            assert!(gits(&f).is_empty(), "{:#?}", gits(&f));
+            assert_eq!(
+                f.input_of(&format!("{PAIR}/user")).unwrap(),
+                "x-access-token\n"
+            );
+            let token = f.input_of(&format!("{PAIR}/token")).unwrap();
+            assert!(token.starts_with(FILES_TOKEN), "{token}");
+            let ran = f.ran();
+            let written = position(&ran, &format!("put workshop:{PAIR}/token"));
+            let timer = position(&ran, "systemctl enable --now industry-workshop-pull.timer");
+            let pulled = position(&ran, "systemctl start industry-workshop-pull.service");
+            assert!(written < timer && timer < pulled, "{missing}: {ran:#?}");
+            for l in f.every_line() {
+                assert!(!l.contains(FILES_TOKEN), "a token on a command line: {l}");
+            }
+        }
+    }
+
+    /// Where the pull's files stand, the workshop keeps them fresh: a
+    /// checkout at the host's commit mints nothing and writes neither. A
+    /// token that cannot be had for files that are not there is said, and
+    /// the run goes on: the workshop writes them once it serves.
+    #[test]
+    fn the_pulls_files_are_written_only_where_they_are_not_there() {
+        let w = full_world();
+        let f = standing(&w, "aaaa", "aaaa");
+        f.answer(&[&format!("test -s {PAIR}/")], 0, "");
+        run(&f, &w).unwrap();
+        assert!(f.app.borrow().minted().is_empty());
+        assert!(f.input_of(PAIR).is_none(), "the files were written again");
+
+        let w = full_world();
+        let f = standing(&w, "aaaa", "aaaa");
+        f.answer(&[&format!("test -s {PAIR}/")], 1, "");
+        *f.other_scope.borrow_mut() = Some(Scope::Read);
+        let said = run(&f, &w).unwrap();
+        assert!(
+            said.iter()
+                .any(|l| l.starts_with("the settings pull has no token")
+                    && l.contains("is not used")),
+            "{said:#?}"
+        );
+        assert!(
+            f.input_of(PAIR).is_none(),
+            "a token of another scope was written"
+        );
+        let ran = f.ran();
+        assert!(
+            ran.iter()
+                .any(|l| l.contains("systemctl restart industry-workshop.service")),
+            "the workshop still starts: {ran:#?}"
+        );
     }
 
     /// After a change of the settings the same command brings the

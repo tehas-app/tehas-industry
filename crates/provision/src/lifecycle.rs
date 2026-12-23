@@ -15,7 +15,7 @@ use factory_api::{Limit, LimitState};
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
-use crate::incus::factory::{Backend, Factory};
+use crate::incus::factory::{Backend, Factory, no_program};
 use crate::machines::{
     Did, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run, Target, Who,
 };
@@ -209,6 +209,12 @@ async fn held<B: Backend>(backend: &B, name: &str) -> Result<Held, String> {
 /// text, so nothing else reads as these shapes: a wrong command, a wrong
 /// exit or other words at all is a real failure, and keeps stopping the
 /// command that met it.
+///
+/// A create that stopped during the install leaves no tehas in the
+/// factory user's home at all, so either read ends at `runuser`, which
+/// exits 1 when it cannot find the program it is to run, in words the
+/// backend alone reads ([`no_program`]): that too is a factory that never
+/// came up (tehas-app/tehas-industry#3179).
 fn never_ran(f: &ReadFailure) -> bool {
     let (command, reason) = match f {
         ReadFailure::Failed {
@@ -218,6 +224,9 @@ fn never_ran(f: &ReadFailure) -> bool {
             command, reason, ..
         } => (command.as_str(), reason.as_str()),
     };
+    if matches!(command, "tehas limit" | "tehas status") && no_program(reason) {
+        return true;
+    }
     match command {
         "tehas limit" => {
             reason.starts_with("exit 78:")
@@ -720,6 +729,17 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
     Ok(api.tehas)
 }
 
+/// What `create_factory` acts on.
+#[derive(Clone, Copy)]
+pub struct Create<'a> {
+    pub repo: &'a Path,
+    pub secrets: &'a Path,
+    pub name: &'a str,
+    /// The release industry runs, which the factory's env is given, as
+    /// [`create::create`] takes it.
+    pub industry_version: &'a str,
+}
+
 /// What `upgrade` acts on.
 #[derive(Clone, Copy)]
 pub struct Upgrade<'a> {
@@ -1014,23 +1034,74 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// adapter upstream the push must write and cannot
 /// ([`create::upstream_push`]). The install stops on the second too,
 /// before anything is asked or touched, but as a failure, exit 1: this
-/// check makes it the 78 of a setting. Everything else that stops the
-/// create is [`Stop::Failed`].
-pub fn create_factory<R: Runner>(
+/// check makes it the 78 of a setting. A create that will restart the
+/// manager of the factory's user under a factory that is not drained stops
+/// next, before the machine is touched ([`restart_takes_a_drain`]).
+/// Everything else that stops the create is [`Stop::Failed`].
+pub async fn create_factory<R: Runner, B: Backend>(
     runner: &R,
+    backend: &B,
     settings: &settings::Settings,
-    repo: &Path,
-    secrets: &Path,
-    name: &str,
-    industry_version: &str,
+    target: Create<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let Create {
+        repo,
+        secrets,
+        name,
+        industry_version,
+    } = target;
     if let Some(f) = settings.factories.get(name) {
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+        restart_takes_a_drain(runner, backend, settings, name)
+            .await
+            .map_err(Stop::Failed)?;
     }
     create::create(runner, settings, repo, secrets, name, industry_version, say)
         .map_err(Stop::Failed)
+}
+
+/// A create restarts the systemd manager of the factory's user after the
+/// release's plugins part where the manager lacks the group of the
+/// factory's instance (#2682), and the restart ends every cycle of the
+/// manager. The install asks which cycles run just before, but a cycle can
+/// start between that question and the restart, so the create of a factory
+/// at work stops here, before it touches the machine, unless the factory
+/// is drained and no cycle runs, as the stop asks ([`drained`]): a drain
+/// starts no cycle until it is undrained (tehas-app/tehas-industry#3147).
+/// A machine that is not running, one with no instance yet, and a create
+/// that will restart nothing ([`create::restart_ahead`]) are not asked
+/// about a drain.
+async fn restart_takes_a_drain<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<(), String> {
+    if machine(runner, name)? != Machine::Running {
+        return Ok(());
+    }
+    let Some(unit) = create::restart_ahead(runner, settings, name)? else {
+        return Ok(());
+    };
+    match drained(backend, name).await {
+        Ok(Drained::Ran | Drained::Never) => Ok(()),
+        Err(NotDrained::Held { why: e, .. }) => Err(format!(
+            "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
+             which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
+             changed. Once that limit is cleared, drain the factory (sudo industry factory \
+             drain {name}), which waits for its cycles, then create it (sudo industry factory \
+             create {name}) and undrain it (sudo industry factory undrain {name})"
+        )),
+        Err(NotDrained::Not(e)) => Err(format!(
+            "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
+             which ends every cycle it runs, and the factory is not drained ({e}); nothing was \
+             changed. Drain it first (sudo industry factory drain {name}), which waits for its \
+             cycles, then create it (sudo industry factory create {name}) and undrain it \
+             (sudo industry factory undrain {name})"
+        )),
+    }
 }
 
 /// What the upgrade read before its bump: the Apps the factory's files
@@ -2144,38 +2215,88 @@ fn clear_staging<R: Runner>(runner: &R, name: &str, home: &str) -> Result<Option
 /// its own words say it never came up.
 enum Drained {
     Ran,
-    /// A machine whose create stopped before the instance was pushed: no
+    /// A machine whose create stopped before the instance was pushed, or
+    /// in the install before tehas was in the factory user's home: no
     /// cycle can run on it, so a stop has nothing to wait for.
     Never,
 }
 
+/// Why [`drained`] refused.
+enum NotDrained {
+    /// A limit industry never replaces with a drain, a person's or one in
+    /// a state it does not know: nothing asked the factory to change it.
+    /// `stop` is the stop's line for it; `why` names it in the words
+    /// `drain` refuses it with, which the create follows with its own
+    /// advice.
+    Held { stop: String, why: String },
+    /// No drain held, a cycle that still runs, or a read that failed.
+    Not(String),
+}
+
+impl NotDrained {
+    /// The stop's line.
+    fn line(self) -> String {
+        match self {
+            NotDrained::Held { stop, .. } => stop,
+            NotDrained::Not(e) => e,
+        }
+    }
+}
+
 /// Fail unless the factory holds a drain and no cycle runs. A factory that
 /// answers with its own words for a machine that never came up ([`never_ran`])
-/// is not refused: it has no cycles to wait for.
-async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, String> {
+/// is not refused: it has no cycles to wait for. The cycles are read with
+/// `tehas drain`, which places the drain it reports, so it is asked only of
+/// a factory that holds industry's own drain already ([`held_by`]): a
+/// person's lasting limit, cycles 0 or not, and one in a state industry
+/// does not know are refused, and never replaced.
+async fn drained<B: Backend>(backend: &B, name: &str) -> Result<Drained, NotDrained> {
     match Factory::new(backend, name).status_read().await {
         Err(f) if never_ran(&f) => return Ok(Drained::Never),
-        Err(f) => return Err(f.to_string()),
+        Err(f) => return Err(NotDrained::Not(f.to_string())),
         Ok(_) => {}
     }
     // The status's limit is the last poll's, older than a drain placed a
     // moment ago: `tehas limit` reads the one held now. tehas drain cannot
     // say it, as it places the drain it reports. Past the status read, no
     // failure of either is the never-ran shape.
-    let held = limit(backend, name).await?;
-    if !held.lasts() || held.cycles != Some(0) {
-        return Err(format!(
-            "not drained: run industry factory drain {name} first"
-        ));
+    let now = limit(backend, name).await.map_err(NotDrained::Not)?;
+    // Only tehas drain's own limit is a drain. A person's lasting limit of
+    // 0 cycles holds the factory too, but tehas drain below would replace
+    // it, and the stop would then hold the factory as drained unasked.
+    match held_by(&now) {
+        Held::Drain if now.cycles == Some(0) => {}
+        Held::Person(reason) => {
+            return Err(NotDrained::Held {
+                stop: format!(
+                    "not drained: it holds a limit a person set until cleared ({reason:?}), not a drain; clear it on the factory, then run industry factory drain {name}"
+                ),
+                why: person(&reason),
+            });
+        }
+        Held::Unknown => {
+            return Err(NotDrained::Held {
+                stop: UNKNOWN_LIMIT.to_owned(),
+                why: UNKNOWN_LIMIT.to_owned(),
+            });
+        }
+        Held::Drain | Held::No => {
+            return Err(NotDrained::Not(format!(
+                "not drained: run industry factory drain {name} first"
+            )));
+        }
     }
     // With the drain held, tehas drain changes nothing and reads the
     // cycles now.
     let d = match Factory::new(backend, name).drain_read().await {
-        Err(f) => return Err(f.to_string()),
+        Err(f) => return Err(NotDrained::Not(f.to_string())),
         Ok(d) => d,
     };
     if !d.drained {
-        return Err(format!("cycles still run: {}", issues(&d.running)));
+        return Err(NotDrained::Not(format!(
+            "cycles still run: {}",
+            issues(&d.running)
+        )));
     }
     Ok(Drained::Ran)
 }
@@ -2239,7 +2360,7 @@ pub async fn stop<R: Runner, B: Backend>(
             return Ok(());
         }
         Machine::Stopped => say("already stopped"),
-        Machine::Running => match drained(backend, name).await? {
+        Machine::Running => match drained(backend, name).await.map_err(NotDrained::line)? {
             Drained::Ran => {
                 change(runner, name, |m, t| m.stop(t))?;
                 say("stopped");
