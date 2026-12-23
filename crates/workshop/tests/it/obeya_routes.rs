@@ -360,8 +360,9 @@ struct Bumps {
     refuse_merge: Mutex<Option<Outcome>>,
     /// While it holds one, a bump is answered with it, nothing made.
     refuse_propose: Mutex<Option<Outcome>>,
-    /// While it holds one, the next bump says that it began and waits.
-    hold_propose: Mutex<
+    /// While it holds one, the next bump or merge says that it began and
+    /// waits.
+    hold: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
             std::sync::mpsc::Receiver<()>,
@@ -373,6 +374,15 @@ struct Bumps {
 const FIRST_BUMP: u64 = 77;
 
 impl Bumps {
+    /// Says that a write began and waits, when the test holds one.
+    fn held(&self) {
+        let held = self.hold.lock().unwrap().take();
+        if let Some((began, go)) = held {
+            let _ = began.send(());
+            let _ = go.recv();
+        }
+    }
+
     /// GitHub's number of the World's change `world`, given now if it has
     /// none.
     fn github(&self, world: u64) -> u64 {
@@ -645,6 +655,7 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
         if let Some(o) = self.bumps.refuse_merge.lock().unwrap().clone() {
             return Err(o);
         }
+        self.bumps.held();
         self.inner.merge(self.bumps.to_world(no), head, how)
     }
     fn propose(
@@ -657,11 +668,7 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
             stopped.stopped = Some((tehas_ports::ProposalPart::Branch, o));
             return Err(stopped);
         }
-        let held = self.bumps.hold_propose.lock().unwrap().take();
-        if let Some((began, go)) = held {
-            let _ = began.send(());
-            let _ = go.recv();
-        }
+        self.bumps.held();
         let mut done = self.inner.propose(p, files)?;
         let n = self.bumps.github(done.change.id.get());
         done.change.id = tehas_ports::ChangeNo::new(n).unwrap();
@@ -8408,17 +8415,19 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
     }
 }
 
-/// A press for a release whose connection is cut while its pull request
-/// opens is still made whole (#3244): the bump is the recorded one, the
-/// pass is woken, and a press of the other kind is refused for it.
-async fn cut_off(path: &str, headers: &[(&str, &str)], body: Value) {
+/// Sends `body` to `path` and cuts the connection while the press writes to
+/// the code host, then lets that write go on. Ends when the press has woken
+/// the pass, which a press that is dropped with its connection never does
+/// (#3244).
+async fn cut_off(r: &Rig, session: &str, path: &str, headers: &[(&str, &str)], body: Value) {
     use tokio::io::AsyncWriteExt;
-    let r = rig_of(true, true).await;
-    release_github(&r);
-    let session = r.session().await;
-    let (began, opening) = tokio::sync::oneshot::channel();
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+    let woken = r.app.milestones_wanted(FACTORY).unwrap();
+    // The wake of a press before this one is not this one's.
+    let _ = tokio::time::timeout(std::time::Duration::ZERO, woken.notified()).await;
+    let (began, writing) = tokio::sync::oneshot::channel();
     let (go, wait) = std::sync::mpsc::channel();
-    *r.bumps.hold_propose.lock().unwrap() = Some((began, wait));
+    *r.bumps.hold.lock().unwrap() = Some((began, wait));
     let body = body.to_string();
     let mut ask = format!(
         "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {}\r\n\
@@ -8434,24 +8443,34 @@ async fn cut_off(path: &str, headers: &[(&str, &str)], body: Value) {
         .write_all(format!("{ask}\r\n{body}").as_bytes())
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(20), opening)
+    tokio::time::timeout(LONG, writing)
         .await
         .expect("the press reaches the code host in time")
         .expect("the press reaches the code host");
-    let woken = r.app.milestones_wanted(FACTORY).unwrap();
     drop(stream);
     // The server has the time to see that the connection is gone: without
     // it the press would end as one never cut off, and the test pass.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     go.send(()).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(20), woken.notified())
+    tokio::time::timeout(LONG, woken.notified())
         .await
         .expect("the press ends and wakes the pass");
+}
+
+/// Obeya's key, for a route under its door.
+const AS_OBEYA: [(&str, &str); 2] = [
+    ("x-industry-annex", "obeya"),
+    ("x-industry-annex-key", OBEYA_KEY),
+];
+
+/// The one bump is recorded, and a press of the other kind is refused for
+/// it.
+async fn one_bump_in_hand(r: &Rig, session: &str) {
     assert_eq!(r.proposed(), ["jules"]);
     assert_eq!(r.app_pending().map(|p| p.pull), Some(FIRST_BUMP));
     let (status, body) = r
         .obeya(
-            &session,
+            session,
             "POST",
             "releases/prepare",
             Some(json!({"kind": "patch"})),
@@ -8462,24 +8481,39 @@ async fn cut_off(path: &str, headers: &[(&str, &str)], body: Value) {
 }
 
 #[tokio::test]
-async fn a_prepare_cut_off_while_its_bump_opens_is_made_whole() {
-    cut_off(
-        &format!("/annex/obeya/f/{FACTORY}/releases/prepare"),
-        &[
-            ("x-industry-annex", "obeya"),
-            ("x-industry-annex-key", OBEYA_KEY),
-        ],
-        json!({"kind": "minor"}),
-    )
-    .await;
+async fn a_prepare_cut_off_while_its_bump_opens_records_it() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let path = format!("/annex/obeya/f/{FACTORY}/releases/prepare");
+    cut_off(&r, &session, &path, &AS_OBEYA, json!({"kind": "minor"})).await;
+    one_bump_in_hand(&r, &session).await;
 }
 
 #[tokio::test]
-async fn a_milestones_press_cut_off_while_its_bump_opens_is_made_whole() {
-    cut_off(
-        &format!("/factory/{FACTORY}/milestones"),
-        &[("origin", &format!("http://{LANDING}"))],
-        json!({"action": "release"}),
-    )
-    .await;
+async fn a_milestones_press_cut_off_while_its_bump_opens_records_it() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let path = format!("/factory/{FACTORY}/milestones");
+    let origin = format!("http://{LANDING}");
+    let headers = [("origin", origin.as_str())];
+    cut_off(&r, &session, &path, &headers, json!({"action": "release"})).await;
+    one_bump_in_hand(&r, &session).await;
+}
+
+#[tokio::test]
+async fn a_release_cut_off_while_it_merges_wakes_the_pass() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let minor = json!({"kind": "minor"});
+    let (status, body) = r
+        .obeya(&session, "POST", "releases/prepare", Some(minor.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    read_prepared(&r, "clean");
+    let path = format!("/annex/obeya/f/{FACTORY}/releases/release");
+    cut_off(&r, &session, &path, &AS_OBEYA, minor).await;
+    assert_eq!(r.merges().len(), 1);
 }
