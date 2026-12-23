@@ -243,7 +243,7 @@ fn framed_word(v: &str) -> bool {
 /// body; its stream; or the route's own word.
 pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
     match relayed {
-        // A 101 on to the browser would change the protocol of its call.
+        // No final answer. The client skips each but 101, which it hands on.
         Relayed::Answer { status, .. } if status.is_informational() => said(
             Said::Failed,
             StatusCode::BAD_GATEWAY,
