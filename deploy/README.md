@@ -1790,6 +1790,17 @@ forward step of more than 30 seconds inside one turn can free a slot early,
 and the pool can run over its ceiling until that limit expires, at most 90
 seconds (#2225).
 
+**The loop's log says a factory's `own limit not read`.** The status of a
+factory holds a copy of its limit from its last poll. The loop also reads
+the limit itself with `tehas limit --json` and goes by that, so a drain or
+an undrain counts from the loop's next turn. `<name>: its own limit not
+read: <why>; going by its status's copy` says that a factory whose status is
+stale or held until cleared did not answer that read within 10 seconds, or
+that the read failed. Until `<name>: its own limit read again`, a drain or a
+hold made since the factory's last poll can be replaced by the loop's limit
+when the status is stale: check it with `tehas limit` on the factory, and set
+it again if it is gone.
+
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every
 call of the pool. Set the key right with `industry secrets set`.

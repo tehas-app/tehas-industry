@@ -2673,7 +2673,8 @@ impl UpgradeFiles {
 pub(crate) const START_UNITS: &str = "start the enabled timers and paths";
 
 /// The factory's dispatch timer, which runs its polls: the poll writes the
-/// health file `tehas status` prints, and the loop goes by that status.
+/// health file `tehas status` prints, and the loop takes a factory whose
+/// status is stale for down.
 pub(crate) const DISPATCH_TIMER: &str = "tehas-dispatch.timer";
 
 /// The step of an upgrade that starts the dispatch timer when it is not
