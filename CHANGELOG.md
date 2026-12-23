@@ -4,11 +4,11 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.2.1-rc.1 (2026-12-23)
+## v2.2.1 (2026-12-23)
 
 ### Changes
 
-- The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.1-rc.1 release, with the GitHub plugin v2.0.2 in place of v2.0.0. A project whose name begins with a dot, as `.github`, or ends in `.lock` gets a token again, so a factory can work on it (tehas-app/tehas-plugin-github#310). On a row of the workshop the agent's `edit-change` and `close-change` are no longer refused: the plugin sends them by the issues' route, which the scope `agent` may write (tehas-app/tehas-factory#5661).
+- The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.1 release, with the GitHub plugin v2.0.2 in place of v2.0.0. A project whose name begins with a dot, as `.github`, or ends in `.lock` gets a token again, so a factory can work on it (tehas-app/tehas-plugin-github#310). On a row of the workshop the agent's `edit-change` and `close-change` are no longer refused: the plugin sends them by the issues' route, which the scope `agent` may write (tehas-app/tehas-factory#5661).
 - `industry factory create` no longer ends a cycle when it restarts the systemd manager of the factory's user. Where the create will restart that manager on a machine whose instance is there, it stops before it touches the machine unless the factory is drained and no cycle runs, and says to drain it with `sudo industry factory drain <project>`, create it and undrain it with `sudo industry factory undrain <project>`. A create that restarts nothing, and a machine with no instance yet, are not asked about a drain. Nor is a machine that was stopped with `incus stop`, whose cycles the restart can end: start it and drain the factory first (tehas-app/tehas-industry#3219). The create's question places no drain over a limit a person set until cleared, cycles 0 or not, or over one in a state industry does not know: the create stops as `industry factory drain` does, and leaves that limit as it was. `industry factory upgrade --no-drain` restarts no manager (tehas-app/tehas-industry#3147).
 - On the way back of a factory that ran behind the gateway to its 2.1 tag, `sudo industry factory upgrade <project>` puts the key of the adapter's app under the name 2.1 reads again right after the factory's own `tehas update`, before the install starts the factory's 2.1 units, and stops with the factory drained when it cannot. Before, the key stood there only through the push before the update, and a factory whose update left no file under that name found no key on 2.1 (tehas-app/tehas-industry#3191)
 - `sudo industry upgrade --version <a 2.1 tag> --force` names each settings file that holds the app's table as `[adapter]`, which 2.1 does not read, before it downloads anything, and says to rename the table to `[github]` in each, merge, and wait for the settings pull. Nothing is changed. A file that still holds an old `[github]` table beside `[adapter]` needs the old one taken out first. Before, 2.1's own check refused the settings only after the download, in a parser's words. 2.2 reads `[github]` as well, so the rename can be made while the host still runs 2.2 (tehas-app/tehas-industry#3180)
@@ -30,7 +30,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 ### Known issues
 
 - A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 went through `gh`, which does. Keep such a host on 2.1. The cure comes in 3.1 (tehas-app/tehas-industry#3148, tehas-app/tehas-factory#5659)
-- A factory behind the gateway cannot read a file or a picture of an issue in a private project: GitHub gives such a file only to a request with a token, and the gateway sends none there. With `TEHAS_WORK_IMAGES=on`, a factory on tehas v2.2.1-rc.1 leaves the file out, says so on the issue and starts the cycle with what came; one on tehas v2.2.0 starts no cycle on such an issue, and `TEHAS_WORK_IMAGES=off` in its `instance.env` lets it work from the text alone. On both, a reply in a planning session that links such a file still holds its turn while the setting is `on`; `off` helps there too. Reading such files is planned for 2.3 (tehas-app/tehas-industry#3092, tehas-app/tehas-factory#5775)
+- A factory behind the gateway cannot read a file or a picture of an issue in a private project: GitHub gives such a file only to a request with a token, and the gateway sends none there. With `TEHAS_WORK_IMAGES=on`, a factory on tehas v2.2.1 leaves the file out, says so on the issue and starts the cycle with what came; one on tehas v2.2.0 starts no cycle on such an issue, and `TEHAS_WORK_IMAGES=off` in its `instance.env` lets it work from the text alone. On both, a reply in a planning session that links such a file still holds its turn while the setting is `on`; `off` helps there too. Reading such files is planned for 2.3 (tehas-app/tehas-industry#3092, tehas-app/tehas-factory#5775)
 - A limit with an end time that you set yourself on a factory may be replaced within about a minute. To hold a factory, use a drain, or a limit that stands until it is cleared (tehas-app/tehas-industry#3204)
 - `sudo industry factory create <project>` on a machine that was stopped with `incus stop` does not ask for a drain before it restarts the manager of the factory's user (tehas-app/tehas-industry#3219)
 - An upgrade of a factory that you drained yourself, if it stops after `tehas update`, is not finished by a second run: that run says the factory is already at the release and exits 0. Before an upgrade, clear a drain of your own with `sudo industry factory undrain <project>`; the upgrade then drains the factory itself, and a second run finishes what the first did not (tehas-app/tehas-industry#3221)
@@ -45,29 +45,41 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 - `sudo industry factory upgrade` does not move a running factory that holds the app's key over to the gateway; it stops before it changes anything and says to take the two client settings out (tehas-app/tehas-industry#2907)
 - Industry does not push a factory's new client certificate by itself. Follow the steps in the guide before you drop the old pin (tehas-app/tehas-industry#2662)
 - These calls that industry makes are served by the GitHub plugin v2.0.2 and not yet seen to work in a recorded run against GitHub: `ticket-writes.wait-on` and `ticket-writes.stop-waiting`, which write the "blocked by" link (tehas-app/tehas-plugin-github#137); `code-host.archive`, which fetches a `[[skills]]` repository (tehas-app/tehas-plugin-github#336); and the issues' route of `edit-change` and `close-change` on a row of the workshop (tehas-app/tehas-factory#5661). One more, `tickets.filed-by`, is made from the workshop's chat, which no recorded run has driven.
-- A factory runs tehas v2.2.1-rc.1, whose notes list its own known issues and name those of the GitHub plugin v2.0.2. Read them before you move a factory.
+- A factory runs tehas v2.2.1, whose notes list its own known issues and name those of the GitHub plugin v2.0.2. Read them before you move a factory.
+- `sudo industry factory create <project>` and `sudo industry factory upgrade <project>` stop with "permission denied", before they change anything, where only root can read the client certificate and key of a factory behind the gateway. An upgrade started by a rollout stops the same way. The commands read the two files as the user `industry`, and the guide of v2.2.0 said root. Give the files to that user, as step 3 of the Adopter action below says. A command run as root with `--repo` then refuses them, since it takes only files that are root's. A factory on the app's key is not affected (tehas-app/tehas-industry#3256)
 
 ### Adopter action
 
-Upgrade a test host only: this is a candidate, and `latest` never points at one, so name the version. These versions belong together: industry v2.2.1-rc.1, tehas v2.2.1-rc.1 and the GitHub plugin v2.0.2, which comes with tehas.
+These versions belong together: industry v2.2.1, tehas v2.2.1 and the GitHub plugin v2.0.2, which comes with tehas.
+
+A host on v2.2.1-rc.1 takes the same steps; its step 2 is done already.
 
 From v2.2.0, the host's administrator does this, in this order:
 
 1. Upgrade industry first:
 
    ```
-   sudo industry upgrade --version v2.2.1-rc.1
+   sudo industry upgrade --version v2.2.1
    sudo industry doctor
    ```
 
-   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.1-rc.1`, and the doctor ends with `all is well`.
-2. Read the notes of tehas v2.2.1-rc.1 before you move a factory. The packages of Ubuntu now come over https (tehas-app/tehas-factory#5763). Where a firewall of your own limits what the factories reach, allow `archive.ubuntu.com` and `security.ubuntu.com` on port 443 first; port 80 to them stays needed. Make the other two changes in the settings, not on the factory's machine, where the upgrade writes over them:
+   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.1`, and the doctor ends with `all is well`.
+2. Read the notes of tehas v2.2.1 before you move a factory. The packages of Ubuntu now come over https (tehas-app/tehas-factory#5763). Where a firewall of your own limits what the factories reach, allow `archive.ubuntu.com` and `security.ubuntu.com` on port 443 first; port 80 to them stays needed. Make the other two changes in the settings, not on the factory's machine, where the upgrade writes over them:
 
    - `factories/<project>/sandbox.Dockerfile`: where it rewrites Ubuntu's sources, for example with a `sed` on `http://archive.ubuntu.com`, match `https://` now. A proxy it sets for apt must let https through to both names.
    - `factories/<project>/instance.env`: where `TEHAS_EGRESS_HOSTS` names `archive.ubuntu.com:80` or `security.ubuntu.com:80`, take the `:80` off.
 
    Put them in the same merge as the tag of step 3: the upgrade puts both files on the factory after its drain. Run none of the update steps in tehas's notes by hand, root's step among them: step 3 does them. The one exception is a git identity that is half set on a factory behind the gateway: the upgrade then stops and names the missing half. As the factory's user, set it with `git config --global`, or unset the half that is set, and run the upgrade again (tehas-app/tehas-factory#5725).
-3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand, and clear a drain of your own with `sudo industry factory undrain <project>` (Known issues). Set `tag = "v2.2.1-rc.1"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Before that, the command below says `already at v2.2.0`, does nothing and exits 0. Then run:
+3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand, and clear a drain of your own with `sudo industry factory undrain <project>` (Known issues). Set `tag = "v2.2.1"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Before that, the command below says `already at v2.2.0`, does nothing and exits 0.
+
+   For a factory whose `factory.toml` names `adapter_client_cert`, first give its two files to the user that reads them. This is done once:
+
+   ```
+   sudo chown industry:industry /etc/industry/upstream/<project>/client.pem /etc/industry/upstream/<project>/client.key
+   sudo chmod 755 /etc/industry/upstream /etc/industry/upstream/<project>
+   ```
+
+   Then run:
 
    ```
    sudo industry factory upgrade <project>
@@ -95,7 +107,7 @@ The way back to v2.2.0, by the host's administrator: the factories first, then i
 1. For each factory, set `tag = "v2.2.0"` in its `factory.toml`. In the same merge, take back what you changed for step 2 above: put the `:80` names back in `TEHAS_EGRESS_HOSTS` in `factories/<project>/instance.env`, since the containers of v2.2.0 fetch the packages of Ubuntu over http, and the old lines in `factories/<project>/sandbox.Dockerfile`. Merge, wait for the settings pull as in step 3 above, end your development sessions on the factory, and any `tehas plan` you started by hand, and run `sudo industry factory upgrade <project>`. Do not take a factory back whose project's name begins with a dot or ends in `.lock` (tehas-app/tehas-plugin-github#310).
 2. Then run `sudo industry upgrade --version v2.2.0 --force`: industry refuses an older version without `--force`.
 
-From 2.1: follow the Adopter action of v2.2.0 in this changelog, with v2.2.1-rc.1 in place of v2.2.0 for industry and for tehas. Leave out its step 12, on `TEHAS_WORK_IMAGES`, and its step 14, on a drain before each create. Steps 2 to 5 above hold too.
+From 2.1: follow the Adopter action of v2.2.0 in this changelog, with v2.2.1 in place of v2.2.0 for industry and for tehas. Leave out its step 12, on `TEHAS_WORK_IMAGES`, and its step 14, on a drain before each create. Steps 2 to 5 above hold too.
 
 The way back to 2.1 is the one the Adopter action of v2.2.0 gives, run from this release, with the lines on it under Known issues above. The app's key no longer needs a `sudo industry factory create` after it (tehas-app/tehas-industry#3191).
 
