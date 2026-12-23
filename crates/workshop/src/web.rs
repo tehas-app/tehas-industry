@@ -43,6 +43,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
 use tower_service::Service;
 
+use crate::annex_door::{self, AnnexAccess};
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
 use crate::ticket_acts;
@@ -139,7 +140,7 @@ pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
 
 /// A std mutex's guard, poison or not: every value behind one here is whole
 /// between statements.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -176,7 +177,7 @@ impl ViewListAnnexes {
     /// No annex to ask, and the view sites of `annexes` served, each
     /// pinned at its tag, with no settings clone.
     #[cfg(test)]
-    fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
+    pub(crate) fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
         ViewListAnnexes(
             Vec::new(),
             annexes.iter().map(|(a, _)| (*a).to_owned()).collect(),
@@ -425,7 +426,7 @@ pub struct App {
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
-    auth: OnceLock<SignedIn>,
+    pub(crate) auth: OnceLock<SignedIn>,
     /// The client id the sign-in's link names, once boot read it: what
     /// the sign-in starts and finishes with (I-P15b).
     sign_in: OnceLock<SignIn>,
@@ -441,6 +442,9 @@ pub struct App {
     /// The door's key table, once `serve` sets it (#2261). Without it
     /// every annex route is refused like a wrong key.
     annex_keys: OnceLock<workshop_sync::obeya::AnnexKeys>,
+    /// The annexes beside Obeya whose door is open, by name, once `serve`
+    /// sets them (#3225).
+    annexes: OnceLock<BTreeMap<String, AnnexAccess>>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -468,7 +472,7 @@ pub struct App {
     /// at boot, and the settings clone's pins, read at serve time (#2528).
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
-    view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    pub(crate) view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
@@ -497,7 +501,7 @@ pub struct App {
     /// factory), within the last `MESSAGE_WINDOW`.
     sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
     /// The token panel's reads as the pages draw them.
-    drawn: ui::Kept,
+    pub(crate) drawn: ui::Kept,
     /// The moment the landing and factory pages are drawn at when a test
     /// names one ([`App::draw_at`]), else the clock's.
     drawn_at: OnceLock<i64>,
@@ -833,9 +837,9 @@ fn served_apis() -> String {
         .join(",")
 }
 
-/// `POST /annex/obeya/take`: `seat`'s program trades a frame's code and its
+/// `POST /annex/<name>/take`: `seat`'s program trades a frame's code and its
 /// verifier for a frame session.
-async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
+async fn take<B>(auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -860,6 +864,16 @@ where
             "the code is not one the workshop gave for this verifier, or it took too long",
         ),
     }
+}
+
+/// One annex's door, as [`App::door`] finds it.
+struct Door<'a> {
+    seat: Seat<'a>,
+    /// What the shared `who` asks: whether the annex is on for a factory,
+    /// and the sentence that says it is not.
+    access: &'a dyn workshop_auth::Served,
+    /// The factories it is on for.
+    served: Vec<&'a str>,
 }
 
 /// The pop-up's page that hands a program's frame its code: one inline
@@ -916,7 +930,9 @@ pub(crate) fn problem_body(
     why: &str,
     extra: &impl serde::Serialize,
 ) -> site::Problem {
-    let kind = workshop_sync::obeya::refusal_kind(why).unwrap_or_else(|| site::kind_of(status));
+    let kind = workshop_sync::obeya::refusal_kind(why)
+        .or_else(|| annex_door::refusal_kind(why))
+        .unwrap_or_else(|| site::kind_of(status));
     site::problem_body(status, kind, why, extra)
 }
 
@@ -2295,6 +2311,7 @@ impl App {
             credential: OnceLock::new(),
             obeya: OnceLock::new(),
             annex_keys: OnceLock::new(),
+            annexes: OnceLock::new(),
             obeya_kept: ticket_acts::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
@@ -2328,7 +2345,7 @@ impl App {
     }
 
     /// The moment a page's ages are counted from.
-    fn drawing_at(&self) -> i64 {
+    pub(crate) fn drawing_at(&self) -> i64 {
         self.drawn_at.get().copied().unwrap_or_else(now)
     }
 
@@ -2746,6 +2763,13 @@ impl App {
         let _ = self.annex_keys.set(keys);
     }
 
+    /// From now on these annexes, by name, may sign people in through the
+    /// landing site and call their four routes, each with its key among
+    /// [`Self::annex_keys_with`]'s.
+    pub fn annexes_with(&self, annexes: BTreeMap<String, AnnexAccess>) {
+        let _ = self.annexes.set(annexes);
+    }
+
     /// The list poll's file goes under `dir`, the workshop's own state:
     /// the poll's entries reach the status view through it, read on the
     /// host read-only through the machine port as the file
@@ -2937,11 +2961,37 @@ impl App {
     }
 
     /// The program whose origin `origin` is, of those this run serves.
-    fn seat_of(&self, origin: &str) -> Option<(Seat, &str)> {
+    fn seat_of(&self, origin: &str) -> Option<(Seat<'_>, &str)> {
         self.obeya
             .get()
             .filter(|o| o.origin == origin)
             .map(|o| (Seat::Obeya, o.origin.as_str()))
+            .or_else(|| {
+                let (name, a) = self
+                    .annexes
+                    .get()?
+                    .iter()
+                    .find(|(_, a)| a.origin == origin)?;
+                Some((Seat::Annex(name), a.origin.as_str()))
+            })
+    }
+
+    /// The door of the annex `name`: its seat and what it is on for. None
+    /// for a name this run opens no door for.
+    fn door(&self, name: &str) -> Option<Door<'_>> {
+        if name == settings::view::annex::NAME {
+            return self.obeya.get().map(|o| Door {
+                seat: Seat::Obeya,
+                access: o,
+                served: o.served().collect(),
+            });
+        }
+        let (name, a) = self.annexes.get()?.get_key_value(name)?;
+        Some(Door {
+            seat: Seat::Annex(name),
+            access: a,
+            served: a.served(),
+        })
     }
 
     /// The landing site's `/auth/frame`: a one-use code for Obeya's page,
@@ -2949,7 +2999,7 @@ impl App {
     /// Anything but one of those origins and a challenge is refused before a
     /// session is looked at.
     fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        if self.obeya.get().is_none() {
+        if self.obeya.get().is_none() && self.annexes.get().is_none_or(BTreeMap::is_empty) {
             return not_found();
         }
         let origin = param(query, "origin").and_then(auth::unform);
@@ -2977,9 +3027,12 @@ impl App {
         }
     }
 
-    /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
-    /// "What Obeya asks industry"), served under its annex door
-    /// `/annex/obeya/` and nowhere else (#2263). The key comes first: without it nothing else of the request is read.
+    /// The door of the annex `path` names (#3225): the four routes each one
+    /// has, and Obeya's own, the routes Obeya calls (tehas-obeya's spec
+    /// `2026-11-18-obeya.md`, "What Obeya asks industry"), served under its
+    /// annex door `/annex/obeya/` and nowhere else (#2263). The key comes
+    /// first: without it nothing else of the request is read. The name stays
+    /// Obeya's: `cargo xtask surface` reads its public routes here by it.
     async fn obeya_route<B>(
         self: Arc<Self>,
         method: &Method,
@@ -2990,13 +3043,20 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let unknown = || error(StatusCode::UNAUTHORIZED, workshop_sync::obeya::KEY_REFUSED);
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let (at, rest) = annex_path(path).unwrap_or_default();
+        let obeya = at == settings::view::annex::NAME;
+        let refused = if obeya {
+            workshop_sync::obeya::KEY_REFUSED
+        } else {
+            annex_door::KEY_REFUSED
+        };
+        let unknown = || error(StatusCode::UNAUTHORIZED, refused);
+        let (Some(auth), Some(door)) = (self.auth.get(), self.door(at)) else {
             return unknown();
         };
         // The annex names itself at the door and its key opens only its
         // own routes (epic #2155 item 4, #2261): these are the routes of
-        // the annex the module names. A name that is not its own, a name
+        // the annex the path names. A name that is not its own, a name
         // missing, a key header missing and a wrong key all answer the
         // one refusal alike, so the door says nothing of what it holds.
         let name = req
@@ -3010,7 +3070,7 @@ impl App {
         let Some(keys) = self.annex_keys.get().filter(|k| k.admits(name, key)) else {
             return unknown();
         };
-        let Some(name) = name.filter(|n| *n == settings::view::annex::NAME) else {
+        let Some(name) = name.filter(|n| *n == at) else {
             return unknown();
         };
         let session = req
@@ -3021,47 +3081,45 @@ impl App {
         // The route asks the annex's grants next (epic #2155 item 5,
         // #2271), before anything else of the request is read: one
         // refusal for every annex.
-        let rest = path
-            .strip_prefix("/annex/")
-            .and_then(|p| p.strip_prefix(name))
-            .and_then(|p| p.strip_prefix('/'))
-            .unwrap_or("");
         let asked = workshop_sync::obeya::asks(method.as_str(), rest);
         match asked.map(|a| keys.admit(name, a, session.is_some())) {
             Some(Admit::Refused) => {
                 return error(StatusCode::FORBIDDEN, workshop_sync::obeya::GRANT_REFUSED);
             }
-            Some(Admit::AsItself) => {
+            Some(Admit::AsItself) if obeya => {
                 let rest = rest.strip_prefix("f/").unwrap_or(rest).to_owned();
                 return self.obeya_as_annex(method, &rest, req).await;
             }
-            Some(Admit::AsBefore) | None => {}
+            Some(Admit::AsBefore | Admit::AsItself) | None => {}
         }
-        if method == Method::POST && path == "/annex/obeya/take" {
-            return take(auth, Seat::Obeya, req).await;
+        if method == Method::POST && rest == "take" {
+            return take(auth, door.seat, req).await;
         }
-        if method == Method::GET && path == "/annex/obeya/serves" {
-            let factories: Vec<&str> = o.served().collect();
-            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        if method == Method::GET && rest == "serves" {
+            return json_answer(StatusCode::OK, &json!({ "factories": door.served }));
         }
         let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
+        let Some(person) = auth.frame_person(door.seat, &session, now()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        if let Some(rest) = path.strip_prefix("/annex/obeya/f/") {
+        // The factory routes are Obeya's alone today. Another annex's `f/`
+        // passes its key, grants and session as any route does and is then
+        // no route: the one place to open them to every annex is here and
+        // the `AsItself` arm above.
+        if let Some(rest) = rest.strip_prefix("f/").filter(|_| obeya) {
             let rest = rest.to_owned();
             return Arc::clone(&self)
                 .obeya_factory(method, &rest, req, person, session)
                 .await;
         }
-        match (method, path) {
-            (&Method::POST, "/annex/obeya/signout") => {
-                auth.frame_end(Seat::Obeya, &session);
+        match (method, rest) {
+            (&Method::POST, "signout") => {
+                auth.frame_end(door.seat, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
-            (&Method::GET, "/annex/obeya/who") => {
+            (&Method::GET, "who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
                 let repos = lock(&self.board.known).repos.clone();
                 let env = ticket_acts::Env {
@@ -3069,7 +3127,7 @@ impl App {
                     store: &self.store,
                     repos: &repos,
                     sites: self.tickets.get().map(|t| &t.sites),
-                    access: o,
+                    access: door.access,
                     now: now(),
                 };
                 let mut r = ticket_acts::who(&env, &query, &person).await;
@@ -3159,10 +3217,10 @@ impl App {
             return None;
         }
         let parts = site::segments(path);
-        // Obeya's service holds its own gate, and so does the relay of the
+        // An annex's door holds its own gate, and so does the relay of the
         // annexes' framed views, which answers a call with no session in
         // its own words.
-        if site == Site::Industry && (obeya_door(path) || relay_route(path)) {
+        if site == Site::Industry && (annex_path(path).is_some() || relay_route(path)) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -3742,8 +3800,8 @@ impl App {
         if method == Method::GET && asked_of_table(&path) {
             return self.ask_site(req).await;
         }
-        // Obeya's routes hold their own gate, at its annex door alone.
-        if site == Site::Industry && obeya_door(&path) {
+        // An annex's routes hold their own gate, at its door alone.
+        if site == Site::Industry && annex_path(&path).is_some() {
             let answer = self.obeya_route(&method, &path, req).await;
             return says_served_apis(answer);
         }
@@ -4080,14 +4138,14 @@ impl App {
 
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
-    fn landing_site(&self) -> Option<String> {
+    pub(crate) fn landing_site(&self) -> Option<String> {
         self.auth.get().map(|a| a.sites.site(false))
     }
 
     /// The chat's own site, once the sign-in is set up and while the
     /// landing origin names one apart from itself (`Sites::site(true)`
     /// answers the landing origin when it does not).
-    fn chat_site(&self) -> Option<String> {
+    pub(crate) fn chat_site(&self) -> Option<String> {
         let sites = &self.auth.get()?.sites;
         let chat = sites.site(true);
         (chat != sites.site(false)).then_some(chat)
@@ -6515,7 +6573,7 @@ where
 
 /// A message of the ticket chat with its files, base64 in JSON: the files'
 /// bytes and a third more, and room for the text.
-const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
+pub(crate) const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
 
 async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
 where
@@ -6702,6 +6760,13 @@ fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
             .insert(settings::view::annex::APIS_HEADER, v);
     }
     answer
+}
+
+/// The annex a path under `/annex/<name>/` names, and the rest of it. Any
+/// name is one here: the door answers a name it does not know as it does a
+/// wrong key, so a path says nothing of which annexes there are.
+fn annex_path(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix("/annex/")?.split_once('/')
 }
 
 /// Whether `path` is under the door of the annex the module names,

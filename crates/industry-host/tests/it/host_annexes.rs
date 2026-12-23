@@ -112,6 +112,7 @@ fn a_registered_annex_lists_its_factories_release_and_list() {
             fault: None,
             plugins: Vec::new(),
             plugins_fault: None,
+            door_fault: None,
         }]
     );
 }

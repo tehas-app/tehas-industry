@@ -276,3 +276,65 @@ fn the_units_and_the_read_name_one_state() {
         "the loop's unit reached into the workshop's state: {loop_unit}"
     );
 }
+
+/// The doors the workshop keeps shut (#3225), read from its own file: each
+/// annex gets its own reason and Obeya none. No file says nothing; one that
+/// does not read, or hides text, says that for each annex but Obeya.
+#[test]
+fn a_shut_door_is_said_on_its_own_annex() {
+    let annexes = || {
+        ["obeya", "memo", "plans"].map(|name| wire::Annex {
+            name: name.to_owned(),
+            factories: Vec::new(),
+            release: None,
+            reachable: None,
+            view_list_at: None,
+            fault: None,
+            plugins: Vec::new(),
+            plugins_fault: None,
+            door_fault: None,
+        })
+    };
+    let at = GuestPath::new(&format!(
+        "{}/{}",
+        service_containers::workshop::STATE,
+        wire::SHUT_DOORS_FILE
+    ))
+    .unwrap();
+    let said = |body: Option<&[u8]>| {
+        let f = Fake::default();
+        running(&f);
+        if let Some(body) = body {
+            f.port.file(&workshop(), &at, body);
+        }
+        let got = industry_host::with_doors(&f, Some(&with_workshop()), annexes().into());
+        got.into_iter().map(|a| a.door_fault).collect::<Vec<_>>()
+    };
+    assert_eq!(said(None), [None, None, None]);
+    assert_eq!(said(Some(b"{}")), [None, None, None]);
+    assert_eq!(
+        said(Some(br#"{"plans":"no key","obeya":"never"}"#)),
+        [None, None, Some("no key".to_owned())]
+    );
+    let unread = Some("not known, the workshop's file on it can't be read".to_owned());
+    for body in [&b"{ no object"[..], br#"{"plans":"a\u001bb"}"#] {
+        assert_eq!(said(Some(body)), [None, unread.clone(), unread.clone()]);
+    }
+    // A workshop that can't be asked leaves it not known, and not open.
+    let got = industry_host::with_doors(&Fake::default(), Some(&with_workshop()), annexes().into());
+    let got: Vec<_> = got.into_iter().map(|a| a.door_fault).collect();
+    assert_eq!(got, [None, unread.clone(), unread]);
+    // With Obeya alone, or with no workshop, nothing is asked.
+    let [obeya, ..] = annexes();
+    for (s, annexes) in [
+        (Some(&with_workshop()), vec![obeya]),
+        (Some(&example()), annexes().into()),
+        (None, annexes().into()),
+    ] {
+        let f = Fake::default();
+        running(&f);
+        let got = industry_host::with_doors(&f, s, annexes);
+        assert!(got.iter().all(|a| a.door_fault.is_none()));
+        assert!(f.port.calls().is_empty(), "the workshop was asked");
+    }
+}

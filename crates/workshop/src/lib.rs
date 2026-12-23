@@ -3,10 +3,13 @@
 //! `docs/plans/2026-11-07-workshop-rename.md`.
 
 mod alerts;
+mod annex_door;
 mod attach;
 mod config;
 mod console;
 pub mod fragment;
+// What the Interface's program asks the workshop over a local socket.
+mod inside;
 mod issues_kept;
 pub mod record;
 pub mod report;
@@ -25,11 +28,13 @@ pub mod web;
 // re-exported here by a named list, no glob. A name two private modules share
 // takes its module word at the root.
 pub use alerts::said;
+pub use annex_door::{AnnexAccess, AnnexDoors, annex_doors};
 pub use attach::{Format, Images, Ocr, See, VISION_WAIT, Vision, format_of, read_document};
 pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
 };
 pub use console::{CHUNK, Consoles, clean};
+pub use inside::{PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, program_socket, serve_program};
 pub use issues_kept::IssuesKept;
 pub use ticket_acts::{
     Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,

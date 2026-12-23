@@ -430,3 +430,24 @@ fn the_text_status_prints_the_embedded_plugins() {
         assert!(text.lines().any(|l| l == line), "{line:?} not in:\n{text}");
     }
 }
+
+/// A door the workshop keeps shut is said last on the annex's line, with
+/// why (#3225), and `--json` has the key only then.
+#[test]
+fn the_text_status_says_a_door_that_is_shut() {
+    let mut v = json(SAMPLE);
+    let at = v["at"].as_i64().expect("the sample says its turn");
+    v["annexes"] = serde_json::json!([
+        {"name": "yard", "factories": [], "release": null,
+         "reachable": null, "view_list_at": null, "fault": null, "plugins": [],
+         "plugins_fault": null, "door_fault": "its key is not there"}
+    ]);
+    valid(&v);
+    let mut view: View = serde_json::from_value(v).expect("the view reads");
+    let text = industry_loop::status::render(&view, at, None);
+    let line = "  yard: on for no factory; no release run here; reachable not known; no view list read; door shut: its key is not there";
+    assert!(text.lines().any(|l| l == line), "{line:?} not in:\n{text}");
+    view.annexes[0].door_fault = None;
+    let open = serde_json::to_value(&view.annexes[0]).unwrap();
+    assert!(open.get("door_fault").is_none(), "{open}");
+}

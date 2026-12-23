@@ -2988,6 +2988,41 @@ fn a_skill_a_repository_dropped_is_cleared_from_the_container() {
     );
 }
 
+/// 2.3 ships no remanufacture skill (#3127): the one an earlier release put
+/// in the container goes, and none is pushed. A repository's skill of that
+/// name is put there after the clear.
+#[test]
+fn the_remanufacture_skill_of_an_earlier_release_is_cleared() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    position(
+        &ran,
+        "clear /home/millwright/.pi/agent/skills millwright-remanufacture",
+    );
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("skills/millwright-remanufacture")),
+        "{ran:#?}"
+    );
+
+    with_repo_skill(&w, "millwright-remanufacture");
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let cleared = position(&ran, "agent/skills millwright-remanufacture");
+    let named = position(
+        &ran,
+        "ln -s -T -- /var/lib/industry-workshop-skills/millwright-remanufacture",
+    );
+    assert!(cleared < named, "{ran:#?}");
+}
+
 #[test]
 fn a_recorded_repository_skill_without_its_skill_md_stops_before_the_container() {
     let w = full_world();

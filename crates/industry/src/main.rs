@@ -46,9 +46,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry annex apply [NAME] --repo DIR --secrets DIR
-       industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
-       industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
-                --state DIR
        industry usage reconcile --from TIME --tokens N --repo DIR --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
@@ -261,37 +258,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   before any machine is touched, naming each API and both
                   versions; a release that is not signed with that key
                   exits 1. Safe to run again
-  remanufacture count
-                  the inventory of a factory's product, read only, from a
-                  local clone (--clone) of its TEHAS_REPO: at its newest
-                  release tag vX.Y.Z, or at the branch origin/HEAD names
-                  when it has none. Nothing is fetched or written; bring
-                  the clone up to date first. Per module, a directory
-                  [remanufacture] depth levels deep in factory.toml (2 by
-                  default), the files, the lines of its text files, the
-                  date of its last commit, its commits in the last 90 days
-                  and how many other modules name it. Ranked old and large
-                  first; a module idle a year that nothing names is listed
-                  last, for removal. A table, or JSON with --json. An
-                  unknown factory, malformed settings, or a clone that is
-                  not the factory's repository, is shallow or has neither
-                  a tag nor origin/HEAD exit 78 before it is read; git
-                  failing while reading exits 1. With --state, the
-                  millwright's state directory, a module sent as a work
-                  order and unchanged since is marked with its backlog
-                  issue (`sent`); a record there that does not read, or a
-                  missing directory, exits 78
-  remanufacture sent
-                  record in --state that <module>, as count names it, went
-                  to the backlog as issue <backlog#>, with the git tree of
-                  its directory at the commit count reads. count marks it
-                  until that tree changes. One file per factory,
-                  remanufacture-<project>.json, written whole. An unknown
-                  factory, a module that is not one at that commit, a
-                  missing state directory or a record that does not read
-                  exit 78 before anything is written; a module sent before
-                  and unchanged since exits 3; a <backlog#> that is not a
-                  positive integer exits 64
   usage reconcile a person's account of a gap in the gateway's records:
                   records it lost when it could not write them, or held
                   when it stopped, from the time its failure began (--from,
@@ -362,8 +328,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
 // `ExitCode::`, and api/surface-2.1.txt lists what it finds.
 /// It failed: something could not be read, run or written.
 pub const EX_FAILED: u8 = 1;
-/// `remanufacture sent`: the module was sent before and is unchanged since.
-pub const EX_SENT: u8 = 3;
 /// The command line is not one the usage text names, as in tehas.
 pub const EX_USAGE: u8 = 64;
 /// Busy: another run holds the lock. Try again later.
@@ -444,25 +408,10 @@ enum Args {
         repo: PathBuf,
         secrets: PathBuf,
     },
-    Remanufacture {
-        name: String,
-        repo: PathBuf,
-        clone: PathBuf,
-        state: Option<PathBuf>,
-        json: bool,
-    },
     UsageReconcile {
         from: DateTime<Utc>,
         tokens: u64,
         repo: PathBuf,
-        state: PathBuf,
-    },
-    RemanufactureSent {
-        name: String,
-        module: String,
-        backlog: u64,
-        repo: PathBuf,
-        clone: PathBuf,
         state: PathBuf,
     },
     Factory {
@@ -603,46 +552,6 @@ fn args() -> Option<Args> {
                 name,
                 repo,
                 secrets,
-            });
-        }
-        "remanufacture" => {
-            let sub = it.next()?;
-            let name = it.next()?;
-            let positional = if sub == "sent" {
-                let module = it.next()?;
-                let backlog = remanufacture::sent::backlog_number(&it.next()?)?;
-                Some((module, backlog))
-            } else if sub == "count" {
-                None
-            } else {
-                return None;
-            };
-            let (mut repo, mut clone, mut state, mut json) = (None, None, None, false);
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
-                    "--clone" => clone = Some(PathBuf::from(it.next()?)),
-                    "--state" => state = Some(PathBuf::from(it.next()?)),
-                    "--json" if positional.is_none() => json = true,
-                    _ => return None,
-                }
-            }
-            return Some(match positional {
-                Some((module, backlog)) => Args::RemanufactureSent {
-                    name,
-                    module,
-                    backlog,
-                    repo: repo?,
-                    clone: clone?,
-                    state: state?,
-                },
-                None => Args::Remanufacture {
-                    name,
-                    repo: repo?,
-                    clone: clone?,
-                    state,
-                    json,
-                },
             });
         }
         "usage" if it.next().as_deref() == Some("reconcile") => {
@@ -916,21 +825,6 @@ async fn main() -> ExitCode {
             let names: Vec<&str> = name.iter().map(String::as_str).collect();
             annex_apply(&provision::create::System, &names, &repo, &secrets)
         }
-        Args::Remanufacture {
-            name,
-            repo,
-            clone,
-            state,
-            json,
-        } => remanufacture_count(&name, &repo, &clone, state.as_deref(), json),
-        Args::RemanufactureSent {
-            name,
-            module,
-            backlog,
-            repo,
-            clone,
-            state,
-        } => remanufacture_sent(&name, &module, backlog, &repo, &clone, &state),
         Args::UsageReconcile {
             from,
             tokens,
@@ -967,102 +861,6 @@ async fn main() -> ExitCode {
                 },
             )
             .await
-        }
-    }
-}
-
-/// `industry remanufacture count`: 78 for what is refused before the
-/// product is read, 1 for git failing while it is.
-fn remanufacture_count(
-    name: &str,
-    repo: &Path,
-    clone: &Path,
-    state: Option<&Path>,
-    json: bool,
-) -> ExitCode {
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    match remanufacture::factory::count(s, name, clone, state, now()) {
-        Ok(report) if json => match serde_json::to_string_pretty(&report) {
-            Ok(text) => {
-                println!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                log(&format!("remanufacture: {e}"));
-                ExitCode::FAILURE
-            }
-        },
-        Ok(report) => {
-            print!("{}", remanufacture::table(&report));
-            ExitCode::SUCCESS
-        }
-        Err(remanufacture::read::Stop::Refused(why)) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::from(EX_CONFIG)
-        }
-        Err(remanufacture::read::Stop::Failed(why)) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `industry remanufacture sent`: 78 for what is refused before anything is
-/// written, 3 for a module sent and unchanged since, 1 for git or the write
-/// failing.
-fn remanufacture_sent(
-    name: &str,
-    module: &str,
-    backlog: u64,
-    repo: &Path,
-    clone: &Path,
-    state: &Path,
-) -> ExitCode {
-    use remanufacture::factory::NotSent;
-    use remanufacture::read::Stop;
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    let lock = |dir: &Path, name: &str| {
-        settings::lock_as(dir, name).map_err(|e| match e {
-            settings::Locked::Held(p) => format!("{p}: another remanufacture sent holds it"),
-            settings::Locked::Failed(e) => e,
-        })
-    };
-    let order = remanufacture::factory::Order {
-        factory: name,
-        module,
-        backlog,
-    };
-    match remanufacture::factory::record_sent(s, order, clone, state, now(), lock) {
-        Ok(sent) => {
-            println!(
-                "{name} {module}: sent as #{backlog} at {} ({})",
-                sent.at,
-                &sent.commit[..sent.commit.len().min(12)]
-            );
-            ExitCode::SUCCESS
-        }
-        Err(NotSent::Already(was)) => {
-            log(&format!(
-                "remanufacture: {name} {module}: sent as #{} at {}, unchanged since",
-                was.backlog, was.at
-            ));
-            ExitCode::from(EX_SENT)
-        }
-        Err(NotSent::Stop(Stop::Refused(why))) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::from(EX_CONFIG)
-        }
-        Err(NotSent::Stop(Stop::Failed(why))) => {
-            log(&format!("remanufacture: {why}"));
-            ExitCode::FAILURE
         }
     }
 }
@@ -2314,7 +2112,8 @@ fn status_json<R: provision::create::Runner>(
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
         let plugins = annex_plugins(settings);
-        view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        view.annexes = industry_host::with_doors(runner, settings, annexes);
         json_value(&view, None)
     })
 }
@@ -2494,7 +2293,8 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // it is on and its release, the kept set which plugins it embeds, the
     // list's entry whether it answered.
     let plugins = annex_plugins(settings);
-    view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    view.annexes = industry_host::with_doors(&runner, settings, annexes);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -3175,16 +2975,6 @@ mod tests {
     #[test]
     fn usage_reconcile_loads_the_settings_as_root() {
         refused(|repo, other| usage_reconcile(Utc::now(), 1, repo, other));
-    }
-
-    #[test]
-    fn remanufacture_count_loads_the_settings_as_root() {
-        refused(|repo, other| remanufacture_count("a", repo, other, Some(other), false));
-    }
-
-    #[test]
-    fn remanufacture_sent_loads_the_settings_as_root() {
-        refused(|repo, other| remanufacture_sent("a", "m", 1, repo, other, other));
     }
 
     #[test]

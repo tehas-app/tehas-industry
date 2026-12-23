@@ -84,11 +84,13 @@ for them.
     since `retired.names` would then match it where it stays.
   "Changed in 2.0" lists them all the same. From beta.1 on, the list is
   only added to in 2.x: a name on it goes only in the next major release,
-  or by the owner's decision for one change, named in
-  `api/surface-2.1-departures.txt` and in "Changed in 2.1" with its
-  readers. The cases: #1550 (the owner allowed factory-api's new items),
+  or by the owner's decision for one change, named in the departures file
+  and the "Changed in" part of the release that removes it, with its
+  readers: `api/surface-2.1-departures.txt` and "Changed in 2.1",
+  `api/surface-2.3-departures.txt` and "Changed in 2.3". The cases: #1550 (the owner allowed factory-api's new items),
   #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
-  host but the owner's runs: tehas-obeya is a private repository). For
+  host but the owner's runs: tehas-obeya is a private repository) and #2745
+  (the ticket wizard), and in 2.3 #3127 (remanufacture). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
@@ -160,16 +162,18 @@ alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
 it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
 v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
-has it, a tab, and the issue that removes it.
+has it, a tab, and the issue that removes it. `api/surface-2.3-departures.txt`
+does the same for each name of 2.2's list that 2.3 removes.
 
 `crates/xtask/tests/it/surface.rs`, part of the gate, holds three rules
 (#2263) and fails when:
 
-- a line of the 2.0 list is gone from the code and has no line in the
-  departures file: a public name went;
-- a line of the departures file is still in the code, or is not a name of
-  the 2.0 list;
-- the 2.1 list is not what the generator writes: run `cargo xtask surface`
+- a line of the 2.0 list is gone from the code and has no line in a
+  departures file, or a line of 2.2's list is gone and has none in 2.3's: a
+  public name went;
+- a line of a departures file is still in the code, or is not a name of
+  the list it takes from, 2.0's for 2.1 and 2.2's for 2.3;
+- the list of the line the tree is on is not what the generator writes: run `cargo xtask surface`
   and commit the result, so a new name shows in the pull request's diff;
 - a name on the list is also in `retired.names`;
 - an entry of the generator's `NOT_PUBLIC` list matches no name the code
@@ -246,7 +250,8 @@ App. Industry's own vocabulary is not put on them.
 Every part that is built and deployed ships in 1.0 with its surface frozen
 (Decisions): the workshop, the wizard (removed in 2.1: see "The ticket
 wizard is removed"), Obeya's routes, the gateway and its token budgets,
-the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture, the engineer's scoring and achievements. The
+the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture (removed in 2.3: see "Remanufacture
+is removed"), the engineer's scoring and achievements. The
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
@@ -660,10 +665,8 @@ whatever uses it.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
 - State and store shapes, the gateway's records file and its gaps file, the archive's layout
-  under `[archive] dir`, `remanufacture-<project>.json`.
-- `remanufacture count --json`. Its one reader is the
-  millwright-remanufacture skill, which ships in the same release, so it has
-  no version key, schema or sample (Decisions).
+  under `[archive] dir`. The `remanufacture-<project>.json` that 2.2 and
+  before wrote stays where it is ("Remanufacture is removed").
 - provision's machine port and its Incus adapter: `Machines`,
   `MachineState`, `MachineHost`, `BridgeProbe`, their values and `Fault`,
   `IncusMachines` and its transports, and the fake world behind the
@@ -1588,7 +1591,6 @@ it has a name for the case:
 | --- | --- |
 | 0 | Done |
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
-| 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
 | 64 | The command line is not one the usage text names |
 | 75 | Busy: another run holds the lock (`factory archive`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
@@ -1653,7 +1655,7 @@ The same rules as tehas's contract:
 - Every JSON object industry prints for a program carries a version key,
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
-  (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
+  (`"api":1`, `api/status.*`).
   The workshop's `/annex/obeya/*` JSON answers and the senders'
   answers on `POST /api/<factory>/messages` and
   `GET /api/<factory>/messages/<id>` carry none: their readers
@@ -3818,6 +3820,37 @@ grants it asks (`person`, `tickets.read`, `tickets.write`,
 Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
 "Obeya").
 
+### Each registered annex has a door of its own
+
+An annex the settings register beside Obeya is answered under
+`/annex/<name>/` (#3225): `POST take`, `GET serves`, `GET who` and `POST
+signout`, with the bodies and answers Obeya's four have. It names itself in
+`x-industry-annex` and carries its own key, `INDUSTRY_ANNEX_<NAME>_KEY`, in
+`x-industry-annex-key`. The name in the path, the name in the header and the
+key must be of one annex: every other pair, and a name nothing registers, is
+refused with 401 and `The annex's key is missing or wrong.`, so the door does
+not say which annexes there are. Under `/annex/obeya/` the 401 has Obeya's own
+sentence, with Obeya on or not. `who?factory=<f>` for a factory
+the annex is not on for is 404 and `The annex is not on for that factory.`
+A person's one-use code and session are of the annex they were made for and
+nothing at another's, and a sign-out on the landing site ends them all.
+
+The factory routes, `/annex/<name>/f/<factory>/...`, are Obeya's alone
+today: another annex's are 404 once its key, grants and session are taken.
+
+A key that is missing, empty or readable by others shuts that annex's door
+and no other, and the workshop starts and says why in its log. `industry
+status` says it too, as of the workshop's last start: in `--json` that annex
+has `door_fault`, which is left out while its door is open. When the
+workshop's file on it can't be read, `door_fault` says that it is not known;
+an annex registered since the last start has none yet. A key
+two annexes hold shuts doors as well: both stay shut, but never Obeya's.
+Obeya's own rule stays: without its key the workshop does not start. Its
+routes, answers and sentences are as they were.
+
+No host has such an annex yet: `industry settings check` refuses one until
+industry can run it (#3224).
+
 ### The surface has a 2.1 list and a departures file
 
 `cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
@@ -4257,7 +4290,52 @@ keeps it: the `init --units-only` of an upgrade takes
 ## Changed in 2.3
 
 What industry 2.3 changes in this contract, with the readers of each
-change.
+change. A name that leaves 2.2's list has its line in
+`api/surface-2.3-departures.txt` and is listed here.
+
+### Remanufacture is removed
+
+Remanufacture leaves industry and is to come back as a plugin before 3.0
+(tehas-app/tehas-industry#658). Industry 2.3 removes it with its whole
+surface (tehas-app/tehas-industry#3127), an exception to the add only rule
+by the owner's decision of 2026-12-20, as the ticket wizard was in 2.1; the
+rest of the 2.x surface stays add only. The skill
+`millwright-remanufacture`, which was never on the list, goes with it:
+`industry workshop create`, which an upgrade runs, takes the one an earlier
+release put there out of the workshop's container.
+
+The 13 departures: `command industry remanufacture`, `command industry
+remanufacture count` and `command industry remanufacture sent`; `flag
+industry remanufacture count --clone`, `--json`, `--repo` and `--state`,
+and `flag industry remanufacture sent --clone`, `--repo` and `--state`;
+`exit industry 3`, which `sent` alone ended with; and `section factory.toml
+[remanufacture]` with `setting factory.toml [remanufacture] depth`.
+
+Two leftovers stay, each deprecated, for removal in v3.0:
+
+- `industry remanufacture`, with any words or none, answers
+  `remanufacture: removed in industry 2.3, and nothing was read or written;
+  it is to come back as a plugin (docs/contract.md, "Remanufacture is
+  removed")` and exits 1. It is not in the usage text.
+- A `[remanufacture]` in a `factory.toml` loads ignored, nothing in it
+  checked, so a `depth` that 2.2 refused is no error any more. Its note:
+  `factories/<project>/factory.toml: [remanufacture] is ignored, since 2.3
+  has no remanufacture; take it out of the settings repository once no host
+  that shares it runs industry 2.2.x`.
+
+The record of what was sent stays on the host. `remanufacture sent` wrote
+one file per factory, `remanufacture-<project>.json`, in the directory its
+`--state` named. The skill gave it the millwright's state directory, which
+is `/var/lib/industry/state/millwright` on a host that `industry init` set
+up. No command of 2.3 reads, moves or deletes it, so the plugin can read
+what was sent before.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry remanufacture count` and `sent`, their flags, the exit status 3 and `[remanufacture] depth`, removed | `command`, `flag`, `exit`, `section`, `setting` | The `millwright-remanufacture` skill, which ran both commands and goes with them; operators and scripts that ran them; settings repository authors |
+| `industry remanufacture`, with any words, answers that it was removed and exits 1 | behaviour, deprecated | Operators and scripts of a host that ran 2.2 or before |
+| A `[remanufacture]` in a `factory.toml` loads ignored with a note | behaviour, deprecated | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
+| `remanufacture-<project>.json` is left where it is | state | The plugin that takes remanufacture's place, and operators who clean up a host by hand |
 
 ### The achievements panel is removed
 
@@ -4273,7 +4351,7 @@ tokens of the work that is going on from `by_issue`.
 | The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
 | `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
 | The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
-| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows that the read failed |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows one failed read of the achievements, until the upgrade restarts it |
 | The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
 | `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
 

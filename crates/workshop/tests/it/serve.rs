@@ -521,6 +521,32 @@ impl Setup {
         (status, set)
     }
 
+    /// `command`, started as systemd starts a service it hands a listening
+    /// socket: the descriptor after the standard three, `name`d, and said to
+    /// be for the process `pid` names, `$$` being its own. The socket's path
+    /// is given back; no copy of it stays open here.
+    fn handed(&self, secrets: &Path, name: &str, pid: &str) -> (tokio::process::Command, PathBuf) {
+        let path = self.d.path().join("handed.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let of = self.command(secrets);
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c")
+            .arg(format!(
+                "exec 3<&0 </dev/null; LISTEN_PID={pid} LISTEN_FDS=1 LISTEN_FDNAMES={name}; \
+                 export LISTEN_PID LISTEN_FDS LISTEN_FDNAMES; exec \"$@\""
+            ))
+            .arg("sh")
+            .arg(of.as_std().get_program())
+            .args(of.as_std().get_args())
+            .envs(of.as_std().get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .stdin(std::os::fd::OwnedFd::from(listener))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        (c, path)
+    }
+
     fn port(&self) -> u16 {
         self.port.load(Ordering::SeqCst)
     }
@@ -536,13 +562,19 @@ impl Setup {
 
     /// `serve` with `env` set too, in the child alone.
     async fn serve_with(&self, secrets: &Path, env: &[(&str, &OsStr)]) -> Served {
+        self.serve_by(|| {
+            let mut c = self.command(secrets);
+            c.envs(env.iter().copied());
+            c
+        })
+        .await
+    }
+
+    /// `serve` by the command `made` gives, asked again for each port.
+    async fn serve_by(&self, made: impl Fn() -> tokio::process::Command) -> Served {
         let toml = self.repo.join("industry.toml");
         for _ in 0..10 {
-            let mut child = self
-                .command(secrets)
-                .envs(env.iter().copied())
-                .spawn()
-                .unwrap();
+            let mut child = made().spawn().unwrap();
             let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
             let mut said = String::new();
             let listening = tokio::time::timeout(Duration::from_secs(30), async {
@@ -622,6 +654,49 @@ async fn without_chat_is_78() {
     assert_eq!(out.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[workshop]"));
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The program's socket is for its user alone: handed one on a machine that
+/// has no such user, the workshop does not start, and says why.
+#[tokio::test]
+async fn a_socket_with_no_user_to_ask_on_it_is_78() {
+    let user = nix::unistd::User::from_name(workshop::PROGRAM_USER).unwrap();
+    assert!(user.is_none(), "this machine has the program's user");
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let (mut c, _) = s.handed(&s.secrets(), workshop::PROGRAM_SOCKET, "$$");
+    let out = c.output().await.unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{said}");
+    assert!(said.contains("no user here"), "{said}");
+    assert_opened_nothing(&s);
+}
+
+/// A descriptor of another name is closed and nothing answers on it, and one
+/// handed to another process is not looked at. Either way the workshop runs
+/// as it does with none.
+#[tokio::test]
+async fn a_descriptor_that_is_not_the_program_s_is_not_taken() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let closed = "closed the descriptor \"other\"";
+    for (name, pid, says) in [
+        ("other", "$$", true),
+        (workshop::PROGRAM_SOCKET, "1", false),
+    ] {
+        let served = s.serve_by(|| s.handed(&secrets, name, pid).0).await;
+        if says {
+            let path = s.d.path().join("handed.sock");
+            let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        let (status, _) = s.ask("GET", "/health", None).await;
+        assert_eq!(status, 200, "{name}");
+        let said = served.stop().await;
+        assert_eq!(said.contains(closed), says, "{said}");
+        assert!(!said.contains("the program's socket"), "{said}");
+    }
 }
 
 #[tokio::test]

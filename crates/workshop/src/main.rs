@@ -297,6 +297,15 @@ fn main() -> ExitCode {
     match command {
         Command::Queue { factory, m } => run(|| queue_command(&factory, m)),
         Command::Serve(s) => {
+            // First of all, while no program was started that could inherit
+            // a descriptor systemd handed over.
+            let program = match workshop::program_socket(workshop::PROGRAM_USER) {
+                Ok(h) => h,
+                Err(why) => {
+                    eprintln!("industry-workshop: {why}");
+                    return ExitCode::from(78);
+                }
+            };
             // The drop happens here, before the runtime and every thread of
             // it exist: the sign-in is read as root before it, and nothing
             // that runs after it runs as root.
@@ -304,7 +313,7 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            run(|| serve(s, handed))
+            run(|| serve(s, handed, program))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Relay(r) => run(|| relay_command(r)),
@@ -487,6 +496,10 @@ struct Ready {
     obeya_annex: bool,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
+    /// The annexes beside Obeya whose door is open, by name.
+    annexes: BTreeMap<String, workshop::AnnexAccess>,
+    /// The other annexes' doors that stay shut, for `industry status`.
+    shut: wire::ShutDoors,
     /// The annexes the view-list poll asks, from the registry (#2262).
     view_list_annexes: web::ViewListAnnexes,
     /// The factories whose tickets industry manages, for their milestones.
@@ -597,6 +610,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     } = workshop::obeya_boot(&settings, &s.secrets, &mut problems);
     if let Some(v) = &annex_key {
         scrub.add(v);
+    }
+    // Every other annex's door (#3225): one with no key of its own stays
+    // shut, and the workshop starts all the same.
+    let (doors, annex_keys) =
+        workshop::annex_doors(&settings, &s.secrets, annex_key.as_deref(), annex_keys);
+    for v in &doors.read {
+        scrub.add(v.expose());
+    }
+    for (name, why) in &doors.shut {
+        eprintln!("industry-workshop: annex {name}'s door stays shut: {why}");
     }
     let listen = workshop::loopback(workshop.listen).to_string();
 
@@ -758,6 +781,8 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         obeya_annex: settings::view::annex::registered(&settings, settings::view::annex::NAME)
             .is_some(),
         annex_keys,
+        annexes: doors.access,
+        shut: doors.shut,
         view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
         shift,
         workshop,
@@ -770,7 +795,11 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     })
 }
 
-async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
+async fn serve(
+    s: Serve,
+    handed: Option<SignIn>,
+    program: Option<workshop::ProgramSocket>,
+) -> ExitCode {
     // The root start read the three as root before the drop; the plain
     // start reads them here, as the user it was started as.
     let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
@@ -1036,9 +1065,19 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
     // served, for every annex of the registry, not only Obeya's (#2528):
     // the poll itself runs only with Obeya's access below.
     app.view_list_annexes(r.view_list_annexes);
+    app.annex_keys_with(r.annex_keys);
+    app.annexes_with(r.annexes);
+    // Written at every start, with none shut too, so a reason that is no
+    // more goes with the next start.
+    let at = s.state.join(wire::SHUT_DOORS_FILE);
+    let written = serde_json::to_vec(&r.shut)
+        .map_err(|e| e.to_string())
+        .and_then(|body| settings::write_atomic(&at, &body, 0o666).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        eprintln!("industry-workshop: {}: {e}", at.display());
+    }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
-        app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
@@ -1205,6 +1244,15 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
+    // Only where systemd handed its socket over; else nothing asks.
+    if let Some(program) = program {
+        let (app, listen) = (Arc::clone(&app), r.workshop.listen);
+        tokio::spawn(async move {
+            if let Err(e) = workshop::serve_program(app, program, listen).await {
+                eprintln!("industry-workshop: the program's socket: {e}");
+            }
+        });
+    }
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}

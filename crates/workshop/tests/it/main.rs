@@ -5,6 +5,7 @@
 mod activity;
 mod agent;
 mod alerts;
+mod annex_door;
 mod ask_readers;
 mod ask_tool;
 mod attach;
@@ -12,6 +13,7 @@ mod chat_callers;
 mod config;
 mod fragment;
 mod host_bridge;
+mod inside;
 mod issues_kept;
 mod liveness;
 mod markdown_shown;
