@@ -3817,6 +3817,37 @@ grants it asks (`person`, `tickets.read`, `tickets.write`,
 Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
 "Obeya").
 
+### Each registered annex has a door of its own
+
+An annex the settings register beside Obeya is answered under
+`/annex/<name>/` (#3225): `POST take`, `GET serves`, `GET who` and `POST
+signout`, with the bodies and answers Obeya's four have. It names itself in
+`x-industry-annex` and carries its own key, `INDUSTRY_ANNEX_<NAME>_KEY`, in
+`x-industry-annex-key`. The name in the path, the name in the header and the
+key must be of one annex: every other pair, and a name nothing registers, is
+refused with 401 and `The annex's key is missing or wrong.`, so the door does
+not say which annexes there are. Under `/annex/obeya/` the 401 has Obeya's own
+sentence, with Obeya on or not. `who?factory=<f>` for a factory
+the annex is not on for is 404 and `The annex is not on for that factory.`
+A person's one-use code and session are of the annex they were made for and
+nothing at another's, and a sign-out on the landing site ends them all.
+
+The factory routes, `/annex/<name>/f/<factory>/...`, are Obeya's alone
+today: another annex's are 404 once its key, grants and session are taken.
+
+A key that is missing, empty or readable by others shuts that annex's door
+and no other, and the workshop starts and says why in its log. `industry
+status` says it too, as of the workshop's last start: in `--json` that annex
+has `door_fault`, which is left out while its door is open. When the
+workshop's file on it can't be read, `door_fault` says that it is not known;
+an annex registered since the last start has none yet. A key
+two annexes hold shuts doors as well: both stay shut, but never Obeya's.
+Obeya's own rule stays: without its key the workshop does not start. Its
+routes, answers and sentences are as they were.
+
+No host has such an annex yet: `industry settings check` refuses one until
+industry can run it (#3224).
+
 ### The surface has a 2.1 list and a departures file
 
 `cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
