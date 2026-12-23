@@ -12,6 +12,8 @@ use std::os::unix::net::UnixListener;
 use listenfd::ListenFd;
 use nix::unistd::{User, close};
 
+use crate::user::user_named;
+
 /// The descriptor's name: `FileDescriptorName=` of the socket's unit.
 pub const PROGRAM_SOCKET: &str = "ui";
 
@@ -91,17 +93,21 @@ pub fn program_socket(user: &str) -> Result<Option<ProgramSocket>, String> {
     let Some(listener) = found else {
         return Ok(None);
     };
-    let uid = match User::from_name(user) {
-        Ok(Some(u)) if !u.uid.is_root() => u.uid.as_raw(),
-        Ok(Some(_)) => return Err(format!("the user {user:?} is root")),
-        Ok(None) => {
-            return Err(format!(
-                "the socket {PROGRAM_SOCKET:?} is for {user:?}, no user here"
-            ));
-        }
-        Err(e) => return Err(format!("the user {user:?}: {e}")),
-    };
+    let uid = asker(user, user_named(user))?;
     Ok(Some(ProgramSocket { listener, uid }))
+}
+
+/// The uid that may ask, of the system's answer for the name `user`. Err: why
+/// there is none, and the start must stop.
+fn asker(user: &str, found: nix::Result<Option<User>>) -> Result<u32, String> {
+    match found {
+        Ok(Some(u)) if !u.uid.is_root() => Ok(u.uid.as_raw()),
+        Ok(Some(_)) => Err(format!("the user {user:?} is root")),
+        Ok(None) => Err(format!(
+            "the socket {PROGRAM_SOCKET:?} is for {user:?}, no user here"
+        )),
+        Err(e) => Err(format!("the user {user:?}: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +234,23 @@ mod tests {
             assert!(passed, "{said}");
             let refused = said.lines().find(|l| l.contains("refused: "));
             assert!(refused.is_some_and(|l| l.contains(why)), "{said}");
+        }
+    }
+
+    /// Each is a refusal, and so an end with 78: a lookup that says `ENOENT`
+    /// found no such user, and any other error is named as it is.
+    #[test]
+    fn a_lookup_that_fails_is_refused_by_its_own_reason() {
+        use crate::user::tests::where_the_lookup_says;
+        use nix::errno::Errno;
+
+        for (errno, why) in [
+            (Errno::ENOENT, "no user here"),
+            (Errno::EPERM, "EPERM"),
+            (Errno::EIO, "EIO"),
+        ] {
+            let refused = asker("someone", where_the_lookup_says(errno)).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
         }
     }
 

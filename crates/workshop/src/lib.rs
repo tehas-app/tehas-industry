@@ -15,6 +15,7 @@ pub mod report;
 mod ticket_acts;
 // The seam to the Interface, whose crates draw the pages.
 mod ui;
+mod user;
 // The view list a part publishes and the reader of it, read by the list
 // poll in `web::view_lists` (the parts of #2097).
 pub(crate) mod view_list;
@@ -44,3 +45,4 @@ pub use ui::assets::{
 };
 pub use ui::ticket_parts::{PARTS, Sent, chat, logbook, parts, progress};
 pub use ui::{ASSETS_DIR, pages};
+pub use user::user_named;
