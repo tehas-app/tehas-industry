@@ -172,6 +172,13 @@ fn an_annex_that_does_not_stand_has_no_way_in_and_keeps_its_guard() {
         "{workshop}"
     );
     assert!(site(&c, "http://*.tehas {").contains("import not_the_sample\n"));
+    assert!(
+        c.contains(&format!(
+            "(not_the_sample) {{\n    @sample remote_ip {}\n    respond @sample 403\n}}\n",
+            sample.address
+        )),
+        "{c}"
+    );
 }
 
 /// Obeya beside a registered annex: each is shut out of the other's site,
@@ -217,31 +224,6 @@ fn beside_obeya_each_keeps_to_its_own() {
         rest = rest.replace(lines, "");
     }
     assert_eq!(rest, caddyfile_with("tehas", ip, PREFIX, &sites, &[]));
-}
-
-/// An entry that names no `listen` has no site, and its address is shut out
-/// all the same.
-#[test]
-fn an_annex_with_no_listen_keeps_its_guard() {
-    let (d, _) = settings_with(&[("sample", 1)]);
-    let repo = d.join("repo");
-    let toml = repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, text.replace("listen = \"0.0.0.0:8501\"\n", "")).unwrap();
-    let s = settings::load(&repo).unwrap_or_else(|p| panic!("{:#?}", p.0));
-    let address = names(&s)[0].address;
-    // The guard is written whether or not its container stands.
-    for stand in [&[][..], &["sample"]] {
-        let c = file(&s, stand);
-        assert!(!c.contains("http://sample.tehas"), "{c}");
-        assert!(site(&c, "http://*.tehas {").contains("import not_the_sample\n"));
-        assert!(
-            c.contains(&format!(
-                "(not_the_sample) {{\n    @sample remote_ip {address}\n    respond @sample 403\n}}\n"
-            )),
-            "{c}"
-        );
-    }
 }
 
 /// With no annex registered the file is what it was.

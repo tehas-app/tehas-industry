@@ -7245,6 +7245,12 @@ fn annex_registry(
                 }
             }
             Some(view::annex::Plant::Own) => {
+                if entry.release.is_some() && !listen_written {
+                    problems.push(format!(
+                        "industry.toml: {} needs listen, such as listen = \"0.0.0.0:8500\": where {name} listens in the container industry runs",
+                        view::annex::section(&name, None)
+                    ));
+                }
                 problems.extend(
                     entry
                         .plant

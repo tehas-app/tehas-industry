@@ -9464,7 +9464,7 @@ fn a_registered_annex_is_listed_and_pinned_like_obeya() {
     let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     let text = format!(
-        "{}{SAMPLE}slot = 1\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
+        "{}{SAMPLE}slot = 1\nlisten = \"0.0.0.0:8501\"\n[annex.sample.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n",
         text.replace(
             "pool = \"main\"\n",
             "pool = \"main\"\nannexes = [\"sample\"]\n",
@@ -9486,8 +9486,11 @@ fn a_registered_annex_is_listed_and_pinned_like_obeya() {
 /// `sample` and `other`, each run by industry, with the lines `sample` and
 /// `other` in its entry.
 fn two_annexes(sample: &str, other: &str) -> Repo {
-    let release =
-        |name: &str| format!("\n[annex.{name}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n");
+    let release = |name: &str| {
+        format!(
+            "listen = \"0.0.0.0:8501\"\n[annex.{name}.release]\ntag = \"v0.1.0\"\nkey = \"sample.pub\"\n"
+        )
+    };
     let second = SAMPLE.replace("sample", "other");
     let repo = entry_repo(&format!(
         "{SAMPLE}{sample}{}{second}{other}{}",
@@ -9587,6 +9590,36 @@ fn where_no_slot_is_free_that_is_said() {
     refused(
         &repo,
         "[annex.a17] needs slot, a number from 1 to 16 that no other annex has, for its address on the bridge: none of the 16 is free; take an annex out first",
+    );
+}
+
+/// Industry runs an annex with a release in a container of its own and asks
+/// it there, so its entry says where it listens. One that runs elsewhere, or
+/// writes one that does not read, is not told to add it.
+#[test]
+fn an_annex_with_a_release_needs_listen() {
+    let without = |r: &Repo| {
+        let text = std::fs::read_to_string(r.path().join("industry.toml")).unwrap();
+        text.replacen("listen = \"0.0.0.0:8501\"\n", "", 1)
+    };
+    let repo = two_annexes("slot = 1\n", "slot = 2\n");
+    repo.write("industry.toml", &without(&repo));
+    assert_eq!(
+        repo.load().unwrap_err(),
+        [
+            "industry.toml: [annex.sample] needs listen, such as listen = \"0.0.0.0:8500\": where sample listens in the container industry runs"
+        ]
+    );
+    two_annexes("slot = 1\n", "slot = 2\n").load().unwrap();
+    entry_repo(SAMPLE).load().unwrap();
+    let text = without(&two_annexes(
+        "listen = \"sample\"\nslot = 1\n",
+        "slot = 2\n",
+    ));
+    repo.write("industry.toml", &text);
+    assert_eq!(
+        repo.load().unwrap_err(),
+        ["industry.toml: annex \"sample\" listen \"sample\" is not an address and port"]
     );
 }
 
