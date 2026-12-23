@@ -348,7 +348,7 @@ impl Registry {
     }
 
     /// The built-in annexes, and each `[annex.<name>]` of `file` whose `repo`
-    /// and `program` register it, in name order; and what refuses the rest
+    /// registers it, in name order; and what refuses the rest
     /// (#3223). An entry with neither key registers nothing: the word on its
     /// name is [Registry::refused]'s.
     pub(crate) fn of(
@@ -386,6 +386,17 @@ impl Registry {
                 problems.push(format!(
                     "industry.toml: annex {site:?} is named as annex {}'s view site; pick another",
                     a.name
+                ));
+            }
+            // The code's own entries come first and are never at fault.
+            let shares =
+                |b: &&Spec| b.name != a.name && (b.name == a.program || b.program == a.program);
+            if a.plant == Plant::Own
+                && let Some(b) = registry.iter().find(shares)
+            {
+                problems.push(format!(
+                    "industry.toml: annex {:?} program {:?} is annex {}'s name or program; pick another",
+                    a.name, a.program, b.name
                 ));
             }
         }
@@ -439,17 +450,17 @@ pub fn spec(name: &str) -> Option<&'static Spec> {
     BUILT_IN.into_iter().find(|s| s.name == name)
 }
 
-/// The entry of annex `name` the settings register with `repo` and
-/// `program`: every name, path and word else follows from its name, in the
-/// dress of a plant industry runs (#3223). `program` names files industry
-/// installs, so it may be the annex's own name and nothing else.
+/// The entry of annex `name` the settings register with `repo`, and
+/// `program` where it is not the name: every name, path and word else
+/// follows from its name, in the dress of a plant industry runs (#3223).
 fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Vec<String>> {
     let entry = section(name, None);
     let dressed = format!("{DRESS}{name}");
     let mut problems = Vec::new();
     if name.len() > NAME_MAX {
         problems.push(format!(
-            "industry.toml: annex {name:?} is longer than {NAME_MAX} characters"
+            "industry.toml: annex {name:?} is longer than {NAME_MAX} characters: its user on the host \
+             is {DRESS} and the name, and a user name holds 32"
         ));
     }
     if name == crate::WORKSHOP_CONTAINER {
@@ -466,17 +477,14 @@ fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Ve
         )),
         Some(_) => {}
     }
-    match program {
-        None => problems.push(format!(
-            "industry.toml: {entry} needs program: {name} or {dressed}"
-        )),
-        Some(p) if p != name && p != dressed => problems.push(format!(
-            "industry.toml: annex {name:?} program {p:?} is not the annex's own: \
-             {name} or {dressed}"
-        )),
-        Some(_) => {}
+    let program = program.unwrap_or(name);
+    if !is_program_of(name, program) {
+        problems.push(format!(
+            "industry.toml: annex {name:?} program {program:?} is not the annex's own: \
+             {name}, {dressed} or {name}-<word>, never {name}{VIEW_LABEL}"
+        ));
     }
-    let (Some(repo), Some(program), true) = (repo, program, problems.is_empty()) else {
+    let (Some(repo), true) = (repo, problems.is_empty()) else {
         return Err(problems);
     };
     let settings_dir = format!("/etc/{dressed}");
@@ -520,6 +528,20 @@ fn own(name: &str, repo: Option<&str>, program: Option<&str>) -> Result<Spec, Ve
     })
 }
 
+/// Whether annex `name` may call its program `program`, which names files
+/// industry installs: the name, the name after [DRESS], or the name and one
+/// word, which is not its view site's.
+fn is_program_of(name: &str, program: &str) -> bool {
+    if program == name || program.strip_prefix(DRESS) == Some(name) {
+        return true;
+    }
+    program
+        .strip_prefix(name)
+        .filter(|rest| *rest != VIEW_LABEL)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|word| crate::is_name(word) && !word.contains('-'))
+}
+
 /// Whether `r` is `owner/repo` and nothing else.
 fn is_owner_repo(r: &str) -> bool {
     r.split('/').count() == 2 && crate::is_repo_path(r) && !r.split('/').any(|p| p.starts_with('-'))
@@ -548,7 +570,7 @@ fn kept(s: &str) -> &'static str {
 pub(crate) fn plant_too_large(name: &str, plant: &toml::Table) -> Option<String> {
     (plant.to_string().len() > PLANT_MAX).then(|| {
         format!(
-            "industry.toml: {} is over {} KiB",
+            "industry.toml: {} is over {} KiB, the most industry hands on",
             section(name, Some(PLANT)),
             PLANT_MAX / 1024
         )

@@ -1385,14 +1385,16 @@ generator's `NOT_PUBLIC` as building.
   generator's `NOT_PUBLIC`).
 
 - An annex registered by settings (#3223): an `[annex.<name>]` entry with
-  `repo` (`owner/repo`) and `program` registers an annex industry has no
-  entry of its own for. `program` is `<name>` or `tehas-<name>`. A name is at
+  `repo` (`owner/repo`) registers an annex industry has no entry of its own
+  for. `program` is `<name>`, the default, `tehas-<name>` or `<name>-<word>`,
+  never `<name>-view` nor another annex's name or program. A name is at
   most 26 characters, is none of industry's own names, and no project may be
   named `<name>` or `<name>-view`. The `[annex.<name>.plant]` table of such an
   annex is its own: industry hands it on unread and refuses one over 16 KiB.
   Obeya's entry stays industry's own and takes neither key. Until industry
   runs such an annex (#3182), `industry settings check` and `industry annex
-  apply` refuse it with 78 before anything of the host is touched.
+  apply` refuse it with 78 before anything of the host is touched; with no
+  name the apply then refuses the whole run and says which name still works.
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
   /plugin/<name>/<path>` with the annex's embedded plugin files when the

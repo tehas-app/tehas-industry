@@ -8951,8 +8951,64 @@ fn an_annexs_program_may_be_its_bare_name() {
     assert_eq!(a.user, "tehas-sample");
 }
 
+/// Left out, the program is the annex's own name; it may also be the name
+/// and one word.
+#[test]
+fn an_annexs_program_defaults_to_its_name_and_may_add_a_word() {
+    let line = "program = \"tehas-sample\"\n";
+    for (written, want) in [
+        ("", "sample"),
+        ("program = \"sample-admin\"\n", "sample-admin"),
+        ("program = \"sample-node2\"\n", "sample-node2"),
+    ] {
+        let s = entry_repo(&SAMPLE.replace(line, written))
+            .load()
+            .unwrap_or_else(|p| panic!("{written:?}: {p:#?}"));
+        let a = s.registry.spec("sample").unwrap();
+        assert_eq!(a.program, want);
+        assert_eq!(a.unit, "tehas-sample.service");
+    }
+}
+
+/// A program that is another annex's name or program, the built-in ones'
+/// too, is refused: each names files on the host.
+#[test]
+fn no_two_annexes_share_a_program() {
+    let entry = |name: &str, program: &str| {
+        format!(
+            "\n[annex.{name}]\nrepo = \"acme/{name}\"\nprogram = {program:?}\n\
+             url = \"https://{name}.acme.test\"\n"
+        )
+    };
+    for (one, two, says) in [
+        // Another's program, and another's name.
+        (
+            entry("a", "a-b"),
+            entry("a-b", "a-b"),
+            "annex \"a\" program \"a-b\" is annex a-b's name or program",
+        ),
+        (
+            entry("a", "a-b"),
+            entry("a-b", "tehas-a-b"),
+            "annex \"a\" program \"a-b\" is annex a-b's name or program",
+        ),
+        // Obeya's, which no settings write.
+        (
+            entry("tehas", "tehas-obeya"),
+            String::new(),
+            "annex \"tehas\" program \"tehas-obeya\" is annex obeya's name or program",
+        ),
+    ] {
+        refused(&entry_repo(&format!("{one}{two}")), says);
+    }
+    entry_repo(&format!("{}{}", entry("a", "a"), entry("a-b", "a-b")))
+        .load()
+        .expect("each is its own");
+}
+
 /// `program` names a file industry installs, so it is the annex's own name,
-/// with or without `tehas-`, and nothing else.
+/// with `tehas-` before it or one word after it, and nothing else; the word
+/// is not the view site's.
 #[test]
 fn an_annexs_program_is_named_for_the_annex() {
     for bad in [
@@ -8968,13 +9024,18 @@ fn an_annexs_program_is_named_for_the_annex() {
         "sample ",
         "-sample",
         "tehas-sample-2",
+        "sample-view",
+        "sample-",
+        "sample-two-words",
+        "sample-Admin",
+        "samples",
     ] {
         let repo = entry_repo(&SAMPLE.replace("\"tehas-sample\"", &format!("{bad:?}")));
         refused(
             &repo,
             &format!(
                 "industry.toml: annex \"sample\" program {bad:?} is not the annex's own: \
-                 sample or tehas-sample"
+                 sample, tehas-sample or sample-<word>, never sample-view"
             ),
         );
     }
@@ -9002,11 +9063,11 @@ fn an_annexs_repo_is_an_owner_and_a_name() {
     }
 }
 
-/// An entry with one of the two is refused for the other; an entry with
-/// neither names an annex industry does not know, as before, and is told
-/// what would register it.
+/// The repository registers an annex: an entry with a program alone is
+/// refused for it. An entry with neither names an annex industry does not
+/// know, as before, and is told what would register it.
 #[test]
-fn an_annex_needs_both_its_repo_and_its_program() {
+fn an_annex_needs_its_repo() {
     let without = |line: &str| {
         let text: String = SAMPLE
             .split_inclusive('\n')
@@ -9018,10 +9079,6 @@ fn an_annex_needs_both_its_repo_and_its_program() {
         &without("repo"),
         "industry.toml: [annex.sample] needs repo: owner/repo, where its releases are",
     );
-    refused(
-        &without("program"),
-        "industry.toml: [annex.sample] needs program: sample or tehas-sample",
-    );
     let neither = entry_repo("\n[annex.sample]\nurl = \"https://sample.acme.test\"\n");
     refused(
         &neither,
@@ -9029,7 +9086,7 @@ fn an_annex_needs_both_its_repo_and_its_program() {
     );
     refused(
         &neither,
-        "[annex.sample] with its repo and program registers it",
+        "industry.toml: [annex.sample] with its repo, owner/repo, registers it",
     );
 }
 
@@ -9101,7 +9158,8 @@ fn an_annexs_name_is_its_own_on_the_host() {
         .expect("26 characters fit");
     refused(
         &entry_repo(&named(&"a".repeat(27))),
-        "is longer than 26 characters",
+        "is longer than 26 characters: its user on the host is tehas- and the name, and a user name \
+         holds 32",
     );
 }
 
@@ -9127,7 +9185,7 @@ fn an_annexs_plant_table_is_handed_on_and_bounded() {
         .expect("under 16 KiB");
     refused(
         &with(&format!("text = \"{}\"\n", "x".repeat(16 * 1024))),
-        "industry.toml: [annex.sample.plant] is over 16 KiB",
+        "industry.toml: [annex.sample.plant] is over 16 KiB, the most industry hands on",
     );
 }
 

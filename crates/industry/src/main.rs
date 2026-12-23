@@ -250,7 +250,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   annex apply     make an annex's container, or bring it up to date: the
                   annex NAME names, or with none every annex industry
                   knows, in its code or by an [annex.NAME] entry with its
-                  repo and program. A name it does not know, or an annex
+                  repo. A name it does not know, or an annex
                   it cannot run yet, exits 78 before anything runs. For
                   obeya: tehas-obeya from the release
                   [annex.obeya.release] pins, downloaded once into
@@ -1724,7 +1724,26 @@ fn annexes_of(
             .filter_map(|n| registry.spec(n).copied())
             .collect()
     };
-    refused.extend(specs.iter().filter_map(service_containers::annex_not_run));
+    let cannot: Vec<String> = specs
+        .iter()
+        .filter_map(service_containers::annex_not_run)
+        .collect();
+    // One annex that cannot run stops a run of them all, so the ones that
+    // can are named: each still goes by its own name.
+    if names.is_empty() && !cannot.is_empty() {
+        let runs = specs
+            .iter()
+            .filter(|s| service_containers::annex_not_run(s).is_none());
+        refused.extend(cannot);
+        refused.extend(runs.map(|s| {
+            format!(
+                "nothing was applied; industry annex apply {} still works by its name",
+                s.name
+            )
+        }));
+    } else {
+        refused.extend(cannot);
+    }
     if refused.is_empty() {
         Ok(specs)
     } else {
@@ -3061,14 +3080,16 @@ mod tests {
                 format!("{:?}", ExitCode::from(EX_CONFIG)),
                 "{said:#?}"
             );
-            assert_eq!(
-                said,
-                [
-                    "industry.toml: [annex.sample] is registered, but this industry runs no annex \
-                     but obeya yet (tehas-app/tehas-industry#3182); take the entry out"
-                ],
-                "{names:?}"
-            );
+            let mut want = vec![
+                "industry.toml: [annex.sample] is registered, but this industry runs no annex \
+                 but obeya yet (tehas-app/tehas-industry#3182); take the entry out",
+            ];
+            if names.is_empty() {
+                want.push(
+                    "nothing was applied; industry annex apply obeya still works by its name",
+                );
+            }
+            assert_eq!(said, want, "{names:?}");
             assert!(kept, "{names:?}: the run touched Obeya's kept set");
             assert_eq!(asked, 0, "{names:?}: the run asked the host");
         }

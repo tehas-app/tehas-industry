@@ -219,14 +219,15 @@
 //!
 //! [annex.sample]                 # an annex industry has no entry of its own for
 //! repo = "example-org/sample"    # needed: owner/repo, where its releases are
-//! program = "tehas-sample"       # needed: the program they hold, its name with or without tehas-
+//! program = "tehas-sample"       # optional: the program they hold; sample is the default, and
+//!                                # tehas-sample or sample-<word> may be written
 //! url = "http://sample.tehas"    # and the rest as Obeya's
 //!
 //! [annex.sample.plant]           # optional: its own settings, handed on unread, at most 16 KiB
 //! depth = 3
 //! ```
 //!
-//! An annex is registered by its `repo` and `program` (#3223); its folders,
+//! An annex is registered by its `repo` (#3223); its folders,
 //! unit, user and key follow from its name, which no project may share, nor
 //! `<name>-view`. Industry does not run one yet (#3182): the settings check
 //! and `industry annex apply` refuse it, and say so.
@@ -2671,8 +2672,9 @@ struct LimitsFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AnnexFile {
-    /// Where the annex's releases are and the program they hold: the two
-    /// that register an annex industry's code does not name (#3223).
+    /// Where the annex's releases are, which registers an annex industry's
+    /// code does not name, and the program they hold where it is not the
+    /// annex's name (#3223).
     repo: Option<String>,
     program: Option<String>,
     url: String,
@@ -7033,12 +7035,12 @@ fn annex_registry(
     let mut obeya_section = None;
     for (name, a) in file {
         if let Some(why) = registry.refused(&name) {
-            // An entry with one of the two keys has its own sentence already.
+            // An entry with either key has its own sentence already.
             if a.repo.is_none() && a.program.is_none() {
                 problems.push(format!("industry.toml: {why}"));
                 if is_name(&name) {
                     problems.push(format!(
-                        "industry.toml: {} with its repo and program registers it",
+                        "industry.toml: {} with its repo, owner/repo, registers it",
                         view::annex::section(&name, None)
                     ));
                 }
