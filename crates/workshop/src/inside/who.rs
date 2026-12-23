@@ -11,6 +11,7 @@ use axum::response::Response;
 use workshop_auth::Person;
 
 use super::{Inside, refuse, signed_out};
+use crate::people::{Moment, People};
 
 /// The person's handle.
 const PERSON: &str = "x-industry-person";
@@ -20,9 +21,9 @@ pub(super) const VIEWER: &str = "x-industry-viewer";
 /// The person a handle was made for.
 pub type Handles = Arc<dyn Fn(&str) -> Option<Person> + Send + Sync>;
 
-/// Those of a workshop that made none: every handle is refused.
-pub fn no_handles() -> Handles {
-    Arc::new(|_| None)
+/// Those of `people`, each until it ends.
+pub fn handles_of(people: Arc<People>) -> Handles {
+    Arc::new(move |handle| people.person(handle, Moment::now()))
 }
 
 /// What a call that wants a person says to nobody, and one of a factory
@@ -72,8 +73,8 @@ impl Inside {
 
     async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {
         match self.app.press_gate(person, f).await {
-            // The code host takes their token no more, and their sessions
-            // here have ended with it.
+            // The code host takes their token no more, and the sign-in that
+            // held it has ended.
             Some(r) if r.status() == StatusCode::UNAUTHORIZED => Err(Box::new(signed_out())),
             Some(refused) => Err(Box::new(refused)),
             None => Ok(()),

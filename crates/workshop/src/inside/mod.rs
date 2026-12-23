@@ -13,9 +13,9 @@
 //!
 //! No call writes anything. The chat's stream has its window here while it is
 //! held, and a ticket is read from the code host when what is kept of it is
-//! old. A sign-in whose token the code host takes no more ends with the call
-//! that finds it out. A call that is for a person, or of one factory's
-//! repository, asks first who may read it ([`who`]).
+//! old. A sign-in whose token the code host takes no more, or whose time is
+//! over, ends with the call that finds it out. A call that is for a person, or
+//! of one factory's repository, asks first who may read it ([`who`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
@@ -46,7 +46,7 @@ pub use handed::{
     ProgramSocket, handed_sockets,
 };
 pub use mill::{MILL_PATH, mill_queue, serve_mill};
-pub use who::{Handles, no_handles};
+pub use who::{Handles, handles_of};
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};

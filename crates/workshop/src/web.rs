@@ -46,6 +46,7 @@ use tower_service::Service;
 use crate::annex_door::{self, AnnexAccess};
 use crate::fragment;
 use crate::issues_kept::IssuesKept;
+use crate::people::{Moment, People};
 use crate::ticket_acts;
 use crate::ui::usage::{self, Panel};
 use crate::ui::{self, activity_panel, pages, ticket_parts};
@@ -73,8 +74,11 @@ mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
 /// one way in, as the module that owns it stays the workshop's own.
-pub fn people_lender(auth: Arc<Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
-    lender::Sessions::new(auth)
+pub fn people_lender(
+    auth: Arc<Auth>,
+    people: Arc<People>,
+) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::Sessions::new(auth, people)
 }
 mod obeya;
 mod reader;
@@ -386,6 +390,8 @@ pub struct App {
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
     pub(crate) auth: OnceLock<SignedIn>,
+    /// The people signed in through the Interface's program.
+    people: Arc<People>,
     /// The client id the sign-in's link names, once boot read it: what
     /// the sign-in starts and finishes with (I-P15b).
     sign_in: OnceLock<SignIn>,
@@ -2276,6 +2282,7 @@ impl App {
             chat_router: OnceLock::new(),
             door: OnceLock::new(),
             auth: OnceLock::new(),
+            people: Arc::default(),
             sign_in: OnceLock::new(),
             credential: OnceLock::new(),
             obeya: OnceLock::new(),
@@ -2650,6 +2657,30 @@ impl App {
     /// pass alone.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
         tehas_ports::PersonKey::new(person.key().to_owned())
+    }
+
+    /// The people signed in through the Interface's program.
+    pub fn people(&self) -> Arc<People> {
+        Arc::clone(&self.people)
+    }
+
+    /// Frees, each minute, what sign-ins past their time still hold.
+    pub async fn keep_people(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            self.people.sweep(Moment::now());
+        }
+    }
+
+    /// The code host takes `person`'s token no more. A handle that holds it
+    /// ends, and one that has ended already leaves nothing to do. Else the
+    /// sessions of the web end.
+    fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
+        if person.by_handle() {
+            self.people.end_by_key(person.key());
+        } else {
+            auth.end_login(&person.login);
+        }
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -3105,7 +3136,7 @@ impl App {
                 };
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, &person);
                 }
                 if r.status == 200
                     && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
@@ -4635,7 +4666,7 @@ impl App {
         let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
-                walk.auth.end_login(&person.login);
+                self.refused_by_provider(walk.auth, person);
             }
             return Err(Box::new(replied(
                 r.status,
@@ -5168,7 +5199,7 @@ impl App {
             if *o == tehas_ports::Outcome::SignedOut
                 && let Some(auth) = self.auth.get()
             {
-                auth.end_login(login);
+                self.refused_by_provider(auth, person);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
             refuse(StatusCode::BAD_GATEWAY, &says)
@@ -5591,7 +5622,7 @@ impl App {
             // Obeya's with them, as the ticket page's presses do.
             Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                auth.end_login(&person.login);
+                self.refused_by_provider(auth, &person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Refused::Failed(why)) => {

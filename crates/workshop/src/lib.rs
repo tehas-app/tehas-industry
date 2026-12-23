@@ -11,6 +11,8 @@ pub mod fragment;
 // local socket of its own.
 mod inside;
 mod issues_kept;
+// The people signed in through the Interface's program, by their handles.
+mod people;
 pub mod record;
 pub mod report;
 mod ticket_acts;
@@ -36,9 +38,10 @@ pub use config::{
 pub use console::{CHUNK, Consoles, clean};
 pub use inside::{
     AGENT_USER, HandedSockets, Handles, MILL_PATH, MILL_SOCKET, MillSocket, PROGRAM_SOCKET,
-    PROGRAM_USER, ProgramSocket, handed_sockets, mill_queue, no_handles, serve_mill, serve_program,
+    PROGRAM_USER, ProgramSocket, handed_sockets, handles_of, mill_queue, serve_mill, serve_program,
 };
 pub use issues_kept::IssuesKept;
+pub use people::{Moment, People};
 pub use ticket_acts::{
     Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
 };

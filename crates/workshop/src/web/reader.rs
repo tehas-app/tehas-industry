@@ -234,7 +234,7 @@ impl App {
             Ok(None) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
             Err(r) => {
                 if r.signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, person);
                 }
                 Some(replied(r.status, StatusCode::BAD_GATEWAY, &r.body))
             }
