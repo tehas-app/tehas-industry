@@ -229,7 +229,8 @@ pub enum Var {
     Adapters(Type),
     /// The port call in flight: its argument of the variable's name, a
     /// value of this type as the host read it from the call's typed
-    /// arguments, or None for a null. A persisted operation's variable
+    /// arguments, or None where the call gives none, which the host
+    /// leaves out of the variables. A persisted operation's variable
     /// alone; the adapter never gives it.
     Argument(Type, Option<String>),
     /// As `Argument`, a list of values of this type.
