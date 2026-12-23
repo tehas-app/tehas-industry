@@ -6752,7 +6752,7 @@ impl Stream {
 }
 
 /// `answer` with the annex door's [`settings::view::annex::APIS_HEADER`],
-/// which each answer under `/annex/obeya/` carries (#2226).
+/// which each answer under `/annex/<name>/` carries (#2226).
 fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
     if let Ok(v) = HeaderValue::from_str(&served_apis()) {
         answer
