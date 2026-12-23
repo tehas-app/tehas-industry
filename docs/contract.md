@@ -757,7 +757,17 @@ generator's `NOT_PUBLIC` as building.
   `[sandbox]` (the generator's `NOT_PUBLIC`).
 - The plugins industry offers, its list (#1758,
   `docs/specs/2026-12-07-plugin-page.md`, "The available list"):
-  `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`) in industry.toml. The
+  `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`, and optionally
+  `version`, `grants` and `factories`) in industry.toml. The settings hold
+  a person's yes (#3232): `grants` is what they agreed to for `commit`,
+  within `ceiling`, `version` is what the commit was then, with no `v`, and
+  `factories` names where the plugin is on. An entry that names a factory
+  without `grants` is refused; `grants = ""` is the yes to a plugin that
+  asks for none. Left out, the plugin is on nowhere, so a new factory has
+  a plugin off unless an entry names it. The yes is for the entry's
+  `commit`: whoever moves the commit gives it again, for the new one.
+  Industry does not yet compare `grants` with what the plugin asks for, so
+  write there only what it asks. The
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
   value. The push writes plugin lines only when the vendored kit's
@@ -765,7 +775,7 @@ generator's `NOT_PUBLIC` as building.
   writes none. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
   `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
-  industry is to write them from the list and its record (#1760). The list stays building until
+  industry writes them from the list (#1760). The list stays building until
   the industry release candidate that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
 - The gateway's adapter listener (#1773), the factories' route to their

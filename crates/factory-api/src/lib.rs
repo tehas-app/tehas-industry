@@ -133,8 +133,9 @@ pub const ANSWER: &str = "answer";
 pub const QUESTION: &str = "question";
 
 /// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
-/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
-/// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push of the
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, and reports `off` and `runs`
+/// (plugin spec v2, parts 1 and 4). It no longer promises to take a code
+/// approval: a person's yes is in the settings (#3232). Industry's push of the
 /// plugin lines needs it in the vendored kit's words ([`kit_words`]), and
 /// the gate's approval word needs it in the live factory's `tehas api`. A
 /// factory without it is managed all the same, and gets no plugin lines

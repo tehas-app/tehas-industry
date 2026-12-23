@@ -9761,9 +9761,9 @@ fn a_plugin_entry_with_an_unknown_key_is_refused() {
     repo.factory("acme-web");
     repo.write(
         "industry.toml",
-        &format!("{INDUSTRY}{}grants = \"view\"\n", plugin_entry("", "")),
+        &format!("{INDUSTRY}{}branch = \"main\"\n", plugin_entry("", "")),
     );
-    refused(&repo, "grants");
+    refused(&repo, "branch");
 }
 
 /// A factory's plugin lines are industry's to write from its list and
@@ -9791,7 +9791,7 @@ fn a_hand_written_plugin_line_is_refused() {
             &repo,
             "factories/acme-web/instance.env: ",
             &format!(
-                "{name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{name} is industry's to write from industry.toml's [[plugin]] list; take it out"
             ),
         );
     }
@@ -10363,10 +10363,10 @@ fn state(
 
 /// The whole available list is the first line: every `<name>=<url>@<commit>`
 /// entry, one space apart (tehas's `plugins` rule), then the names this
-/// factory leaves off, then the grants and the origins the record holds at
+/// factory leaves off, then the grants and the origins of
 /// each pin (spec `2026-12-07-plugin-page.md`, "What each factory runs").
 #[test]
-fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
+fn the_push_writes_the_plugin_lines_of_the_list_and_what_is_on() {
     let repo = Repo::new();
     repo.factory("acme-web");
     two_plugins(&repo);
@@ -10421,6 +10421,156 @@ fn a_listed_plugin_reaches_every_factory_off_and_ungranted() {
     );
 }
 
+/// A `[[plugin]]` entry for review at C1 with `more` keys after it.
+fn granted_plugin(more: &str) -> String {
+    format!(
+        "{INDUSTRY}{}{more}",
+        plugin("review", REVIEW, C1, "view menu model:2000000")
+    )
+}
+
+/// The settings hold the yes (#3232): a plugin on for two of three
+/// factories reaches those two with its grants at the entry's commit, and
+/// the third off, with no grants of it.
+#[test]
+fn a_plugin_reaches_the_factories_its_entry_names_and_no_other() {
+    let repo = Repo::new();
+    for f in ["blog", "docs", "shop"] {
+        repo.factory(f);
+    }
+    repo.write(
+        "industry.toml",
+        &granted_plugin(
+            "version = \"1.2.3\"\ngrants = \"view model:1000\"\nfactories = [\"shop\", \"blog\"]\n",
+        ),
+    );
+    let s = repo.load().unwrap();
+    let pin = ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}"));
+    let granted = (
+        "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+        format!("{C1} view model:1000"),
+    );
+    let off = ("TEHAS_PLUGINS_OFF".to_owned(), "review".to_owned());
+    for (name, second) in [("blog", &granted), ("docs", &off), ("shop", &granted)] {
+        let f = &s.factories[name];
+        assert_eq!(
+            s.plugin_lines(f, &s.plugin_state(name)).unwrap(),
+            vec![pin.clone(), second.clone()],
+            "{name}"
+        );
+    }
+}
+
+/// An entry that names no factory is on nowhere, with grants or without: a
+/// factory made after the yes has the plugin off until it is named.
+#[test]
+fn a_plugin_that_names_no_factory_is_on_nowhere() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    for more in [
+        "",
+        "grants = \"view\"\n",
+        "grants = \"view\"\nfactories = []\n",
+    ] {
+        repo.write("industry.toml", &granted_plugin(more));
+        let s = repo.load().unwrap();
+        assert_eq!(s.plugin_state("shop"), Default::default(), "{more:?}");
+    }
+}
+
+/// A plugin that names a factory whose own settings are refused stops no
+/// other factory: the name is a factory's, and its refusal says why.
+#[test]
+fn a_plugin_may_name_a_factory_whose_settings_are_refused() {
+    let repo = Repo::new();
+    repo.factory("blog");
+    repo.factory("shop");
+    repo.write("factories/shop/factory.toml", "nonsense = true\n");
+    repo.write(
+        "industry.toml",
+        &granted_plugin("grants = \"view\"\nfactories = [\"blog\", \"shop\"]\n"),
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert!(s.refused.contains_key("shop"));
+    assert!(s.plugin_state("blog").on.contains("review"));
+}
+
+/// A plugin that asks for nothing is approved with empty grants: its grants
+/// line holds the commit alone.
+#[test]
+fn a_plugin_that_asks_for_nothing_is_on_with_empty_grants() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    repo.write(
+        "industry.toml",
+        &granted_plugin("grants = \"\"\nfactories = [\"shop\"]\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.plugin_lines(&s.factories["shop"], &s.plugin_state("shop"))
+            .unwrap()[1..],
+        [("TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(), C1.to_owned())]
+    );
+}
+
+/// What the new keys refuse, by the entry's place and the key and never a
+/// value.
+#[test]
+fn a_plugin_s_yes_is_refused_by_place_and_key() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    let version = "version is not a version: three numbers with dots between them, such as 1.2.3, and a pre-release part if any; write no v";
+    let words = "grants is not grant words separated by single spaces, each once, with at most one model: number, of 1 to 9 digits and no leading zero";
+    let over = "grants asks more than the ceiling allows";
+    let unsaid = "factories names a factory and the entry has no grants; write the words a person agreed to, or grants = \"\" where the plugin asks for none";
+    for (more, says) in [
+        ("version = \"v1.2.3\"", version),
+        ("version = \"1.2\"", version),
+        ("version = \"1.2.3.4\"", version),
+        ("version = \"01.2.3\"", version),
+        ("version = \"1.2.3-\"", version),
+        ("version = \"1.2.3-rc_1\"", version),
+        ("version = \"main\"", version),
+        ("grants = \" \"", words),
+        ("grants = \"view  menu\"", words),
+        ("grants = \"view view\"", words),
+        ("grants = \"$HOME\"", words),
+        ("grants = \"model:0\"", words),
+        ("grants = \"model:0005\"", words),
+        ("grants = \"model:5x\"", words),
+        ("grants = \"model:1000000000\"", words),
+        ("grants = \"model:5 model:6\"", words),
+        ("grants = \"view history\"", over),
+        ("grants = \"model:2000001\"", over),
+        ("grants = \"model:x\"", over),
+        ("factories = [\"shop\"]", unsaid),
+        (
+            "grants = \"view\"\nfactories = [\"shop\", \"nowhere\"]",
+            "factories entry 2 is not a factory of factories/",
+        ),
+        (
+            "grants = \"view\"\nfactories = [\"shop\", \"shop\"]",
+            "factories entry 2 is an earlier one's too; name each factory once",
+        ),
+    ] {
+        repo.write("industry.toml", &granted_plugin(&format!("{more}\n")));
+        let said = repo.load().unwrap_err();
+        assert_eq!(
+            said,
+            [format!("industry.toml: [[plugin]] entry 1: {says}")],
+            "{more}"
+        );
+    }
+    for good in [
+        "version = \"1.2.3\"",
+        "version = \"0.10.0-rc.1\"",
+        "grants = \"view menu model:2000000\"",
+    ] {
+        repo.write("industry.toml", &granted_plugin(&format!("{good}\n")));
+        repo.load().unwrap_or_else(|p| panic!("{good}: {p:?}"));
+    }
+}
+
 /// An industry with no list pushes no plugin lines at all.
 #[test]
 fn an_empty_list_writes_no_plugin_lines() {
@@ -10467,10 +10617,9 @@ fn a_grant_record_with_no_words_names_only_the_commit() {
 
 /// A word or origin that could run or quote something in the sourced
 /// `instance.env` is refused before it is written, as the ceiling's words
-/// are at the load (#1760's build note): the record is written by a page
-/// industry must not trust for this.
+/// are at the load (#1760's build note), whoever made the state.
 #[test]
-fn a_record_word_that_could_run_in_the_sourced_file_is_refused() {
+fn a_granted_word_that_could_run_in_the_sourced_file_is_refused() {
     let repo = Repo::new();
     repo.factory("acme-web");
     two_plugins(&repo);
@@ -10530,7 +10679,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     .unwrap();
     assert!(
         out.contains(
-            "# Set by industry from its plugin list and the record.\n\
+            "# Set by industry from its plugin list.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n"
         ),
@@ -10562,7 +10711,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     .unwrap();
     assert!(
         both.ends_with(&format!(
-            "# Set by industry from its plugin list and the record.\n\
+            "# Set by industry from its plugin list.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
              # Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\

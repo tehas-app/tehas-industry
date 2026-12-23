@@ -15,9 +15,8 @@
 //! moved away from is never taken as the admin's answer when the pin comes
 //! back to that commit.
 //!
-//! Industry's own state keeps the records; the plugin page writes a
-//! person's yes and the push reads what is in force. Neither is built yet,
-//! so nothing calls this outside its tests.
+//! Set aside (#3232): the settings hold a person's yes, in the `[[plugin]]`
+//! entry, and the push reads it there. Nothing calls this outside its tests.
 
 /// What a record says (spec, "The record": `kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

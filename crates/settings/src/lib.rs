@@ -337,7 +337,10 @@
 //! The plugins industry offers are its list, `[[plugin]]`, building
 //! (spec `2026-12-07-plugin-page.md`, #1758): each names the plugin, its
 //! repository, its pin and its ceiling, the most it may be granted. A
-//! listed plugin reaches every factory off and ungranted. The load reads
+//! person's yes is in the entry too (#3232): `grants`, what they agreed to
+//! for that commit, `version`, what the commit was then, and `factories`,
+//! where the plugin is on. A listed plugin reaches every other factory off
+//! and ungranted. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
 //! place in the list and the key, never a value. Each entry holds the
 //! address and the name the factory's own `plugins` rule takes at its load,
@@ -352,7 +355,7 @@
 //! the default (#1760). A factory's
 //! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
 //! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
-//! industry's to write from the list and its record (#1760). A ceiling's
+//! industry's to write from the list (#1760). A ceiling's
 //! words have a grant word's shape, so none can run or quote anything in
 //! the sourced `instance.env` they are to go into.
 //!
@@ -362,6 +365,9 @@
 //! repo = "https://github.com/tehas-app/tehas-plugin-review"
 //! commit = "0123456789abcdef0123456789abcdef01234567" # the full commit
 //! ceiling = "view menu history record keep model:2000000"
+//! version = "1.2.3"              # optional: what the commit was at the yes
+//! grants = "view menu model:1000000" # optional: what a person agreed to
+//! factories = ["acme-web"]       # optional: where it is on, each by name
 //! ```
 //!
 //! Anything else missing or malformed is refused, with every problem listed, so a
@@ -386,7 +392,7 @@ pub mod envfile;
     not(test),
     expect(
         dead_code,
-        reason = "the plugin page writes it and the push reads it, both later (#1759, #1760)"
+        reason = "set aside: the settings hold a person's yes (#3232)"
     )
 )]
 mod plugin_record;
@@ -669,8 +675,7 @@ pub struct Settings {
     pub skills: Vec<SkillRepo>,
     /// The plugins industry offers, in the order `[[plugin]]` names them;
     /// [`plugin_list`] checked each at the load, and the push writes them
-    /// into each factory's `instance.env` from here and the record
-    /// ([`Settings::plugin_lines`]).
+    /// into each factory's `instance.env` ([`Settings::plugin_lines`]).
     plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
@@ -2516,6 +2521,10 @@ struct PluginFile {
     repo: String,
     commit: String,
     ceiling: String,
+    version: Option<String>,
+    grants: Option<String>,
+    #[serde(default)]
+    factories: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -4785,7 +4794,12 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
-    plugin_list(&file.plugins, &mut problems);
+    plugin_list(
+        &file.plugins,
+        // A refused factory's refusal says why; its name is still one.
+        |f| factories.contains_key(f) || refused.contains_key(f),
+        &mut problems,
+    );
     notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
@@ -4813,6 +4827,9 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                     repo: p.repo.clone(),
                     commit: p.commit.clone(),
                     ceiling: p.ceiling.clone(),
+                    version: p.version.clone(),
+                    grants: p.grants.clone(),
+                    factories: p.factories.clone(),
                 })
                 .collect(),
             disk,
@@ -4978,7 +4995,7 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
 /// `2026-12-07-plugin-page.md`, "The available list"). The load reads only
 /// the file: what the manifest at the pin asks is the check's before a
 /// push, not the load's.
-fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
+fn plugin_list(files: &[PluginFile], known: impl Fn(&str) -> bool, problems: &mut Vec<String>) {
     for (i, f) in files.iter().enumerate() {
         let at = format!("industry.toml: [[plugin]] entry {}", i + 1);
         if !is_plugin_name(&f.name) {
@@ -5009,6 +5026,37 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
                 "{at}: ceiling is not grant words separated by single spaces, each once"
             ));
         }
+        if f.version.as_deref().is_some_and(|v| !is_plugin_version(v)) {
+            problems.push(format!(
+                "{at}: version is not a version: three numbers with dots between them, such as 1.2.3, and a pre-release part if any; write no v"
+            ));
+        }
+        match f.grants.as_deref() {
+            Some(g) if !is_grants(g) => problems.push(format!(
+                "{at}: grants is not grant words separated by single spaces, each once, with at most one model: number, of 1 to 9 digits and no leading zero"
+            )),
+            // A malformed ceiling has its own problem above.
+            Some(g) if !g.is_empty() && is_ceiling(&f.ceiling) && !is_within(g, &f.ceiling) => {
+                problems.push(format!("{at}: grants asks more than the ceiling allows"));
+            }
+            None if !f.factories.is_empty() => problems.push(format!(
+                "{at}: factories names a factory and the entry has no grants; write the words a person agreed to, or grants = \"\" where the plugin asks for none"
+            )),
+            _ => {}
+        }
+        for (n, name) in f.factories.iter().enumerate() {
+            if f.factories[..n].contains(name) {
+                problems.push(format!(
+                    "{at}: factories entry {} is an earlier one's too; name each factory once",
+                    n + 1
+                ));
+            } else if !known(name) {
+                problems.push(format!(
+                    "{at}: factories entry {} is not a factory of factories/",
+                    n + 1
+                ));
+            }
+        }
     }
 }
 
@@ -5027,35 +5075,41 @@ pub struct Plugin {
     pub commit: String,
     /// Grant words parted by single spaces, none twice.
     pub ceiling: String,
+    /// The version `commit` was when a person said yes, with no `v`. None
+    /// for a plugin pinned by commit alone.
+    pub version: Option<String>,
+    /// What a person agreed to for `commit`: grant words as in `ceiling`,
+    /// none over it, and empty for a plugin that asks for none. None while
+    /// nobody has.
+    pub grants: Option<String>,
+    /// The factories the plugin is on for, each by name; none by default.
+    pub factories: Vec<String>,
 }
 
-/// What one factory's plugins do, as the record hands it to the push:
-/// which plugins the factory turns on, and the grant words and the
-/// origins in force at each plugin's pin. `Records::plugin_state` builds
-/// it; the read of the record's store is the page's edge (#1759), and
-/// until it writes records the push gets the default: every listed plugin
-/// off, nothing granted (spec `2026-12-07-plugin-page.md`, "What each
-/// factory runs").
+/// What one factory's plugins do: which plugins the factory turns on, and
+/// the grant words and the origins in force at each plugin's pin. The push
+/// takes it from the `[[plugin]]` entries ([`Settings::plugin_state`]):
+/// the settings hold a person's yes (#3232).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginState {
     /// The plugins the factory turns on, by name.
     pub on: std::collections::BTreeSet<String>,
-    /// The words of the grant record in force at each plugin's pin, by
-    /// name. A plugin with no grant record has no entry.
+    /// The words granted at each plugin's pin, by name. A plugin nobody
+    /// granted anything has no entry.
     pub grants: std::collections::BTreeMap<String, Vec<String>>,
-    /// The origins of the origin record in force at each plugin's pin, by
-    /// name. A plugin with no origin record has no entry, and its line is
+    /// The origins named for each plugin at its pin, by name. A plugin with
+    /// none has no entry, and its line is
     /// not written: the factory's own rule holds (plugin spec v2, 5.1).
     pub origins: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Whether `name`, set in a factory's `instance.env`, is one of the plugin
-/// lines that are industry's to write from its list and the plugin record
+/// lines that are industry's to write from its list
 /// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
 /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
 /// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
-/// push writes them (`Settings::plugin_lines`); a line written by hand has
-/// no record, so it is refused.
+/// push writes them (`Settings::plugin_lines`); a line written by hand
+/// has no person's yes in the settings, so it is refused.
 fn is_plugin_line(name: &str) -> bool {
     ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
         || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
@@ -5134,6 +5188,51 @@ fn is_ceiling(s: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(i, w)| !words[..i].contains(w))
+}
+
+/// The number of a `model:<number>` word, as text; None for any other word.
+fn model_number(w: &str) -> Option<&str> {
+    w.strip_prefix("model:")
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether `s` is grants as written: empty, for a plugin that asks for none,
+/// or words as a ceiling has them, with at most one `model:<number>` and its
+/// number as tehas writes one, 1 to 9 digits with no leading zero
+/// (`vendor/tehas/api/plugin.schema.json`).
+fn is_grants(s: &str) -> bool {
+    let mut numbers = s.split(' ').filter_map(model_number);
+    let number = numbers.next().is_none_or(|n| {
+        n.len() <= 9 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    s.is_empty() || is_ceiling(s) && number && numbers.next().is_none()
+}
+
+/// Whether every word of `grants` is one of `ceiling`'s, or `model:` with a
+/// number no larger than the ceiling's. No other word's number is compared:
+/// a clock's says when, not how much.
+fn is_within(grants: &str, ceiling: &str) -> bool {
+    let model = |w: &str| model_number(w)?.parse::<u64>().ok();
+    grants.split(' ').all(|g| {
+        ceiling
+            .split(' ')
+            .any(|c| g == c || model(g).zip(model(c)).is_some_and(|(g, c)| g <= c))
+    })
+}
+
+/// Whether `s` is a plugin's version as a person writes it: three numbers
+/// parted by dots, none with a leading zero, then a pre-release part if any,
+/// `-` and words of letters, digits and `-` parted by dots. The tag is `v`
+/// and this.
+fn is_plugin_version(s: &str) -> bool {
+    let (core, pre) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
+    let number = |n: &str| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
+    };
+    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    core.split('.').count() == 3
+        && core.split('.').all(number)
+        && pre.is_none_or(|p| p.split('.').all(word))
 }
 
 /// Whether `w` has a grant word's shape, as `tehas plugin review` prints
@@ -5360,7 +5459,7 @@ fn factory(
             .collect();
         for name in plugin_lines {
             problems.push(format!(
-                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list; take it out"
             ));
         }
         // The list is industry's, its size the factory's bound: tehas
@@ -5890,15 +5989,33 @@ impl Settings {
         roles.env(&catalog).map_err(|p| p.join("; "))
     }
 
+    /// What `factory`'s plugins do by the `[[plugin]]` entries (#3232): each
+    /// that names it is on, with the entry's grants. A plugin that is off
+    /// there gets no grants, and no entry names origins yet.
+    pub fn plugin_state(&self, factory: &str) -> PluginState {
+        let mut state = PluginState::default();
+        for p in &self.plugins {
+            if !p.factories.iter().any(|f| f == factory) {
+                continue;
+            }
+            state.on.insert(p.name.clone());
+            if let Some(grants) = &p.grants {
+                let words = grants.split_whitespace().map(str::to_owned).collect();
+                state.grants.insert(p.name.clone(), words);
+            }
+        }
+        state
+    }
+
     /// The `instance.env` lines industry adds for factory `f` from its
-    /// `[[plugin]]` list and the record ([`PluginState`]), as the push
+    /// `[[plugin]]` list and what is on there ([`PluginState`]), as the push
     /// writes them (spec `2026-12-07-plugin-page.md`, "What each factory
     /// runs"): `TEHAS_PLUGINS` is the whole available list, each entry
     /// `<name>=<url>@<commit>` one space apart (tehas's `plugins` rule);
     /// `TEHAS_PLUGINS_OFF` names the list minus what this factory turns
-    /// on; then, for each plugin whose grants or origins the record holds
+    /// on; then, for each plugin whose grants or origins `state` holds
     /// at its pin, the commit and the words, and the origins. With no
-    /// origin record the line is not written and the factory's own rule
+    /// origins the line is not written and the factory's own rule
     /// holds (plugin spec v2, 5.1). The values reach a file the shell
     /// sources, so a word that could run or quote something there is
     /// refused here, before anything is written, as the ceiling's words
@@ -6344,7 +6461,7 @@ fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::
 }
 
 /// A model id, as industry's own settings name one.
-pub fn is_model(s: &str) -> bool {
+pub(crate) fn is_model(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()

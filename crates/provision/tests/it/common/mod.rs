@@ -21,9 +21,18 @@ use testing::fake_host::{self, Reply};
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
+    loaded_with("")
+}
+
+/// [`loaded`], with `more` at the end of the example's `industry.toml`: for
+/// what only the loader sets, such as the plugins.
+pub fn loaded_with(more: &str) -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = testing::TestDir::new("provision-example");
     testing::copy_example(&root, &dir, settings::adapter_cert_set);
+    let industry = dir.join("industry.toml");
+    let text = std::fs::read_to_string(&industry).unwrap();
+    std::fs::write(&industry, format!("{text}{more}")).unwrap();
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());

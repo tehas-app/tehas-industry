@@ -1863,16 +1863,10 @@ async fn move_at<R: Runner, B: Backend>(
             })?;
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
-            // The record's store read joins the edge with the page (#1759).
             // Held to the vendored kit's words, not the live factory's
             // `tehas api`, as the install is (`create::plugin_push`).
-            let plugins = create::plugin_push(
-                settings,
-                f,
-                &settings::PluginState::default(),
-                &runner.kit_words(),
-            )
-            .map_err(|e| format!("{e}{stays}"))?;
+            let plugins = create::plugin_push(settings, f, &runner.kit_words())
+                .map_err(|e| format!("{e}{stays}"))?;
             // The four lines the factory runs on, unchanged: the units
             // `tehas update` leaves agree with them. One not on the path,
             // or on a release that does not take it, gets none.
