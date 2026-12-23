@@ -627,3 +627,28 @@ fn a_key_two_annexes_share_opens_neither_and_never_shuts_obeyas() {
         assert!(!shown.contains(key), "{shown}");
     }
 }
+
+/// The asking origin is compared whole, as it is written, with each annex's:
+/// one that goes on after it, stops short of it, or differs in scheme or case
+/// is refused, and no code is posted there.
+#[tokio::test]
+async fn an_origin_that_begins_as_an_annexes_is_refused() {
+    let r = rig().await;
+    for (name, origin, _) in ANNEXES {
+        for other in [
+            format!("{origin}.evil.example"),
+            format!("{origin}:8443"),
+            format!("{origin}/"),
+            format!("{origin}/x"),
+            format!("{origin}@evil.example"),
+            origin.replacen("http:", "https:", 1),
+            origin.to_uppercase(),
+            origin[..origin.len() - 1].to_owned(),
+        ] {
+            let path = frame_path(&other, &challenge(VERIFIER));
+            let cookie = [("cookie", r.cookie.as_str())];
+            let (status, body) = r.send("GET", &path, &cookie, &Value::Null).await;
+            assert_eq!(status, 400, "{name}: {other}: {body}");
+        }
+    }
+}

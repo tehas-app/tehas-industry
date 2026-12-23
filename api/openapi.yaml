@@ -184,7 +184,8 @@ paths:
           description: The view site or the annex does not serve the framed version. reload.
         "502":
           description: The annex cannot be reached, down, or its answer is
-            too large or of a type the relay does not pass on, failed.
+            too large, of a type the relay does not pass on, or a 101,
+            which is no final answer, failed.
         "503":
           description: No session can be made for the person. down.
         "504":
@@ -212,7 +213,8 @@ paths:
           description: The call is too big. refused.
         "502":
           description: The annex cannot be reached, down, or its answer is
-            too large or of a type the relay does not pass on, failed.
+            too large, of a type the relay does not pass on, or a 101,
+            which is no final answer, failed.
         "503":
           description: No session can be made for the person. down.
         "504":

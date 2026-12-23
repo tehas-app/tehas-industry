@@ -23,8 +23,8 @@
 //! an annex not served, a path, method, version or body the relay does
 //! not send), `down` (the annex cannot be reached in time), `reload` (the
 //! view site or the annex does not serve the framed version) or `failed` (an answer over
-//! the view's cap, or of a type the relay does not pass on). Every other
-//! answer is the annex's own, its status and body passed on with JSON or
+//! the view's cap, of a type the relay does not pass on, or a 101). Every
+//! other answer is the annex's own, its status and body passed on with JSON or
 //! text as the relay spells it, or its event stream as it comes. Every
 //! answer is sniff free and sandboxed ([`ANSWER_POLICY`]).
 
@@ -243,6 +243,12 @@ fn framed_word(v: &str) -> bool {
 /// body; its stream; or the route's own word.
 pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
     match relayed {
+        // No final answer. The client skips each but 101, which it hands on.
+        Relayed::Answer { status, .. } if status.is_informational() => said(
+            Said::Failed,
+            StatusCode::BAD_GATEWAY,
+            "the annex's answer is not a final one",
+        ),
         Relayed::Answer { status, kind, body } => {
             let passed = passed_type(kind.as_ref());
             if passed.is_none() && !body.is_empty() {
@@ -996,6 +1002,32 @@ mod tests {
             .await;
             assert_eq!(a.status(), StatusCode::OK, "{kind}");
             assert_eq!(a.headers()[header::CONTENT_TYPE], sent, "{kind}");
+        }
+    }
+
+    /// A 101, a change of protocol nobody asked for, is no final answer, so
+    /// the call ends `failed` and the browser never hears it. The client
+    /// skips each other 1xx; `answer_of` would refuse one too.
+    #[tokio::test]
+    async fn an_answer_that_is_not_final_ends_the_call_failed() {
+        let r = rig(b"HTTP/1.1 101 X\r\nConnection: upgrade\r\nUpgrade: x\r\n\r\n".to_vec()).await;
+        for stream in [false, true] {
+            let mut asked = call(&r, Method::GET, "/relay/obeya/f/1/board");
+            if stream {
+                asked = asked.header(header::ACCEPT, "text/event-stream");
+            }
+            let a = ask(&r, asked, Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{stream}");
+            assert_eq!(word(&a), Some("failed"), "{stream}");
+        }
+        for status in [100, 103, 199] {
+            let a = answer_of(Relayed::Answer {
+                status: StatusCode::from_u16(status).unwrap(),
+                kind: None,
+                body: Bytes::new(),
+            });
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{status}");
+            assert_eq!(word(&a), Some("failed"), "{status}");
         }
     }
 
