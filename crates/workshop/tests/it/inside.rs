@@ -151,6 +151,11 @@ impl Workshop {
 
     /// One call on the socket: the status and the body.
     async fn call(&self, method: &str, path: &str) -> (u16, Bytes) {
+        let (status, _, body) = self.call_with_headers(method, path).await;
+        (status, body)
+    }
+
+    async fn call_with_headers(&self, method: &str, path: &str) -> (u16, HeaderMap, Bytes) {
         let stream = UnixStream::connect(&self.socket).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -164,7 +169,9 @@ impl Workshop {
             .unwrap();
         let got = tx.send_request(req).await.unwrap();
         let status = got.status().as_u16();
-        (status, got.into_body().collect().await.unwrap().to_bytes())
+        let headers = got.headers().clone();
+        let body = got.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, body)
     }
 
     /// The answer of a call, as the program reads it.
@@ -206,6 +213,9 @@ async fn each_call_answers_its_model() {
 
     let want: usage::Answer = serde_json::from_value(fixture("usage.json")).unwrap();
     assert_eq!(*w.model::<usage::Usage>("/v1/usage").await, want);
+    // How long ago it was read stands beside it: 20 seconds here.
+    let (_, headers, _) = w.call_with_headers("GET", "/v1/usage").await;
+    assert_eq!(headers["age"], "20");
 
     let known: KnownModel = w.model("/v1/known").await;
     assert_eq!(known.factories, [OFF, FACTORY].map(str::to_owned).into());
@@ -225,9 +235,14 @@ async fn each_call_answers_its_model() {
     let hello: Hello = w.model("/v1/hello").await;
     assert_eq!(hello.listen, w.listen.to_string());
     assert_eq!(hello.factories, [FACTORY]);
-    // Five files of 20 MiB together, in base64, and the message's text.
-    assert!(hello.limits.say_body_max > (20 << 20) / 3 * 4);
-    let factory = FACTORY.to_owned();
+    assert_eq!(hello.milestones, [FACTORY]);
+    let host = (
+        hello.adapter.label.as_str(),
+        hello.adapter.web_host.as_str(),
+    );
+    let shipped = (port_site::entry::label(), port_site::entry::web_host());
+    assert_eq!(host, shipped);
+    let factory = || FACTORY.to_owned();
     let sites: Vec<_> = hello
         .origins
         .iter()
@@ -238,9 +253,16 @@ async fn each_call_answers_its_model() {
         [
             (LANDING, OriginSite::Landing),
             ("chat.example.org", OriginSite::Chat),
-            ("acme-web-host.example.org", OriginSite::Host { factory }),
+            (
+                "acme-web-host.example.org",
+                OriginSite::Host { factory: factory() },
+            ),
+            (FACTORY_SITE, OriginSite::Factory { factory: factory() }),
         ]
     );
+    for o in &hello.origins {
+        assert_eq!(o.origin, format!("https://{}", o.host));
+    }
 }
 
 /// The program stops on any tag but its own, so the tag `hello` names, the
@@ -430,66 +452,12 @@ struct Known {
 /// so does one here that is gone.
 const KNOWN: &[Known] = &[
     Known {
-        name: "the achievements",
-        why: "the workshop draws no such panel and has no menu item for it, \
-              and the pinned program still draws both",
-        undo: |ours, theirs| {
-            let item = ["<a class=\"tab\" href=\"#achievements\"", "</a>"];
-            let panel = ["<section class=\"panel achievements\"", "</section>\n"];
-            let none_here = ours.cut(item).is_none() && ours.cut(panel).is_none();
-            let both_there = theirs.cut(item).is_some() && theirs.cut(panel).is_some();
-            none_here && both_there
-        },
-    },
-    Known {
         name: "Obeya's links",
         why: "they belong to the sign-in inside a frame, which stays the \
               workshop's, so the program gives its page none",
         undo: |ours, theirs| {
             let link = ["<a href=\"http://obeya.tehas/f/acme-web/\"", "</a>"];
             ours.cut(link).is_some() && theirs.cut(link).is_none()
-        },
-    },
-    Known {
-        name: "a chat link for a factory with no chat",
-        why: "the program links the chat of every known factory, the workshop \
-              only of those in [workshop], which hello names",
-        undo: |ours, theirs| {
-            let link = ["<a href=\"//chat.example.org/#acme-api\"", "</a>"];
-            ours.cut(link).is_none() && theirs.cut(link).is_some()
-        },
-    },
-    Known {
-        name: "a menu entry for a factory with no chat",
-        why: "the same list: the workshop's menu holds the factories of \
-              [workshop], the program's every known one",
-        undo: |ours, theirs| {
-            let entry = [
-                "    <a class=\"shell-nav-btn\" href=\"/factory/acme-api\"",
-                "</a>\n",
-            ];
-            ours.cut(entry).is_none() && theirs.cut(entry).is_some()
-        },
-    },
-    Known {
-        name: "Releases in the menu",
-        why: "no call says yet which factories have milestones",
-        undo: |ours, theirs| {
-            let entry = [
-                "    <a class=\"shell-nav-btn\" href=\"/factory/acme-web/releases\"",
-                "</a>\n",
-            ];
-            ours.cut(entry).is_some() && theirs.cut(entry).is_none()
-        },
-    },
-    Known {
-        name: "the age of the token use",
-        why: "the gate's answer goes over as it is, with no word of when the \
-              workshop read it, so the program calls it new",
-        undo: |ours, theirs| {
-            let age = [" Read ", " ago."];
-            ours.cut(age).as_deref() == Some(" Read 20 s ago.")
-                && theirs.cut(age).as_deref() == Some(" Read 0 s ago.")
         },
     },
     Known {
@@ -506,9 +474,8 @@ const KNOWN: &[Known] = &[
     },
     Known {
         name: "a factory's own site",
-        why: "the model of hello has no such site, so the program knows no \
-              host acme-web.example.org, where the workshop answers the \
-              factory's host bridge",
+        why: "the program hands the host bridge's request on to the \
+              workshop, whose socket has no call for it yet",
         undo: |ours, theirs| {
             let was = (ours.factory_site, theirs.factory_site);
             theirs.factory_site = ours.factory_site;

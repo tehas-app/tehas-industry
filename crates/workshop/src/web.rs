@@ -105,6 +105,9 @@ pub const MESSAGE_MAX: usize = 8 << 10;
 /// The most text one "Add to logbook" posts, in characters: under
 /// GitHub's limit for a comment, and under `BODY_MAX` as JSON.
 pub const LOG_MAX: usize = 60_000;
+/// Why an answer a plugin shaped is not posted to the logbook: on GitHub its
+/// links would be live, and the logbook is read by everyone.
+pub const SHAPED_NO_LOG: &str = "Shaped by a plugin, so it stays in this chat";
 /// Why a signed-in person may not act in a factory's chat, and the fix.
 pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
      Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
@@ -2677,6 +2680,16 @@ impl App {
         self.milestones.get()?.setups.get(factory)
     }
 
+    /// The factories with a Milestones view, by name.
+    pub(crate) fn milestone_factories(&self) -> Vec<String> {
+        let setups = self.milestones.get().map(|m| &m.setups);
+        setups
+            .into_iter()
+            .flatten()
+            .map(|(f, _)| f.clone())
+            .collect()
+    }
+
     /// The sites `factory`'s milestones are written through.
     fn milestone_sites(&self, factory: &str) -> Option<&milestones::Sites> {
         self.milestones.get()?.sites.get(factory)
@@ -3515,7 +3528,10 @@ impl App {
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
-    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
+    pub(crate) fn usage_view<T>(
+        &self,
+        then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T,
+    ) -> T {
         let k = lock(&self.board.usage);
         match (&k.last, self.drawn.usage()) {
             (Some((read, at)), Some(drawn)) => {
@@ -4994,7 +5010,7 @@ impl App {
             };
             match self.store.chat_row(f, n, login, id) {
                 Ok(Some(r)) if r.logged.is_none() && r.shaped => {
-                    return Err(refuse(StatusCode::CONFLICT, ticket_parts::SHAPED_NO_LOG));
+                    return Err(refuse(StatusCode::CONFLICT, SHAPED_NO_LOG));
                 }
                 Ok(Some(r))
                     if r.logged.is_none()
@@ -5808,8 +5824,6 @@ impl App {
             domain: domain.map(str::to_owned),
             usage: self.usage_view(|view, _| usage::section(view)),
             activity,
-            // The pinned Interface still takes the panel, which is gone.
-            achievements: String::new(),
             login: login.clone(),
             line: status.as_ref().map(|s| ui::line_rows(s, at)),
             obeya: self.obeya.get().map(|o| ui::ObeyaLinks {
@@ -5840,8 +5854,6 @@ impl App {
             pages::factory(
                 name,
                 &self.factory_view(name, usage::section),
-                // The achievements, which the pinned Interface still takes.
-                "",
                 self.milestone_setup(name).is_some(),
                 Some(&shell),
             ),

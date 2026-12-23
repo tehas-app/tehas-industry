@@ -44,5 +44,5 @@ pub use ui::assets::{
     MILESTONES_JS, PAGES_CSS, SOLID_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
     THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
 };
-pub use ui::ticket_parts::{PARTS, SHAPED_NO_LOG, Sent, chat, logbook, parts, progress};
+pub use ui::ticket_parts::{PARTS, Sent, chat, logbook, parts, progress};
 pub use ui::{ASSETS_DIR, pages};

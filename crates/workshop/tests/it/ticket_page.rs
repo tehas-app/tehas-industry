@@ -1942,10 +1942,7 @@ async fn a_shaped_answer_never_goes_to_the_logbook() {
     assert_eq!(status, 200, "{after}");
     assert_eq!(s.fake.writes().len(), 1);
     let chat = after["parts"]["chat"].as_str().unwrap();
-    let reason = format!(
-        "<span class=\"tk-nolog\">{}</span>",
-        workshop::SHAPED_NO_LOG
-    );
+    let reason = format!("<span class=\"tk-nolog\">{}</span>", web::SHAPED_NO_LOG);
     assert!(chat.contains(&reason), "{chat}");
     assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
 }

@@ -887,13 +887,10 @@ fn each_page(d: &mut Drawn) {
         ("ticket, host", pages::ticket_at(host, WEB, 7, login, shell)),
         ("sign-in", pages::signin(&signin, shell)),
         ("room", pages::room(shell)),
-        (
-            "factory",
-            pages::factory(ODD, "<i>use</i>", "", true, shell),
-        ),
+        ("factory", pages::factory(ODD, "<i>use</i>", true, shell)),
         (
             "factory, no milestones",
-            pages::factory(WEB, "", "", false, shell),
+            pages::factory(WEB, "", false, shell),
         ),
         ("milestones", pages::milestones(ODD, Some(BAD), shell)),
         ("milestones, GitHub's", pages::milestones(WEB, None, shell)),
