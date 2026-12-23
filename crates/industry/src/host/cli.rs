@@ -29,6 +29,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
        industry github check [--factory F]
        industry settings check --repo DIR [--secrets DIR]
+       industry settings finish-pull --checkout DIR
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
@@ -85,6 +86,12 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   file's grammar takes, in --secrets DIR, or as root on a
                   host init set up, in the host's encrypted secrets. Every
                   problem is listed, and any exits 78
+  settings finish-pull
+                  what industry-pull.service runs when its git pull fails:
+                  when each change in the checkout that is in the way is the
+                  one that comes in, by content, bring the checkout forward
+                  and name those files. Any other change stops it with 1,
+                  and nothing is touched. It fetches nothing
   version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
@@ -709,6 +716,31 @@ fn developer(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+/// `industry settings finish-pull --checkout DIR`: what the unit of the
+/// settings pull runs when git stopped it. The words of git stand above
+/// these in the journal.
+fn finish_pull(args: &[String]) -> Option<ExitCode> {
+    let [flag, dir] = args else {
+        return None;
+    };
+    if flag != "--checkout" {
+        return None;
+    }
+    match industry_host::finish_pull(&System, Path::new(dir)) {
+        Ok(files) => {
+            say(&format!(
+                "the settings checkout is brought forward: what {} held is what was merged",
+                files.join(", ")
+            ));
+            code(0)
+        }
+        Err(e) => {
+            say(&e);
+            code(EX_FAILED)
+        }
+    }
+}
+
 /// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
 /// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
 /// upgrading to this one asks it and runs no rewrite, and then this release
@@ -1328,6 +1360,9 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "github" => github(rest),
         "settings" if rest.first().map(String::as_str) == Some("check") => {
             check_settings(&rest[1..])
+        }
+        "settings" if rest.first().map(String::as_str) == Some("finish-pull") => {
+            finish_pull(&rest[1..])
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),

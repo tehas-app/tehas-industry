@@ -318,6 +318,25 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
     );
 }
 
+/// The client pair left in `factory.toml` on the way back to a 2.1 release:
+/// the command ends with the exit of a setting and says what to take out
+/// (tehas-app/tehas-industry#3264).
+#[test]
+fn a_2_1_tag_with_the_client_pair_named_exits_78_and_writes_nothing() {
+    let d = Checkout::release("v2.30.0");
+    let (code, err) = command(&d, "v2.1.7");
+    assert_eq!(code, 78, "{err}");
+    assert!(
+        err.contains("adapter_client_cert and adapter_client_key out of factories/a/factory.toml"),
+        "{err}"
+    );
+    assert_eq!(
+        d.factory(),
+        factory_toml(&d.client_dir(), "v2.30.0"),
+        "nothing was written"
+    );
+}
+
 #[test]
 fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     let d = Checkout::release("v2.30.0");

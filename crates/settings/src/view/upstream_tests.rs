@@ -6,8 +6,8 @@
 //! refuses. Copy the rows again when the factory's list changes.
 
 use super::{
-    client_files_as, is_path, is_pins, is_upstream, open_client_file, open_client_under,
-    open_under, pins_value, upstream_value,
+    ClientReader, Owners, client_files, is_path, is_pins, is_upstream, open_client_file,
+    open_client_under, open_under, pins_value, upstream_value,
 };
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
@@ -359,9 +359,8 @@ fn the_copied_path_rule_takes_what_the_factory_takes() {
 }
 
 // The read of a client file by a process that is not root: the walk from
-// `/` and its refusals. These drive the branch through [`client_files_as`]
-// with root false, exactly as [`client_files`] calls it when the effective
-// uid is not 0, with the factory's certificate path the one under test and
+// `/` and its refusals. These drive the branch through [`client_files`]
+// with a reader whose uid is not 0, with the factory's certificate path the one under test and
 // a key file of the fixture that only its owner reads, so the refusal seen
 // is always the certificate's. The laws are of the read, not of a single
 // open: a link is refused wherever it stands on the way, by name and with
@@ -373,7 +372,24 @@ fn the_copied_path_rule_takes_what_the_factory_takes() {
 fn user_read(cert: std::path::PathBuf, key: std::path::PathBuf) -> Result<[Vec<u8>; 2], String> {
     let mut f = factory_with_cert(cert);
     f.adapter_client_key = Some(key);
-    client_files_as(&f, false)
+    client_files(&f, &reader("/", Some(1000), None))
+}
+
+/// The reader of uid `uid` on the host at `start` whose user industry is
+/// `industry`; the folders and files of root are uid 0's, as the push has
+/// them.
+fn reader<P: AsRef<std::path::Path> + ?Sized>(
+    start: &P,
+    uid: Option<u32>,
+    industry: Option<u32>,
+) -> ClientReader<'_> {
+    ClientReader {
+        start: start.as_ref(),
+        uid,
+        industry,
+        root_folders: 0,
+        root_files: 0,
+    }
 }
 
 /// A key file of the fixture that only its owner reads.
@@ -604,6 +620,16 @@ fn walk_fixture(tag: &str) -> (testing::TestDir, u32) {
     (dir, owner)
 }
 
+/// One owner for the folders and the file alike, and no user industry:
+/// the rule where the uid of industry is not known.
+fn alone(owner: u32) -> Owners {
+    Owners {
+        folders: owner,
+        root: owner,
+        industry: None,
+    }
+}
+
 /// A path the expected owner holds, with folders 700 and the file 600,
 /// is taken, and read through the one file the walk opened.
 #[test]
@@ -620,7 +646,7 @@ fn the_walk_takes_a_path_the_expected_owner_writes_alone() {
         std::fs::Permissions::from_mode(0o600),
     )
     .unwrap();
-    let mut file = open_under(dir.path(), owner, &["upstream", "client.pem"]).unwrap();
+    let mut file = open_under(dir.path(), alone(owner), &["upstream", "client.pem"]).unwrap();
     let mut bytes = String::new();
     file.read_to_string(&mut bytes).unwrap();
     assert_eq!(bytes, "the cert\n");
@@ -638,7 +664,7 @@ fn the_walk_refuses_a_linked_folder() {
     std::fs::write(real.join("client.pem"), "x\n").unwrap();
     let linked = dir.path().join("linked");
     std::os::unix::fs::symlink(&real, &linked).unwrap();
-    let why = open_under(dir.path(), owner, &["linked", "client.pem"]).unwrap_err();
+    let why = open_under(dir.path(), alone(owner), &["linked", "client.pem"]).unwrap_err();
     assert!(
         why == format!("{}/linked is a link", dir.path().display()),
         "{why}"
@@ -655,7 +681,7 @@ fn the_walk_refuses_a_folder_owned_by_another_user() {
     std::fs::write(dir.path().join("client.pem"), "x\n").unwrap();
     let other = owner.wrapping_add(1);
     assert_ne!(other, owner);
-    let why = open_under(dir.path(), other, &["client.pem"]).unwrap_err();
+    let why = open_under(dir.path(), alone(other), &["client.pem"]).unwrap_err();
     assert!(
         why == format!(
             "{} is owned by uid {owner}, not {other}",
@@ -676,7 +702,7 @@ fn the_walk_refuses_a_group_writable_folder() {
     std::fs::create_dir(&inner).unwrap();
     std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o770)).unwrap();
     std::fs::write(inner.join("client.pem"), "x\n").unwrap();
-    let why = open_under(dir.path(), owner, &["upstream", "client.pem"]).unwrap_err();
+    let why = open_under(dir.path(), alone(owner), &["upstream", "client.pem"]).unwrap_err();
     assert!(
         why == format!(
             "{}/upstream is writable by its group or others",
@@ -701,7 +727,7 @@ fn the_walk_refuses_a_group_writable_file() {
         std::fs::Permissions::from_mode(0o664),
     )
     .unwrap();
-    let why = open_under(dir.path(), owner, &["client.pem"]).unwrap_err();
+    let why = open_under(dir.path(), alone(owner), &["client.pem"]).unwrap_err();
     assert!(
         why == format!(
             "{}/client.pem is writable by its group or others",
@@ -763,7 +789,7 @@ fn the_folder_rule_takes_this_factorys_own_files() {
     for (name, want) in [("client.pem", "the cert\n"), ("client.key", "the key\n")] {
         let mut file = open_client_under(
             dir.path(),
-            owner,
+            alone(owner),
             "acme-web",
             &["etc", "industry", "upstream", "acme-web", name],
         )
@@ -785,7 +811,7 @@ fn the_folder_rule_refuses_another_factorys_folder() {
     let other = factory_folder(dir.path(), "other-factory");
     held_file(&other, "client.key", "OTHERS-KEY\n", 0o600);
     let parts = ["etc", "industry", "upstream", "other-factory", "client.key"];
-    let why = open_client_under(dir.path(), owner, "acme-web", &parts).unwrap_err();
+    let why = open_client_under(dir.path(), alone(owner), "acme-web", &parts).unwrap_err();
     assert!(why.contains("/etc/industry/upstream/acme-web/"), "{why}");
     assert!(
         why.contains("/etc/industry/upstream/other-factory/client.key"),
@@ -793,7 +819,7 @@ fn the_folder_rule_refuses_another_factorys_folder() {
     );
     assert!(!why.contains("OTHERS-KEY"), "{why}");
     assert!(
-        open_client_under(dir.path(), owner, "other-factory", &parts).is_ok(),
+        open_client_under(dir.path(), alone(owner), "other-factory", &parts).is_ok(),
         "the key is there for its own factory: the folder rule alone stops it here"
     );
 }
@@ -811,7 +837,7 @@ fn the_folder_rule_refuses_a_certbot_key() {
     held_file(&issued, "privkey1.pem", "OTHERS-KEY\n", 0o600);
     let why = open_client_under(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         &[
             "etc",
@@ -838,7 +864,7 @@ fn the_folder_rule_refuses_a_parent_part_that_string_matches() {
     held_file(&folder, "client.key", "the key\n", 0o600);
     let why = open_client_under(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         &[
             "etc",
@@ -865,7 +891,7 @@ fn the_folder_rule_refuses_a_name_no_folder_can_hold() {
     for name in ["", "..", ".", "a/b"] {
         let why = open_client_under(
             dir.path(),
-            owner,
+            alone(owner),
             name,
             &["etc", "industry", "upstream", "acme-web", "client.key"],
         )
@@ -889,13 +915,226 @@ fn the_folder_rule_refuses_a_link_to_another_factorys_key() {
     std::os::unix::fs::symlink(&key, own.join("client.key")).unwrap();
     let why = open_client_under(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         &["etc", "industry", "upstream", "acme-web", "client.key"],
     )
     .unwrap_err();
     assert!(why.contains("client.key is a link"), "{why}");
     assert!(!why.contains("OTHERS-KEY"), "{why}");
+}
+
+// Whose the file is: as root the file may be root's or the user
+// industry's, and every folder on the way is root's alone. A law runs as
+// one user and can make no file of a second one, so each law gives its
+// own uid to the part it asks about (the folders, root's file, industry's
+// file) and uids of nobody here to the others. What that cannot show is a
+// tree whose folders and file truly have two owners.
+
+/// The factory's own folder with both client files in it, as the guide
+/// lays them, the certificate at `cert_mode`; the uid all of it has.
+fn laid_pair(tag: &str, cert_mode: u32) -> (testing::TestDir, u32) {
+    let (dir, me) = walk_fixture(tag);
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.pem", "the cert\n", cert_mode);
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    (dir, me)
+}
+
+/// Root's read of the file `name` of [`laid_pair`], asking for `owners`:
+/// its text, or the refusal.
+fn read_owned(dir: &std::path::Path, owners: Owners, name: &str) -> Result<String, String> {
+    use std::io::Read;
+    let parts = ["etc", "industry", "upstream", "acme-web", name];
+    let mut file = open_client_under(dir, owners, "acme-web", &parts)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    Ok(text)
+}
+
+/// The main law: as root the pair is taken where the files are the user
+/// industry's, in folders of root's. It is the layout the runs as
+/// industry need, so one layout serves both.
+#[test]
+fn roots_read_takes_the_files_of_the_user_industry() {
+    let (dir, me) = laid_pair("settings-owner-industry", 0o644);
+    let owners = Owners {
+        folders: me,
+        root: me + 1,
+        industry: Some(me),
+    };
+    for (name, want) in [("client.pem", "the cert\n"), ("client.key", "the key\n")] {
+        assert_eq!(
+            read_owned(dir.path(), owners, name),
+            Ok(want.to_owned()),
+            "{name}"
+        );
+    }
+}
+
+/// One layout for every run: the same two files, the key at 0600, are
+/// read whole by the user industry, as the commands without `--repo` read
+/// them (they run as that user, which the law of their unit holds), and by
+/// a run as root.
+#[test]
+fn one_layout_serves_the_runs_as_industry_and_the_run_as_root() {
+    let keys = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream/keys");
+    let text = |name: &str| std::fs::read_to_string(keys.join(name)).unwrap();
+    let (cert, key, spki) = (text("p256.pem"), text("p256.key"), text("p256.spki"));
+    let (dir, me) = walk_fixture("settings-owner-one-layout");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.pem", &cert, 0o644);
+    held_file(&folder, "client.key", &key, 0o600);
+    let named = |name: &str| format!("/etc/industry/upstream/acme-web/{name}").into();
+    let mut f = factory_with_cert(named("client.pem"));
+    f.adapter_client_key = Some(named("client.key"));
+    f.adapter_spki = vec![std::array::from_fn(|i| {
+        u8::from_str_radix(&spki[2 * i..2 * i + 2], 16).unwrap()
+    })];
+    let both = Ok([cert.into_bytes(), key.into_bytes()]);
+    let industry = reader(dir.path(), Some(me), Some(me));
+    assert_eq!(client_files(&f, &industry), both);
+    let root = ClientReader {
+        uid: Some(0),
+        root_folders: me,
+        root_files: me + 1,
+        ..industry
+    };
+    assert_eq!(client_files(&f, &root), both);
+}
+
+/// As root the pair is still taken where the files are root's: the layout
+/// of the older guide goes on working for a run as root.
+#[test]
+fn roots_read_takes_the_files_of_root() {
+    let (dir, me) = laid_pair("settings-owner-root", 0o644);
+    let owners = Owners {
+        folders: me,
+        root: me,
+        industry: Some(me + 1),
+    };
+    for (name, want) in [("client.pem", "the cert\n"), ("client.key", "the key\n")] {
+        assert_eq!(
+            read_owned(dir.path(), owners, name),
+            Ok(want.to_owned()),
+            "{name}"
+        );
+    }
+}
+
+/// A third user's file is refused, naming it, its owner and both owners
+/// that are taken.
+#[test]
+fn roots_read_refuses_the_file_of_a_third_user() {
+    let (dir, me) = laid_pair("settings-owner-third", 0o644);
+    let (root, industry) = (me + 1, me + 2);
+    let owners = Owners {
+        folders: me,
+        root,
+        industry: Some(industry),
+    };
+    for name in ["client.pem", "client.key"] {
+        assert_eq!(
+            read_owned(dir.path(), owners, name),
+            Err(format!(
+                "{}/etc/industry/upstream/acme-web/{name} is owned by uid {me}, not by root (uid {root}) or the user industry (uid {industry})",
+                dir.path().display()
+            ))
+        );
+    }
+}
+
+/// A folder of the user industry's is refused, although a file of its
+/// would be taken: who owns a folder can put another file, or a link, in
+/// the file's place.
+#[test]
+fn roots_read_refuses_a_folder_of_the_user_industry() {
+    let (dir, me) = laid_pair("settings-owner-folder", 0o644);
+    let root = me + 1;
+    let owners = Owners {
+        folders: root,
+        root,
+        industry: Some(me),
+    };
+    assert_eq!(
+        read_owned(dir.path(), owners, "client.key"),
+        Err(format!(
+            "{} is owned by uid {me}, not {root}",
+            dir.path().display()
+        ))
+    );
+}
+
+/// The user industry's file that its group or others can write is refused
+/// as root's is: a third hand could choose its bytes.
+#[test]
+fn roots_read_refuses_a_file_of_the_user_industry_others_can_write() {
+    for mode in [0o664, 0o646] {
+        let (dir, me) = laid_pair("settings-owner-write", mode);
+        let owners = Owners {
+            folders: me,
+            root: me + 1,
+            industry: Some(me),
+        };
+        assert_eq!(
+            read_owned(dir.path(), owners, "client.pem"),
+            Err(format!(
+                "{}/etc/industry/upstream/acme-web/client.pem is writable by its group or others",
+                dir.path().display()
+            )),
+            "{mode:o}"
+        );
+    }
+}
+
+/// Where the uid of the user industry is not known, root's file alone is
+/// taken, and the refusal says so.
+#[test]
+fn roots_read_takes_root_alone_where_industry_is_not_known() {
+    let (dir, me) = laid_pair("settings-owner-unknown", 0o644);
+    let root = me + 1;
+    let owners = Owners {
+        folders: me,
+        root,
+        industry: None,
+    };
+    assert_eq!(
+        read_owned(dir.path(), owners, "client.key"),
+        Err(format!(
+            "{}/etc/industry/upstream/acme-web/client.key is owned by uid {me}, not by root (uid {root}), the only owner taken where the uid of the user industry is not known",
+            dir.path().display()
+        ))
+    );
+    assert_eq!(
+        read_owned(dir.path(), alone(me), "client.key"),
+        Ok("the key\n".to_owned())
+    );
+}
+
+/// Which owners a reader asks for. Root asks for root's folders and takes
+/// industry's file only where that uid is known and is not root's own. A
+/// reader whose uid cannot be read takes root's file alone, and one that
+/// is not root has no owner rule, whatever is known of industry.
+#[test]
+fn the_reader_and_the_uid_of_industry_say_whose_the_file_may_be() {
+    let root_and = |industry| {
+        Some(Owners {
+            folders: 0,
+            root: 0,
+            industry,
+        })
+    };
+    let of = |uid, industry| Owners::of_reader(&reader("/", uid, industry));
+    assert_eq!(of(Some(0), Some(998)), root_and(Some(998)));
+    assert_eq!(of(Some(0), None), root_and(None));
+    assert_eq!(of(Some(0), Some(0)), root_and(None));
+    for industry in [None, Some(0), Some(998)] {
+        assert_eq!(of(None, industry), root_and(None));
+        for uid in [1, 998, 1000, u32::MAX] {
+            assert_eq!(of(Some(uid), industry), None);
+        }
+    }
 }
 
 // The order of root's read: the folder rule answers first, on the setting's
@@ -929,7 +1168,7 @@ fn the_folder_rule_refuses_a_missing_path_outside_the_folder() {
     held_file(&own, "client.key", "the key\n", 0o600);
     let why = open_client_file(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         "factories/acme-web/factory.toml",
         "adapter_client_key",
@@ -950,7 +1189,7 @@ fn the_folder_rule_refuses_a_folder_outside_the_folder() {
     let out = held_folder(dir.path(), "etc/certs-here");
     let why = open_client_file(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         "factories/acme-web/factory.toml",
         "adapter_client_key",
@@ -977,7 +1216,7 @@ fn the_folder_rule_refuses_a_link_outside_the_folder() {
     std::os::unix::fs::symlink(&other_key, etc.join("live-key.pem")).unwrap();
     let why = open_client_file(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         "factories/acme-web/factory.toml",
         "adapter_client_key",
@@ -1001,7 +1240,7 @@ fn the_folder_rule_refuses_a_parent_part_with_its_own_words() {
     held_file(&folder, "client.key", "the key\n", 0o600);
     let why = open_client_file(
         dir.path(),
-        owner,
+        alone(owner),
         "acme-web",
         "factories/acme-web/factory.toml",
         "adapter_client_key",
@@ -1091,7 +1330,7 @@ fn the_folder_rule_refuses_a_dot_part_whose_normalised_text_lands_inside() {
 fn client_file_refusal(start: &std::path::Path, owner: u32, path: &str) -> String {
     open_client_file(
         start,
-        owner,
+        alone(owner),
         "acme-web",
         "factories/acme-web/factory.toml",
         "adapter_client_key",
@@ -1101,9 +1340,8 @@ fn client_file_refusal(start: &std::path::Path, owner: u32, path: &str) -> Strin
 }
 
 // The order inside the read of the two client files: a non-root law drives
-// the root branch of the read end to end through `client_files_as` with
-// root true, exactly as `client_files` calls it when the effective uid is
-// 0, and asks for a path outside the factory's folder under the fixture's
+// the root branch of the read end to end through `client_files` with
+// a reader of uid 0, and asks for a path outside the factory's folder under the fixture's
 // start. The folder rule must answer before any look at the path, so these
 // laws assert the rule's own words, the expected folder named, and not
 // "does not read" or "is not a regular file", which are the words of a
@@ -1152,7 +1390,11 @@ fn factory_with_cert(cert: std::path::PathBuf) -> crate::Factory {
 /// Root's read of that factory, its certificate's path outside the
 /// folder: the refusal sentence of the root branch.
 fn root_branch_read(path: &std::path::Path) -> String {
-    client_files_as(&factory_with_cert(path.to_path_buf()), true).unwrap_err()
+    client_files(
+        &factory_with_cert(path.to_path_buf()),
+        &reader("/", Some(0), None),
+    )
+    .unwrap_err()
 }
 
 /// The root branch refuses a missing path outside the folder with the
@@ -1226,7 +1468,7 @@ fn the_walk_refuses_a_fifo_without_opening_it() {
     std::thread::spawn(move || {
         let got = open_client_under(
             &start,
-            owner,
+            alone(owner),
             "acme-web",
             &["etc", "industry", "upstream", "acme-web", "fifo.key"],
         )
@@ -1253,7 +1495,7 @@ fn the_walk_refusal_from_the_root_has_no_doubled_slash() {
     let missing = "industry-of-no-factory-here";
     let why = open_under(
         std::path::Path::new("/"),
-        0,
+        alone(0),
         &["etc", missing, "client.key"],
     )
     .unwrap_err();

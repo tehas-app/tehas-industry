@@ -1158,28 +1158,58 @@ reads that file at, 16384 bytes for the key and 65536 for the
 certificate, and a longer file is refused naming the bound too; a file
 of exactly the bound is taken. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file.
-The normal `sudo industry factory create <project>`, and `upgrade`, read
-the two files as the user `industry`, so both files are that user's, in
-folders that are root's:
+
+Who reads the two files depends on the command:
+
+| The command | Reads as | Takes files of |
+| --- | --- | --- |
+| `sudo industry factory create <project>` and `upgrade`, without `--repo` | `industry` | any owner, when `industry` can read them |
+| the same commands run as root with `--repo` | root | root or `industry` |
+
+One layout serves both: the two files are the user `industry`'s, in
+folders that are root's. Make the folders and place the files, from the
+folder that holds them:
 
 ```
+sudo install -d -o root -g root -m 755 /etc/industry/upstream /etc/industry/upstream/<factory>
+sudo install -o industry -g industry -m 600 client.pem client.key /etc/industry/upstream/<factory>/
+```
+
+Where the files are already there as root's, in folders that were always
+root's, change them in place, the key's mode first:
+
+```
+sudo chmod 600 /etc/industry/upstream/<factory>/client.key
 sudo chown industry:industry /etc/industry/upstream/<factory>/client.pem /etc/industry/upstream/<factory>/client.key
 sudo chmod 755 /etc/industry/upstream /etc/industry/upstream/<factory>
 ```
 
-With files that only root can read, the command stops with 78 and
-"permission denied" before it touches anything. A command you run as root
-with `--repo` takes only files that are root's, and refuses these.
+Do not do that in a folder that another user ever owned or could write:
+`chmod` and `chown` follow a link that somebody left there, and would
+change the file it points at. Move such a folder away, and make it anew
+with the two `install` commands above, from your own copies of the files
+and not from that folder.
+
+An older layout, with files that only root can read, still works for a
+command run as root with `--repo`, and for that one alone: without
+`--repo` the command stops with 78 and "permission denied" before it
+touches anything. Keep the folders root's: who owns a folder can put
+another file in the place of yours, so a run as root refuses a folder that
+is `industry`'s.
 
 When the command runs as root (with an explicit `--repo`), the two files
 sit under the factory's own folder,
 `/etc/industry/upstream/<factory>/`, the one the example above uses: the
 open walks the path one part at a time from `/`, follows no link, and
-takes the file only when the path stays under that folder and every part
-of it, `/` included, is owned by root and not writable by group or
-others. The path is held to that folder by its own text, split on `/`
-and normalised nowhere: the value must begin `/`, and after it every
-part must be UTF-8 text and plain (not empty, not `.` nor `..`), so a
+takes the file only when the path stays under that folder, every folder
+on the way, `/` included, is owned by root, the file is owned by root or
+by the user `industry`, and none of them is writable by group or others.
+The file must be root's where `/etc/passwd` cannot be read, does not name
+the user `industry`, or gives it the uid or the group 0. A file of a third
+user is refused, naming its owner and the owners that are taken. The path
+is held to that folder by its own text, split on `/` and normalised
+nowhere: the value must begin `/`, and after it every part must be UTF-8
+text and plain (not empty, not `.` nor `..`), so a
 path outside the folder, one holding a `.` or a `..` part, one holding
 a doubled slash, and one ending in a slash or in `/.` are each refused
 before anything opens, naming the setting, the value as written and the
@@ -1195,8 +1225,8 @@ is not root, which is every test and the settings check run by a user,
 walks the path the same way, one part at a time from `/` with no link
 followed, so a link anywhere on the way is refused by name with the same
 words: the part that is a link is named. The two rules that answer only
-for root stay root's: the folder rule above, and the rule that the file
-and every folder on the way be owned by root and written by root alone. A
+for root stay root's: the folder rule above, and the rule of who owns
+the file and every folder on the way, and who can write them. A
 process that is not root has no owner rule, and none is added: it reads
 files under folders of its own, and keeps the checks of the paragraph
 above. The paths
@@ -1279,10 +1309,12 @@ cycles, create it, then undrain it with `sudo industry factory undrain
 one in a state industry does not know, is never drained by the create: it
 stops as `factory drain` does, and the limit stays. A create that restarts
 nothing, and a machine with no instance yet, are not asked about a drain.
-Nor is a machine that was stopped with `incus stop`, whose cycles the
-restart can end: start it and drain the factory first
-(tehas-app/tehas-industry#3219). `factory upgrade --no-drain` runs no root
-step, and so restarts no manager. An upgrade from a release
+A machine that is stopped cannot say whether its factory is drained, so the
+create starts it and asks then, before it installs anything. After `sudo
+industry factory stop` the drain still stands and the create goes on. After
+`incus stop` with no drain it stops there and says that the machine runs now,
+and its factory with it: drain it, create it and undrain it, as above.
+`factory upgrade --no-drain` runs no root step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1343,6 +1375,12 @@ no installer of the release: what root runs of it is the root step,
 working from the tarball this run fetched and checked before its bump
 and drain, and pushed into its work directory under root's own home.
 
+Take the two settings out before a factory goes to a 2.1 release of tehas,
+and commit that. No 2.1 release runs behind the gateway in the machine
+industry makes, so `factory create` and `factory upgrade` stop with 78 for
+such a tag while one of the two settings is named, before they touch
+anything.
+
 When the two settings stop being named, the factory's next upgrade brings
 it whole back from the path: the App key is pushed again, where the
 install gives it, before `tehas update` reads the machine on the App key
@@ -1368,10 +1406,11 @@ the old one (at most two), wait for the settings pull, and run `sudo systemctl
 restart industry-gateway`, since the gateway reads these pins only when it
 starts. Then point the two settings at the new files, which belong to
 `industry`, the key with mode 600, wait for the pull, push the factory again,
-drop the old pin, wait for the pull, and restart the gateway once more. To push it, run `sudo industry factory upgrade <project>`
-when its tag moves; at the tag it runs, an upgrade does nothing, so drain it,
-run `sudo industry factory create <project>`, then undrain it. Industry does
-not push the files again on its own when they change.
+drop the old pin, wait for the pull, and restart the gateway once more. To push
+it, run `sudo industry factory upgrade <project>` when its tag moves. At the tag
+it runs an upgrade pushes nothing once its install is on record as done, so
+drain it, run `sudo industry factory create <project>`, then undrain it.
+Industry does not push the files again on its own when they change.
 
 ### Taking a factory off the gateway
 
@@ -1392,10 +1431,11 @@ do step 4 first, then steps 1, 3 and 5.
    `journalctl -u industry-pull`.
 4. Bring the factory onto the app's key. When its tag moves, `sudo industry
    factory upgrade <project>` does it. At the tag it runs, an upgrade does
-   nothing: drain it with `sudo industry factory drain <project>`, wait until
-   no cycle runs, run `sudo industry factory create <project>`, and undrain it
-   with `sudo industry factory undrain <project>`. Do not leave out the drain:
-   create does not always stop for a factory at work.
+   nothing once its install is on record as done: drain it with `sudo industry
+   factory drain <project>`, wait until no cycle runs, run `sudo industry
+   factory create <project>`, and undrain it with `sudo industry factory
+   undrain <project>`. Do not leave out the drain: create does not always stop
+   for a factory at work.
 5. Run `sudo systemctl restart industry-gateway`. The gateway reads the pins
    of the settings only when it starts, so this takes the old key out of use.
    `sudo industry upgrade` restarts it too. A factory still behind the gateway
@@ -1467,7 +1507,13 @@ programs are the ones this program knows and every other `industry-*` program
 the release carries (not `industry-fleet`, the laptop's, nor the stub
 `industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
 skills the host did not have before are taken away again. It moves to no
-release older than v1.0.0, back or forward. On the way back to 2.1, 2.1's own
+release older than v1.0.0, back or forward. 2.1 does not read the table
+`[adapter]`, which 2.2 writes for the app: before the way back rename it to
+`[github]` in `industry.toml` and in each `factories/<project>/factory.toml`
+that has it, taking out an old `[github]` table that still stands beside it,
+merge, and wait for the settings pull. 2.2 reads `[github]` too, so the host
+goes on as it is until then. A way back asked for before that names each such
+file and changes nothing. On the way back to 2.1, 2.1's own
 `workshop create` installs `gh` in the workshop's container again, and its
 workshop writes the agent's login anew. A release before 2.2 reads the
 adapter's app's key, client id and client secret under the old names
@@ -1636,7 +1682,8 @@ app's page: each factory on the app key's path holds its own copy of the
 key it was given, and takes the new one only when industry pushes to it
 again. A `sudo industry factory upgrade <project>` that moves the
 factory's tag pushes it, but one with `--no-drain` pushes no key. At the
-tag it runs, an upgrade does nothing, so run
+tag it runs an upgrade pushes nothing once its install is on record as
+done, so run
 `sudo industry factory drain <project>`, then
 `sudo industry factory create <project>`, then
 `sudo industry factory undrain <project>`. Once every factory on the path
@@ -1774,11 +1821,51 @@ release.
 
 **A factory upgrade failed.** The factory stays drained, and so does one that
 was drained before the upgrade. `industry status` shows it held until
-cleared. Read the output, fix the cause, and run `industry factory upgrade
-<project>` again. A factory that reached the new tag before it failed (a
-`tehas setup` that stopped) is set up again by that run, which then
-undrains it. If the factory is right as it is, run `industry factory
-undrain <project>`.
+cleared. Read the output, fix the cause, and run `sudo industry factory
+upgrade <project>` again. A factory that reached the new tag before it
+failed (a `tehas setup` that stopped) is set up again by that run, which
+then undrains it. A drain of your own stays: clear it with `sudo industry
+factory undrain <project>` once the upgrade is done.
+
+Industry keeps on the factory's machine whether its last install ended
+(`user.industry.install`), whoever drained the factory, so an upgrade that
+stopped is finished by the next run even when you drained or undrained the
+factory in between. `sudo industry factory undrain <project>` starts the
+factory as it is, and says when an install did not finish.
+
+Such a run is a whole install at the release the factory runs. End your
+development sessions on the factory first. It pushes the settings as they
+are now, so an edit made by hand on the machine is lost, restarts the
+factory's MCP server and starts its enabled timers.
+
+An industry before v2.2.2 kept no such record. A factory it left half way
+under a drain of your own is at the new tag and drained: run `sudo industry
+factory upgrade <project> --tag <its tag>` once more. It does the install at
+the same release, as above, and leaves the drain. It does so once too for a
+drained factory whose install was done. Without `--tag` the command takes a
+newer release when one is out. Where you have undrained the factory since, the
+command says `already at <tag>` and that industry keeps no record of the end
+of its install: drain it with `sudo industry factory drain <project>`, run the
+upgrade, then undrain it.
+
+**A factory's way back to 2.1 stopped.** `sudo industry factory upgrade
+<project> --tag <its 2.1 tag>` wrote the tag into the factory's
+`factory.toml`. Commit that change, then run the same command again, with
+the same `--tag`: without it the command may take the newest release, which
+is the way up again.
+
+**A `drain`, `stop` or `destroy` says that the machine holds no tehas
+program.** The factory's instance is there, but not its `~/tehas/bin/tehas`.
+A first create that was cut before `tehas setup` leaves a machine like that,
+and so does a program that was lost later. Industry then asks the systemd
+manager of the factory's user which cycles run. When none does, the drain
+says so, and the stop and the destroy go on. When one runs they name it and
+change nothing: run the command again once it has ended. They change nothing
+either when the machine gives no answer: run it again, or put the program
+back with `sudo industry factory create <project>`. Where both fail and the
+machine is to go, stop it with `sudo incus stop <project>`, which ends any
+cycle it runs, then run `sudo industry factory destroy <project>
+--delete-disk`.
 
 **The upgrade stops on a component that `install.sh --check` reports as
 DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's
@@ -2068,20 +2155,31 @@ Look at the checkout as its owner, with `sudo -u industry git -C
 ownership. Do not add a `safe.directory` exception.
 
 When it says `Your local changes to the following files would be overwritten
-by merge`, an upgrade has written a factory's new tag into the checkout. Once
-that tag is merged in the settings repository, and not before, look at the
-change:
+by merge`, read the line of `industry` below it. An upgrade writes a factory's
+new tag into the checkout, and leaves it there for you to merge from a clone of
+your own. Once the merged file is the same as the one on the host, the pull
+passes over it and says `the settings checkout is brought forward`: there is
+nothing to do.
+
+When it says `the settings checkout is left as it is` and names a file, that
+file holds a change that is not the one that was merged: another tag, or a line
+more on one of the two sides. Look at it against what the settings repository
+has:
 
 ```
-sudo -u industry git -C /var/lib/industry/settings diff
+sudo -u industry git -C /var/lib/industry/settings diff @{upstream} -- factories/<project>/factory.toml
 ```
 
-When it shows the one tag line and nothing else, put the file back and pull:
+Merge what is missing there, or, when nothing of the host's file is still
+wanted, take the file back and pull:
 
 ```
-sudo -u industry git -C /var/lib/industry/settings checkout -- factories/<project>/factory.toml
+sudo -u industry git -C /var/lib/industry/settings checkout HEAD -- factories/<project>/factory.toml
 sudo systemctl start industry-pull.service
 ```
+
+Do not take back a tag that is not merged yet: an upgrade that runs again reads
+it.
 
 `industry doctor` checks everything again and changes nothing.
 

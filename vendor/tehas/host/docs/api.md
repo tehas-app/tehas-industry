@@ -255,7 +255,7 @@ tehas status --json
 | `pushFault.at` | When the fault was found, or when the poll last asked and the push was still refused |
 | `pushFault.login` | The bot whose token was tried |
 | `pushFault.line` | git's first line of why the push was refused |
-| `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set |
+| `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set. It is the limit the last poll read. `outdated`, always `true`, is there when another limit was set since, when the limit was cleared, or when it is shown as `expired` and is in force again, and `tehas limit --json` prints the one in force; `changedAt` beside it is the `set` of that one, left out when it has none, as after a clear, and for a limit in force again. The same limit set again with another end is no change otherwise. Both are left out while the limit is the one in force, and by a release before v2.2.2 |
 | `order` | The start order, as [`tehas order --json`](#tehas-order) prints it without `api` and `starts`, or `{"state": "unreadable"}` when the store did not answer. Left out by a factory that predates `start-order` |
 | `running` | The running cycles: `issue`, `title` (the issue's title, as the queue's own file `live/status.json` last wrote it in the first of its lists that names the issue, running, queued, stopped, awaiting, completed, then planned; left out when none names it or the file is not there, cannot be read, or is not valid JSON), `cycle` (the cycle id, `<issue>-<attempt>` such as `12-3`, which the cycle's line in [`tehas history`](#tehas-history) carries too, unique within one `store` of [`tehas api`](#tehas-api)), `since` (when it started, the second the cycle's history line prints as `started`; null when the health file's start does not read as a time), `how` and `by` (how and by whom it was asked for, in the words of `tehas history`; `by` is left out for a cycle run by hand), `status` (the word the cycle's view reports for it, when it reports one; the word of a cycle still at work says it is not an end), `statusText` (that word in a line), `updatedAt` (when the cycle last reported), `console` (the file of the cycle's console among the host's live files, by name; `tehas console` reads it), `attempt` (the start's attempt, the second number of the cycle id) and `workOrder` (the work order the cycle serves, given by the program that ordered the work, as `api/work-order.schema.json` says: the feature `work-orders` is still being built and nothing fills it yet, so it is left out), and `progress`, where the cycle is as its driver reports it: `step`, `stepNumber` (the step the cycle is on, from 1, as the driver counts it), `stepTotal` (how many steps the cycle has), `round` (the round of a step that has run before in this cycle, from 2, or the round the driver gave), `roundLimit` (the most rounds the step may run, when the driver gives a limit) and `stepSince` (when the step started). Each is left out when not known yet, and `progress` is left out when none is known. `stepNumber`, `stepTotal` and `roundLimit` are there only when the driver puts them on its `step-started` lines. `progress` is driver-specific and may change in a minor release: show it, do not decide on it. A row whose `issue` is not a whole number of at least 1 is left out |
 | `last` | The factory's last start, its ending once the cycle ended, in a running cycle's row shape: the same fields as one of the `running` rows. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number is not a whole number of at least 1 |
@@ -526,9 +526,12 @@ and, if not, why not. `set` and `clear` print no `starts`.
 
 The reasons are the poll's own: every real poll writes what it decided of
 each issue of the order and each ready issue to `state/starts.json`, from the
-lines it logged as it held them, and `tehas order` reads that file. Nothing
-about which issues start changes. `starts` is left out when no poll has
-written the file, or it cannot be read, or the order is not `ok`.
+lines it logged as it held them, and `tehas order` reads that file. A poll
+with no room for a new cycle asks the same rules of each issue of the order,
+with nothing done and nothing more read from the code host, and writes the
+first reason that would refuse it. Nothing about which issues start changes.
+`starts` is left out when no poll has written the file, or it cannot be read,
+or the order is not `ok`.
 
 | Field | Meaning |
 | --- | --- |
@@ -546,10 +549,10 @@ logged that no code names, with its line in `text`.
 
 | Code | The issue |
 | --- | --- |
-| `not-ready` | Is not a ready issue: no `tehas:ready` or `tehas:blocked` of an allowed account and no [`tehas start`](#tehas-start) |
+| `not-ready` | Nothing asks for a cycle of it: no `tehas:ready` or `tehas:blocked` of an allowed account, no [`tehas start`](#tehas-start), no Retry answered on its park or owed after a provider outage, and no refresh of its pull request. An issue that asks for a planning session alone is `not-ready` too |
 | `not-in-order` | Is ready, outside an order with `only` |
 | `no-room` | Is ready, but the poll had no room left when it came to it, so its own holds were not read |
-| `held` | Was not looked at: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says |
+| `held` | Would start if there were room, by its label, by `tehas start`, by a Retry or as a refresh: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says. With `TEHAS_WORK_IMAGES` on, such a poll does not ask whether the sandbox and the model read an attachment, so an issue only that would hold is `held` too |
 | `paused` | Was not looked at: the factory is paused |
 | `unseen` | Was ranked after the last poll |
 | `running` | Has a cycle running |

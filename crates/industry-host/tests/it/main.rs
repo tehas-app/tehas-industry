@@ -20,4 +20,5 @@ mod host_settings;
 mod host_upgrade;
 mod host_view_lists;
 mod ops;
+mod settings_pull;
 mod sums;

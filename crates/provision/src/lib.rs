@@ -30,8 +30,8 @@
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
 //! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
 //! `AnalyticsRefusal` beside the port's `Refusal`,
-//! `archive_lock` and `history_lock`, `history_read` and `hold_read`,
-//! `hold_write` and `journal_write`); each keeps its declared name in its
+//! `archive_lock` and `history_lock`, `history_read`, `hold_read` and
+//! `install_read`, `hold_write`, `install_write` and `journal_write`); each keeps its declared name in its
 //! own module.
 
 pub mod create;
@@ -49,6 +49,7 @@ mod downloads;
 mod history;
 mod hold;
 mod incus;
+mod installed;
 mod journal;
 mod machines;
 
@@ -88,6 +89,7 @@ pub use hold::{
 /// callers that run a factory's own commands: industry, industry-host,
 /// service-containers and this crate's own modules.
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
+pub use installed::{Install, read as install_read, write as install_write};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
 pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};

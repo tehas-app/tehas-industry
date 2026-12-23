@@ -23,8 +23,8 @@ use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Mark, Marker,
-    Outcome, Passing, Realm, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
+    AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Lost, Mark, Marker,
+    Outcome, Passing, Pool, Realm, Refusal, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
 };
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -41,6 +41,7 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
+use workshop_sync::open_work::Speaker;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::ports_forward::PassWrites;
@@ -7346,6 +7347,119 @@ async fn a_person_without_access_cannot_file() {
         )
         .await;
     assert_eq!(status, 400);
+}
+
+/// What a person reads when their debug report may have been filed.
+const MAYBE_FILED: &str = "The issue may have been filed, but no clear answer came back. \
+     Look for it in tehas-app/tehas-annex-obeya before you file it again.";
+
+/// The outcomes of a report that may have been filed: those of a ticket's
+/// create, and a failure of the site's own.
+fn maybe_lost() -> Vec<Outcome> {
+    let server = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    maybe_made().into_iter().chain([server]).collect()
+}
+
+/// A report whose answer was lost, or did not read, may be filed all the
+/// same: the person is told so and where to look, never that it was not
+/// filed (tehas-app/tehas-industry#3207).
+#[tokio::test]
+async fn a_debug_report_whose_answer_is_lost_is_said_to_be_maybe_filed() {
+    for lost in maybe_lost() {
+        let r = rig().await;
+        obeya_repo(&r, 200, false);
+        let session = r.session().await;
+        *r.report.shaped.state.lose_file.lock().unwrap() = Some(lost.clone());
+        let (status, body) = r
+            .obeya(&session, "POST", "report", Some(filing("E", "out")))
+            .await;
+        assert_eq!(r.report.filed().len(), 1, "{lost:?}: it was filed");
+        assert_eq!(
+            (status, &body["title"]),
+            (502, &json!(MAYBE_FILED)),
+            "{lost:?}"
+        );
+    }
+}
+
+/// The log says that a filing failed and why, and nothing of the report,
+/// which may hold what the person wrote and their chat. The test above is
+/// run in a process of its own, whose standard error is that log whole.
+#[test]
+fn a_debug_report_that_fails_leaves_none_of_its_text_in_the_log() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "--nocapture",
+            "obeya_routes::a_debug_report_whose_answer_is_lost_is_said_to_be_maybe_filed",
+        ])
+        .output()
+        .unwrap();
+    let ran = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && ran.contains("1 passed"), "{ran}");
+    let line = |o: &Outcome| {
+        let why = workshop_sync::open_work::outcome_clause(o, Speaker::Operator);
+        format!("industry-workshop: filing in tehas-app/tehas-annex-obeya: {why}\n")
+    };
+    let lost = maybe_lost();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        lost.iter().map(line).collect::<String>()
+    );
+}
+
+/// An answer that names the issue by no number of this project is of an
+/// issue that was made.
+#[tokio::test]
+async fn a_debug_report_answered_with_no_number_is_said_to_be_maybe_filed() {
+    let r = rig().await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    r.report.shaped.state.key_file.store(true, Ordering::SeqCst);
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(r.report.filed().len(), 1, "it was filed");
+    assert_eq!((status, &body["title"]), (502, &json!(MAYBE_FILED)));
+}
+
+/// A report that surely was not filed is said not to be, and pressed again
+/// it files.
+#[tokio::test]
+async fn a_debug_report_that_was_surely_not_filed_says_so_and_files_again() {
+    for not_made in [
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        },
+        Outcome::Refused(Refusal::Invalid),
+        Outcome::Conflict(Lost::Elsewhere),
+        Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(now() + 60),
+        },
+    ] {
+        let r = rig().await;
+        obeya_repo(&r, 200, false);
+        let session = r.session().await;
+        *r.report.shaped.state.fail_file.lock().unwrap() = Some(not_made.clone());
+        let press = || r.obeya(&session, "POST", "report", Some(filing("E", "out")));
+        let (status, body) = press().await;
+        assert_eq!(
+            (status, &body["title"]),
+            (
+                502,
+                &json!("The issue could not be filed. Try again in a minute.")
+            ),
+            "{not_made:?}"
+        );
+        assert!(r.report.filed().is_empty(), "{not_made:?}");
+        let (status, body) = press().await;
+        assert_eq!((status, &body["number"]), (200, &json!(1)), "{not_made:?}");
+    }
 }
 
 #[tokio::test]

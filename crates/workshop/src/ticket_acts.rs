@@ -724,6 +724,19 @@ fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
     })
 }
 
+/// Whether a filing answered with `o` may have made the issue all the same:
+/// no answer came once the request may have gone out, or one came that does
+/// not read.
+pub(crate) fn may_have_filed(o: &Outcome) -> bool {
+    matches!(
+        o,
+        Outcome::Unavailable {
+            sent: Sent::Maybe,
+            ..
+        } | Outcome::Unread(_)
+    )
+}
+
 /// Each issue of an Obeya filing: one issue as the person, once per draft.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
@@ -822,14 +835,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         // GitHub may have made the issue, where no answer came and where one
         // came that does not read: the row stays pending and a retry looks
         // first.
-        Err(
-            o @ (Outcome::Unavailable {
-                sent: Sent::Maybe, ..
-            }
-            | Outcome::Unread(_)),
-        ) => {
-            return refused(&o, "open the issue");
-        }
+        Err(o) if may_have_filed(&o) => return refused(&o, "open the issue"),
         // GitHub made nothing.
         Err(o) => {
             if let Err(e) = env.store.forget_filed(factory, login, draft) {

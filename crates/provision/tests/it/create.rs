@@ -7734,6 +7734,64 @@ async fn command_create(
     provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
 }
 
+/// No 2.1 release runs behind the gateway in the machine industry makes: a
+/// create at one that names the client pair, or half of it, is a setting to
+/// fix, with the machine, the factory and the code host asked nothing. The
+/// same tag without the pair is created as before, and so is a release that
+/// runs there; a 2.0 release keeps the App key whatever the pair says
+/// (tehas-app/tehas-industry#3264).
+#[tokio::test]
+async fn a_create_at_a_2_1_release_refuses_the_client_pair_before_anything_is_asked() {
+    let create = async |tag: &str, cert: bool, key: bool| {
+        let d = Dirs::new();
+        let (fake, _) = off_the_path_at(&d, tag);
+        let mut s = beside(&d, named_listener());
+        let f = s.factories.get_mut("acme-web").unwrap();
+        f.tag = tag.to_owned();
+        if !cert {
+            f.adapter_client_cert = None;
+        }
+        if !key {
+            f.adapter_client_key = None;
+        }
+        manager_at(&fake, "1001 2002");
+        let factory = Answers::drained(&[]);
+        let r = command_create(&fake, &factory, &d, &s).await;
+        (r, fake.calls(), factory.asked())
+    };
+    for tag in ["v2.1.0-beta.2", "v2.1.0-beta.3", "v2.1.7", "v2.3.0-alpha.2"] {
+        for (cert, key) in [(true, true), (true, false), (false, true)] {
+            let (r, calls, asked) = create(tag, cert, key).await;
+            let Err(provision::lifecycle::Stop::Settings(e)) = r else {
+                panic!("{tag} {cert} {key}: {r:?}");
+            };
+            for part in [
+                "acme-web: ",
+                &format!("tehas {tag} cannot run behind the gateway"),
+                "adapter_client_cert and adapter_client_key out of factories/acme-web/factory.toml",
+                "v2.2.0 or later",
+            ] {
+                assert!(e.contains(part), "{tag}: no {part:?} in {e}");
+            }
+            assert_eq!(calls, Vec::<String>::new(), "{tag}: nothing is asked");
+            assert_eq!(asked, Vec::<String>::new(), "{tag}: nothing is asked");
+        }
+    }
+    for (tag, pair) in [
+        ("v2.1.7", false),
+        ("v2.2.0-alpha.1", true),
+        ("v2.2.0", true),
+        ("v2.0.1", true),
+    ] {
+        let (r, calls, _) = create(tag, pair, pair).await;
+        assert!(r.is_ok(), "{tag}: {r:?}");
+        assert!(
+            calls.iter().any(|c| c.contains("/bin/tehas setup")),
+            "{tag}: {calls:#?}"
+        );
+    }
+}
+
 /// The restart of the manager the create of a factory at work would make,
 /// with no drain: the command stops before it touches the machine, names
 /// the project and the unit, and says to drain, create and undrain. A
@@ -7892,6 +7950,158 @@ async fn a_create_that_restarts_nothing_or_finds_no_instance_asks_no_drain() {
                 "{case}: the create ran whole"
             );
         }
+    }
+}
+
+/// A create keeps on its machine that the install of its tag has begun,
+/// before the installer runs, and that it is done once it ended. One that
+/// stops on the way leaves it begun, so no upgrade at the tag takes the
+/// factory for done (tehas-app/tehas-industry#3221).
+#[tokio::test]
+async fn a_create_keeps_whether_its_install_ended() {
+    let record = |f: &Fake| provision::install_read(f, "acme-web").unwrap();
+    let tag = || "v2.2.0".to_owned();
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    command_create(&fake, &Answers::drained(&[]), &d, &s)
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    let begun = call_at(&calls, r#"Install, "begun v2.2.0""#);
+    assert!(begun < call_at(&calls, &installer()), "{calls:#?}");
+    assert!(calls.last().unwrap().contains(r#"Install, "done v2.2.0""#));
+    assert_eq!(record(&fake), Some(provision::Install::Done(tag())));
+
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    fake.exits("/home/tehas/tehas/current/bin/tehas setup", 1, "it refused");
+    command_create(&fake, &Answers::drained(&[]), &d, &s)
+        .await
+        .unwrap_err();
+    assert_eq!(record(&fake), Some(provision::Install::Begun(tag())));
+}
+
+/// The factory's `tehas limit --json` on the machine, as its user.
+const LIMIT_ASKED: &str =
+    "bash -c . /home/tehas/tehas/env.sh; exec /home/tehas/tehas/bin/tehas limit --json";
+
+/// A machine of a factory that an earlier create set up, stopped with
+/// `incus stop`, whose factory answers `limit` once it runs.
+fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
+    let (fake, s) = off_the_path_at(d, "v2.2.0");
+    fake.port.machine(&target(), Presence::Stopped);
+    fake.answers_with(LIMIT_ASKED, limit);
+    (fake, s)
+}
+
+/// The limit of a factory that `sudo industry factory drain` drained.
+const DRAINED: &[u8] = br#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#;
+
+/// A stopped machine cannot say whether its factory is drained, and the
+/// factory's timers start with it. The create that will restart the manager
+/// asks once it has started the machine, before the installer: a factory
+/// that is not drained, whose drain lets cycles start, that a person holds,
+/// whose limit industry does not know or that does not answer stops it
+/// there, with no cycle ended, and the words say that the machine runs now
+/// (tehas-app/tehas-industry#3219).
+#[tokio::test]
+async fn a_create_on_a_stopped_machine_asks_for_the_drain_once_it_started_it() {
+    for (limit, says) in [
+        (ran(0, br#"{"api":1,"state":"none"}"#, ""), "holds no drain"),
+        (
+            ran(
+                0,
+                br#"{"api":1,"state":"ok","cycles":2,"plan":false,"reason":"draining"}"#,
+                "",
+            ),
+            "lets cycles start",
+        ),
+        (
+            ran(
+                0,
+                br#"{"api":1,"state":"ok","cycles":0,"plan":true,"reason":"maintenance by ops"}"#,
+                "",
+            ),
+            "maintenance by ops",
+        ),
+        (
+            ran(
+                0,
+                br#"{"api":1,"state":"frozen","cycles":0,"reason":"draining"}"#,
+                "",
+            ),
+            "does not know",
+        ),
+        (ran(1, b"", "tehas: limit busy"), "limit busy"),
+        (ran(0, b"{", ""), "EOF while parsing"),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = stopped_factory(&d, limit);
+        // The factory cannot be asked over the backend: it does not run.
+        let e = command_create(&fake, &Answers::default(), &d, &s)
+            .await
+            .expect_err(says);
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        for part in [
+            says,
+            MANAGER,
+            "acme-web: ",
+            "it runs now",
+            "sudo industry factory drain acme-web",
+            "sudo industry factory create acme-web",
+            "sudo industry factory undrain acme-web",
+        ] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        let calls = fake.calls();
+        let start = call_at(&calls, "port start acme-web");
+        assert!(start < call_at(&calls, LIMIT_ASKED), "{calls:#?}");
+        for part in [
+            "port push",
+            "bootstrap.sh",
+            "/install --version",
+            "systemctl restart",
+        ] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{says}: {part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A stopped machine whose factory holds its drain, as `sudo industry
+/// factory stop` leaves it, is created with the restart. One whose manager
+/// holds the group already, or that has no instance yet, restarts nothing
+/// and is asked nothing. One whose program is gone can hold no drain and has
+/// run no cycle since the start: the create puts the program back.
+#[tokio::test]
+async fn a_create_on_a_stopped_machine_goes_on_when_drained_or_with_no_restart() {
+    for (case, set, asks) in [
+        ("drained", (|_: &Fake| {}) as fn(&Fake), true),
+        ("holds the group", |f| manager_at(f, "1001 2002"), false),
+        (
+            "no instance yet",
+            |f| f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, ""),
+            false,
+        ),
+        (
+            "its program is gone",
+            |f| f.exits("test -e /home/tehas/tehas/bin/tehas", 1, ""),
+            false,
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = stopped_factory(&d, ran(0, DRAINED, ""));
+        set(&fake);
+        command_create(&fake, &Answers::default(), &d, &s)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let calls = fake.calls();
+        let asked = calls.iter().any(|c| c.contains(LIMIT_ASKED));
+        assert_eq!(asked, asks, "{case}: {calls:#?}");
+        assert!(calls.iter().any(|c| c.contains("/bin/tehas setup")));
     }
 }
 
