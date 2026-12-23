@@ -29,7 +29,8 @@ pub(crate) fn page_view<'v>(
 impl App {
     /// The page of view `view` of annex `part` for the person signed in
     /// as `login`, or 404: a view that is not one the bar frames now or
-    /// that its manifest does not open as a page, and a `factory` that is
+    /// that its manifest does not open as a page, one of an annex whose door
+    /// is shut, which none of its calls would reach, and a `factory` that is
     /// empty, not known here or not one the annex is on for.
     pub(super) fn view_page(
         &self,
@@ -42,6 +43,9 @@ impl App {
         let Some(v) = page_view(&views, part, view) else {
             return not_found();
         };
+        if self.door(part).is_none() {
+            return not_found();
+        }
         let factory = match param(query, "factory") {
             None => None,
             Some(f) if self.annex_on_for(part, f) => Some(f.to_owned()),
@@ -120,12 +124,9 @@ impl App {
     }
 
     /// Whether annex `annex` is on for factory `f`: a factory this
-    /// workshop runs that the annex module's annex serves. The one annex
-    /// whose access the workshop holds is the only one it can say so of.
+    /// workshop runs that the annex, one whose door this run holds, serves.
     fn annex_on_for(&self, annex: &str, f: &str) -> bool {
-        annex == settings::view::annex::NAME
-            && self.board.tabs.contains_key(f)
-            && self.obeya.get().is_some_and(|o| o.serves(f))
+        self.board.tabs.contains_key(f) && self.door(annex).is_some_and(|d| d.access.serves(f))
     }
 }
 

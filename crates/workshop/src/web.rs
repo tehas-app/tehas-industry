@@ -432,6 +432,9 @@ pub struct App {
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
     pub(crate) view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    /// The annexes the settings register, by whose names a view site's
+    /// `Host` is read.
+    annex_names: OnceLock<BTreeSet<String>>,
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
@@ -515,22 +518,25 @@ fn host_name(host: &str) -> &str {
 /// `[workshop]`; the settings refuse a factory called `chat` or `industry`.
 /// `host_of` names the factory whose host site a first label is, if any; the
 /// settings refuse a host site with a factory's name. An annex's view site
-/// is the exact label [`annex_view::annex_of`] reads, which the settings
-/// refuse a factory too.
+/// is the exact label [`annex_view::annex_of`] reads, of the annexes `annex`
+/// says are registered, which the settings refuse a factory too.
 fn site(
     host: &str,
     factory: impl Fn(&str) -> bool,
     host_of: impl Fn(&str) -> Option<String>,
+    annex: impl Fn(&str) -> bool,
 ) -> Option<Site> {
     let first = host_name(host)
         .split('.')
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
+    if let Some(a) = annex_view::annex_of(&first, annex) {
+        return Some(Site::AnnexView(a));
+    }
     match first.as_str() {
         settings::CHAT_NAME => Some(Site::Chat),
         settings::INDUSTRY_NAME => Some(Site::Industry),
-        v if annex_view::annex_of(v).is_some() => annex_view::annex_of(v).map(Site::AnnexView),
         f if factory(f) => Some(Site::Factory(f.to_owned())),
         other => host_of(other).map(Site::Host),
     }
@@ -827,6 +833,11 @@ struct Door<'a> {
     access: &'a dyn workshop_auth::Served,
     /// The factories it is on for.
     served: Vec<&'a str>,
+    /// What an ask of the annex itself goes with: its key, where it is
+    /// asked if this run was told, and the `Host` that names it there.
+    key: &'a str,
+    at: Option<std::net::SocketAddr>,
+    authority: &'a str,
 }
 
 /// The pop-up's page that hands a program's frame its code: one inline
@@ -1891,7 +1902,7 @@ async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
     redirect(&format!("{here}/"), &[auth::clear_cookie(&here)])
 }
 
-/// `/auth/frame`: the landing site's one-use code for Obeya's page, on the
+/// `/auth/frame`: the landing site's one-use code for an annex's page, on the
 /// landing site alone; the tail answers another
 /// site, as the old gate did.
 async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -2274,6 +2285,7 @@ impl App {
             view_lists: view_lists::Kept::default(),
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
+            annex_names: OnceLock::new(),
             relay: relay::Kept::default(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -2768,6 +2780,10 @@ impl App {
     /// The annexes the list poll asks, as the registry named them at
     /// boot (#2262): each at its own `[annex.<name>] url`.
     pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        let registered = annexes.0.iter().map(|a| a.name.clone());
+        let _ = self
+            .annex_names
+            .set(registered.chain(annexes.1.iter().cloned()).collect());
         if let Some(pins) = annexes.2 {
             let _ = self.view_annexes.set((annexes.1, pins));
         }
@@ -2929,6 +2945,9 @@ impl App {
                 seat: Seat::Obeya,
                 access: o,
                 served: o.served().collect(),
+                key: o.key(),
+                at: o.door(),
+                authority: o.authority(),
             });
         }
         let (name, a) = self.annexes.get()?.get_key_value(name)?;
@@ -2936,11 +2955,14 @@ impl App {
             seat: Seat::Annex(name),
             access: a,
             served: a.served(),
+            key: a.key(),
+            at: a.door(),
+            authority: a.authority(),
         })
     }
 
-    /// The landing site's `/auth/frame`: a one-use code for Obeya's page,
-    /// posted to that program's origin alone.
+    /// The landing site's `/auth/frame`: a one-use code for the page of the
+    /// annex whose origin asks, posted to that origin alone.
     /// Anything but one of those origins and a challenge is refused before a
     /// session is looked at.
     fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
@@ -4008,6 +4030,7 @@ impl App {
                     .filter(|f| self.board.tabs.contains_key(*f))
                     .map(str::to_owned)
             },
+            |name| self.annex_names.get().is_some_and(|n| n.contains(name)),
         )
     }
 

@@ -553,6 +553,17 @@ fn a_door_opens_with_the_grants_its_entry_lists() {
     }
 }
 
+/// The boot gives no address to ask an annex at beside Obeya's, so the relay
+/// sends it nothing: the host's proxy has no site for one before #3224, and
+/// that part changes this test with the address it gives.
+#[test]
+fn the_boot_gives_a_second_annex_no_address_to_be_asked_at() {
+    let files = [("obeya", "o-key", 0o600), ("memo", "m-key", 0o600)];
+    let (doors, _) = booted(&["memo"], &files);
+    assert_eq!(open(&doors), ["memo"]);
+    assert_eq!(doors.access["memo"].door(), None);
+}
+
 #[test]
 fn a_key_that_does_not_read_shuts_its_own_door_alone() {
     let good = [("obeya", "o-key", 0o600), ("memo", "m-key", 0o600)];

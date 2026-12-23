@@ -3224,6 +3224,87 @@ mod vouched_tests {
         assert!(html.contains("/auth/signin"), "{html}");
     }
 
+    /// A second annex's page view has all that Obeya's has (#3226): its page
+    /// for a factory the annex is on for and no other, its link in the bar,
+    /// and its files at its own view site, by a name that only the settings
+    /// register. With its door shut it has neither page nor link.
+    #[tokio::test]
+    async fn a_second_annexs_page_view_opens_for_the_factories_it_is_on_for() {
+        const OTHER: &str = "plant-b";
+        let d = testing::TestDir::new("workshop-second-page-view");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        std::fs::rename(views.join(ANNEX), views.join(OTHER)).unwrap();
+        let set = std::fs::read_to_string(views.join(format!("{ANNEX}.set.json"))).unwrap();
+        let mut set: Value = serde_json::from_str(&set).unwrap();
+        set["annex"] = OTHER.into();
+        std::fs::write(views.join(format!("{OTHER}.set.json")), set.to_string()).unwrap();
+        let app = |open: bool, db: &str| {
+            let store = Arc::new(Store::open(&d.path().join(db)).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+            let tabs = ["acme-web", "acme-api"].map(|f| (f.to_owned(), Arc::clone(&sink)));
+            let app = App::new(store, notify, tabs.to_vec());
+            app.annex_views_in(views.clone());
+            app.view_list_annexes(ViewListAnnexes::serving(&[(OTHER, PINNED)]));
+            let auth = Arc::new(Auth::new(auth::Sites {
+                origin: "http://industry.tehas".to_owned(),
+            }));
+            app.sign_in_with(Arc::clone(&auth));
+            if open {
+                let url = "http://b.example.org".to_owned();
+                // On for one the settings name and this workshop does not run.
+                let on = ["acme-web", "acme-ops"].map(str::to_owned);
+                let access = crate::AnnexAccess::new(url, on);
+                app.annexes_with(BTreeMap::from([(OTHER.to_owned(), access)]));
+            }
+            let person = auth::Person::new("jules".into(), "gho_secret".into());
+            let id = auth.session_for(person, now()).unwrap();
+            (app, format!("{}={id}", auth::COOKIE))
+        };
+        let ask = async |app: &Arc<App>, host: &str, path: &str, cookie: &str| {
+            let req = Request::builder()
+                .uri(path)
+                .header(header::HOST, host)
+                .header(header::COOKIE, cookie)
+                .body(Out::empty())
+                .unwrap();
+            let r = Arc::clone(app).ask_door(req).await;
+            let status = r.status();
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        };
+        let page = "/v/plant-b/room?factory=acme-web";
+        let linked = |app: &App| -> Vec<String> {
+            let bar = app.shell_bar("/", Some("jules"), "");
+            let hrefs = bar.entries.into_iter().map(|e| e.href);
+            hrefs.filter(|h| h.starts_with("/v/")).collect()
+        };
+        let (on, cookie) = app(true, "on.db");
+        let (status, html) = ask(&on, "industry.tehas", page, &cookie).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        for its in ["data-annex=\"plant-b\"", " part=\"acme-web\""] {
+            assert!(html.contains(its), "{its}: {html}");
+        }
+        assert_eq!(linked(&on), [page]);
+        for gone in [
+            "/v/plant-b/room?factory=acme-api",
+            "/v/plant-b/room?factory=ghost",
+            "/v/plant-b/room?factory=acme-ops",
+        ] {
+            let (status, _) = ask(&on, "industry.tehas", gone, &cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        }
+        let file = "/plugin/room/dist/view/room.js";
+        let (status, js) = ask(&on, "plant-b-view.tehas", file, &cookie).await;
+        assert_eq!((status, js.as_str()), (StatusCode::OK, "export {};\n"));
+        let (shut, cookie) = app(false, "shut.db");
+        for gone in [page, "/v/plant-b/room"] {
+            let (status, _) = ask(&shut, "industry.tehas", gone, &cookie).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        }
+        assert_eq!(linked(&shut), [""; 0]);
+    }
+
     /// The bar never frames a page view: it links to the view's own
     /// route once for each factory the annex is on for, naming the
     /// factory, so the page tells the view its factory (#2587). With no
