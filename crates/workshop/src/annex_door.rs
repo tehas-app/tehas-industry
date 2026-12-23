@@ -4,6 +4,7 @@
 //! ([`workshop_sync::obeya`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::path::Path;
 
 use redact::Secret;
@@ -27,13 +28,19 @@ pub(crate) fn refusal_kind(sentence: &str) -> Option<&'static str> {
     }
 }
 
-/// What the door knows of one annex beside its key and its grants, which
-/// are in the one [`AnnexKeys`].
+/// What the door knows of one annex beside the key it is admitted by and its
+/// grants, which are in the one [`AnnexKeys`], and what the workshop asks the
+/// annex itself with.
 #[derive(Debug)]
 pub struct AnnexAccess {
     /// `[annex.<name>] url`: the one origin its sign-in's code goes to.
     pub(crate) origin: String,
     on: BTreeSet<String>,
+    /// The key the workshop's own asks of the annex carry. Empty until
+    /// [`AnnexAccess::with_door`] gives it with the door.
+    key: Secret,
+    /// Where the workshop asks the annex. None given, nothing is asked.
+    door: Option<SocketAddr>,
 }
 
 impl AnnexAccess {
@@ -42,7 +49,34 @@ impl AnnexAccess {
         AnnexAccess {
             origin,
             on: on.into_iter().collect(),
+            key: Secret::new(String::new()),
+            door: None,
         }
+    }
+
+    /// The same access, asking the annex at `door` with `key`.
+    pub fn with_door(mut self, door: SocketAddr, key: String) -> AnnexAccess {
+        self.door = Some(door);
+        self.key = Secret::new(key);
+        self
+    }
+
+    /// The key an ask of the annex carries.
+    pub(crate) fn key(&self) -> &str {
+        self.key.expose()
+    }
+
+    /// Where the workshop asks the annex, if it was told.
+    pub fn door(&self) -> Option<SocketAddr> {
+        self.door
+    }
+
+    /// The `Host` an ask of the annex names: its origin's authority, by
+    /// which Caddy tells one annex from another.
+    pub(crate) fn authority(&self) -> &str {
+        self.origin
+            .split_once("://")
+            .map_or(self.origin.as_str(), |(_, rest)| rest)
     }
 
     /// The factories it is on for.
@@ -118,6 +152,9 @@ pub fn annex_doors(
         keys = keys
             .with_key(spec.name.to_owned(), key.clone())
             .with_grants(spec.name.to_owned(), Grants::of_words(&entry.grants));
+        // No door to ask it at: the host's proxy has no site for it before
+        // #3224, and would hand the key and a person's session to another
+        // container. Until then a view's call ends `down`, with nothing sent.
         doors.access.insert(
             spec.name.to_owned(),
             AnnexAccess::new(entry.url.clone(), on),

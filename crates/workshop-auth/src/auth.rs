@@ -206,7 +206,7 @@ pub enum Seat<'a> {
 
 impl<'a> Seat<'a> {
     /// The annex's name: what two seats are compared by.
-    fn name(self) -> &'a str {
+    pub fn name(self) -> &'a str {
         match self {
             Seat::Obeya => settings::view::annex::NAME,
             Seat::Annex(name) => name,
@@ -721,9 +721,13 @@ impl Auth {
         let code = self.ids.next_id()?;
         let mut codes = lock(&self.frame_codes);
         codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
-        while codes.len() >= STATES_MAX {
+        // Each program has its own room for them: a flood of one's codes
+        // drops none of another's.
+        let its = |c: &FrameCode| c.seat == seat.name();
+        while codes.values().filter(|c| its(c)).count() >= STATES_MAX {
             let Some(oldest) = codes
                 .iter()
+                .filter(|(_, c)| its(c))
                 .min_by_key(|(_, c)| c.at)
                 .map(|(k, _)| k.clone())
             else {

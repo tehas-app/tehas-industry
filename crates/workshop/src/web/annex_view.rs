@@ -222,14 +222,13 @@ impl Pins {
     }
 }
 
-/// The annex of the registry whose view site `first`, a host's first
-/// label, names: `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]).
-/// Asked of a host alone, with no settings at hand.
-pub(crate) fn annex_of(first: &str) -> Option<String> {
-    settings::view::annex::Registry::default()
-        .iter()
-        .find(|a| first.strip_prefix(a.name) == Some(settings::view::annex::VIEW_LABEL))
-        .map(|a| a.name.to_owned())
+/// The annex whose view site `first`, a host's first label, names:
+/// `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]), of the built-in
+/// registry or one `registered` says the settings' registry holds.
+pub(crate) fn annex_of(first: &str, registered: impl Fn(&str) -> bool) -> Option<String> {
+    let name = first.strip_suffix(settings::view::annex::VIEW_LABEL)?;
+    let built_in = settings::view::annex::Registry::default();
+    (built_in.iter().any(|a| a.name == name) || registered(name)).then(|| name.to_owned())
 }
 
 /// The policy of every file the site serves: its own origin alone, no
@@ -1033,10 +1032,16 @@ mod tests {
     #[test]
     fn the_view_site_is_the_registrys_annex_with_its_label() {
         let name = format!("{ANNEX}{}", settings::view::annex::VIEW_LABEL);
-        assert_eq!(annex_of(&name).as_deref(), Some(ANNEX));
-        assert_eq!(annex_of("acme-view"), None);
-        assert_eq!(annex_of(ANNEX), None);
-        assert_eq!(annex_of(&format!("x{name}")), None);
+        assert_eq!(annex_of(&name, |_| false).as_deref(), Some(ANNEX));
+        assert_eq!(annex_of("acme-view", |_| false), None);
+        assert_eq!(annex_of(ANNEX, |_| false), None);
+        // One that the settings alone register, by its whole name.
+        let registered = |name: &str| name == "acme";
+        assert_eq!(annex_of("acme-view", registered).as_deref(), Some("acme"));
+        for other in ["acme", "acme-view-view", "xacme-view", "-view"] {
+            assert_eq!(annex_of(other, registered), None, "{other}");
+        }
+        assert_eq!(annex_of(&format!("x{name}"), |_| false), None);
         assert_eq!(
             policy(&[], false),
             "default-src 'self'; connect-src 'none'; frame-ancestors 'none'; \

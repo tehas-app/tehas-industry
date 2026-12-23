@@ -328,6 +328,28 @@ fn obeyas_seat_is_the_one_of_its_name() {
     }
 }
 
+/// The room for codes under way is each program's own: one annex's flood
+/// drops its own oldest and leaves another's code to be taken.
+#[test]
+fn a_flood_of_one_programs_frame_codes_leaves_anothers() {
+    let a = auth();
+    let code = |seat, at| {
+        a.frame_code(seat, &jules(), &challenge(VERIFIER), at)
+            .unwrap()
+    };
+    let obeyas = code(Seat::Obeya, 1_000);
+    let first = code(Seat::Annex("plant-a"), 1_000);
+    for _ in 0..workshop_auth::STATES_MAX {
+        code(Seat::Annex("plant-a"), 1_001);
+    }
+    assert!(
+        a.frame_take(Seat::Obeya, &obeyas, VERIFIER, 1_002)
+            .is_some()
+    );
+    let taken = a.frame_take(Seat::Annex("plant-a"), &first, VERIFIER, 1_002);
+    assert_eq!(taken, None, "a full room drops its oldest");
+}
+
 #[test]
 fn a_frame_code_needs_its_verifier() {
     let a = auth();

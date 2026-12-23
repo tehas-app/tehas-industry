@@ -104,12 +104,13 @@ pub(crate) fn refused_path() -> Response<Out> {
 }
 
 /// What the relay keeps: the one client it asks annexes' doors with, and
-/// each person's frame session for the relayed calls, by login, so a
-/// person's calls carry one session while it lives.
+/// each person's frame session at each annex for the relayed calls, by
+/// annex and login, so a person's calls of one annex carry one session
+/// while it lives, and never another annex's.
 #[derive(Default)]
 pub(crate) struct Kept {
     client: OnceLock<ask::Asker>,
-    frames: Mutex<BTreeMap<String, String>>,
+    frames: Mutex<BTreeMap<(String, String), String>>,
 }
 
 /// The path and query a call is sent to under the annex's API root,
@@ -336,7 +337,7 @@ impl App {
         let Some(person) = auth.person(cookie, now()) else {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some((access, pinned)) = self.relay_access(annex) else {
+        let Some((plant, pinned)) = self.relay_access(annex) else {
             return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
         };
         let method = if req.method() == Method::GET {
@@ -398,7 +399,7 @@ impl App {
                 Some(body)
             }
         };
-        let Some(session) = self.relay_session(auth, &person) else {
+        let Some(session) = self.relay_session(auth, plant.seat, &person) else {
             return said(
                 Said::Down,
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -409,7 +410,7 @@ impl App {
         let call = Relay {
             method,
             target: &target,
-            key: access.key(),
+            key: plant.key,
             session: &session,
             framed: framed.as_deref(),
             stream,
@@ -417,31 +418,23 @@ impl App {
         };
         let timeout = if stream { STREAM_TIMEOUT } else { CALL_TIMEOUT };
         answer_of(
-            ask::relay_door(
-                client,
-                access.door(),
-                access.authority(),
-                call,
-                ANSWER_MAX,
-                timeout,
-            )
-            .await,
+            ask::relay_door(client, plant.at, plant.authority, call, ANSWER_MAX, timeout).await,
         )
     }
 
     /// The access of `annex` when the relay may call it: an annex whose
     /// view site this workshop serves, on for a factory with a release,
-    /// pinned at a tag now, and the one annex whose key and door the
-    /// workshop holds, the annex module's ([`settings::view::annex::NAME`]).
-    /// A name the view site does not serve picks nothing. The tag the
-    /// annex is pinned at comes with it.
-    fn relay_access(&self, annex: &str) -> Option<(&workshop_sync::obeya::ObeyaAccess, String)> {
+    /// pinned at a tag now, and whose door this run holds
+    /// ([`App::door`]), so a call goes to the annex it names with that
+    /// annex's own key. A name the view site does not serve picks nothing.
+    /// The tag the annex is pinned at comes with it.
+    fn relay_access(&self, annex: &str) -> Option<(super::Door<'_>, String)> {
         let (on, pins) = self.view_annexes.get()?;
-        if annex != settings::view::annex::NAME || !on.contains(annex) {
+        if !on.contains(annex) {
             return None;
         }
         let pinned = pins.now(annex)?;
-        Some((self.obeya.get()?, pinned))
+        Some((self.door(annex)?, pinned))
     }
 
     /// Whether the view site serves a plugin of `annex`, pinned at
@@ -456,16 +449,17 @@ impl App {
         super::annex_view::serves_version(dir, pinned, annex, version)
     }
 
-    /// A frame session of `person` for the relayed calls, as the annex's
+    /// A frame session of `person` at the annex of `seat` for the relayed calls, as the annex's
     /// own sign-in hands one: the one kept for them while it lives, or a
     /// new one, made and taken here in one step, so no frame holds its
     /// code. The person's sign-out ends it with their other frames.
-    fn relay_session(&self, auth: &Auth, person: &auth::Person) -> Option<String> {
+    fn relay_session(&self, auth: &Auth, seat: Seat<'_>, person: &auth::Person) -> Option<String> {
         let at = now();
+        let its = (seat.name().to_owned(), person.login.clone());
         let mut frames = lock(&self.relay.frames);
-        if let Some(id) = frames.get(&person.login)
+        if let Some(id) = frames.get(&its)
             && auth
-                .frame_person(Seat::Obeya, id, at)
+                .frame_person(seat, id, at)
                 .is_some_and(|p| p.login == person.login)
         {
             return Some(id.clone());
@@ -473,12 +467,12 @@ impl App {
         // The verifier never leaves this step: any well formed one does.
         let verifier = auth::challenge(&format!("{}:{at}:{}", person.login, frames.len()));
         let code = auth
-            .frame_code(Seat::Obeya, person, &auth::challenge(&verifier), at)
+            .frame_code(seat, person, &auth::challenge(&verifier), at)
             .ok()?;
-        let id = auth.frame_take(Seat::Obeya, &code, &verifier, at)?;
+        let id = auth.frame_take(seat, &code, &verifier, at)?;
         // A session that ended, by sign-out or idle, leaves its entry.
-        frames.retain(|_, f| auth.frame_alive(Seat::Obeya, f, at));
-        frames.insert(person.login.clone(), id.clone());
+        frames.retain(|(annex, _), f| auth.frame_alive(Seat::Annex(annex), f, at));
+        frames.insert(its, id.clone());
         Some(id)
     }
 }
@@ -1247,6 +1241,156 @@ mod tests {
         .await;
         assert_eq!(a.status(), StatusCode::OK);
         assert_eq!(word(&a), None);
+    }
+
+    const OTHER: &str = "plant-b";
+    const OTHER_KEY: &str = "other-key-not-real";
+
+    /// [`rig`] with a second annex, [`OTHER`], served beside Obeya, at a door
+    /// of its own that answers `answer`, and what that door heard.
+    async fn rig_of_two(obeyas: Vec<u8>, others: Vec<u8>) -> (Rig, Heard) {
+        let both = [(settings::view::annex::NAME, PINNED), (OTHER, PINNED)];
+        let r = rig_serving(obeyas, &both).await;
+        let (at, heard) = door(others).await;
+        r.app.annexes_with(BTreeMap::from([(
+            OTHER.to_owned(),
+            crate::AnnexAccess::new("https://b.example.org".to_owned(), ["acme-web".to_owned()])
+                .with_door(at, OTHER_KEY.to_owned()),
+        )]));
+        (r, heard)
+    }
+
+    /// A read that names the person its page was drawn for, as a press does.
+    async fn read(r: &Rig, path: &str) -> Response<Out> {
+        let named = call(r, Method::GET, path).header("x-industry-login", "jules");
+        ask(r, named, Vec::new()).await
+    }
+
+    fn heads(heard: &Heard) -> Vec<String> {
+        let heard = heard.lock().unwrap();
+        heard.iter().map(|(head, _)| head.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn each_annexs_calls_reach_its_own_plant_alone() {
+        let (r, others_heard) = rig_of_two(
+            json_answer(200, r#"{"of":"obeya"}"#, ""),
+            json_answer(200, r#"{"of":"other"}"#, ""),
+        )
+        .await;
+        let a = read(&r, "/relay/plant-b/f/acme-web/board").await;
+        assert_eq!(text(a).await, r#"{"of":"other"}"#);
+        assert!(heads(&r.heard).is_empty(), "Obeya heard another's call");
+        let a = read(&r, "/relay/obeya/f/acme-web/board").await;
+        assert_eq!(text(a).await, r#"{"of":"obeya"}"#);
+        let (obeyas, others) = (heads(&r.heard), heads(&others_heard));
+        assert_eq!((obeyas.len(), others.len()), (1, 1));
+        let key = settings::view::annex::ANNEX_KEY_HEADER;
+        for (head, host, its) in [
+            (&obeyas[0], "plant.example.org", KEY),
+            (&others[0], "b.example.org", OTHER_KEY),
+        ] {
+            assert_eq!(header_in(head, "host").as_deref(), Some(host));
+            assert_eq!(header_in(head, key).as_deref(), Some(its));
+            // The person is the session's alone: no annex is told a login.
+            assert_eq!(header_in(head, "x-industry-login"), None, "{head}");
+        }
+        // A press that names its person hands the annex nothing of it either,
+        // however the browser writes the header.
+        let press = call(&r, Method::POST, "/relay/plant-b/a")
+            .header(METHOD_HEADER, "POST")
+            .header("X-Industry-LOGIN", "jules");
+        let a = ask(&r, press, b"{}".to_vec()).await;
+        assert_eq!(a.status(), StatusCode::OK);
+        let last = heads(&others_heard).pop().unwrap();
+        assert!(last.starts_with("POST /api/a "), "{last}");
+        assert!(!last.to_ascii_lowercase().contains("login"), "{last}");
+        // Each session is the person's at that annex and at no other.
+        let session = |head: &str| header_in(head, SESSION_HEADER).unwrap();
+        let (at_obeya, at_other) = (session(&obeyas[0]), session(&others[0]));
+        let alive = |seat, id: &str| r.auth.frame_alive(seat, id, now());
+        assert!(alive(Seat::Obeya, &at_obeya) && !alive(Seat::Annex(OTHER), &at_obeya));
+        assert!(alive(Seat::Annex(OTHER), &at_other) && !alive(Seat::Obeya, &at_other));
+    }
+
+    #[tokio::test]
+    async fn a_session_is_kept_by_person_and_annex_and_a_sign_out_ends_both() {
+        let ok = || json_answer(200, "{}", "");
+        let (r, others) = rig_of_two(ok(), ok()).await;
+        for path in ["/relay/obeya/a", "/relay/plant-b/a"].repeat(2) {
+            assert_eq!(read(&r, path).await.status(), StatusCode::OK, "{path}");
+        }
+        let sessions = |heard: &Heard| -> Vec<String> {
+            let of = |head: &String| header_in(head, SESSION_HEADER).unwrap();
+            heads(heard).iter().map(of).collect()
+        };
+        let (at_obeya, at_other) = (sessions(&r.heard), sessions(&others));
+        assert_eq!(at_obeya[0], at_obeya[1], "one annex's call ended another's");
+        assert_eq!(at_other[0], at_other[1], "one annex's call ended another's");
+        r.auth.end_login("jules");
+        assert!(!r.auth.frame_alive(Seat::Obeya, &at_obeya[0], now()));
+        assert!(!r.auth.frame_alive(Seat::Annex(OTHER), &at_other[0], now()));
+    }
+
+    #[tokio::test]
+    async fn an_annex_that_is_down_or_shut_leaves_the_others_calls_working() {
+        let (r, _) = rig_of_two(json_answer(200, "{}", ""), Vec::new()).await;
+        let down = read(&r, "/relay/plant-b/a").await;
+        assert_eq!(word(&down), Some("down"));
+        assert_eq!(read(&r, "/relay/obeya/a").await.status(), StatusCode::OK);
+        // Served, and its door shut at the start: its calls are refused, and
+        // go to nobody else's.
+        let both = [(settings::view::annex::NAME, PINNED), (OTHER, PINNED)];
+        let r = rig_serving(json_answer(200, "{}", ""), &both).await;
+        let shut = read(&r, "/relay/plant-b/a").await;
+        assert_eq!(shut.status(), StatusCode::NOT_FOUND);
+        assert_eq!(word(&shut), Some("refused"));
+        assert!(heads(&r.heard).is_empty());
+    }
+
+    /// An annex that takes the call and says nothing holds up its own caller
+    /// and nobody else's.
+    #[tokio::test]
+    async fn an_annex_that_is_slow_leaves_the_others_calls_working() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = silent.local_addr().unwrap();
+        let both = [(settings::view::annex::NAME, PINNED), (OTHER, PINNED)];
+        let r = rig_serving(json_answer(200, "{}", ""), &both).await;
+        r.app.annexes_with(BTreeMap::from([(
+            OTHER.to_owned(),
+            crate::AnnexAccess::new("https://b.example.org".to_owned(), ["acme-web".to_owned()])
+                .with_door(at, OTHER_KEY.to_owned()),
+        )]));
+        let slow = read(&r, "/relay/plant-b/a");
+        tokio::pin!(slow);
+        // The slow call is under way: its annex has it and says nothing.
+        let (_held, _) = tokio::select! {
+            _ = &mut slow => panic!("a silent annex answered"),
+            got = silent.accept() => got.unwrap(),
+        };
+        let quick = tokio::time::timeout(CALL_TIMEOUT / 3, read(&r, "/relay/obeya/a"));
+        tokio::select! {
+            _ = &mut slow => panic!("a silent annex answered"),
+            a = quick => assert_eq!(a.expect("Obeya waited").status(), StatusCode::OK),
+        }
+    }
+
+    /// An annex the workshop was given no address of is not asked at all:
+    /// neither its key nor a session of the person leaves. The boot gives
+    /// none beside Obeya's while the host's proxy has no site for another
+    /// annex (#3224), as it would hand the call to another container.
+    #[tokio::test]
+    async fn an_annex_with_no_address_is_sent_nothing() {
+        let both = [(settings::view::annex::NAME, PINNED), (OTHER, PINNED)];
+        let r = rig_serving(json_answer(200, "{}", ""), &both).await;
+        r.app.annexes_with(BTreeMap::from([(
+            OTHER.to_owned(),
+            crate::AnnexAccess::new("https://b.example.org".to_owned(), ["acme-web".to_owned()]),
+        )]));
+        let a = read(&r, "/relay/plant-b/a").await;
+        assert_eq!(a.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(word(&a), Some("down"));
+        assert!(heads(&r.heard).is_empty(), "the call went to Obeya's door");
     }
 
     #[tokio::test]
