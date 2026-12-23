@@ -1963,8 +1963,8 @@ millwright-remanufacture	#3127
 crates/remanufacture	#3127
 \bremanufacture_count\b	#3127
 \bremanufacture_sent\b	#3127
-\bRemanufacture\b	#3127
-\bRemanufactureFile\b	#3127
+struct Remanufacture	#3127
+Remanufacture::	#3127
 \bREMANUFACTURE_DEPTH_MAX\b	#3127
 \bEX_SENT\b	#3127
 \bgit_with_program\b	#3127
