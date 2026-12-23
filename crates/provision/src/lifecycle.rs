@@ -2025,6 +2025,17 @@ async fn move_at<R: Runner, B: Backend>(
         .map_err(|e| format!("{e}{stays}"))?;
         run_steps(runner, &[step], say).map_err(|e| format!("{e}{stays}"))?;
         updated = true;
+        // On the way back from the 2.2 line to a release before it, the key
+        // owed to a factory that left the adapter upstream's path goes up
+        // under its 2.1 name again, after the update and before the install
+        // starts the units of the older release, which reads that name alone
+        // (tehas-app/tehas-industry#3191).
+        if from.as_deref().is_some_and(create::crosses_2_2)
+            && !create::crosses_2_2(to)
+            && let Some(pem) = key.as_deref()
+        {
+            create::put_app_key_back(runner, &m, pem, say).map_err(|e| format!("{e}{stays}"))?;
+        }
         // After the update of its own upgrade, and once, the factory is
         // asked whether its record holds the project's id. The id is the
         // factory's to keep: provision writes it nowhere and in no secret

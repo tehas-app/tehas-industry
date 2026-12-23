@@ -322,8 +322,9 @@ fn a_key_is_read(tokens: &str) -> Result<(), String> {
 }
 
 /// The first release that reads the adapter's app's secrets under their
-/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]). Every
-/// release before it reads the old `INDUSTRY_GITHUB_*` names alone.
+/// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]), and the
+/// app's table of the settings as `[adapter]`. Every release before it
+/// reads the old `INDUSTRY_GITHUB_*` names and `[github]` alone.
 const NEW_SECRET_NAMES: &str = "v2.2.0-alpha.9";
 
 /// On the way back to `tag`, a release before [`NEW_SECRET_NAMES`]: each
@@ -390,6 +391,50 @@ fn old_secret_names<R: Runner>(
         ));
     }
     Ok(())
+}
+
+/// The two names of the app's table, the old and the new, as the settings'
+/// carry keeps them, and each file of the settings at `root` that holds the
+/// table under the new name, by its path in the settings repository:
+/// industry.toml first, then the file of each of `factories` in their
+/// order. A release before [`NEW_SECRET_NAMES`] reads the old name alone,
+/// and its check refuses a file that holds the new one
+/// (tehas-app/tehas-industry#3180). The table's layout and the files' names
+/// stay the settings crate's: industry.toml's name is built from its stem,
+/// as [`crate::plugin_list`] builds it. A file that does not read or parse
+/// stops it with its name.
+fn new_table_held(
+    root: &Path,
+    factories: &[String],
+) -> Result<(&'static str, &'static str, Vec<String>), String> {
+    let (old, new) = settings::carry::CARRY
+        .iter()
+        .find(|(kind, _, _)| *kind == "setting")
+        .map(|(_, old, new)| (*old, *new))
+        .ok_or("the settings carry no name of the app's table")?;
+    let key = new.trim_matches(&['[', ']'][..]);
+    let industry = Path::new("industry").with_extension("toml");
+    let mut files = vec![industry.display().to_string()];
+    files.extend(
+        factories
+            .iter()
+            .map(String::as_str)
+            .map(settings::factory_file),
+    );
+    let mut held = Vec::new();
+    for file in files {
+        let table = std::fs::read_to_string(root.join(&file))
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                text.parse::<toml::Table>()
+                    .map_err(|e| redact::mask(&e.to_string()))
+            })
+            .map_err(|e| format!("{file}: {e}"))?;
+        if table.contains_key(key) {
+            held.push(file);
+        }
+    }
+    Ok((old, new, held))
 }
 
 /// Upgrade to `wanted`, or the newest release. `current` is this
@@ -459,6 +504,31 @@ pub fn run<R: HostRunner>(
         return Err(format!(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
+    }
+    // The way back from a release that reads the app's table under its new
+    // name to one that reads the old name alone: that release's check would
+    // refuse the settings after the download, in its own words. Each file
+    // is named here first, before anything is fetched or changed
+    // (tehas-app/tehas-industry#3180).
+    let names_since = version(NEW_SECRET_NAMES)?;
+    if older && running >= names_since && to < names_since {
+        let found = new_table_held(&pending.copy.0, pending.rewrite.factories());
+        let (old, new, held) = found.map_err(|e| {
+            format!(
+                "the settings in {}: {e}; nothing was changed",
+                dir.display()
+            )
+        })?;
+        if !held.is_empty() {
+            return Err(format!(
+                "{tag} does not read the settings in {}: the app's table is {new} in {}, and \
+                 {tag} reads {old} alone: rename {new} to {old} in each, which this release \
+                 reads as well, and take out an old {old} beside it first, merge that, wait for \
+                 the settings pull (systemctl status industry-pull.service), then run the upgrade again; nothing was changed",
+                dir.display(),
+                held.join(", ")
+            ));
+        }
     }
     let arch = provision::layout::arch(&output(
         r,
