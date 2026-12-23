@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::Request;
 use hyper::header::HeaderMap;
+use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use interface_auth::{Exchange, Secret};
+use interface_auth::{Exchange, Framed, Secret, Told};
+use interface_inside::{Call, Inside, READ_FAILED};
 use interface_model::hello::{Hello, OriginSite};
-use interface_model::{Known as KnownModel, LineRows, activity, status, usage};
+use interface_model::{Known as KnownModel, LineRows, activity, reading, status, usage};
 use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
 use testing::{TestDir, free_port};
@@ -32,7 +33,9 @@ use workshop::{ProgramSocket, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::{Act, Known as Settings, Store};
+use workshop_sync::{
+    Act, Failure, FailureKind, Known as Settings, ReadError, Store, keep_activity, keep_usage,
+};
 
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, item};
@@ -40,7 +43,7 @@ use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, item}
 /// Half a minute after the fixture of the token use was made.
 const NOW: i64 = 1_793_534_437;
 pub(crate) const PERSON: &str = "person-1";
-const FACTORY_SITE: &str = "acme-web.example.org";
+pub(crate) const FACTORY_SITE: &str = "acme-web.example.org";
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -70,8 +73,12 @@ enum State {
     Read,
     /// The gate was not asked for the token use yet.
     UsageUnread,
+    /// The gate was asked for the token use and never gave it.
+    UsageNeverRead,
     /// The gate answered ten minutes ago and not since.
     GateDown,
+    /// Everything, and the gate sends the tokens of each second.
+    Seconds,
     /// Millwright's memory was not read yet.
     ActivityUnread,
     /// Millwright's memory read once, and the last time it did not.
@@ -84,18 +91,18 @@ impl State {
     const ALL: &[State] = &[
         State::Read,
         State::UsageUnread,
+        State::UsageNeverRead,
         State::GateDown,
+        State::Seconds,
         State::ActivityUnread,
         State::ActivityFailed,
         State::ActivityNeverRead,
     ];
-    /// Those with an answer of the token use that is new.
-    const USAGE_NEW: &[State] = &[
-        State::Read,
-        State::ActivityUnread,
-        State::ActivityFailed,
-        State::ActivityNeverRead,
-    ];
+}
+
+/// A read that failed ten seconds before the pages are drawn.
+fn failed(kind: FailureKind) -> Failure {
+    Failure { kind, at: NOW - 10 }
 }
 
 /// A workshop with its people's address and the program's socket.
@@ -120,7 +127,7 @@ impl Workshop {
     }
 
     /// [`Workshop::bare`] with these factories.
-    async fn bare_of(uid: u32, factories: &[&str]) -> Workshop {
+    pub(crate) async fn bare_of(uid: u32, factories: &[&str]) -> Workshop {
         let dir = TestDir::new("inside");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
@@ -196,33 +203,33 @@ impl Workshop {
         let used = || serde_json::from_value(fixture("usage.json")).unwrap();
         match state {
             State::UsageUnread => {}
+            State::UsageNeverRead => app.board().usage_failed(failed(FailureKind::NoAnswer)),
             State::GateDown => {
                 app.set_usage(used(), NOW - 600).unwrap();
-                app.board().usage_failed();
+                app.board().usage_failed(failed(FailureKind::NoAnswer));
             }
             _ => app.set_usage(used(), NOW - 20).unwrap(),
         }
         if !matches!(state, State::ActivityUnread | State::ActivityNeverRead) {
-            app.board().set_activity(vec![Act {
-                seq: 1,
-                at: NOW - 90,
-                factory: FACTORY.to_owned(),
-                issue: 9,
-                verb: "start".to_owned(),
-                detail: "It was next.".to_owned(),
-            }]);
+            app.board().set_activity(
+                vec![Act {
+                    seq: 1,
+                    at: NOW - 90,
+                    factory: FACTORY.to_owned(),
+                    issue: 9,
+                    verb: "start".to_owned(),
+                    detail: "It was next.".to_owned(),
+                }],
+                NOW - 40,
+            );
         }
         if matches!(state, State::ActivityFailed | State::ActivityNeverRead) {
-            app.board().activity_failed("it is locked".to_owned());
+            app.board().activity_failed(failed(FailureKind::Locked));
         }
         // Two in flight now, where the answer above has its own count.
-        let live = json!({"at": "2026-11-01T12:00:35Z", "live_at": "2026-11-01T12:00:35Z",
-            "in_flight": [{"factory": FACTORY, "person": "-", "pool": "main",
-                "model": "m", "requests": 2}],
-            "seconds": null});
-        let live = serde_json::from_value(live).unwrap();
-        // A gate that is down sends no seconds either.
-        if state != State::GateDown {
+        let live = serde_json::from_value(live_line(state == State::Seconds)).unwrap();
+        // A gate that is down sends no line either.
+        if !matches!(state, State::GateDown | State::UsageNeverRead) {
             app.board().set_live(live, net::now());
         }
         let person = Person::new(PERSON.into(), "made-up".into());
@@ -269,6 +276,21 @@ impl Workshop {
     }
 }
 
+/// A line of the gate's `live --json`: two in flight, and with `seconds` the
+/// tokens of each of the last ones, for this factory and for another.
+fn live_line(seconds: bool) -> Value {
+    let row = |factory: &str, each: usize| {
+        let tokens: Vec<usize> = (0..wire::LIVE_SECONDS).map(|at| at % 7 * each).collect();
+        json!({"factory": factory, "person": "-", "pool": "main", "model": "m",
+            "tokens": tokens})
+    };
+    let end = "2026-11-01T12:00:35Z";
+    json!({"at": end, "live_at": end,
+        "in_flight": [{"factory": FACTORY, "person": "-", "pool": "main",
+            "model": "m", "requests": 2}],
+        "seconds": seconds.then(|| json!({"end": end, "rows": [row(FACTORY, 30), row(OFF, 5)]}))})
+}
+
 /// Gives [`FACTORY`] a Milestones view, and no other factory.
 fn keep_milestones(app: &App) {
     app.keep_milestones(
@@ -283,7 +305,7 @@ fn keep_milestones(app: &App) {
     );
 }
 
-fn own_uid() -> u32 {
+pub(crate) fn own_uid() -> u32 {
     nix::unistd::getuid().as_raw()
 }
 
@@ -314,9 +336,6 @@ async fn each_call_answers_its_model() {
 
     let want: usage::Answer = serde_json::from_value(fixture("usage.json")).unwrap();
     assert_eq!(*w.model::<usage::Usage>("/v1/usage").await, want);
-    // How long ago it was read stands beside it: 20 seconds here.
-    let (_, headers, _) = w.call_with_headers("GET", "/v1/usage").await;
-    assert_eq!(headers["age"], "20");
 
     let known: KnownModel = w.model("/v1/known").await;
     assert_eq!(known.factories, [OFF, FACTORY].map(str::to_owned).into());
@@ -422,6 +441,236 @@ async fn the_token_use_goes_over_without_the_text_of_a_record() {
     assert_eq!(got, want);
 }
 
+/// What the program's own client reads of a read the workshop repeats: the
+/// seconds since the last good one, or that there is none, and beside either
+/// that the last try failed, of which kind and when.
+#[tokio::test]
+async fn how_old_a_read_is_and_what_failed_since_go_over() {
+    let none = (None, None, None);
+    let failed = |kind| {
+        let at = Some(NOW - 10);
+        Some(reading::Failure { kind, at })
+    };
+    use reading::FailureKind::{Locked, NoAnswer};
+    for (state, used, acted) in [
+        (
+            State::Read,
+            (Some(()), Some(20), None),
+            (Some(()), Some(40), None),
+        ),
+        (State::UsageUnread, none, (Some(()), Some(40), None)),
+        (
+            State::UsageNeverRead,
+            (None, None, failed(NoAnswer)),
+            (Some(()), Some(40), None),
+        ),
+        (
+            State::GateDown,
+            (Some(()), Some(600), failed(NoAnswer)),
+            (Some(()), Some(40), None),
+        ),
+        (State::ActivityUnread, (Some(()), Some(20), None), none),
+        (
+            State::ActivityFailed,
+            (Some(()), Some(20), None),
+            (Some(()), Some(40), failed(Locked)),
+        ),
+        (
+            State::ActivityNeverRead,
+            (Some(()), Some(20), None),
+            (None, None, failed(Locked)),
+        ),
+    ] {
+        let (w, _) = Workshop::at(state).await;
+        let inside = Inside::new(&w.socket);
+        let got = inside.usage(&Call::none()).await.unwrap();
+        let got = (got.last.map(|_| ()), got.age, got.failed);
+        assert_eq!(got, used, "{state:?}: the token use");
+        let got = inside.activity(&Call::none()).await.unwrap();
+        let got = (got.last.map(|_| ()), got.age, got.failed);
+        assert_eq!(got, acted, "{state:?}: the activity");
+        // A read there is none of is refused by one type, tried or not.
+        for (path, (last, _, failed)) in [("/v1/usage", used), ("/v1/activity", acted)] {
+            let (status, headers, body) = w.call_with_headers("GET", path).await;
+            assert_eq!(
+                headers.contains_key(READ_FAILED),
+                failed.is_some(),
+                "{path}"
+            );
+            if last.is_some() {
+                assert_eq!(status, 200, "{state:?} {path}");
+                continue;
+            }
+            assert_eq!(status, 503, "{state:?} {path}");
+            let problem: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(problem["type"], "urn:tehas:industry:not-read-yet", "{path}");
+        }
+    }
+}
+
+/// Of two failures in a row the last is the one that is said, with its time.
+#[tokio::test]
+async fn the_last_failure_is_the_one_that_is_said() {
+    let (w, _) = Workshop::read().await;
+    let board = w.app.board();
+    let at = NOW - 3;
+    for f in [
+        failed(FailureKind::Other),
+        Failure {
+            kind: FailureKind::Unreadable,
+            at,
+        },
+    ] {
+        board.usage_failed(f);
+        board.activity_failed(f);
+    }
+    let kind = reading::FailureKind::Unreadable;
+    let last = Some(reading::Failure { kind, at: Some(at) });
+    let inside = Inside::new(&w.socket);
+    let used = inside.usage(&Call::none()).await.unwrap();
+    assert_eq!(used.failed, last, "the token use");
+    let acted = inside.activity(&Call::none()).await.unwrap();
+    assert_eq!(acted.failed, last, "the activity");
+}
+
+/// A clock that went back since a read makes it no younger than now.
+#[tokio::test]
+async fn a_clock_that_goes_back_gives_no_age_below_zero() {
+    let (w, _) = Workshop::read().await;
+    let used = serde_json::from_value(fixture("usage.json")).unwrap();
+    w.app.set_usage(used, NOW + 60).unwrap();
+    w.app.board().set_activity(Vec::new(), NOW + 60);
+    for path in ["/v1/usage", "/v1/activity"] {
+        let (_, headers, _) = w.call_with_headers("GET", path).await;
+        assert_eq!(headers["age"], "0", "{path}");
+    }
+}
+
+/// A good read ends what was said of the failed one before it.
+#[tokio::test]
+async fn a_good_read_ends_the_word_of_a_failed_one() {
+    let (w, _) = Workshop::at(State::ActivityFailed).await;
+    let board = w.app.board();
+    board.usage_failed(failed(FailureKind::NoAnswer));
+    board.set_activity(Vec::new(), NOW - 5);
+    let used = serde_json::from_value(fixture("usage.json")).unwrap();
+    w.app.set_usage(used, NOW - 5).unwrap();
+    for path in ["/v1/usage", "/v1/activity"] {
+        let (status, headers, _) = w.call_with_headers("GET", path).await;
+        assert_eq!(
+            (status, &headers["age"]),
+            (200, &"5".parse().unwrap()),
+            "{path}"
+        );
+        assert!(!headers.contains_key(READ_FAILED), "{path}");
+    }
+}
+
+/// The gate's last line of seconds goes over with the token use, whole, and
+/// one too old to draw does not.
+#[tokio::test]
+async fn the_token_use_carries_the_last_line_of_seconds() {
+    let (w, _) = Workshop::at(State::Seconds).await;
+    let line = |v: &Value| v.get("live_line").cloned();
+    let sent: Value = w.model("/v1/usage").await;
+    assert_eq!(line(&sent), Some(live_line(true)));
+    let old = serde_json::from_value(live_line(true)).unwrap();
+    // Half a minute is as old as a page draws one.
+    w.app.board().set_live(old, net::now() - 35);
+    let sent: Value = w.model("/v1/usage").await;
+    assert_eq!(line(&sent), None);
+}
+
+/// No text of an error reaches a page of either side, nor the socket: each
+/// says of which kind the failure is. The reads are the workshop's own, and
+/// each error's text has a word that nothing else here has.
+#[tokio::test]
+async fn no_text_of_an_error_reaches_either_page() {
+    const WORD: &str = "zebra-crossing";
+    let dir = TestDir::new(WORD);
+    let text = dir.path().join("memory.db");
+    std::fs::write(
+        &text,
+        format!("{WORD}, and no database at all. ").repeat(90),
+    )
+    .unwrap();
+    let link = dir.path().join("link.db");
+    std::os::unix::fs::symlink(&text, &link).unwrap();
+    let gate = |script: String| workshop_sync::Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script, WORD.into()],
+    };
+    let mut used = fixture("usage.json");
+    used["at"] = json!(WORD);
+    let known = BTreeSet::from([FACTORY.to_owned()]);
+    for (memory, gate, kinds, why) in [
+        (
+            &text,
+            gate(format!("echo '{WORD}'")),
+            [FailureKind::Unreadable; 2],
+            "what is in it does not read",
+        ),
+        (
+            &link,
+            gate(format!("echo '{WORD}' >&2; exit 1")),
+            [FailureKind::NoAnswer, FailureKind::Other],
+            "the workshop&#39;s log says why",
+        ),
+        // An answer whose time is none: the error quotes it.
+        (
+            &text,
+            gate(format!("cat <<'END'\n{used}\nEND")),
+            [FailureKind::Unreadable; 2],
+            "what is in it does not read",
+        ),
+    ] {
+        // The gate's own text names the factory it was asked for.
+        let of_gate = match gate_client::industry_usage(&gate, WORD).await {
+            Err(e) => ReadError::from(e).to_string(),
+            Ok(answer) => workshop_sync::Usage::read(answer).expect_err("it does not read"),
+        };
+        let of_memory = workshop_sync::read(memory, &known).unwrap_err();
+        for said in [of_gate, of_memory.to_string()] {
+            assert!(said.contains(WORD), "{said}: it shows nothing");
+        }
+        let (w, cookie) = Workshop::at(State::UsageUnread).await;
+        let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
+        let activity = keep_activity(Arc::clone(&w.app), memory.clone());
+        let passes = [tokio::spawn(usage), tokio::spawn(activity)];
+        let got = || -> Option<[FailureKind; 2]> {
+            let usage = w.app.board().usage.lock().unwrap().failed;
+            let activity = w.app.board().activity.lock().unwrap().failed;
+            Some([usage?.kind, activity?.kind])
+        };
+        let mut found = None;
+        for _ in 0..200 {
+            found = got();
+            if found.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        passes.iter().for_each(tokio::task::JoinHandle::abort);
+        assert_eq!(found, Some(kinds));
+
+        let program = Program::start(&w).await;
+        let ours = side(w.addr, &cookie).await;
+        let theirs = side(program.addr, &program.sign_in().await).await;
+        program.stop().await;
+        for (name, page) in [("the workshop", &ours.html), ("the program", &theirs.html)] {
+            assert!(page.contains(why), "{name} does not say {why:?}: {page}");
+            assert!(page.contains("Token use is not available."), "{name}");
+            assert!(!page.contains(WORD), "{name}: {page}");
+        }
+        for path in ["/v1/usage", "/v1/activity"] {
+            let (_, headers, body) = w.call_with_headers("GET", path).await;
+            let all = format!("{headers:?} {}", String::from_utf8_lossy(&body));
+            assert!(headers.contains_key(READ_FAILED), "{all}");
+            assert!(!all.contains(WORD), "{path}: {all}");
+        }
+    }
+}
+
 /// The program stops on any tag but its own, so the tag `hello` names, the
 /// one every line of the root's `Cargo.toml` pins and the program's are one.
 #[tokio::test]
@@ -475,14 +724,31 @@ async fn what_is_not_read_or_not_there_is_a_problem() {
 struct Provider;
 
 impl Exchange for Provider {
-    fn link(&self, _: &str, state: &str) -> Result<String, String> {
+    async fn link(&self, _: &str, state: &Secret) -> Result<String, String> {
+        let state = state.expose();
         Ok(format!("https://provider.example/?state={state}"))
     }
 
     async fn person(&self, _: &str, code: &Secret) -> Result<interface_auth::Person, String> {
         match code.expose() {
-            "good" => Ok(interface_auth::Person::new(PERSON.into(), "made-up".into())),
+            "good" => Ok(interface_auth::Person::new(
+                PERSON.into(),
+                Secret::new("made-up"),
+                None,
+            )),
             _ => Err("no such code".to_owned()),
+        }
+    }
+
+    async fn sign_out(&self, _: &interface_auth::Person) -> Told {
+        Told::Done
+    }
+
+    /// No annex is served here, so no origin has a page to take a code.
+    async fn frame(&self, _: &interface_auth::Person, _: &str, _: &str) -> Framed {
+        Framed::Refused {
+            status: StatusCode::NOT_FOUND,
+            why: "no annex is served here".to_owned(),
         }
     }
 }
@@ -498,10 +764,9 @@ impl Program {
     pub(crate) async fn start(w: &Workshop) -> Program {
         let (stop, stopped) = oneshot::channel::<()>();
         let mount = Mount {
-            exchange: Provider,
+            exchange: Box::new(|_| Provider),
             bar: default_bar(),
             clock: Arc::new(|| NOW),
-            obeya: None,
         };
         let socket = w.socket.clone();
         let life = tokio::spawn(async move {
@@ -586,7 +851,22 @@ async fn side(addr: SocketAddr, cookie: &str) -> Side {
     }
 }
 
+/// The menu's entries of [`FACTORY`], each a line of the page.
+pub(crate) fn menu_links() -> [String; 2] {
+    let link = |at: &str, says: &str| {
+        format!("    <a class=\"shell-nav-btn\" href=\"/factory/{FACTORY}{at}\">{says}</a>\n")
+    };
+    [link("", FACTORY), link("/releases", "Releases")]
+}
+
 impl Side {
+    /// Takes `piece` out of the page, and says whether it was there.
+    fn cut_whole(&mut self, piece: &str) -> bool {
+        let from = self.html.find(piece);
+        from.map(|at| self.html.drain(at..at + piece.len()))
+            .is_some()
+    }
+
     /// Takes the first piece of the page from `start` to the `end` after it
     /// out, and gives it back.
     fn cut(&mut self, [start, end]: [&str; 2]) -> Option<String> {
@@ -608,12 +888,6 @@ struct Known {
     undo: fn(&mut Side, &mut Side) -> bool,
 }
 
-/// The line of the activity panel that says a read failed, with why.
-const MEMORY_FAILED: [&str; 2] = [
-    "<p class=\"usage-note\">Millwright's memory did not read: ",
-    "</p>\n",
-];
-
 /// How the program's landing page may differ from the workshop's own, by
 /// what the workshop has read. Each names the issue that mends it. A
 /// difference that is not here fails the test, and so does one here that is
@@ -621,9 +895,10 @@ const MEMORY_FAILED: [&str; 2] = [
 const KNOWN: &[Known] = &[
     Known {
         name: "Obeya's links",
-        why: "they go with the sign-in inside a frame, which the program does \
-              not serve yet, so it gives its page none",
-        mends: "tehas-app/tehas-interface#112",
+        why: "the workshop links Obeya's page beside each factory it is on \
+              for; the socket does not say which annex has a page for people, \
+              nor where it is, so the program has no link to give",
+        mends: "tehas-app/tehas-industry#3311",
         states: State::ALL,
         undo: |ours, theirs| {
             let link = ["<a href=\"http://obeya.tehas/f/acme-web/\"", "</a>"];
@@ -631,94 +906,17 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        name: "the token use was not read yet",
-        why: "the call refuses it as it refuses all that is not read, so the \
-              program says that the gate gave no answer and to upgrade it",
-        mends: "tehas-app/tehas-interface#151",
-        states: &[State::UsageUnread],
-        undo: |ours, theirs| {
-            let said = ["<p class=\"lede pad\">Token use ", "</p>"];
-            let (ours, theirs) = (ours.cut(said), theirs.cut(said));
-            ours.is_some_and(|s| s.contains("has not been read yet"))
-                && theirs.is_some_and(|s| s.contains("The gate gave no usable"))
-        },
-    },
-    Known {
-        name: "the gate is down",
-        why: "the call gives the last answer with its age, and no word that \
-              the gate gave none since, so the program's note says how old \
-              the numbers are and not that the token use is not available",
-        mends: "tehas-app/tehas-interface#151",
-        states: &[State::GateDown],
-        undo: |ours, theirs| {
-            let note = ["<p class=\"usage-note\">", "</p>\n"];
-            let (ours, theirs) = (ours.cut(note), theirs.cut(note));
-            ours.is_some_and(|s| {
-                s.contains("Token use is not available. ") && s.contains("read 10 min ago")
-            }) && theirs.is_some_and(|s| s.contains(">The last numbers, read 10 min ago.<"))
-        },
-    },
-    Known {
-        name: "millwright's memory was not read yet",
-        why: "the call refuses it as not read (503), which the program draws \
-              as a read that failed, since industry is not answering",
-        mends: "tehas-app/tehas-interface#151",
-        states: &[State::ActivityUnread],
-        undo: |ours, theirs| {
-            ours.cut(MEMORY_FAILED).is_none()
-                && theirs
-                    .cut(MEMORY_FAILED)
-                    .is_some_and(|s| s.contains("industry is not answering"))
-        },
-    },
-    Known {
-        name: "millwright's memory failed after a good read",
-        why: "the call gives the last good read alone, so the program does \
-              not say that the last one failed, nor why",
-        mends: "tehas-app/tehas-interface#151",
-        states: &[State::ActivityFailed],
-        undo: |ours, theirs| {
-            ours.cut(MEMORY_FAILED)
-                .is_some_and(|s| s.contains("it is locked"))
-                && theirs.cut(MEMORY_FAILED).is_none()
-        },
-    },
-    Known {
-        name: "why millwright's memory never read",
-        why: "the call says that it was not read, and not why, so both pages \
-              say that it failed and the program's blames industry",
-        mends: "tehas-app/tehas-interface#151",
-        states: &[State::ActivityNeverRead],
-        undo: |ours, theirs| {
-            let (ours, theirs) = (ours.cut(MEMORY_FAILED), theirs.cut(MEMORY_FAILED));
-            ours.is_some_and(|s| s.contains("it is locked"))
-                && theirs.is_some_and(|s| s.contains("industry is not answering"))
-        },
-    },
-    Known {
-        name: "what is in flight this second",
-        why: "the workshop draws it from the gate's live line; the program \
-              draws its page from the last answer alone, and has the line \
-              with the second event of the page's stream",
-        mends: "tehas-app/tehas-interface#151",
-        states: State::USAGE_NEW,
-        undo: |ours, theirs| {
-            let split = ["id=\"usage-flight\"", "</ul>"];
-            let now = ["<p class=\"usage-sub\">now, ", "</p>"];
-            let differ = ours.cut(split) != theirs.cut(split);
-            (ours.cut(now) != theirs.cut(now)) && differ
-        },
-    },
-    Known {
-        name: "a factory's own site",
-        why: "the program hands the host bridge's request on to the \
-              workshop, whose socket has no call for it yet",
+        name: "the factories in the menu",
+        why: "the program names a person the factories they may read, and the \
+              socket has no call for that question yet",
         mends: "tehas-app/tehas-interface#115",
         states: State::ALL,
         undo: |ours, theirs| {
-            let was = (ours.factory_site, theirs.factory_site);
-            theirs.factory_site = ours.factory_site;
-            was == (200, 404)
+            let links = menu_links();
+            links.iter().all(|link| ours.cut_whole(link)) && {
+                let mut left = links.iter().map(|link| theirs.cut_whole(link));
+                left.all(|there| !there)
+            }
         },
     },
 ];

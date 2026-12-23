@@ -61,7 +61,7 @@ use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::{Act, Known, Store};
+use workshop_sync::{Act, Failure, FailureKind, Known, Store};
 
 use crate::route_snapshots::{hand_off, raw, take_hand_off};
 use crate::support::{FACTORY as WEB, OFF as API, Quiet, REPO};
@@ -562,7 +562,7 @@ async fn signed_in(d: &mut Drawn) {
     app.set_status(status(full_status()));
     app.set_usage(serde_json::from_value(full_usage()).unwrap(), NOW - 20)
         .unwrap();
-    app.board().set_activity(acts());
+    app.board().set_activity(acts(), NOW - 20);
     app.obeya_with(
         ObeyaAccess::new("http://obeya.tehas".into(), "obeya-key-not-real".into())
             .with_factories([WEB.to_owned()]),
@@ -604,7 +604,10 @@ async fn signed_in(d: &mut Drawn) {
     // An origin that ends in `/` gives a ticket's link no second one.
     let slashed = Rig::of(Some(format!("http://{INDUSTRY}/")), &[WEB]).await;
     slashed.app.set_known(known());
-    slashed.app.board().set_activity(acts()[..1].to_vec());
+    slashed
+        .app
+        .board()
+        .set_activity(acts()[..1].to_vec(), NOW - 20);
     slashed
         .landing(d, "on an origin that ends in a slash")
         .await;
@@ -615,14 +618,19 @@ async fn signed_in(d: &mut Drawn) {
     }
 }
 
+/// A read that failed twenty seconds before the pages are drawn.
+fn failed(kind: FailureKind) -> Failure {
+    Failure { kind, at: NOW - 20 }
+}
+
 /// Nothing read yet, and reads that failed before one worked.
 async fn not_read(d: &mut Drawn) {
     let r = Rig::new(false).await;
     r.landing(d, "nothing read, no sign-in").await;
     r.panels(d, "not read", "/usage.json").await;
     r.app.set_known(known());
-    r.app.board().usage_failed();
-    r.app.board().activity_failed(format!("no memory: {BAD}"));
+    r.app.board().usage_failed(failed(FailureKind::NoAnswer));
+    r.app.board().activity_failed(failed(FailureKind::Other));
     r.landing(d, "every first read failed").await;
     r.page(d, "factory, nothing read", INDUSTRY, "/factory/acme-web")
         .await;
@@ -731,7 +739,7 @@ async fn token_use(d: &mut Drawn) {
         blank(json!({"behind_bytes": 1, "in_flight": [], "unreadable": 1})),
         NOW - 3 * HOUR,
     );
-    r.app.board().usage_failed();
+    r.app.board().usage_failed(failed(FailureKind::NoAnswer));
     r.panels(
         d,
         "still catching up, and the last ask failed",
@@ -812,8 +820,8 @@ async fn token_use(d: &mut Drawn) {
 async fn fewer(d: &mut Drawn) {
     let r = Rig::new(false).await;
     r.app.set_known(known());
-    r.app.board().set_activity(Vec::new());
-    r.app.board().activity_failed("locked".to_owned());
+    r.app.board().set_activity(Vec::new(), NOW - 50);
+    r.app.board().activity_failed(failed(FailureKind::Locked));
     r.landing(d, "the last reads failed").await;
 
     let r = Rig::new(false).await;

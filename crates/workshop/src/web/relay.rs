@@ -1590,11 +1590,12 @@ mod tests {
     /// relay is the Interface's file, read as the workshop serves it.
     #[test]
     fn the_pages_relay_names_the_routes_headers_as_their_owners() {
-        let served = crate::ui::assets::FILES
-            .iter()
-            .find(|a| a.path == crate::ui::assets::SHELL_RELAY_WIRE_JS)
-            .expect("shell-relay.wire.js is served");
-        let wire = std::str::from_utf8(served.bytes).unwrap();
+        use crate::ui::assets;
+        let served = |path: &str| {
+            let file = assets::FILES.iter().find(|a| a.path == path);
+            std::str::from_utf8(file.expect("it is served").bytes).unwrap()
+        };
+        let wire = served(assets::SHELL_RELAY_WIRE_JS);
         for (name, value) in [
             ("RELAY_HEADER", RELAY_HEADER),
             ("METHOD_HEADER", METHOD_HEADER),
@@ -1604,5 +1605,9 @@ mod tests {
             assert!(wire.contains(&line), "{line}");
         }
         assert!(wire.contains(&format!("const ROUTE = \"/{SEGMENT}/\";")));
+        // The person a press names, which every page writes in one way.
+        let login = settings::view::annex::LOGIN_HEADER;
+        let line = format!("export const LOGIN_HEADER = \"{login}\";");
+        assert!(served(assets::PAGE_PRESS_WIRE_JS).contains(&line), "{line}");
     }
 }

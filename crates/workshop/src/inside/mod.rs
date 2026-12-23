@@ -11,21 +11,25 @@
 //! that is no text, is not. The socket is internal: both sides come of one
 //! release, and nothing outside it may lean on these paths.
 //!
-//! No call writes anything. The chat's stream has its window here while it is
-//! held, and a ticket is read from the code host when what is kept of it is
-//! old. A sign-in whose token the code host takes no more, or whose time is
-//! over, ends with the call that finds it out. A call that is for a person, or
-//! of one factory's repository, asks first who may read it ([`who`]).
+//! No call writes anything, but for the public addresses that are passed on
+//! ([`public`]): those do what they do at the people's address. The chat's
+//! stream has its window here while it is held, and a ticket is read from the
+//! code host when what is kept of it is old. A sign-in whose token the code
+//! host takes no more, or whose time is over, ends with the call that finds
+//! it out. A call that is for a person, or of one factory's repository, asks
+//! first who may read it ([`who`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
 
+mod annexes;
 mod chat;
 mod handed;
 mod live;
 mod mill;
 mod peer;
 mod plans;
+mod public;
 mod tickets;
 mod who;
 
@@ -38,7 +42,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{any, get};
 use serde::Serialize;
 
 pub use handed::{
@@ -47,6 +51,8 @@ pub use handed::{
 };
 pub use mill::{MILL_PATH, mill_queue, serve_mill};
 pub use who::{Handles, handles_of};
+
+use workshop_sync::Failure;
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
@@ -87,6 +93,8 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/known", get(h_known))
         .route("/v1/activity", get(h_activity))
         .route("/v1/line", get(h_line))
+        .route("/v1/annexes", get(annexes::h_annexes))
+        .route("/v1/public/{*rest}", any(public::h_public))
         .route("/v1/factories", get(chat::h_factories))
         .route("/v1/f/{f}/milestones", get(plans::h_milestones))
         .route("/v1/f/{f}/releases", get(plans::h_releases))
@@ -133,6 +141,35 @@ fn unread(what: &str) -> Response {
     refuse(StatusCode::SERVICE_UNAVAILABLE, &title)
 }
 
+/// The header that says the last try of a read failed, of which kind that is
+/// and when it was ([`ui::failure`]), and never the error's text.
+const READ_FAILED: &str = "x-industry-read-failed";
+
+/// The answer of a read the workshop repeats on its own clock: `last`, the
+/// last that went well, with the seconds since in `Age`, or that there is
+/// none yet; and with either, that the last try failed. Where there is no good
+/// read and no failure either, it was not tried yet.
+fn reading(what: &str, last: Option<(Response, i64)>, failed: Option<Failure>) -> Response {
+    let mut r = match last {
+        Some((mut r, age)) => {
+            r.headers_mut().insert(header::AGE, HeaderValue::from(age));
+            r
+        }
+        None => {
+            let title = format!("There is no good read of {what} yet.");
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            site::problem(status, ui::NOT_READ_YET, &title).map(Body::new)
+        }
+    };
+    if let Some(f) = failed {
+        let said = HeaderValue::try_from(ui::failure(f).header());
+        // An empty object still says that it failed.
+        let said = said.unwrap_or(HeaderValue::from_static("{}"));
+        r.headers_mut().insert(READ_FAILED, said);
+    }
+    r
+}
+
 /// The start: the versions, where people come in, the factories and the code
 /// host. Without a sign-in there is no landing site to name, which only a
 /// test's server lacks.
@@ -150,6 +187,7 @@ async fn h_hello(State(s): State<Arc<Inside>>) -> Response {
         factories,
         milestones: s.app.milestone_factories(),
         adapter: ui::code_host(),
+        proxies: Vec::new(),
     })
 }
 
@@ -187,9 +225,8 @@ fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin>
         sites.push((own, Factory { factory }));
     }
     for annex in app.view_annexes.get().into_iter().flat_map(|(on, _)| on) {
-        let label = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+        let site = app.view_site(annex);
         let annex = annex.clone();
-        let site = settings::dashboard_origin(landing, &label);
         sites.push((site, AnnexView { annex }));
     }
     sites
@@ -221,18 +258,26 @@ async fn h_status(State(s): State<Arc<Inside>>) -> Response {
 /// The gate's last answer of the token use, without `first_error`: its text
 /// can come from any line of the records, and no page draws it. The rows of
 /// each person are in it, as the panel is worked out from them, so what a
-/// page may show of them is the program's to filter. `Age` says how many
-/// seconds ago the workshop read it, which the panel tells the person.
+/// page may show of them is the program's to filter. Beside it goes the last
+/// line of seconds, while it is new enough to draw, so that a page has its
+/// graph before its stream begins.
 async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
-    s.app.usage_view(|panel, _| match panel {
-        Panel::Read { usage, age, .. } => {
-            let mut usage = usage.answer().clone();
-            usage.first_error = None;
-            let mut r = answer(&usage);
-            r.headers_mut().insert(header::AGE, HeaderValue::from(*age));
-            r
-        }
-        Panel::Unread | Panel::Unavailable => unread("The token use"),
+    s.app.usage_view(|panel, kept| {
+        let last = match panel {
+            Panel::Read {
+                usage, age, live, ..
+            } => {
+                let mut usage = usage.answer().clone();
+                usage.first_error = None;
+                let sent = ui::UsageSent {
+                    answer: &usage,
+                    live_line: *live,
+                };
+                Some((answer(&sent), *age))
+            }
+            Panel::Unread | Panel::Unavailable => None,
+        };
+        reading("the token use", last, kept.failed)
     })
 }
 
@@ -243,11 +288,12 @@ async fn h_known(State(s): State<Arc<Inside>>) -> Response {
 
 /// What millwright did, of the last read that worked.
 async fn h_activity(State(s): State<Arc<Inside>>) -> Response {
-    let kept = ui::activity(&lock(&s.app.board().activity));
-    match kept.acts {
-        Some(acts) => answer(&acts),
-        None => unread("Millwright's activity"),
-    }
+    let kept = lock(&s.app.board().activity).clone();
+    let now = s.app.drawing_at();
+    let age = kept.last.as_ref().map(|(_, at)| now.saturating_sub(*at));
+    let acts = ui::activity(&kept).acts;
+    let last = acts.zip(age).map(|(acts, age)| (answer(&acts), age.max(0)));
+    reading("millwright's activity", last, kept.failed)
 }
 
 /// The line's table, worked out now from the status's records.

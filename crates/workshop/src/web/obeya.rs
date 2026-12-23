@@ -1852,7 +1852,7 @@ impl App {
             return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
         };
         let kept = lock(&self.board.activity);
-        let Some(acts) = &kept.acts else {
+        let Some((acts, _)) = &kept.last else {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The millwright's actions have not been read yet.",

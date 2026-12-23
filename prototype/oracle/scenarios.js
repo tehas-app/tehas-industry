@@ -169,12 +169,12 @@ scenario("the releases are read only, and Releases leads to them", async (p, che
   check("it has no presses", p.all("main button").length === 0);
 });
 
-scenario("the room's stub names Obeya's room, and Room leads to it", async (p, check) => {
+scenario("the room's stub names the room, and Room leads to it", async (p, check) => {
   await byNav(p, check, "/", "Room", "/room");
-  await p.find("main h2", "Obeya's room");
+  await p.find("main h2", "Room");
   check("it says the room is not available, plain", !!p.byText(".room-stub p", "not available"));
-  const a = p.byText("main a", "Open Obeya's prototype");
-  check("it links Obeya's prototype", !!a && a.href === "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html");
+  const a = p.byText("main a", "Open a prototype");
+  check("it links a prototype", !!a && a.href === "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html");
   check("it holds nothing of the room", p.all(".room-stub button, .room-stub form, .room-stub textarea").length === 0);
 });
 

@@ -98,13 +98,7 @@ impl App {
             let at = P_VIEW_PAGE
                 .replace("{part}", &frame.annex)
                 .replace("{view}", &frame.view);
-            let on: Vec<&str> = self
-                .board
-                .tabs
-                .keys()
-                .map(String::as_str)
-                .filter(|f| self.annex_on_for(&frame.annex, f))
-                .collect();
+            let on = self.annex_factories(&frame.annex);
             let several = on.len() > 1;
             for f in on {
                 let label = if several {
@@ -121,6 +115,17 @@ impl App {
             }
         }
         out
+    }
+
+    /// The factories annex `annex` is on for ([`App::annex_on_for`]), by
+    /// name. None for an annex whose door is shut.
+    pub(crate) fn annex_factories(&self, annex: &str) -> Vec<&str> {
+        self.board
+            .tabs
+            .keys()
+            .map(String::as_str)
+            .filter(|f| self.annex_on_for(annex, f))
+            .collect()
     }
 
     /// Whether annex `annex` is on for factory `f`: a factory this
