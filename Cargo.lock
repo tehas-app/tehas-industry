@@ -1243,6 +1243,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "listenfd"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b87bc54a4629b4294d0b3ef041b64c40c611097a677d9dc07b2c67739fe39dba"
+dependencies = [
+ "libc",
+ "uuid",
+ "winapi",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2264,6 +2275,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-interface-auth"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "axum",
+ "base64",
+ "bytes",
+ "http-body-util",
+ "ring",
+ "serde_json",
+ "sha2",
+ "tehas-interface-pages",
+ "tehas-interface-routes",
+ "tehas-interface-server",
+ "tower-service",
+]
+
+[[package]]
+name = "tehas-interface-inside"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tehas-interface-model",
+ "tokio",
+ "tower-service",
+]
+
+[[package]]
 name = "tehas-interface-model"
 version = "2.3.0-alpha.6"
 source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
@@ -2283,7 +2328,64 @@ dependencies = [
  "serde",
  "serde_json",
  "tehas-interface-model",
+ "tehas-interface-routes",
  "tehas-interface-site",
+]
+
+[[package]]
+name = "tehas-interface-program"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "axum",
+ "base64",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "sha2",
+ "tehas-interface-auth",
+ "tehas-interface-inside",
+ "tehas-interface-model",
+ "tehas-interface-pages",
+ "tehas-interface-routes",
+ "tehas-interface-server",
+ "tehas-interface-views",
+ "tokio",
+ "tower-service",
+]
+
+[[package]]
+name = "tehas-interface-routes"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tehas-interface-server"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "axum",
+ "base64",
+ "bytes",
+ "flate2",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ring",
+ "serde_json",
+ "sha2",
+ "tehas-interface-pages",
+ "tehas-interface-routes",
+ "tehas-interface-site",
+ "tokio",
+ "tower-service",
 ]
 
 [[package]]
@@ -2295,6 +2397,22 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tehas-interface-views"
+version = "2.3.0-alpha.6"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.6#c255691f90b9ae256e722cf91650ecc7f84a677a"
+dependencies = [
+ "axum",
+ "bytes",
+ "http-body-util",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "unicode-general-category",
 ]
 
 [[package]]
@@ -2690,6 +2808,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
+name = "winapi"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
+dependencies = [
+ "winapi-i686-pc-windows-gnu",
+ "winapi-x86_64-pc-windows-gnu",
+]
+
+[[package]]
+name = "winapi-i686-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
+name = "winapi-x86_64-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+
+[[package]]
 name = "windows-core"
 version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2878,6 +3018,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "listenfd",
  "mcp",
  "millwright",
  "model-client",
@@ -2896,8 +3037,10 @@ dependencies = [
  "sha2",
  "site",
  "tehas-adapter-api",
+ "tehas-interface-auth",
  "tehas-interface-model",
  "tehas-interface-pages",
+ "tehas-interface-program",
  "tehas-ports",
  "testing",
  "tokio",

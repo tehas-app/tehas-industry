@@ -140,7 +140,7 @@ pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
 
 /// A std mutex's guard, poison or not: every value behind one here is whole
 /// between statements.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -177,7 +177,7 @@ impl ViewListAnnexes {
     /// No annex to ask, and the view sites of `annexes` served, each
     /// pinned at its tag, with no settings clone.
     #[cfg(test)]
-    fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
+    pub(crate) fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
         ViewListAnnexes(
             Vec::new(),
             annexes.iter().map(|(a, _)| (*a).to_owned()).collect(),
@@ -426,7 +426,7 @@ pub struct App {
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
-    auth: OnceLock<SignedIn>,
+    pub(crate) auth: OnceLock<SignedIn>,
     /// The client id the sign-in's link names, once boot read it: what
     /// the sign-in starts and finishes with (I-P15b).
     sign_in: OnceLock<SignIn>,
@@ -472,7 +472,7 @@ pub struct App {
     /// at boot, and the settings clone's pins, read at serve time (#2528).
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
-    view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    pub(crate) view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
@@ -501,7 +501,7 @@ pub struct App {
     /// factory), within the last `MESSAGE_WINDOW`.
     sent: Mutex<BTreeMap<(String, String), VecDeque<i64>>>,
     /// The token panel's reads as the pages draw them.
-    drawn: ui::Kept,
+    pub(crate) drawn: ui::Kept,
     /// The moment the landing and factory pages are drawn at when a test
     /// names one ([`App::draw_at`]), else the clock's.
     drawn_at: OnceLock<i64>,
@@ -2345,7 +2345,7 @@ impl App {
     }
 
     /// The moment a page's ages are counted from.
-    fn drawing_at(&self) -> i64 {
+    pub(crate) fn drawing_at(&self) -> i64 {
         self.drawn_at.get().copied().unwrap_or_else(now)
     }
 
@@ -4197,14 +4197,14 @@ impl App {
 
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
-    fn landing_site(&self) -> Option<String> {
+    pub(crate) fn landing_site(&self) -> Option<String> {
         self.auth.get().map(|a| a.sites.site(false))
     }
 
     /// The chat's own site, once the sign-in is set up and while the
     /// landing origin names one apart from itself (`Sites::site(true)`
     /// answers the landing origin when it does not).
-    fn chat_site(&self) -> Option<String> {
+    pub(crate) fn chat_site(&self) -> Option<String> {
         let sites = &self.auth.get()?.sites;
         let chat = sites.site(true);
         (chat != sites.site(false)).then_some(chat)
@@ -6663,7 +6663,7 @@ where
 
 /// A message of the ticket chat with its files, base64 in JSON: the files'
 /// bytes and a third more, and room for the text.
-const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
+pub(crate) const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
 
 async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
 where
