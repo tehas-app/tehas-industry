@@ -811,11 +811,7 @@ const REFUSED_NAMES: [&str; 4] = [
 /// matched, and nothing after it. The load refuses the factory for any,
 /// and so does the push ([`instance_env`](crate::view::instance_env)).
 pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
-    let plain: String = text
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '"' | '\r'))
-        .collect();
-    let plain = plain.replace("\\\n", "");
+    let plain = plain_text(text);
     let mut names: std::collections::BTreeSet<&str> = plain
         .match_indices(UPSTREAM)
         .map(|(at, _)| {
@@ -843,6 +839,16 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
             format!("{name} is industry's to write {why}, never a factory's own; take it out")
         })
         .collect()
+}
+
+/// `text` without quotes, backslash newlines and carriage returns, so that a
+/// name in it reads the same however it is spelled.
+pub(crate) fn plain_text(text: &str) -> String {
+    let plain: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\r'))
+        .collect();
+    plain.replace("\\\n", "")
 }
 
 /// The sha256 of a certificate's subject public key, the whole DER of its

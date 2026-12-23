@@ -18,8 +18,9 @@ The sources:
   tehas-factory (revision 13) with its floating and history files: one
   operator per factory, no plugin image and no base image.
 - plugin spec 1.10, `docs/specs/2026-11-23-plugins-management.md` in
-  tehas. Its parts 1, 2 and 4 stand (the cap, the off list, what
-  industry reads); its part 3, the shared base image, is replaced by
+  tehas. Its parts 1 and 4 stand (the cap, what industry reads); its
+  part 2, the off list, is not used, as a factory's settings name its own
+  plugins (#3224); its part 3, the shared base image, is replaced by
   plugin spec v2; its part 5 is this page, moved here as that part said
   it would when industry wrote it.
 - the owner's decisions in 1.10 (2026-11-23) and the plugins lead's
@@ -102,9 +103,8 @@ ceiling = "view menu history record keep model:2000000"
 - The list's pull request is the person's review of what is offered
   and of its ceiling. The page's record is the person's yes for what
   runs where ("The record").
-- Adding a plugin to the list turns it on nowhere: it reaches every
-  factory off and ungranted. That is safe because a listed plugin with
-  no grants runs nothing and is no failure (1.10, part 2).
+- Adding a plugin to the list turns it on nowhere: it reaches no
+  factory until it is on for one (#3224).
 - Moving a pin is a pull request of its own, as any settings change.
   What it does on each factory follows from the record and the
   factory's own growth rule ("Growth waits for the admin" below).
@@ -133,14 +133,14 @@ is the review.
 Industry writes, as it writes every setting, through `factory create`
 and `factory upgrade`:
 
-- `TEHAS_PLUGINS`: the whole available list. Industry ships all; each
-  factory turns on its own (1.10, decision 3).
-- `TEHAS_PLUGINS_OFF`: the list minus what that factory turns on
-  (1.10, part 2, kept by tehas-factory#3313).
+- `TEHAS_PLUGINS`: the plugins that are on for that factory (#3224). A
+  factory's settings name its own plugins. With none on, no plugin line is
+  written. One that is turned off is out of the line at the next push, and
+  the factory's next `tehas update` removes its files, its view and its
+  menu entry.
 - `TEHAS_PLUGIN_GRANTS_<NAME>`, for each plugin whose grants are on
   the record: the commit, then the words of the grant record in force
-  at that commit ("In force" under "The record" below). The line
-  stays while the plugin is off, as in 1.10.
+  at that commit ("In force" under "The record" below).
 - `TEHAS_PLUGIN_ORIGINS_<NAME>`, for each plugin with an origin on the
   record: the origins of the origin record in force at the commit the
   grants line names, space separated (plugin spec v2, 5.1). With no
@@ -161,7 +161,7 @@ on.
 
 `industry settings check` refuses, before anything is pushed:
 
-- a list longer than the factory's `TEHAS_PLUGINS_MAX` (a positive whole
+- more plugins on than the factory's `TEHAS_PLUGINS_MAX` (a positive whole
   number of at most 9 digits, 42 when unset, refused for the factory's
   own reasons); the page warns before it pushes too, so the cap comes as
   no surprise;
@@ -432,7 +432,7 @@ page:
 | What | When | What happens |
 | --- | --- | --- |
 | A malformed `[[plugin]]` entry | settings load | every command stops, naming the entry and the key, never a value (rule 2) |
-| A list over the factory's `TEHAS_PLUGINS_MAX`; a word or number over the ceiling; a refused or revoked pin; a third-party plugin on with no approval at the exact bytes | `industry settings check`, before the push | the push stops, naming the factory and the reason; the page shows the same reason |
+| More plugins on than the factory's `TEHAS_PLUGINS_MAX`; a word or number over the ceiling; a refused or revoked pin; a third-party plugin on with no approval at the exact bytes | `industry settings check`, before the push | the push stops, naming the factory and the reason; the page shows the same reason |
 | A candidate list that fails its checks | fetch | the accepted state is unchanged, nothing is forwarded, and `industry status` warns naming the check |
 | A revoked pin | the check, and the factory's own rule | the push refuses; the page says revoked with the list's reason |
 | The vendored kit's words, or a factory's `tehas api`, lack `plugin-fleet` or `plugin-list` | the push (held to the kit's `api/features.txt`) and the gate (reading the live `tehas api`) | managed: without `plugin-fleet` in the kit's words the push writes no plugin line, and without it in the factory's `tehas api` the gate refuses the approval naming the word; without `plugin-list` no list is handed over |
@@ -502,7 +502,7 @@ At the interfaces, on the ports' fakes; each a module of its crate's
 | --- | --- |
 | The list's rules; a malformed entry stops every command | `crates/settings`, unit tests |
 | The check: the cap, the ceiling, a revoked pin, a missing approval, a hand-written line refused | `crates/settings`, the check's tests |
-| The push: lines made from list and record, a grants line kept while off, an origins line only from origin records, nothing else changed | `crates/settings`, beside `view/push.rs` |
+| The push: lines made from list and record, only of the plugins that are on for the factory, an origins line only from origin records, nothing else changed | `crates/settings`, beside `view/push.rs` |
 | A pin move: no growth writes a grant carry and an origin carry, each narrowed to what is asked, and moves the lines; growth keeps the old commit until the admin's yes; a word taken back while a move waits is written at both commits and never comes back; a third-party carry waits for the code approval | the store's module and the push's tests |
 | The approval word hands over the code record and a third-party plugin is not turned on before it | `crates/gate-client` and the factory seam |
 | A factory listing exactly the vendored kit's words is managed and gets no plugin line and no approval; every word of `NEEDED` is in the vendored `api/features.txt` | `crates/factory-api`, the loop, the push and the gate |

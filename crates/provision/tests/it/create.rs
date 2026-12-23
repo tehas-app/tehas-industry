@@ -7109,10 +7109,17 @@ fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
     let said = r.unwrap();
     let off = "plugins off on acme-web: review, floorplan; one is on once its [[plugin]] entry in industry.toml names acme-web under factories";
     assert_eq!(said.last().map(String::as_str), Some(off), "{said:#?}");
-    assert!(Dirs::instance_env_pushed(&fake).contains("TEHAS_PLUGINS_OFF=\"review floorplan\""));
-    let (_, r) = create_held_to(&d, &s, None);
+    // Its own settings name its own plugins.
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.contains("TEHAS_PLUGINS=\"notes="), "{env}");
+    for other in ["review", "floorplan", "TEHAS_PLUGINS_OFF"] {
+        assert!(!env.contains(other), "{env}");
+    }
+    let (fake, r) = create_held_to(&d, &s, None);
     let said = r.unwrap();
     assert!(!said.iter().any(|l| l.contains("plugins off")), "{said:#?}");
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_PLUGIN"), "{env}");
 }
 
 /// A plugin's version is held to its commit before a create touches or asks

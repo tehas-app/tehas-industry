@@ -206,7 +206,7 @@ pub struct Pushed<'a> {
     pub slice_containers: Option<u32>,
     /// The plugin lines from industry's list, by what is on for the factory
     /// ([`Settings::plugin_lines`](crate::Settings::plugin_lines)):
-    /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, and a grants and origins
+    /// `TEHAS_PLUGINS`, and a grants and origins
     /// line per plugin that has them. Each value is one word or more,
     /// so the block writes them quoted: tehas reads the file as shell.
     pub plugins: &'a [(String, String)],
