@@ -4198,7 +4198,19 @@ pub fn create<R: Runner>(
         // touched.
         None,
         say,
-    )
+    )?;
+    // Last, once the factory stands: what a person can still turn on there.
+    if let Some(f) = settings.factories.get(name)
+        && let Some((_, off)) = plugin_push(settings, f, &runner.kit_words())?
+            .iter()
+            .find(|(n, _)| n == "TEHAS_PLUGINS_OFF")
+    {
+        say(&format!(
+            "plugins off on {name}: {}; one is on once its [[plugin]] entry in industry.toml names {name} under factories",
+            off.replace(' ', ", ")
+        ));
+    }
+    Ok(())
 }
 
 /// The plugin lines the push writes into factory `f`'s `instance.env`
@@ -4215,13 +4227,12 @@ pub fn create<R: Runner>(
 pub fn plugin_push(
     settings: &settings::Settings,
     f: &settings::Factory,
-    state: &settings::PluginState,
     words: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
     if !words.contains(&factory_api::PLUGIN_FLEET) {
         return Ok(Vec::new());
     }
-    settings.plugin_lines(f, state)
+    settings.plugin_lines(f, &settings.plugin_state(&f.name))
 }
 
 /// The adapter upstream a push gives a factory on its path (#1773, #2634):
@@ -5224,14 +5235,12 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
-    // The record's store read joins the edge when the page (#1759)
-    // writes records: until then every listed plugin goes off and
-    // ungranted, as the spec says a listed plugin reaches every factory
-    // of the plugin fleet. The push is held to the vendored kit's words,
-    // as to its settings rules, not to the live factory's `tehas api`:
+    // The settings hold the yes (#3232): a listed plugin is on only where
+    // its entry names the factory. The push is held to the vendored kit's
+    // words, as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
     let words = runner.kit_words();
-    let plugin_lines = plugin_push(settings, f, &settings::PluginState::default(), &words)?;
+    let plugin_lines = plugin_push(settings, f, &words)?;
     // The upstream, held to the same words: with the word open and no
     // upstream to give, the create stops here, before anything is asked or
     // touched (AGENTS.md rule 2). The pair goes only to a factory whose tag

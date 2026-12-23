@@ -1640,7 +1640,11 @@ impl Dirs {
     }
 
     fn with(&self, source: settings::Source) -> settings::Settings {
-        let mut s = common::loaded();
+        self.over(common::loaded(), source)
+    }
+
+    /// `s` as [`Dirs::with`] sets it: what only the loader sets stays.
+    fn over(&self, mut s: settings::Settings, source: settings::Source) -> settings::Settings {
         s.models = Default::default();
         s.refused = Default::default();
         s.backend = settings::Backend::Incus {
@@ -6734,6 +6738,42 @@ fn create_held_to(
     *fake.words.borrow_mut() = words;
     let r = run_create(&fake, d, s);
     (fake, r)
+}
+
+/// A new factory has every listed plugin off unless its entry names the
+/// factory, and the create ends with the ones that are off (#3232). With the fleet word closed
+/// the push writes no plugin line, and nothing is said of one.
+#[test]
+fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
+    let d = Dirs::new();
+    let plugin = |name: &str, yes: &str| {
+        format!(
+            "\n[[plugin]]\nname = {name:?}\nrepo = \"https://example.org/{name}\"\ncommit = \"{}\"\nceiling = \"view\"\n{yes}",
+            "0".repeat(40)
+        )
+    };
+    let listed = [
+        plugin("review", ""),
+        plugin("floorplan", "grants = \"view\"\n"),
+        plugin("notes", "grants = \"view\"\nfactories = [\"acme-web\"]\n"),
+    ]
+    .concat();
+    let s = d.over(
+        common::loaded_with(&listed),
+        settings::Source::Release {
+            repo: "tehas-app/tehas-factory".to_owned(),
+        },
+    );
+    let mut open = factory_api::kit_words();
+    open.push(factory_api::PLUGIN_FLEET);
+    let (fake, r) = create_held_to(&d, &s, Some(open));
+    let said = r.unwrap();
+    let off = "plugins off on acme-web: review, floorplan; one is on once its [[plugin]] entry in industry.toml names acme-web under factories";
+    assert_eq!(said.last().map(String::as_str), Some(off), "{said:#?}");
+    assert!(Dirs::instance_env_pushed(&fake).contains("TEHAS_PLUGINS_OFF=\"review floorplan\""));
+    let (_, r) = create_held_to(&d, &s, None);
+    let said = r.unwrap();
+    assert!(!said.iter().any(|l| l.contains("plugins off")), "{said:#?}");
 }
 
 /// The line that ran `tehas setup`, with its arguments.

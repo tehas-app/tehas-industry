@@ -6,6 +6,12 @@ plugin platform, and the first of its plugin-page track: #1758 (the
 list), #1759 (the page) and #1760 (the record and the push) build from
 this page.
 
+Changed on 2026-12-23 (#3232): the settings hold a person's yes, in place
+of the record store. A `[[plugin]]` entry gains `version`, `grants` and
+`factories`, and the push reads what is on, and with which grants, from
+the entry. "The record" below, and what the other parts say of it, is set
+aside and not built. Handing a code approval to a factory goes with it.
+
 The sources:
 
 - plugin spec v2, `docs/specs/2026-11-25-plugins-2.0.0-operator.md` in
