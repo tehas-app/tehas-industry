@@ -488,8 +488,8 @@ async fn wake<B: Backend>(backend: &B, name: &str, say: &mut impl FnMut(&str)) {
 /// check that `tehas limit`, which the dispatcher obeys, still holds
 /// nothing, then wait, for at most [`STATUS_FOR`] and reading every
 /// [`STATUS_EVERY`], for a status written at or after `at` that shows no
-/// limit. The loop goes by the status, so a factory whose status still
-/// shows the drain gets no limit however its limit reads
+/// limit. The loop asks for the limit itself, but takes a factory with no
+/// fresh status for down, so the undrain is confirmed only by a poll
 /// (tehas-app/tehas-industry#3197). Nothing is cleared here: a drain or a
 /// person's hold placed meanwhile is kept, and said. With no such status
 /// in time it fails, naming the dispatch timer and the poll to ask.
@@ -544,7 +544,7 @@ async fn settle<B: Backend>(
         let waited = tokio::time::Instant::now() - began;
         if waited >= STATUS_FOR {
             return Err(format!(
-                "`tehas limit` shows no hold, but {why} after {}, and the loop goes by the status, so the undrain is not confirmed: {}",
+                "`tehas limit` shows no hold, but {why} after {}, so the undrain is not confirmed: {}",
                 minutes(waited),
                 no_poll()
             ));
@@ -1404,7 +1404,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        let apps = create::FactoryApp::of(runner, settings, f, &all)
+            .map_err(|e| Stop::Failed(e.into()))?;
         let words = runner.kit_words();
         // The three credential calls of the gateway road, with the other
         // pre-bump checks and before every write. A refusal at any of the
@@ -1467,7 +1468,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let login = crate::releases::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
+            let login =
+                crate::releases::road_gate(runner, &f.repo).map_err(|e| Stop::Failed(e.into()))?;
             // The login is the fifth line of a push to a release that reads
             // it, the one the machine runs or the one it will follow: one of
             // a shape the line refuses stops the upgrade here, not in the
@@ -1503,8 +1505,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // The release is read as a stranger through the child host
             // the runner opens: no token travels, and the fetch reads, it
             // does not mint.
-            create::fetch_release(runner, release_repo, tag.unwrap_or(&f.tag), &made, say)
-                .map_err(Stop::Failed)?;
+            let mut once = crate::releases::FirstReads::once(runner);
+            create::fetch_release(
+                runner,
+                release_repo,
+                tag.unwrap_or(&f.tag),
+                &made,
+                &mut once,
+                say,
+            )
+            .map_err(Stop::Failed)?;
             (Some(guard), Some(made))
         } else {
             (None, None)
@@ -1527,7 +1537,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // the install takes the answer.
     let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        Some(create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?)
+        Some(
+            create::FactoryApp::of(runner, settings, f, &all)
+                .map_err(|e| Stop::Failed(e.into()))?,
+        )
     } else {
         None
     };
@@ -1950,7 +1963,7 @@ async fn move_at<R: Runner, B: Backend>(
             let was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
-                app.id,
+                create::ActingApp::for_move(app.id, from.as_deref(), to),
                 apps.millwright.as_deref(),
                 tokens,
                 &models,
@@ -2098,7 +2111,21 @@ async fn move_at<R: Runner, B: Backend>(
             // nothing to send. The repository the settings loaded and
             // checked with every other value, not a second, lenient read
             // of the file.
-            crate::releases::prepare_labels(runner, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+            // From the table of the release the factory now runs, which may
+            // name labels the pin's does not (tehas-app/tehas-industry#3186):
+            // the one this run fetched and checked before the bump.
+            let table = match (source, pre.and_then(|p| p.dir.as_deref())) {
+                (_, Some(dir)) => create::release_labels(dir, to),
+                (settings::Source::Checkout { .. }, None) => {
+                    Ok(crate::releases::pinned_labels().to_owned())
+                }
+                (settings::Source::Release { .. }, None) => Err(format!(
+                    "{name}: the upgrade holds no release of {to} to read its labels from"
+                )),
+            }
+            .map_err(|e| format!("{e}{stays}"))?;
+            crate::releases::prepare_labels(runner, &f.repo, &table)
+                .map_err(|e| format!("{e}{stays}"))?;
             // Pinned by the factory's own command, as its user, before the
             // undrain: a cycle after it counts a person's ready label.
             let ids = match pre.and_then(|p| p.ids) {

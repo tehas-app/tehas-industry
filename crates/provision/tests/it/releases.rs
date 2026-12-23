@@ -15,7 +15,7 @@ use provision::releases::{
     Proof, ROAD_GRANTS, ROAD_SCOPE, app_facts, archive_source, child_credentials,
     child_credentials_of, code_hosts, commit_of, download_release, download_release_as,
     files_actor, label_rows, label_rows_at, mint_of, release_files_as, release_files_if_any,
-    resolve_ref, shown_to_stranger, stranger_site,
+    release_rows, resolve_ref, shown_to_stranger, stranger_site,
 };
 use sha2::Digest;
 use std::path::Path;
@@ -156,7 +156,9 @@ fn a_draft_release_is_no_release() {
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
     assert_eq!(release_files_if_any(&site, "acme/w", "v1.0.0"), Ok(None));
     let dir = TestDir::new("provision-draft");
-    let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir).unwrap_err();
+    let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("not found"), "{e}");
 }
 
@@ -172,7 +174,9 @@ fn a_disk_that_will_not_take_a_file_is_said_as_itself() {
     // The part file's name is taken by a folder, so it cannot be made.
     std::fs::create_dir(dir.join("tehas.tar.gz.part")).unwrap();
     let names = ["tehas.tar.gz".to_owned()];
-    let e = download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap_err();
+    let e = download_release(&site, "acme/w", "v1.0.0", &names, &dir)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("tehas.tar.gz.part: "), "{e}");
     assert!(!e.contains("does not read"), "{e}");
     assert!(!dir.join("tehas.tar.gz").exists());
@@ -517,6 +521,41 @@ fn a_row_that_cannot_be_read_ends_the_pass_with_its_name() {
     }
 }
 
+/// A release's table is read for what `ensure_mark` takes: every row of
+/// the pinned table, and a row whose port word this copy of the ports does
+/// not know, which a release newer than the pin may add, with its colour
+/// and text. A row that cannot be read ends the read with its line
+/// (tehas-app/tehas-industry#3186).
+#[test]
+fn a_releases_table_reads_a_row_of_a_word_the_ports_do_not_know() {
+    let table = include_str!("../../../../vendor/tehas/host/labels.tsv");
+    let whole = label_rows().expect("the vendored table reads whole");
+    let newer = format!("{table}tehas:waiting\tfbca04\tTehas: waits\tState::Waiting\n");
+    let rows = release_rows(&newer).expect("a word the ports do not know reads");
+    assert_eq!(rows.len(), whole.len() + 1);
+    for (row, spec) in whole.iter().zip(&rows) {
+        assert_eq!(row.name, spec.name.as_str());
+    }
+    let last = rows.last().unwrap();
+    assert_eq!(last.name.as_str(), "tehas:waiting");
+    assert_eq!(last.colour.as_ref().map(|c| c.as_str()), Some("fbca04"));
+    assert_eq!(last.about.as_deref(), Some("Tehas: waits"));
+    let bare = release_rows("tehas:bare\t\t\tState::Bare\n").unwrap();
+    assert_eq!(
+        (bare[0].colour.is_none(), bare[0].about.is_none()),
+        (true, true)
+    );
+    for (broken, says) in [
+        ("web\tfbca04\tAbout it", "3 columns"),
+        ("\tfbca04\tAbout it\tState::Waiting", "names no label"),
+        ("web\tyellow\tAbout it\tState::Waiting", "no colour"),
+    ] {
+        let e = release_rows(&format!("{table}{broken}\n")).unwrap_err();
+        assert!(e.contains("line "), "the refusal says its line: {e}");
+        assert!(e.contains(says), "{e}");
+    }
+}
+
 // --- The reads of the asking: resolve, archive, download, eye, token ----------
 const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
@@ -559,7 +598,8 @@ fn pull(site: &Arc<dyn Site>, what: &str, to: &Path) -> Result<(), String> {
 /// The release file `t.tgz` of `acme/w`, asked anonymously, landed in `dir`.
 fn pull_file(site: &Arc<dyn Site>, dir: &Path) -> Result<(), String> {
     let names = ["t.tgz".to_owned()];
-    download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)
+    download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)?;
+    Ok(())
 }
 
 /// One read, one eye: the eye that answered the asking rides every later call.
@@ -655,6 +695,52 @@ fn a_leg_that_dies_leaves_no_part_file_behind() {
     let site = faulty(CodeHostOp::Archive, Fault::Unreachable, &world);
     pull(&site, commit.as_str(), &dir.join("s.tgz")).unwrap_err();
     assert!(!dir.join("s.tgz").exists() && !dir.join("s.tgz.part").exists());
+}
+
+/// A read stopped by a spent budget says whose budget it is and until
+/// when, and that the command can be run again then: as a stranger, the
+/// code host's budget for reads without a token from this host's address,
+/// which everything there shares; with the files token, the adapter's
+/// app's. The port's own line says only "until later"
+/// (tehas-app/tehas-industry#3198).
+#[test]
+fn a_spent_budget_names_whose_it_is_and_until_when() {
+    let world = release_world(false);
+    let spent = || Fault::Spent {
+        pool: tehas_ports::Pool::Calls,
+        until: tehas_ports::At::new(1_797_948_540),
+    };
+    let site: Arc<dyn Site> =
+        Arc::new(Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Facts), spent()));
+    let e = shown_to_stranger(&site, "acme/w").unwrap_err().to_string();
+    assert_eq!(
+        e,
+        "the release repository acme/w: the code host's budget for reads without a token \
+         from this host's address, which every program on the address shares, is spent until \
+         2026-12-22T14:09:00Z: the read changed nothing, and the command can be run again then"
+    );
+    let site = faulty(CodeHostOp::Release, spent(), &world);
+    let e = release_files_as(&site, Actor::Anonymous, "acme/w", "v1.0.0")
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("the release v1.0.0 of acme/w: "), "{e}");
+    assert!(e.contains("without a token"), "{e}");
+    assert!(e.contains("until 2026-12-22T14:09:00Z"), "{e}");
+    let e = release_files_as(&site, Actor::Ours(Scope::Files), "acme/w", "v1.0.0")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(
+            "the budget of the adapter's app for these reads is spent until 2026-12-22T14:09:00Z"
+        ),
+        "{e}"
+    );
+    assert!(!e.contains("without a token"), "{e}");
+    let dir = TestDir::new("provision-spent");
+    let site = faulty(CodeHostOp::Download, spent(), &world);
+    let e = pull_file(&site, &dir).unwrap_err();
+    assert!(e.contains("the command can be run again then"), "{e}");
+    assert!(!e.contains("until later"), "{e}");
 }
 
 /// Where the git of [`told_by`] writes the `GIT_` variables it was given.

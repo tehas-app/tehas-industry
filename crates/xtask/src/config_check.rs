@@ -272,6 +272,8 @@ fn pushed_form(
         &settings::view::Pushed {
             models: &models,
             app_id,
+            // The name the factory's tag reads, as the install writes it.
+            adapter_app_id: provision::create::takes_adapter_app_id(&f.tag),
             // The millwright line and the fifth line were both looked up
             // as App facts through the built-in client: the lookups are
             // cut, so the render writes neither, as the install and the
@@ -503,6 +505,12 @@ mod tests {
         assert_eq!(named.factories["acme-web"].tag, "v2.0.0-rc.1");
         assert_eq!(env(&named, &open()).unwrap(), plain);
         named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        // A tag past tehas 2.2's rename reads the app under its new name,
+        // and the render names it so as the install does; nothing else of
+        // the plain render changes (tehas-app/tehas-industry#3181).
+        const OLD_LINE: &str = "\nTEHAS_GITHUB_APP_ID=1\n";
+        assert!(plain.contains(OLD_LINE), "{plain}");
+        let plain = plain.replace(OLD_LINE, "\nTEHAS_ADAPTER_APP_ID=1\n");
         // The closed kit renders the on-path factory plain: a named
         // listener and no client files change nothing the render writes,
         // no refusal and no line.
