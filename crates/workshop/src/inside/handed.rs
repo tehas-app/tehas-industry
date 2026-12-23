@@ -126,8 +126,43 @@ mod tests {
         assert_eq!(of("7", "0", Some("")).unwrap(), [""; 0]);
     }
 
-    /// Set where the test below runs itself with descriptors handed over.
+    /// Set where a test below runs itself with descriptors handed over: the
+    /// user it asks the socket for.
     const CHILD: &str = "INSIDE_HANDED_CHILD";
+
+    /// Runs the test `me` of this module again as systemd starts a service:
+    /// `listener` on descriptor 4, `third` of the shell on 3, called
+    /// `named`, and [`CHILD`] for `user`. Gives back whether it passed, and
+    /// all it said. It has 20 seconds: one that takes a wrong socket, or one
+    /// it should refuse, may wait on it for ever.
+    fn again(
+        me: &str,
+        listener: UnixListener,
+        third: &str,
+        named: &str,
+        user: &str,
+    ) -> (bool, String) {
+        let out = std::process::Command::new("timeout")
+            .args(["-k", "1", "20", "sh", "-c"])
+            .arg(format!(
+                "exec 4<&0 3<{third} </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
+                 exec \"$0\" --exact \"$1\" --nocapture"
+            ))
+            .arg(std::env::current_exe().unwrap())
+            .arg(format!("inside::handed::tests::{me}"))
+            .env("LISTEN_FDS", "2")
+            .env("LISTEN_FDNAMES", named)
+            .env(CHILD, user)
+            .stdin(std::os::fd::OwnedFd::from(listener))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        let ran = said.contains("1 passed");
+        (
+            out.status.success() && ran,
+            format!("{}: {said}", out.status),
+        )
+    }
 
     /// This process's descriptor `fd` is open, and closes on an exec.
     fn marked(fd: u32) -> Option<bool> {
@@ -143,12 +178,10 @@ mod tests {
     #[test]
     fn the_socket_is_taken_by_its_name_and_kept_from_children() {
         use std::io::Read as _;
-        use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
-        use std::process::Command;
 
+        let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
         if std::env::var_os(CHILD).is_some() {
-            let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
             assert_eq!((marked(3), marked(4)), (Some(false), Some(false)));
             let got = program_socket(&own.name).unwrap().expect("the socket");
             assert_eq!(got.uid, own.uid.as_raw());
@@ -160,26 +193,42 @@ mod tests {
         let path = dir.path().join("ui.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let mut asks = UnixStream::connect(&path).unwrap();
-        let me = "inside::handed::tests::the_socket_is_taken_by_its_name_and_kept_from_children";
-        let out = Command::new("sh")
-            .arg("-c")
-            .arg(
-                "exec 4<&0 3</dev/null </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
-                 exec \"$0\" --exact \"$1\" --nocapture",
-            )
-            .arg(std::env::current_exe().unwrap())
-            .arg(me)
-            .env("LISTEN_FDS", "2")
-            .env("LISTEN_FDNAMES", format!("other:{PROGRAM_SOCKET}"))
-            .env(CHILD, "1")
-            .stdin(OwnedFd::from(listener))
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{said}");
-        assert!(said.contains("1 passed"), "{said}");
+        let limit = std::time::Duration::from_secs(20);
+        asks.set_read_timeout(Some(limit)).unwrap();
+        let me = "the_socket_is_taken_by_its_name_and_kept_from_children";
+        let named = format!("other:{PROGRAM_SOCKET}");
+        let (passed, said) = again(me, listener, "/dev/null", &named, &own.name);
+        assert!(passed, "{said}");
         // Taken in and let go by the child, not left waiting.
         assert_eq!(asks.read(&mut [0]).unwrap(), 0);
+    }
+
+    /// Root is on every machine, and no machine has the last user.
+    #[test]
+    fn a_socket_for_root_or_nobody_and_two_of_one_name_are_refused() {
+        if let Ok(user) = std::env::var(CHILD) {
+            match program_socket(&user) {
+                Ok(got) => println!("taken for uid {:?}", got.map(|s| s.uid)),
+                Err(why) => println!("refused: {why}"),
+            }
+            return;
+        }
+        let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
+        let one = format!("other:{PROGRAM_SOCKET}");
+        let two = format!("{PROGRAM_SOCKET}:{PROGRAM_SOCKET}");
+        for (third, named, user, why) in [
+            ("/dev/null", &one, "root", "the user \"root\" is root"),
+            ("/dev/null", &one, "no-such-user-here", "no user here"),
+            ("&4", &two, &own.name, "two descriptors are called \"ui\""),
+        ] {
+            let dir = testing::TestDir::new("inside-refused");
+            let listener = UnixListener::bind(dir.path().join("ui.sock")).unwrap();
+            let me = "a_socket_for_root_or_nobody_and_two_of_one_name_are_refused";
+            let (passed, said) = again(me, listener, third, named, user);
+            assert!(passed, "{said}");
+            let refused = said.lines().find(|l| l.contains("refused: "));
+            assert!(refused.is_some_and(|l| l.contains(why)), "{said}");
+        }
     }
 
     #[test]

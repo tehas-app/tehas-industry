@@ -657,15 +657,35 @@ async fn without_chat_is_78() {
 }
 
 /// The program's socket is for its user alone: handed one on a machine that
-/// has no such user, the workshop does not start, and says why.
+/// has no such user, the workshop does not start, and says why. On a machine
+/// that has it, as every host with the program, it starts and refuses the
+/// test, which is another user; there the unit tests of `inside::handed` hold
+/// that such a socket is refused, and nothing holds the exit code.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
-    let user = nix::unistd::User::from_name(workshop::PROGRAM_USER).unwrap();
-    assert!(user.is_none(), "this machine has the program's user");
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
-    let (mut c, _) = s.handed(&s.secrets(), workshop::PROGRAM_SOCKET, "$$");
-    let out = c.output().await.unwrap();
+    let secrets = s.secrets();
+    let handed = || s.handed(&secrets, workshop::PROGRAM_SOCKET, "$$");
+    let user = nix::unistd::User::from_name(workshop::PROGRAM_USER).unwrap();
+    if user.is_some() {
+        let served = s.serve_by(|| handed().0).await;
+        let path = s.d.path().join("handed.sock");
+        let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+        let mut got = Vec::new();
+        let end = tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut got);
+        let end = tokio::time::timeout(Duration::from_secs(10), end).await;
+        // An end or a reset: either way nothing was said.
+        let _ = end.expect("the connection is closed");
+        assert_eq!(got, b"");
+        let said = served.stop().await;
+        assert!(said.contains("the program's socket: refused uid"), "{said}");
+        return;
+    }
+    let (mut c, _) = handed();
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await;
+    let out = out.expect("it runs, with no user to answer").unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{said}");
     assert!(said.contains("no user here"), "{said}");
