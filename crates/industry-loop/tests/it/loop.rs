@@ -282,7 +282,6 @@ fn settings_with(
                     alerts: settings::Alerts::default(),
                     repo: "acme/web".to_owned(),
                     domain: None,
-                    remanufacture: settings::Remanufacture::default(),
                     om_outbox: None,
                     sandbox: None,
                     adapter_spki: Vec::new(),

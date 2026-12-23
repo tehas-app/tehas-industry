@@ -114,11 +114,6 @@
 //! ssh_keys = ["ssh-ed25519 AAAA... name"] # may log in as the factory's user:
 //!                        # sshd, keys only, that user only. These public keys
 //!                        # are all of its authorized_keys
-//!
-//! [remanufacture]        # optional; how `industry remanufacture count`
-//! depth = 2              # splits the product into modules: a module is a
-//!                        # directory this many levels deep, 1 to 6, 2 by
-//!                        # default (crates/x, src)
 //! ```
 //!
 //! The front proxy's part of `industry.toml` is optional for every other
@@ -2129,8 +2124,6 @@ pub struct Factory {
     /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one. Its shape
     /// is the factory's to check.
     pub domain: Option<String>,
-    /// How `industry remanufacture count` splits its product into modules.
-    pub remanufacture: Remanufacture,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
     /// Its own `[adapter]`: the GitHub App it acts as in place of
@@ -2193,24 +2186,6 @@ impl FactoryAdapter {
 
 /// The largest `wip` a factory may set.
 pub(crate) const WIP_MAX: u32 = 100;
-
-/// A factory's `[remanufacture]` (issue #658, part 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Remanufacture {
-    /// A module is a directory this many levels deep, or the directory of a
-    /// file that sits less deep.
-    pub depth: u8,
-}
-
-/// The deepest module directory a factory may set.
-pub(crate) const REMANUFACTURE_DEPTH_MAX: u8 = 6;
-
-impl Default for Remanufacture {
-    /// Two levels: `crates/x` in a workspace, `src` in a single crate.
-    fn default() -> Self {
-        Self { depth: 2 }
-    }
-}
 
 /// A factory's `[release]`: the files that carry the project's version, and
 /// the one line in each that holds it.
@@ -2377,6 +2352,11 @@ const IGNORED_TAIL: &str =
 /// the settings repository may still read the key.
 const IGNORED_TAIL_2_0: &str =
     "take it out of the settings repository once no host that shares it runs industry 2.0.x";
+
+/// The end of the note of each key 2.3 removed: a 2.2.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_2: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.2.x";
 
 /// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
 /// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
@@ -2857,7 +2837,11 @@ struct FactoryFile {
     workshop: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
-    remanufacture: Option<RemanufactureFile>,
+    /// 2.2's `[remanufacture]`, `depth` (#3127). Deprecated: ignored
+    /// through 2.x, for removal in v3.0.
+    #[serde(rename = "remanufacture")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_remanufacture: Gone,
     /// The night guard's patrol of the factory's product, `product`.
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2886,7 +2870,14 @@ struct AdapterOriginFile {
 }
 
 /// `FactoryFile`'s ignored keys.
-const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY, IGNORED_TAIL)];
+const FACTORY_FILE_GONE: [Ignored; 2] = [
+    ("[patrol]", PATROL_WHY, IGNORED_TAIL),
+    (
+        "[remanufacture]",
+        "2.3 has no remanufacture",
+        IGNORED_TAIL_2_2,
+    ),
+];
 
 /// A factory's `[om]` as written: the tehas-om outbox its field reports
 /// come from (spec `2026-11-21-om-intake.md`).
@@ -2910,13 +2901,6 @@ struct FactorySandboxFile {
 struct FactoryAdapterFile {
     app_id: u64,
     slug: String,
-}
-
-/// A factory's `[remanufacture]` as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RemanufactureFile {
-    depth: Option<u8>,
 }
 
 /// A factory's `[release]` as written; [`release_of`] checks it.
@@ -5700,16 +5684,6 @@ fn factory(
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
     let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| !d.is_empty());
-    let remanufacture = match file.remanufacture.and_then(|r| r.depth) {
-        None => Remanufacture::default(),
-        Some(depth) if (1..=REMANUFACTURE_DEPTH_MAX).contains(&depth) => Remanufacture { depth },
-        Some(depth) => {
-            problems.push(format!(
-                "{at}/factory.toml: remanufacture depth {depth} is not 1 to {REMANUFACTURE_DEPTH_MAX}"
-            ));
-            Remanufacture::default()
-        }
-    };
     let (app_file, carried) = carried_adapter(
         &format!("{at}/factory.toml"),
         file.adapter,
@@ -5785,7 +5759,6 @@ fn factory(
         alerts,
         repo,
         domain,
-        remanufacture,
         models: fmodels,
         app,
         om_outbox,

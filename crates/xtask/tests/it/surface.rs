@@ -2,7 +2,9 @@
 //! is the list industry 2.0 released, never written again; every name on
 //! it is in the code or has its line in `api/surface-2.1-departures.txt`,
 //! which names, by hand, each 2.0 name 2.1 removes and the issue that
-//! removes it; no departure is in the code; and the list of the line this
+//! removes it, or in `api/surface-2.3-departures.txt`, which names each
+//! name of 2.2's list 2.3 removes (#3127), and every name of that list is
+//! in the code or there; no departure is in the code; and the list of the line this
 //! tree is on, `api/surface-2.3.txt` here, is what `cargo xtask surface`
 //! writes. The test also fails when a name on
 //! the surface is also in `retired.names`, and when an entry of the
@@ -30,6 +32,13 @@ const FROZEN_SHA256: &str = "10dc30746434540a37d04475ebd05093634545ea27d306ccd45
 
 /// The 2.0 names 2.1 removes, each with its issue, written by hand.
 const DEPARTURES: &str = "api/surface-2.1-departures.txt";
+
+/// The names of 2.2's list 2.3 removes, each with its issue, written by
+/// hand (#3127).
+const DEPARTURES_2_3: &str = "api/surface-2.3-departures.txt";
+
+/// Each departures file with the list whose names it takes out.
+const LEFT: [(&str, &str); 2] = [(DEPARTURES, FROZEN), (DEPARTURES_2_3, FILE_2_2)];
 
 /// The surface the code has, read once for every test here.
 fn found() -> &'static Surface {
@@ -62,30 +71,41 @@ fn listed() -> String {
     read(listed_file())
 }
 
-/// The departures file's lines, each name with its issue: `<name>`, a tab,
+/// A departures file's lines, each name with its issue: `<name>`, a tab,
 /// `#<number>`. Lines that are empty or start with `#` are its words.
-fn departures(text: &str) -> Result<BTreeMap<String, String>, String> {
+fn departures(file: &str, text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
         let Some((name, issue)) = line.split_once('\t') else {
-            return Err(format!("{DEPARTURES}:{}: no tab: {line:?}", n + 1));
+            return Err(format!("{file}:{}: no tab: {line:?}", n + 1));
         };
         let number = issue.strip_prefix('#').unwrap_or("");
         if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!("{DEPARTURES}:{}: {issue:?} is no issue", n + 1));
+            return Err(format!("{file}:{}: {issue:?} is no issue", n + 1));
         }
         if out.insert(name.to_owned(), issue.to_owned()).is_some() {
-            return Err(format!("{DEPARTURES}:{}: {name} twice", n + 1));
+            return Err(format!("{file}:{}: {name} twice", n + 1));
         }
     }
     Ok(out)
 }
 
-fn departed() -> BTreeMap<String, String> {
-    departures(&read(DEPARTURES)).unwrap_or_else(|e| panic!("{e}"))
+fn departed(file: &str) -> BTreeMap<String, String> {
+    departures(file, &read(file)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The names of `list` that are neither in the code nor in one of the
+/// departures files `files`.
+fn gone(list: &str, files: &[&str]) -> Vec<String> {
+    let departed: BTreeSet<String> = files.iter().flat_map(|f| departed(f).into_keys()).collect();
+    names(&read(list))
+        .difference(&found().names)
+        .filter(|n| !departed.contains(*n))
+        .cloned()
+        .collect()
 }
 
 /// The 2.0 list is the one 2.0 released, byte for byte: rule 1 holds
@@ -100,23 +120,31 @@ fn the_2_0_list_is_as_released() {
     );
 }
 
-/// Rule 1: every name 2.0 released is in the code, or 2.1 removes it by a
-/// line in the departures file. Nothing else leaves the list.
+/// Rule 1: every name 2.0 released is in the code, or 2.1 or 2.3 removes
+/// it by a line in its departures file. Nothing else leaves the list.
 #[test]
 fn no_public_name_is_gone() {
-    let departed = departed();
-    let gone: Vec<String> = names(&read(FROZEN))
-        .difference(&found().names)
-        .filter(|n| !departed.contains_key(*n))
-        .cloned()
-        .collect();
+    let gone = gone(FROZEN, &[DEPARTURES, DEPARTURES_2_3]);
     assert!(
         gone.is_empty(),
         "public names of 2.0 gone from the code, a breaking change:\n{}\n\
          A released name leaves only in the next major release, or by its \
-         line in {DEPARTURES} with the issue that removes it, as \
+         line in {DEPARTURES_2_3} with the issue that removes it, as \
          docs/contract.md says; such a removal runs cargo xtask surface and \
          adds the name to retired.names",
+        gone.join("\n")
+    );
+}
+
+/// Rule 1 over 2.2's list: a name 2.2 has is in the code, or 2.3 removes
+/// it by its line. A name 2.1 or 2.2 added is on no other list.
+#[test]
+fn no_public_name_of_2_2_is_gone() {
+    let gone = gone(FILE_2_2, &[DEPARTURES_2_3]);
+    assert!(
+        gone.is_empty(),
+        "public names of 2.2 gone from the code, with no line in \
+         {DEPARTURES_2_3}:\n{}",
         gone.join("\n")
     );
 }
@@ -125,29 +153,33 @@ fn no_public_name_is_gone() {
 /// still found is a departure that did not happen, or one that came back.
 #[test]
 fn no_departure_is_in_the_code() {
-    let back: Vec<String> = departed()
-        .into_keys()
-        .filter(|n| found().names.contains(n))
-        .collect();
-    assert!(
-        back.is_empty(),
-        "names in {DEPARTURES} that the code still has: {back:?}"
-    );
+    for (file, _) in LEFT {
+        let back: Vec<String> = departed(file)
+            .into_keys()
+            .filter(|n| found().names.contains(n))
+            .collect();
+        assert!(
+            back.is_empty(),
+            "names in {file} that the code still has: {back:?}"
+        );
+    }
 }
 
-/// Each departure is a name 2.0 released: the file cannot list a name that
+/// Each departure is a name of the list its file takes from: the file cannot list a name that
 /// was never public, which would hide a removal of nothing.
 #[test]
 fn each_departure_is_a_released_name() {
-    let frozen = names(&read(FROZEN));
-    let stray: Vec<String> = departed()
-        .into_keys()
-        .filter(|n| !frozen.contains(n))
-        .collect();
-    assert!(
-        stray.is_empty(),
-        "names in {DEPARTURES} that {FROZEN} does not hold: {stray:?}"
-    );
+    for (file, list) in LEFT {
+        let held = names(&read(list));
+        let stray: Vec<String> = departed(file)
+            .into_keys()
+            .filter(|n| !held.contains(n))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "names in {file} that {list} does not hold: {stray:?}"
+        );
+    }
 }
 
 /// The departures file's own form: a line with no tab, an issue that is
@@ -155,7 +187,7 @@ fn each_departure_is_a_released_name() {
 #[test]
 fn a_departure_line_needs_its_tab_and_its_issue() {
     assert_eq!(
-        departures("# words\n\nsection industry.toml [x]\t#12\n")
+        departures(DEPARTURES, "# words\n\nsection industry.toml [x]\t#12\n")
             .unwrap()
             .into_iter()
             .collect::<Vec<_>>(),
@@ -167,7 +199,7 @@ fn a_departure_line_needs_its_tab_and_its_issue() {
         "section industry.toml [x]\t#\n",
         "section industry.toml [x]\t#1\nsection industry.toml [x]\t#2\n",
     ] {
-        assert!(departures(bad).is_err(), "{bad:?} taken");
+        assert!(departures(DEPARTURES, bad).is_err(), "{bad:?} taken");
     }
 }
 
@@ -245,6 +277,8 @@ fn the_header_names_its_line_its_tool_and_its_law() {
         "the law is not named: {made}"
     );
     assert!(made.ends_with("command industry\n"), "{made}");
+    assert!(!made.contains(DEPARTURES_2_3), "2.2 has none: {made}");
+    assert!(text("2.3", &one).contains(DEPARTURES_2_3));
     // The 2.1 line's header is unchanged: its file stands as 2.1 wrote it.
     let first = read(FILE_2_1).lines().next().unwrap_or_default().to_owned();
     assert_eq!(

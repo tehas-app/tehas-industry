@@ -688,10 +688,6 @@ say clear the skill millwright-improve
 exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-improve [stream, within 1800s, limit 1710s]
 say push the skill millwright-improve
 push tree as millwright /opt/industry/skills/millwright-improve workshop:/home/millwright/.pi/agent/skills/
-say clear the skill millwright-remanufacture
-exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-remanufacture [stream, within 1800s, limit 1710s]
-say push the skill millwright-remanufacture
-push tree as millwright /opt/industry/skills/millwright-remanufacture workshop:/home/millwright/.pi/agent/skills/
 say clear the skill millwright-shape
 exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills millwright-shape [stream, within 1800s, limit 1710s]
 say push the skill millwright-shape

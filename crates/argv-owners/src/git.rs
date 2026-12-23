@@ -1,11 +1,9 @@
 //! git's argv, in one place (IND-G5, #1978).
 //!
 //! A caller that runs git asks this to write the words: the program, then
-//! the arguments. A caller whose git is a setting (remanufacture's, which a
-//! test points at a fake) hands the program it was given
-//! to [`with_program`], and its setting falls back to [`PROGRAM`].
+//! the arguments.
 
-/// The git program a caller runs when nothing names another.
+/// The git program every caller runs.
 pub const PROGRAM: &str = "git";
 
 /// `git <args>`: the words of a git command, the program first, so a
@@ -17,21 +15,14 @@ pub fn argv<'a, W: ?Sized>(args: &[&'a W]) -> Vec<&'a W>
 where
     str: AsRef<W>,
 {
-    with_program(PROGRAM.as_ref(), args)
-}
-
-/// `<program> <args>`: the words of a git command run as `program`, a git
-/// the caller was given in place of [`PROGRAM`]. The words are text or
-/// `OsStr`, as [`argv`]'s are.
-pub fn with_program<'a, W: ?Sized>(program: &'a W, args: &[&'a W]) -> Vec<&'a W> {
-    let mut words = vec![program];
+    let mut words = vec![PROGRAM.as_ref()];
     words.extend_from_slice(args);
     words
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PROGRAM, argv, with_program};
+    use super::{PROGRAM, argv};
     use std::ffi::OsStr;
 
     #[test]
@@ -132,13 +123,12 @@ mod tests {
         );
     }
 
-    // The three crates that had no path to the owner before it moved here
-    // (#1978): millwright's read of a checkout's commit and remanufacture's
-    // reads of a clone, each pinned byte for byte to what it spelled before
-    // it asked this module.
+    // A crate that had no path to the owner before it moved here (#1978):
+    // millwright's read of a checkout's commit, pinned byte for byte to
+    // what it spelled before it asked this module.
 
     #[test]
-    fn the_program_a_setting_falls_back_to_is_git() {
+    fn the_program_is_git() {
         assert_eq!(PROGRAM, "git");
         assert_eq!(argv::<str>(&[]), [PROGRAM]);
     }
@@ -163,31 +153,5 @@ mod tests {
         let words = argv(&[OsStr::new("-C"), dir, OsStr::new("rev-parse")]);
         assert_eq!(words[2].as_bytes(), b"/scripts-\xff");
         assert_eq!(words.len(), 4);
-    }
-
-    #[test]
-    fn the_remanufacture_reads_keep_their_words() {
-        let dir = OsStr::new("/clone");
-        for program in [PROGRAM, "/fake/git"] {
-            let program = OsStr::new(program);
-            assert_eq!(
-                with_program(
-                    program,
-                    &[
-                        OsStr::new("-C"),
-                        dir,
-                        OsStr::new("rev-parse"),
-                        OsStr::new("--is-shallow-repository")
-                    ]
-                ),
-                [
-                    program,
-                    OsStr::new("-C"),
-                    dir,
-                    OsStr::new("rev-parse"),
-                    OsStr::new("--is-shallow-repository")
-                ],
-            );
-        }
     }
 }

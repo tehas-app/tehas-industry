@@ -2363,7 +2363,6 @@ impl Dirs {
                 alerts: settings::Alerts::default(),
                 repo: "acme/a".to_owned(),
                 domain: None,
-                remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),

@@ -7,7 +7,8 @@
 //! line writes it. The list of 2.0,
 //! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
 //! written again; `api/surface-2.1-departures.txt` names, by hand, each of
-//! its names 2.1 removes (#2263). It reads them
+//! its names 2.1 removes (#2263), and `api/surface-2.3-departures.txt` each
+//! name of 2.2's list 2.3 removes (#3127). It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -101,6 +102,13 @@ const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 /// line the file describes, the rest names the tool that writes the file
 /// and the law that checks it.
 fn header(minor: &str) -> String {
+    let law = match minor {
+        "2.1" | "2.2" => "from the code without its line in api/surface-2.1-departures.txt.",
+        _ => {
+            "from the code without its line in api/surface-2.1-departures.txt or in\n\
+             # api/surface-2.3-departures.txt."
+        }
+    };
     format!(
         "\
 # The public surface of industry {minor}: one name per line, its kind first.
@@ -108,7 +116,7 @@ fn header(minor: &str) -> String {
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when this file is not
 # what the generator writes, and when a name of api/surface-2.0.txt is gone
-# from the code without its line in api/surface-2.1-departures.txt.
+# {law}
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 "

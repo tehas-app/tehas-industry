@@ -1,6 +1,6 @@
 //! The one way this workspace takes a lock on a file: an `flock`. By
 //! default it is refused rather than queued, as the loop, the archive, the
-//! history, the millwright, om and the remanufacture send take theirs
+//! history, the millwright and om take theirs
 //! ([`lock_as`]); a [`Lock`] says otherwise where a caller needs it to.
 
 use std::fs::{self, File, OpenOptions, TryLockError};

@@ -173,6 +173,21 @@ fn wizard_removed() -> ExitCode {
     ExitCode::from(EX_FAILED)
 }
 
+/// What `industry remanufacture` answers, whatever follows it: 2.3 removed
+/// it (#3127), and a script or a person that still runs it learns why it
+/// fails. Deprecated: this answer is for removal in v3.0, when the command
+/// is unknown as any other.
+const REMANUFACTURE_REMOVED: &str = "remanufacture: removed in industry 2.3, and nothing was \
+    read or written; it is to come back as a plugin (docs/contract.md, \"Remanufacture is \
+    removed\")";
+
+/// `industry remanufacture`: [`REMANUFACTURE_REMOVED`] and a failure.
+/// Deprecated: for removal in v3.0.
+fn remanufacture_removed() -> ExitCode {
+    say(REMANUFACTURE_REMOVED);
+    ExitCode::from(EX_FAILED)
+}
+
 /// `annex apply [<name>]` on a host init set up: run as root, without
 /// `--repo`. The name goes on as given: `main.rs` takes it or refuses it
 /// with the registry's sentence.
@@ -1334,6 +1349,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "wizard" if rest.first().map(String::as_str) == Some("create") => {
             return Some(wizard_removed());
         }
+        "remanufacture" => return Some(remanufacture_removed()),
         "annex" => return annex(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
@@ -1396,6 +1412,32 @@ mod tests {
             assert_eq!(said, [WIZARD_REMOVED], "{args:?}");
         }
         assert!(WIZARD_REMOVED.contains("removed in industry 2.1"));
+    }
+
+    /// The removed remanufacture answers in one line that it was removed,
+    /// and fails, with 2.2's words, with others or with none. Deprecated:
+    /// for removal in v3.0.
+    #[test]
+    fn remanufacture_says_it_was_removed_and_fails() {
+        for args in [
+            &["remanufacture"][..],
+            &["remanufacture", "count", "a", "--repo", "r", "--clone", "c"],
+            &["remanufacture", "sent", "a", "m", "1", "--state", "s"],
+            &["remanufacture", "anything", "--else"],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = main(&args);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", Some(ExitCode::from(EX_FAILED))),
+                "{args:?}"
+            );
+            assert_eq!(said, [REMANUFACTURE_REMOVED], "{args:?}");
+        }
+        assert!(REMANUFACTURE_REMOVED.contains("removed in industry 2.3"));
+        assert!(!REMANUFACTURE_REMOVED.contains('\n'), "one line");
     }
 
     /// `run` on the host as root sees it, init's answers kept, and what it

@@ -22,7 +22,6 @@ members = [
     "crates/provision",
     "crates/queue",
     "crates/redact",
-    "crates/remanufacture",
     "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
