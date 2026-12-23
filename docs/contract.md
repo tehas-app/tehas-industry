@@ -4268,8 +4268,9 @@ Remanufacture leaves industry and is to come back as a plugin before 3.0
 surface (tehas-app/tehas-industry#3127), an exception to the add only rule
 by the owner's decision of 2026-12-20, as the ticket wizard was in 2.1; the
 rest of the 2.x surface stays add only. The skill
-`millwright-remanufacture`, which was never on the list, goes with it: the
-next `industry workshop create` takes it out of the workshop's container.
+`millwright-remanufacture`, which was never on the list, goes with it:
+`industry workshop create`, which an upgrade runs, takes the one an earlier
+release put there out of the workshop's container.
 
 The 13 departures: `command industry remanufacture`, `command industry
 remanufacture count` and `command industry remanufacture sent`; `flag

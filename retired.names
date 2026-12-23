@@ -1953,13 +1953,13 @@ annex::name_refused	#3223
 
 # Remanufacture is removed: its crate, its two commands, its skill, its
 # setting's types and bound, its exit status and the form of git's words it
-# alone asked for. The command's first word and the setting's name stay off
-# this list: 2.3 answers the one that it was removed and loads the other
-# ignored, with a note.
+# alone asked for. The command's first word, the setting's name and the
+# skill's stay off this list: 2.3 answers the first that it was removed, loads
+# the second ignored, with a note, and clears the third from the workshop's
+# container.
 remanufacture::	#3127
 remanufacture count	#3127
 remanufacture sent	#3127
-millwright-remanufacture	#3127
 crates/remanufacture	#3127
 \bremanufacture_count\b	#3127
 \bremanufacture_sent\b	#3127
