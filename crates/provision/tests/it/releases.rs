@@ -156,7 +156,9 @@ fn a_draft_release_is_no_release() {
     let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
     assert_eq!(release_files_if_any(&site, "acme/w", "v1.0.0"), Ok(None));
     let dir = TestDir::new("provision-draft");
-    let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir).unwrap_err();
+    let e = download_release(&site, "acme/w", "v1.0.0", &[], &dir)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("not found"), "{e}");
 }
 
@@ -172,7 +174,9 @@ fn a_disk_that_will_not_take_a_file_is_said_as_itself() {
     // The part file's name is taken by a folder, so it cannot be made.
     std::fs::create_dir(dir.join("tehas.tar.gz.part")).unwrap();
     let names = ["tehas.tar.gz".to_owned()];
-    let e = download_release(&site, "acme/w", "v1.0.0", &names, &dir).unwrap_err();
+    let e = download_release(&site, "acme/w", "v1.0.0", &names, &dir)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("tehas.tar.gz.part: "), "{e}");
     assert!(!e.contains("does not read"), "{e}");
     assert!(!dir.join("tehas.tar.gz").exists());
@@ -594,7 +598,8 @@ fn pull(site: &Arc<dyn Site>, what: &str, to: &Path) -> Result<(), String> {
 /// The release file `t.tgz` of `acme/w`, asked anonymously, landed in `dir`.
 fn pull_file(site: &Arc<dyn Site>, dir: &Path) -> Result<(), String> {
     let names = ["t.tgz".to_owned()];
-    download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)
+    download_release_as(site, Actor::Anonymous, "acme/w", "v1.0.0", &names, dir)?;
+    Ok(())
 }
 
 /// One read, one eye: the eye that answered the asking rides every later call.
@@ -707,7 +712,7 @@ fn a_spent_budget_names_whose_it_is_and_until_when() {
     };
     let site: Arc<dyn Site> =
         Arc::new(Faulty::new(FakeSite::new(&world)).on(Op::CodeHost(CodeHostOp::Facts), spent()));
-    let e = shown_to_stranger(&site, "acme/w").unwrap_err();
+    let e = shown_to_stranger(&site, "acme/w").unwrap_err().to_string();
     assert_eq!(
         e,
         "the release repository acme/w: the code host's budget for reads without a token \
@@ -715,11 +720,15 @@ fn a_spent_budget_names_whose_it_is_and_until_when() {
          2026-12-22T14:09:00Z: the read changed nothing, and the command can be run again then"
     );
     let site = faulty(CodeHostOp::Release, spent(), &world);
-    let e = release_files_as(&site, Actor::Anonymous, "acme/w", "v1.0.0").unwrap_err();
+    let e = release_files_as(&site, Actor::Anonymous, "acme/w", "v1.0.0")
+        .unwrap_err()
+        .to_string();
     assert!(e.starts_with("the release v1.0.0 of acme/w: "), "{e}");
     assert!(e.contains("without a token"), "{e}");
     assert!(e.contains("until 2026-12-22T14:09:00Z"), "{e}");
-    let e = release_files_as(&site, Actor::Ours(Scope::Files), "acme/w", "v1.0.0").unwrap_err();
+    let e = release_files_as(&site, Actor::Ours(Scope::Files), "acme/w", "v1.0.0")
+        .unwrap_err()
+        .to_string();
     assert!(
         e.contains(
             "the budget of the adapter's app for these reads is spent until 2026-12-22T14:09:00Z"

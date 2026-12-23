@@ -41,6 +41,7 @@ use crate::machines::{
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Owner, Presence, ProgramName, PutFile,
     Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
+use crate::releases::{FirstReads, Unanswered};
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -427,6 +428,12 @@ pub trait Runner {
             "{repo}: the adapter host of the release the pin names answers no credential call of this program yet"
         ))
     }
+    /// [`Runner::credentials`] with the cause its host names beside a failed
+    /// call. A runner whose port names none keeps this.
+    fn road_port(&self, repo: &str) -> Result<Box<dyn crate::releases::RoadPort>, String> {
+        let port = self.credentials(repo)?;
+        Ok(Box::new(crate::releases::Causeless(port)))
+    }
     /// The site tehas's release of `repo` is read through, and which eye
     /// of it answered: production asks through the child host of the
     /// pinned adapter release for that one repository. A repository the
@@ -441,7 +448,7 @@ pub trait Runner {
     fn release_site(
         &self,
         repo: &str,
-    ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), String> {
+    ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), Unanswered> {
         crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
 
@@ -618,6 +625,10 @@ impl Runner for OnProject {
         System.credentials(repo)
     }
 
+    fn road_port(&self, repo: &str) -> Result<Box<dyn crate::releases::RoadPort>, String> {
+        System.road_port(repo)
+    }
+
     fn labels_site(&self, repo: &str) -> Result<std::sync::Arc<dyn tehas_ports::Site>, String> {
         System.labels_site(repo)
     }
@@ -648,8 +659,13 @@ impl Runner for System {
     /// from port-site, so the create names the command that makes them
     /// stand instead of claiming they stand.
     fn credentials(&self, repo: &str) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        Ok(self.road_port(repo)?)
+    }
+
+    fn road_port(&self, repo: &str) -> Result<Box<dyn crate::releases::RoadPort>, String> {
         let adapter = crate::releases::vetted_entry().map_err(|e| format!("{repo}: {e}"))?;
-        port_site::sites::Sites::open_credentials(repo, &adapter)
+        let port = port_site::sites::Sites::open_credentials(repo, &adapter)?;
+        Ok(Box::new(port))
     }
 
     /// The site of `repo`s row, opened over the rows socket of the
@@ -1976,7 +1992,7 @@ impl FactoryApp {
         s: &settings::Settings,
         f: &settings::Factory,
         tokens: &str,
-    ) -> Result<FactoryApp, String> {
+    ) -> Result<FactoryApp, Unanswered> {
         let id = settings::app_id(s)?;
         if f.app.is_none() {
             let road = upstream_push(s, f, &r.kit_words(), &f.tag).is_ok_and(|pair| pair.is_some());
@@ -2026,7 +2042,8 @@ impl FactoryApp {
                 "{}: the key of the factory's app in its secrets is industry's key: put the \
                  key of the app its settings name, the two of one app",
                 f.name
-            ));
+            )
+            .into());
         }
         if app.id == industry.id {
             return Err(format!(
@@ -2034,7 +2051,8 @@ impl FactoryApp {
                  its own: put the slug and the key of one adapter's app of its own, or name \
                  no app and run as industry",
                 f.name, app.id
-            ));
+            )
+            .into());
         }
         // Any other key is told apart by the site alone: it is asked as the
         // app the settings name, with the key the secrets hold.
@@ -5329,13 +5347,21 @@ pub fn install<R: Runner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
+    // A create's reads of the code host, up to the release below, all come
+    // before its first change on the machine: a failure that passes is asked
+    // again. An upgrade's install runs after the drain and asks once.
+    let mut reads = if upgrade {
+        FirstReads::once(runner)
+    } else {
+        FirstReads::of_a_create(runner)
+    };
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
     let borrowed;
     let apps = match apps {
         Some(a) => a,
         None => {
-            borrowed = FactoryApp::of(runner, settings, f, &all_tokens)?;
+            borrowed = reads.ask(say, || FactoryApp::of(runner, settings, f, &all_tokens))?;
             &borrowed
         }
     };
@@ -5357,7 +5383,7 @@ pub fn install<R: Runner>(
         // create says the thing to do instead: this command writes
         // nothing of the three, sudo industry init --units-only does.
         None if upstream.is_some() => Some(
-            crate::releases::road_gate(runner, &f.repo).map_err(|e| {
+            reads.ask(say, || crate::releases::road_gate(runner, &f.repo)).map_err(|e| {
                 match e.strip_prefix(port_site::sites::UNITS) {
                     Some(rest) => format!(
                         "{rest}. Make the row and the units stand with sudo industry init --units-only, then run the command again."
@@ -5664,7 +5690,7 @@ pub fn install<R: Runner>(
             } else {
                 std::fs::create_dir(&work_dir)
                     .map_err(|e| format!("{}: {e}", work_dir.display()))?;
-                fetch_release(runner, release_repo, &f.tag, &work_dir, say)?;
+                fetch_release(runner, release_repo, &f.tag, &work_dir, &mut reads, say)?;
                 &work_dir
             };
             write_instance_env()?;
@@ -6142,12 +6168,15 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// A fetch killed outright names no failure and keeps its folder: the
 /// run made it, and no later run reuses it, each new run minting a
 /// scratch of its own; what the killed run left lies there until a
-/// person clears it.
+/// person clears it. `reads` says how often a read that fails for a
+/// passing cause is asked: the site is opened again only while none stands,
+/// since the files token of a repository comes once a minute.
 pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,
     dir: &Path,
+    reads: &mut FirstReads<'_, R>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let what = format!("download tehas {tag} from {repo}");
@@ -6156,8 +6185,8 @@ pub(crate) fn fetch_release<R: Runner>(
     // adapter host for this repository and hands its peer over once,
     // naming which eye answered. The laws stand in for the child at this
     // same seam, handing a scripted site and the eye it stands for.
-    let (site, shown) = runner.release_site(repo)?;
-    let read = read_release(&site, shown, repo, tag, dir, say);
+    let (site, shown) = reads.ask(say, || runner.release_site(repo))?;
+    let read = read_release(&site, shown, repo, tag, dir, reads, say);
     if read.is_err() {
         // The fetch named its own failure, so the staging folder goes
         // whole: a second create beside a dead first one meets no half
@@ -6177,12 +6206,13 @@ pub(crate) fn fetch_release<R: Runner>(
 /// the lent child only with the handle of the files token it holds.
 /// [`fetch_release`] holds the site across the
 /// whole and removes the staging folder when this ends in Err.
-fn read_release(
+fn read_release<R: Runner>(
     site: &std::sync::Arc<dyn tehas_ports::Site>,
     shown: bool,
     repo: &str,
     tag: &str,
     dir: &Path,
+    reads: &mut FirstReads<'_, R>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let what = format!("download tehas {tag} from {repo}");
@@ -6191,7 +6221,10 @@ fn read_release(
     // the files scope of the one token it holds. A refusal of the lent
     // eye is never followed by a try as a stranger.
     let by = crate::releases::files_actor(shown);
-    let carried = crate::releases::release_files_as(site, by.clone(), repo, tag)
+    let carried = reads
+        .ask(say, || {
+            crate::releases::release_files_as(site, by.clone(), repo, tag)
+        })
         .map_err(|e| format!("{what}: {e}"))?;
     let wanted = release_files(tag);
     let missing: Vec<&str> = wanted
@@ -6205,7 +6238,10 @@ fn read_release(
             missing.join(", ")
         ));
     }
-    crate::releases::download_release_as(site, by, repo, tag, &wanted, dir)
+    reads
+        .ask(say, || {
+            crate::releases::download_release_as(site, by.clone(), repo, tag, &wanted, dir)
+        })
         .map_err(|e| format!("{what}: {e}"))?;
     // The key is industry's own: the vendored text the binary carries,
     // given to the check directly. It is never read back from a file and
@@ -6759,8 +6795,8 @@ mod tests {
     // shown repository and the lent child for a hidden one. Nothing of the
     // fetch can tell the injected site from a started child.
 
-    use super::{MachineHost, Machines, Output, Runner, fetch_release};
-    use crate::releases::PASS;
+    use super::{MachineHost, Machines, Output, Runner};
+    use crate::releases::{PASS, Unanswered};
     use std::io;
     use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
     use tehas_ports::{Actor, At, Site};
@@ -6768,6 +6804,18 @@ mod tests {
     /// The release repository of these laws, public as it is by ruling:
     /// the name the settings give the fetch when a host names none.
     const FETCH_REPO: &str = settings::RELEASE_REPO_DEFAULT;
+
+    /// [`super::fetch_release`] with each read asked once.
+    fn fetch_once<R: Runner>(
+        r: &R,
+        repo: &str,
+        tag: &str,
+        dir: &std::path::Path,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        let mut once = crate::releases::FirstReads::once(r);
+        super::fetch_release(r, repo, tag, dir, &mut once, say)
+    }
 
     /// A runner whose only answer is the injected site and the eye it
     /// stands for: nothing runs, nothing is asked of a machine. The eye
@@ -6796,7 +6844,10 @@ mod tests {
             Err(io::Error::other("nothing runs here"))
         }
 
-        fn release_site(&self, _repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), String> {
+        fn release_site(
+            &self,
+            _repo: &str,
+        ) -> Result<(std::sync::Arc<dyn Site>, bool), Unanswered> {
             Ok((std::sync::Arc::clone(&self.site), self.shown))
         }
     }
@@ -6830,7 +6881,7 @@ mod tests {
         let world = World::new().named(FETCH_REPO);
         give_release(&world, "v9.9.9");
         let dir = testing::TestDir::new("provision-fetch-whole");
-        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        fetch_once(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
         let tarball = crate::layout::tehas_tarball("v9.9.9");
         for name in [tarball.as_str(), "install"] {
             assert!(dir.join(name).is_file(), "{name} did not land");
@@ -6874,7 +6925,7 @@ mod tests {
             site: std::sync::Arc::new(FakeSite::new(&world)),
             shown: false,
         };
-        fetch_release(&lent, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        fetch_once(&lent, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
         assert!(
             dir.join("install").is_file(),
             "the lent read lands the installer whole"
@@ -6908,11 +6959,11 @@ mod tests {
             shown: true,
         };
         let dir = testing::TestDir::new("provision-fetch-half").join("release");
-        let e = fetch_release(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        let e = fetch_once(&dead, FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
         assert!(e.contains("no longer good"), "{e}");
         assert!(!dir.exists(), "no half of the dead fetch stands");
         // The second fetch, to the same path, meets no half and stands.
-        fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
+        fetch_once(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap();
         assert!(
             dir.join("install").is_file(),
             "the second fetch stands whole"
@@ -6938,8 +6989,7 @@ mod tests {
         world
             .clock()
             .set(At::new(wall + PASS.as_secs() as i64 + 60));
-        let e =
-            fetch_release(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
+        let e = fetch_once(&fetcher(&world), FETCH_REPO, "v9.9.9", &dir, &mut |_| {}).unwrap_err();
         assert!(e.contains("timed out"), "{e}");
         assert!(!dir.exists(), "a fetch the bound refused leaves no folder");
     }
@@ -6973,7 +7023,7 @@ mod tests {
             )))
         }
 
-        fn release_site(&self, repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), String> {
+        fn release_site(&self, repo: &str) -> Result<(std::sync::Arc<dyn Site>, bool), Unanswered> {
             crate::releases::files_site_eyes(self, &crate::layout::Layout::under(&self.root), repo)
         }
     }
@@ -7000,7 +7050,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let runner = ProofRunner { root };
         let mut said: Vec<String> = Vec::new();
-        fetch_release(&runner, repo, &pin.tag, &dir, &mut |w| {
+        fetch_once(&runner, repo, &pin.tag, &dir, &mut |w| {
             said.push(w.to_owned())
         })
         .expect("the served fetch of the real release, checked");

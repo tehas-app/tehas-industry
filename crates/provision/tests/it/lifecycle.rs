@@ -284,7 +284,10 @@ impl Runner for Fake {
     /// the fake world's site instead. This law's world is shown to a
     /// stranger, so the site stands for the stranger's eye. Nothing of
     /// the fetch can tell the two apart.
-    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
+    fn release_site(
+        &self,
+        _repo: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, bool), provision::releases::Unanswered> {
         Ok((Arc::new(FakeSite::new(&self.code.0)), true))
     }
 

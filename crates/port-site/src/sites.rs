@@ -18,8 +18,8 @@ use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{Serve, Socket};
 use tehas_ports::{
     Account, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites,
-    Credentials, GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing,
-    ProjectName, Realm, Scope, Sent, Site, SitePage, TicketWrites, Tickets, Token, WebLink,
+    GitRemote, Got, Identity, Mark, Marker, MeterRow, Named, Outcome, Passing, ProjectName, Realm,
+    Scope, Sent, Site, SitePage, TicketWrites, Tickets, Token, WebLink,
 };
 
 use crate::entry::Adapter;
@@ -270,7 +270,7 @@ impl Sites {
     /// never stood comes prefixed [`UNITS`] through [`open_words`], so
     /// the create names the command that makes them stand instead of
     /// claiming they stand.
-    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<Box<dyn Credentials>, String> {
+    pub fn open_credentials(repo: &str, adapter: &Adapter) -> Result<AdapterCredentials, String> {
         Sites::open_credentials_at(ROWS, STATE, repo, adapter)
     }
 
@@ -282,7 +282,7 @@ impl Sites {
         state_root: impl Into<PathBuf>,
         repo: &str,
         adapter: &Adapter,
-    ) -> Result<Box<dyn Credentials>, String> {
+    ) -> Result<AdapterCredentials, String> {
         let sites = Sites::at(rows_path, state_root).map_err(|e| open_words(repo, e))?;
         sites.credentials(repo, adapter)
     }
@@ -391,11 +391,7 @@ impl Sites {
     /// refused before the sockets were looked at and carries no prefix:
     /// a new run changes nothing there and nobody has seen the units
     /// stand.
-    pub fn credentials(
-        &self,
-        repo: &str,
-        adapter: &Adapter,
-    ) -> Result<Box<dyn Credentials>, String> {
+    pub fn credentials(&self, repo: &str, adapter: &Adapter) -> Result<AdapterCredentials, String> {
         let start = Instant::now();
         self.credentials_within(repo, adapter, tehas_adapter_api::child::START, &mut || {
             std::thread::sleep(RETRY_FIRST);
@@ -418,7 +414,7 @@ impl Sites {
         adapter: &Adapter,
         bound: Duration,
         clock: &mut dyn FnMut() -> Duration,
-    ) -> Result<Box<dyn Credentials>, String> {
+    ) -> Result<AdapterCredentials, String> {
         if self.inner.agent {
             return Err(format!(
                 "{repo}: the agent's socket serves no credential call, and an agent session asks none"
@@ -461,12 +457,7 @@ impl Sites {
             listener: self.inner.listener(),
             people: self.inner.person.get().cloned(),
         });
-        Ok(Box::new(AdapterCredentials::new(
-            &dir,
-            Socket::Console,
-            lender,
-            None,
-        )))
+        Ok(AdapterCredentials::new(&dir, Socket::Console, lender, None))
     }
 
     /// The repositories the rows name, in the file's order.
@@ -1051,7 +1042,8 @@ mod tests {
 
     use tehas_ports::{Actor, At, Caller, Outcome, Passing, Scope, Sent, Site, SitePage};
 
-    use super::{Credentials, Sites, TIMEOUT};
+    use super::{Sites, TIMEOUT};
+    use tehas_ports::Credentials;
 
     /// The caller the tests count under.
     const C: Caller = Caller::new("port-site.test");
@@ -1383,7 +1375,7 @@ mod tests {
 
     /// The row's credential port, as the production caller opens it.
     fn opener(sites: &Sites) -> Box<dyn Credentials> {
-        sites.credentials("acme/web", &shipped()).expect("opens")
+        Box::new(sites.credentials("acme/web", &shipped()).expect("opens"))
     }
 
     /// The row's sockets bound under `id`, the console answered from a fake

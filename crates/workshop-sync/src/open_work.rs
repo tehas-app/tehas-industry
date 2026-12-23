@@ -1653,7 +1653,9 @@ pub type PortOf = Arc<dyn Fn(&str) -> Result<Box<dyn Credentials>, String> + Sen
 pub fn pull_port(repo: &str) -> Result<Box<dyn Credentials>, String> {
     let entry =
         adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).map_err(|e| format!("{repo}: {e}"))?;
-    port_site::sites::Sites::open_credentials(repo, &entry)
+    Ok(Box::new(port_site::sites::Sites::open_credentials(
+        repo, &entry,
+    )?))
 }
 
 /// The credential port of a keeper's loop: when the boot named its rows
@@ -1668,12 +1670,13 @@ pub fn keeper_port(rows: Option<PathBuf>) -> PortOf {
         Some(rows) => Arc::new(move |repo: &str| {
             let entry = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD)
                 .map_err(|e| format!("{repo}: {e}"))?;
-            port_site::sites::Sites::open_credentials_at(
+            let port = port_site::sites::Sites::open_credentials_at(
                 &rows,
                 rows.parent().unwrap_or(Path::new(".")),
                 repo,
                 &entry,
-            )
+            )?;
+            Ok(Box::new(port))
         }),
     }
 }

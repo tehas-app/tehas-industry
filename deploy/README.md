@@ -1715,6 +1715,15 @@ again, as when no adapter host answers yet: run `create` again once it
 answers. A factory before tehas 2.2.1 ends 75 for a refused mint too; then the
 line names the refusal, and it is fixed first as for 78.
 
+**A `create` waits at its first reads.** Before it touches the factory's
+machine, `sudo industry factory create <project>` asks the code host about the
+adapter's app and reads the factory's release. When one of these reads fails
+for a cause that passes, such as `upstream busy`, it says the cause, waits and
+asks again: `trying again in 30s (2 of 4)`. The waits are 30, 60 and 90
+seconds, shared by all these reads. When the last try fails too, it stops with
+the cause: run the command again later. A refusal is not asked again, and
+neither is anything after the first change on the machine.
+
 **A `create` or `upgrade` stops on the code host's budget.** Industry reads
 the release of a public tehas repository without a token, so the read draws
 on the code host's budget for reads without a token from the host's address

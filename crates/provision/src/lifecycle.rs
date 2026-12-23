@@ -1333,7 +1333,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
             }
         ) {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        let apps = create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?;
+        let apps = create::FactoryApp::of(runner, settings, f, &all)
+            .map_err(|e| Stop::Failed(e.into()))?;
         let words = runner.kit_words();
         // The three credential calls of the gateway road, with the other
         // pre-bump checks and before every write. A refusal at any of the
@@ -1396,7 +1397,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         let mut bot_login = None;
         if on_road {
-            let login = crate::releases::road_gate(runner, &f.repo).map_err(Stop::Failed)?;
+            let login =
+                crate::releases::road_gate(runner, &f.repo).map_err(|e| Stop::Failed(e.into()))?;
             // The login is the fifth line of a push to a release that reads
             // it, the one the machine runs or the one it will follow: one of
             // a shape the line refuses stops the upgrade here, not in the
@@ -1432,8 +1434,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
             // The release is read as a stranger through the child host
             // the runner opens: no token travels, and the fetch reads, it
             // does not mint.
-            create::fetch_release(runner, release_repo, tag.unwrap_or(&f.tag), &made, say)
-                .map_err(Stop::Failed)?;
+            let mut once = crate::releases::FirstReads::once(runner);
+            create::fetch_release(
+                runner,
+                release_repo,
+                tag.unwrap_or(&f.tag),
+                &made,
+                &mut once,
+                say,
+            )
+            .map_err(Stop::Failed)?;
             (Some(guard), Some(made))
         } else {
             (None, None)
@@ -1456,7 +1466,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // the install takes the answer.
     let own = if pre.is_none() && !target.no_drain && f.app.is_some() {
         let all = create::tokens(target.secrets, repo, name).map_err(Stop::Settings)?;
-        Some(create::FactoryApp::of(runner, settings, f, &all).map_err(Stop::Failed)?)
+        Some(
+            create::FactoryApp::of(runner, settings, f, &all)
+                .map_err(|e| Stop::Failed(e.into()))?,
+        )
     } else {
         None
     };

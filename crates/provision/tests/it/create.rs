@@ -30,6 +30,7 @@ use provision::create::{
     refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
     upgrade_files, with_mcp,
 };
+use provision::releases::Causeless;
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
     HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Owner, Presence, Ran, Refusal,
@@ -108,6 +109,11 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: RefCell<Option<Outcome>>,
+    /// The failures the next credential calls answer, one each, with the
+    /// cause the row's host names beside it; past them the world answers.
+    cred_fails: RefCell<std::collections::VecDeque<(Outcome, Option<&'static str>)>>,
+    /// The waits the run asked for: no law waits them.
+    pauses: RefCell<Vec<Duration>>,
     /// The opener's own refusal line, when a law scripts the row itself
     /// as missing or its sockets as never stood; `None` opens the world.
     cred_err: RefCell<Option<String>>,
@@ -137,6 +143,8 @@ struct Guest {
 struct Code {
     world: World,
     fault: RefCell<Option<(Op, Fault)>>,
+    /// How many calls the fault answers, when not every one.
+    times: std::cell::Cell<Option<u32>>,
 }
 
 impl Default for Code {
@@ -144,6 +152,7 @@ impl Default for Code {
         Code {
             world: World::new().named("tehas-app/tehas-factory"),
             fault: RefCell::default(),
+            times: std::cell::Cell::default(),
         }
     }
 }
@@ -269,6 +278,8 @@ impl Default for Fake {
             cred: RefCell::new(Some(whole_road())),
             cred_refusal: RefCell::default(),
             cred_err: RefCell::default(),
+            cred_fails: RefCell::default(),
+            pauses: RefCell::default(),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
@@ -334,6 +345,43 @@ impl Credentials for CredRefused {
 
     fn app_made(&mut self, _code: &SetupCode) -> Got<AppMade> {
         Err(self.o.clone())
+    }
+}
+
+/// A row's port whose host names `cause` beside its one outcome.
+struct CredCaused(CredRefused, &'static str);
+
+impl Reports for CredCaused {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl Credentials for CredCaused {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.0.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.0.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.0.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.0.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.0.app_made(code)
+    }
+}
+
+impl provision::releases::RoadPort for CredCaused {
+    fn cause(&self) -> Option<&str> {
+        Some(self.1)
     }
 }
 
@@ -798,11 +846,17 @@ impl Runner for Fake {
     /// These laws' worlds are shown to a stranger, so the site stands
     /// for the stranger's eye. Nothing of the fetch can tell the two
     /// apart.
-    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
+    fn release_site(
+        &self,
+        _repo: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, bool), provision::releases::Unanswered> {
         let site = FakeSite::new(&self.code.world);
         Ok((
             match *self.code.fault.borrow() {
-                Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+                Some((op, fault)) => {
+                    let times = self.code.times.get().unwrap_or(u32::MAX);
+                    Arc::new(Faulty::new(site).on(op, fault).times(times))
+                }
                 None => Arc::new(site),
             },
             true,
@@ -827,6 +881,20 @@ impl Runner for Fake {
             inner: FakeSite::new(&world),
             log: self.cred_asks.clone(),
         }))
+    }
+
+    /// The next failure a law scripted, else [`Runner::credentials`].
+    fn road_port(&self, repo: &str) -> Result<Box<dyn provision::releases::RoadPort>, String> {
+        match self.cred_fails.borrow_mut().pop_front() {
+            Some((o, Some(cause))) => Ok(Box::new(CredCaused(CredRefused { o }, cause))),
+            Some((o, None)) => Ok(Box::new(Causeless(Box::new(CredRefused { o })))),
+            None => Ok(Box::new(Causeless(self.credentials(repo)?))),
+        }
+    }
+
+    /// The wait is kept and not waited.
+    fn pause(&self, time: Duration) {
+        self.pauses.borrow_mut().push(time);
     }
 
     /// The site, asked as the factory's own app.
@@ -3933,6 +4001,148 @@ fn a_release_read_that_fails_touches_no_machine() {
         "only the question whether it runs the tag: {:#?}",
         fake.calls()
     );
+}
+
+// --- The first reads of a create, asked again (tehas-app/tehas-industry#3214) ---
+
+fn seconds(of: &[u64]) -> Vec<Duration> {
+    of.iter().map(|s| Duration::from_secs(*s)).collect()
+}
+
+/// What a host answers for a call its upstream did not serve.
+fn unreachable_site() -> Outcome {
+    Outcome::Unavailable {
+        why: tehas_ports::Passing::Unreachable,
+        sent: tehas_ports::Sent::Maybe,
+    }
+}
+
+/// Two passing failures of the release's read lead to a create that goes
+/// on, with a line and a wait for each.
+#[test]
+fn a_release_read_that_fails_and_passes_leads_to_a_create_that_goes_on() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    *fake.code.fault.borrow_mut() = Some((
+        Op::CodeHost(CodeHostOp::Release),
+        Fault::Server { applied: false },
+    ));
+    fake.code.times.set(Some(2));
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let again: Vec<&str> = said
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.contains("trying again"))
+        .collect();
+    assert_eq!(again.len(), 2, "{said:#?}");
+    let what = "the release v2.0.0 of tehas-app/tehas-factory: the site failed";
+    for (line, end) in again.iter().zip([
+        "trying again in 30s (2 of 4)",
+        "trying again in 60s (3 of 4)",
+    ]) {
+        assert!(line.starts_with(what) && line.ends_with(end), "{line}");
+    }
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30, 60]));
+    assert!(!fake.pushed().is_empty(), "the create went on");
+}
+
+/// The gateway road's calls: each cause that passes is said in the host's
+/// own words, and the reads of one create share their tries, so two that
+/// fail wait no longer than one that fails as often.
+#[test]
+fn a_busy_upstream_on_the_road_is_asked_again_with_its_cause() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = road_fake(&s, login_open());
+    fake.cred_fails.borrow_mut().extend([
+        (unreachable_site(), Some("upstream busy")),
+        (unreachable_site(), Some("upstream error")),
+    ]);
+    *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Download), Fault::Unreachable));
+    fake.code.times.set(Some(1));
+    let said = run_create(&fake, &d, &s).unwrap();
+    let again: Vec<&String> = said.iter().filter(|l| l.contains("trying again")).collect();
+    let road = format!("the adapter's app of the gateway road on {ROAD_REPO}");
+    assert_eq!(again.len(), 3, "{said:#?}");
+    assert_eq!(
+        *again[0],
+        format!("{road}: upstream busy; trying again in 30s (2 of 4)")
+    );
+    assert_eq!(
+        *again[1],
+        format!("{road}: upstream error; trying again in 60s (3 of 4)")
+    );
+    assert!(
+        again[2].ends_with("the site could not be reached; trying again in 90s (4 of 4)"),
+        "{}",
+        again[2]
+    );
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30, 60, 90]));
+}
+
+/// A cause that stays ends the tries within three minutes, with the cause and the word that the command can be run again, and nothing
+/// of the machine changed.
+#[test]
+fn the_tries_of_the_first_reads_end_within_three_minutes() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = road_fake(&s, login_open());
+    fake.cred_fails
+        .borrow_mut()
+        .extend(std::iter::repeat_with(|| (unreachable_site(), Some("upstream busy"))).take(20));
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("(the last of 4 tries ended in: upstream busy); the command can be run again"),
+        "{e}"
+    );
+    assert_eq!(fake.cred_fails.borrow().len(), 16, "four tries and no more");
+    assert_eq!(
+        fake.pauses.borrow().iter().sum::<Duration>(),
+        Duration::from_secs(180)
+    );
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+    assert!(fake.pushed().is_empty());
+}
+
+/// What a person or an hour must cure is asked once: a refusal, a fault of
+/// the key or the certificate, a spent budget, a call out of its time and a
+/// host that is not there.
+#[test]
+fn a_refusal_of_the_first_reads_is_not_asked_again() {
+    let spent = Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(1_800_000_600),
+    };
+    let late = Outcome::Unavailable {
+        why: tehas_ports::Passing::Timeout,
+        sent: tehas_ports::Sent::Maybe,
+    };
+    for (o, cause) in [
+        (
+            Outcome::Forbidden,
+            Some("the app is not installed on this project"),
+        ),
+        (
+            Outcome::Forbidden,
+            Some("the app is installed and may not do this"),
+        ),
+        (unreachable_site(), Some("upstream key mismatch")),
+        (unreachable_site(), Some("client certificate expired")),
+        (unreachable_site(), Some("a word this copy does not know")),
+        (unreachable_site(), None),
+        (late, Some("upstream busy")),
+        (spent, None),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        let name = format!("{o:?} {cause:?}");
+        fake.cred_fails.borrow_mut().push_back((o, cause));
+        let e = run_create(&fake, &d, &s).expect_err(&name);
+        assert!(!e.contains("tries"), "{name}: {e}");
+        assert!(fake.pauses.borrow().is_empty(), "{name} waited");
+        assert!(fake.pushed().is_empty(), "{name}");
+    }
 }
 
 // --- The MCP server of a factory in [workshop] -----------------------------------
@@ -11058,7 +11268,7 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
         (
             "a budget that is spent",
             &[
-                "spent until 1800000600",
+                "spent until 2027-01-15T08:10:00Z",
                 "nothing was touched, and ask again when it answers",
             ],
             None,
