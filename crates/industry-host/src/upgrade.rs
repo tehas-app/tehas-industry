@@ -588,7 +588,11 @@ pub fn run<R: HostRunner>(
     let program = unpacked_program(l, &at)?;
     let checked = r.ask(&program, &check_settings);
     match checked {
-        Ok(o) if o.ok() => {}
+        // Its notes, such as a plugin whose repository gave no answer.
+        Ok(o) if o.ok() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .for_each(|l| say(l.strip_prefix("industry: ").unwrap_or(l))),
         // Each line the new release's check refused for is said, such as a
         // factory whose tehas tag is below the lowest it manages.
         Ok(o) => {

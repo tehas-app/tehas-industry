@@ -51,6 +51,7 @@ mod hold;
 mod incus;
 mod journal;
 mod machines;
+mod plugin_pins;
 
 pub use adapter::{
     ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
@@ -89,6 +90,8 @@ pub use hold::{
 /// service-containers and this crate's own modules.
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
+
+pub use plugin_pins::refused as plugin_versions_refused;
 
 pub use incus::argv::{BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, host_as_user};
 #[cfg(feature = "fakes")]

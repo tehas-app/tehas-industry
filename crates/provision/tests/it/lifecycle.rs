@@ -91,6 +91,8 @@ struct Fake {
     labels: common::Labels,
     /// What the site says of the key of a factory's own app.
     own_app: common::OwnApp,
+    /// The folder of [`Runner::plugin_records`], made when first asked for.
+    records: std::sync::OnceLock<testing::TestDir>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site, public as the release
@@ -127,6 +129,7 @@ impl Default for Fake {
             cred_calls: Arc::new(Mutex::new(Vec::new())),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
+            records: std::sync::OnceLock::new(),
         }
     }
 }
@@ -251,6 +254,13 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    /// A folder of this fake's own.
+    fn plugin_records(&self) -> std::path::PathBuf {
+        self.records
+            .get_or_init(|| testing::TestDir::new("plugin-records"))
+            .join("records")
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         &self.port.0
     }
@@ -5404,6 +5414,103 @@ const OLD_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
 
 async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     upgrade_held(from, to, Some(upstream_open())).await
+}
+
+/// A plugin's version is held to its commit before the drain. A host that
+/// is down stops an upgrade before the drain, or not at all: nothing is asked
+/// after it, whatever the repository would say then (#3232).
+#[tokio::test]
+async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
+    let commit = "1".repeat(40);
+    let mut d = Dirs::release("v2.31.0");
+    let entry = |on: &str| {
+        format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\nversion = \"1.2.0\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"{on}\"]\n"
+        )
+    };
+    let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    let open = || {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        f
+    };
+    let at = |c: &str| out(0, &format!("{c}\tHEAD\n{c}\trefs/tags/v1.2.0\n"), "");
+    let down = || out(128, "", "could not resolve host");
+
+    let f = open();
+    f.answer("git ", &[at(&"2".repeat(40))]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(pushed_envs(&f).is_empty());
+
+    let f = open();
+    f.answer("git ", &[down()]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("never confirmed to this host"), "{e}");
+    assert!(!e.contains("undrain"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+
+    // The same on a factory an upgrade that failed left drained: the
+    // refusal has both ways out, as commands to run.
+    let f = open();
+    f.answer("git ", &[down()]);
+    f.drain_note("upgrade");
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 78, "{e}");
+    let repo = d.repo.display();
+    for way in [
+        format!("`sudo industry settings check --repo {repo}`"),
+        format!(
+            "if the factory is right as it is, `sudo industry factory undrain a --repo {repo}`"
+        ),
+    ] {
+        assert!(e.contains(&way), "{way}: {e}");
+    }
+
+    // The repository's tag moves right after its one answer.
+    let f = open();
+    f.answer("git ", &[at(&commit), at(&"2".repeat(40))]);
+    run_upgrade(&f, &d).await.0.unwrap();
+    let asked = f.calls().iter().filter(|c| c.starts_with("git ")).count();
+    assert_eq!(asked, 1);
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2);
+    for env in &envs {
+        assert!(env.contains("TEHAS_PLUGIN_GRANTS_NOTES="), "{env}");
+    }
+
+    // The settings read again after the bump list no plugin any more, which
+    // is nothing to refuse.
+    let f = open();
+    f.answer("git ", &[at(&commit)]);
+    run_tag(&f, &d, "v2.31.0").await.0.unwrap();
+    assert!(f.ran("tehas@a drain"), "{:#?}", f.calls());
+
+    // They list one that was not there before: it is held as well, before
+    // the drain, and the bump is said to be uncommitted.
+    d.settings.plugins = Vec::new();
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry("a")).unwrap();
+    let f = open();
+    f.answer("git ", &[at(&"2".repeat(40))]);
+    let (done, said) = run_tag(&f, &d, "v2.31.0").await;
+    let (code, e) = outcome(done);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(
+        said.iter().any(|l| l.contains("is not committed")),
+        "{said:#?}"
+    );
 }
 
 /// The line that ran `tehas setup`.
