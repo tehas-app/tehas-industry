@@ -638,6 +638,9 @@ pub struct Settings {
     /// The registered annexes by name, as `[annex.<name>]` entries say
     /// (epic #2155 item 2). The annex module's view reads them.
     pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
+    /// The annexes industry knows, each with the data its recipe reads. An
+    /// annex is in use only when an `[annex.<name>]` entry registers it.
+    pub registry: view::annex::Registry,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -1836,7 +1839,7 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         SANDBOX_NAME,
     ]
     .contains(&name)
-        || view::annex::REGISTRY
+        || view::annex::Registry::default()
             .iter()
             .any(|a| name.strip_prefix(a.name) == Some(view::annex::VIEW_LABEL))
     {
@@ -4562,7 +4565,9 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             ));
         }
     }
+    let registry = view::annex::Registry::default();
     let (annexes, obeya) = annex_registry(
+        &registry,
         file.annex,
         root,
         gateway.as_ref(),
@@ -4688,6 +4693,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             workshop,
             obeya,
             annexes,
+            registry,
             archive,
             warehouse,
             fleet,
@@ -6921,6 +6927,7 @@ pub fn dashboard_origin(url: &str, factory: &str) -> Option<String> {
 /// otherwise well formed: the problems refuse the load, and one bad field
 /// must not hide the rest.
 fn annex_registry(
+    registry: &view::annex::Registry,
     file: BTreeMap<String, AnnexFile>,
     root: &Path,
     gateway: Option<&Gateway>,
@@ -6933,7 +6940,7 @@ fn annex_registry(
     let mut out = BTreeMap::new();
     let mut obeya_section = None;
     for (name, a) in file {
-        if let Some(why) = view::annex::name_refused(&name) {
+        if let Some(why) = registry.refused(&name) {
             problems.push(format!("industry.toml: {why}"));
             continue;
         }
@@ -7003,7 +7010,7 @@ fn annex_registry(
         // One checker per plant's own settings: the registry entry says
         // whose plant this annex is, and an annex whose entry reads no
         // plant table refuses one (#2527 A2).
-        match view::annex::spec(&name).map(|s| s.plant) {
+        match registry.spec(&name).map(|s| s.plant) {
             Some(view::annex::Plant::Obeya) => {
                 let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
                 if problems.len() == start {

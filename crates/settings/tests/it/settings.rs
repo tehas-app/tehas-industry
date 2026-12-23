@@ -5178,9 +5178,9 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
 /// refused with, and the load refuses such a factory alike.
 #[test]
 fn no_factory_may_take_an_annex_view_name() {
-    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    use settings::view::annex::{Registry, VIEW_LABEL};
     assert_eq!(VIEW_LABEL, "-view");
-    for entry in REGISTRY {
+    for entry in Registry::default().iter() {
         let name = format!("{}{VIEW_LABEL}", entry.name);
         assert_eq!(
             settings::reserved_factory_name(&name),

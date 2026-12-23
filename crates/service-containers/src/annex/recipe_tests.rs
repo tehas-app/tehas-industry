@@ -180,7 +180,7 @@ fn an_entry_naming_a_non_annex_service_is_refused_by_its_kind() {
 /// this is the seam that must never drift (#2527 A2).
 #[test]
 fn no_registry_name_is_given_a_service_that_is_no_annex() {
-    for entry in settings::view::annex::REGISTRY {
+    for entry in settings::view::annex::Registry::default().iter() {
         let service = provision::Service::named(entry.name)
             .unwrap_or_else(|| panic!("the port names no container for {:?}", entry.name));
         assert!(

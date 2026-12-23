@@ -224,7 +224,7 @@ fn projects(s: &Settings) -> Repos {
     }
     let shown = rows(s, Place::Workshop, &Named::default())
         .map_err(|why| format!("the workshop's rows: {why}"))?;
-    let annex = annex::spec(annex::NAME).map(|a| a.repo.to_owned());
+    let annex = s.registry.spec(annex::NAME).map(|a| a.repo.to_owned());
     Ok(shown
         .into_iter()
         .map(|r| r.repository)

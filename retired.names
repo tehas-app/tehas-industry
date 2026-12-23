@@ -1945,3 +1945,7 @@ Reach::GitHub	#2932
 # The workshop's reader of the settings remote: the site reads a remote
 # back (Site::project_of).
 \brepo_of_remote\b	#2889
+
+# The annex registry's two lists in the code: the settings carry it as a value.
+annex::KNOWN	#3223
+\bREGISTRY\b	#3223

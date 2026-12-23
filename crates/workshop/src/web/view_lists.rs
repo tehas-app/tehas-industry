@@ -40,7 +40,8 @@ pub(crate) struct Annex {
 /// The annexes the list poll asks, by the registry: every annex industry
 /// knows that has an `[annex.<name>]` entry, at its url.
 pub(crate) fn annexes(s: &settings::Settings) -> Vec<Annex> {
-    annexes_of(&settings::view::annex::KNOWN, |name| {
+    let known: Vec<&str> = s.registry.iter().map(|a| a.name).collect();
+    annexes_of(&known, |name| {
         settings::view::annex::registered(s, name).map(|a| a.url.clone())
     })
 }

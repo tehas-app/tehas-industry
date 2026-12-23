@@ -611,12 +611,15 @@ fn args() -> Option<Args> {
             // With a name, that annex; with none, every annex of the
             // registry, all of them applied by its one recipe.
             let names = match name {
-                None => settings::view::annex::KNOWN.to_vec(),
+                None => settings::view::annex::Registry::default()
+                    .iter()
+                    .map(|a| a.name)
+                    .collect(),
                 Some(n) => match settings::view::annex::name_refused(&n) {
                     Some(why) => return Some(Args::AnnexRefused(why)),
-                    None => settings::view::annex::KNOWN
+                    None => settings::view::annex::spec(&n)
+                        .map(|a| a.name)
                         .into_iter()
-                        .filter(|k| *k == n)
                         .collect(),
                 },
             };
@@ -2360,7 +2363,7 @@ fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Result<Vec<wire::AnnexPlu
         return Vec::new();
     };
     let l = host();
-    settings::view::annex::REGISTRY
+    s.registry
         .iter()
         .filter_map(|spec| {
             let annex = settings::view::annex::registered(s, spec.name)?;
