@@ -564,7 +564,10 @@ fn operation_request<'a>(
         let value = match v {
             Var::Instance(v) => Value::String(v.clone()),
             Var::Argument(ty, Some(v)) => typed(v, *ty)?,
-            Var::Argument(_, None) => Value::Null,
+            // An optional argument the call gives no value is left out,
+            // never null: the code host reads a null milestone as "no milestone"
+            // (tehas-app/tehas-factory#5729).
+            Var::Argument(_, None) => continue,
             Var::Arguments(ty, items) => Value::Array(
                 items
                     .iter()

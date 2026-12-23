@@ -579,7 +579,28 @@ fn gate(asked: &Asked) -> u8 {
             0 => crate::ids::give_the_bot_its_identity_here(),
             rc => rc,
         },
+        0 if asked.mode == Mode::Pending => the_owed_ids(),
         rc => rc,
+    }
+}
+
+/// --pending, before the lock: the ids a setup on the upstream road could
+/// not record when no host answered then, with the pin it left owed and
+/// git's identity of the bot. Ids on record are not asked about again, so
+/// the run asks no mint and stays as offline as before. A mint that does
+/// not answer yet ends 75 with one line, nothing written and no recorded
+/// step run: the same --pending finishes them once the host answers.
+fn the_owed_ids() -> u8 {
+    if !crate::ids::owed_here() {
+        return 0;
+    }
+    match ids_and_pin(&[]) {
+        Ok(0) => crate::ids::give_the_bot_its_identity_here(),
+        Ok(rc) => rc,
+        Err(_) => {
+            tell("tehas update: the ids of the accounts are still owed: no token was minted through the upstream, so nothing was recorded and no follow-up ran; once the adapter host answers, run tehas update --pending again");
+            tehas_core::exit::ids::NO_MINT
+        }
     }
 }
 
@@ -594,11 +615,30 @@ fn gate(asked: &Asked) -> u8 {
 /// that was not up yet, and an update that cannot reach the host has
 /// nothing to move on.
 pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
+    let why = match ids_and_pin(accept) {
+        Ok(rc) => return rc,
+        Err(false) => {
+            "no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"
+        }
+        Err(true) => {
+            "the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run tehas update again"
+        }
+    };
+    tell(&format!(
+        "tehas update: no token was minted through the upstream: {why}"
+    ));
+    tehas_core::exit::SETTINGS
+}
+
+/// The ids of the accounts, and on the upstream path the pin before them:
+/// the status of the record, or no token minted through the upstream,
+/// with whether an adapter host was reached to refuse it.
+fn ids_and_pin(accept: &[String]) -> Result<u8, bool> {
     if !crate::github::names_upstream() {
         // The direct path asks nothing of the pin before the lock: the
         // new program puts the id on record before its follow-ups run,
         // and every mint of it is held to the record.
-        return crate::ids::record_here(accept);
+        return Ok(crate::ids::record_here(accept));
     }
     let ended = crate::ids::record_then(
         accept,
@@ -610,19 +650,10 @@ pub(crate) fn the_ids_and_the_pin(accept: &[String]) -> u8 {
             }
         },
     );
-    let why = match ended {
-        crate::ids::Ended::NoMint { reached: false } => {
-            "no adapter host answers, so the ids of the accounts were not recorded and nothing moved: bring the adapter host up, or drop the upstream setting"
-        }
-        crate::ids::Ended::NoMint { reached: true } => {
-            "the mint was refused, so the ids of the accounts were not recorded and nothing moved: fix what the refusal above names, then run tehas update again"
-        }
-        ended => return ended.code(),
-    };
-    tell(&format!(
-        "tehas update: no token was minted through the upstream: {why}"
-    ));
-    tehas_core::exit::SETTINGS
+    match ended {
+        crate::ids::Ended::NoMint { reached } => Err(reached),
+        ended => Ok(ended.code()),
+    }
 }
 
 /// The steps an earlier run was asked for and did not finish are still owed:
@@ -775,6 +806,14 @@ pub(crate) mod testing {
             fs::write(&path, text).unwrap();
             path
         }
+    }
+
+    /// The gate of `tehas update --pending`, over this process's settings.
+    pub fn pending_gate() -> u8 {
+        super::gate(&super::Asked {
+            mode: super::Mode::Pending,
+            ..Default::default()
+        })
     }
 
     /// The entry list of the release told its kit ground by the law that

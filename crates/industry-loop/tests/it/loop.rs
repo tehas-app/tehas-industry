@@ -10,7 +10,7 @@ use std::time::Duration;
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
 use industry_loop::UsageDb;
-use industry_loop::tick::{API_EVERY, Ledger, Memory, Saved, StateDir, Totals, tick};
+use industry_loop::tick::{API_EVERY, Ledger, Memory, Saved, StateDir, Totals, Upgrading, tick};
 use industry_loop::usage;
 use serde_json::{Value, json};
 use settings::Settings;
@@ -2469,6 +2469,129 @@ async fn a_stale_factory_is_down() {
         &"a: limit set --cycles 0 --plan on --for 90 --reason industry: no fresh status from this factory"
             .to_owned()
     ));
+}
+
+/// The loop's state with the upgrades' marks the caller read: no budget
+/// is set, so the path is never read.
+fn upgrading(marks: &[(&str, Upgrading)]) -> StateDir<'static> {
+    StateDir {
+        upgrades: marks
+            .iter()
+            .map(|(n, u)| ((*n).to_owned(), u.clone()))
+            .collect(),
+        ..no_finding(std::path::Path::new("unused"))
+    }
+}
+
+const UNDER_AN_UPGRADE: &str = "a: under an upgrade, no limit sent: \
+    `industry factory upgrade a` finishes it, `industry factory undrain a` clears it";
+
+/// The status a factory shows while its upgrade runs `tehas update`: stale,
+/// its copy of the limit the lease the loop sent before the drain
+/// (tehas-app/tehas-industry#3196). Under the mark it gets no limit, so the
+/// drain stands, and it is not asked for its limit either.
+#[tokio::test]
+async fn a_stale_factory_under_an_upgrade_gets_no_limit() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| {
+            v["stale"] = json!(true);
+            v["limit"] = json!({"state": "expired", "cycles": 1, "plan": true,
+                "until": "2026-10-17T14:05:00Z"});
+        })
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let marks = [("a", Upgrading::Marked)];
+    let log = tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T).await;
+    assert!(log.contains(&UNDER_AN_UPGRADE.to_owned()), "{log:?}");
+    assert!(!log.contains(&"a: stale".to_owned()), "{log:?}");
+    let calls = fake.take();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("a: limit")),
+        "{calls:?}"
+    );
+    // Said once while it holds.
+    let log = tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T + 30).await;
+    assert!(
+        !log.iter().any(|l| l.contains("under an upgrade")),
+        "{log:?}"
+    );
+    assert!(
+        !fake.take().iter().any(|c| c.starts_with("a: limit")),
+        "no limit on the next turn either"
+    );
+}
+
+/// A fresh factory under the mark, drained or not yet, gets no limit
+/// either: the mark goes on before the drain.
+#[tokio::test]
+async fn a_fresh_factory_under_an_upgrade_gets_no_limit_drained_or_not() {
+    for drained in [false, true] {
+        let fake = Fake::default().with("a", machine());
+        if drained {
+            fake.set("a", |m| {
+                m.status = status(|v| {
+                    v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false,
+                        "reason": "draining"});
+                })
+            });
+        }
+        let s = settings(2, &[("a", Priority::Normal)]);
+        let mut m = Memory::default();
+        let marks = [("a", Upgrading::Marked)];
+        let log = tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T).await;
+        assert!(
+            log.contains(&UNDER_AN_UPGRADE.to_owned()),
+            "{drained}: {log:?}"
+        );
+        let calls = fake.take();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("a: limit")),
+            "{drained}: {calls:?}"
+        );
+    }
+}
+
+/// A mark that does not read may be on: the factory gets no limit, and the
+/// line says why.
+#[tokio::test]
+async fn a_factory_whose_upgrade_mark_does_not_read_gets_no_limit() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let marks = [("a", Upgrading::Unread("permission denied".to_owned()))];
+    let log = tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T).await;
+    assert!(
+        log.iter().any(|l| l.starts_with(
+            "a: its upgrade mark does not read (permission denied), so it may be under an upgrade: no limit sent"
+        )),
+        "{log:?}"
+    );
+    assert!(
+        !fake.take().iter().any(|c| c.starts_with("a: limit")),
+        "no limit"
+    );
+}
+
+/// Ceiling 1. a runs a cycle under an upgrade's mark and b has an issue
+/// waiting: a is sent nothing, and what it runs still fills the pool, so b
+/// is not given its slot.
+#[tokio::test]
+async fn a_factory_under_an_upgrade_still_counts_what_it_runs() {
+    let mut runs_one = holding(1, 0);
+    runs_one.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["demand"]["waiting"] = json!(0);
+    });
+    let fake = Fake::default().with("a", runs_one).with("b", holding(0, 1));
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = started_at(&fake, &s, T - 121).await;
+    let marks = [("a", Upgrading::Marked)];
+    let log = tick(&fake, &s, Some(upgrading(&marks)), &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?} {log:?}");
 }
 
 #[tokio::test]
@@ -4990,7 +5113,11 @@ const GIB: u64 = 1024 * 1024 * 1024;
 /// beside it. Reading the guard's finding is provision's
 /// (`provision::disk::hold_beside`), and so are its tests.
 fn beside(path: &std::path::Path, disk: disk::Hold) -> StateDir<'_> {
-    StateDir { path, disk }
+    StateDir {
+        path,
+        disk,
+        upgrades: BTreeMap::new(),
+    }
 }
 
 /// The loop's state at `path` with no finding beside it, as before the
