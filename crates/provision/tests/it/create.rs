@@ -127,6 +127,8 @@ struct Fake {
     /// The credential calls the road was asked, in their order: the
     /// laws that demand the App's facts pin the ask here.
     cred_asks: Arc<Mutex<Vec<String>>>,
+    /// The folder of [`Runner::plugin_records`], made when first asked for.
+    records: std::sync::OnceLock<testing::TestDir>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -286,6 +288,7 @@ impl Default for Fake {
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
+            records: std::sync::OnceLock::new(),
         }
     }
 }
@@ -831,6 +834,13 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    /// A folder of this fake's own.
+    fn plugin_records(&self) -> std::path::PathBuf {
+        self.records
+            .get_or_init(|| testing::TestDir::new("plugin-records"))
+            .join("records")
+    }
+
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
         provision::over_runner(self)
     }
@@ -7107,6 +7117,62 @@ fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
     let (_, r) = create_held_to(&d, &s, None);
     let said = r.unwrap();
     assert!(!said.iter().any(|l| l.contains("plugins off")), "{said:#?}");
+}
+
+/// A plugin's version is held to its commit before a create touches or asks
+/// anything (#3232), also where it would tell a person to drain the factory
+/// first: nobody drains one for a create that is refused after.
+#[tokio::test]
+async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
+    let d = Dirs::new();
+    let commit = "1".repeat(40);
+    let s = d.over(
+        common::loaded_with(&format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\nversion = \"1.2.0\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+        )),
+        settings::Source::Release {
+            repo: "tehas-app/tehas-factory".to_owned(),
+        },
+    );
+    let open = |fake: &Fake, at: &str| {
+        let mut open = factory_api::kit_words();
+        open.push(factory_api::PLUGIN_FLEET);
+        *fake.words.borrow_mut() = Some(open);
+        fake.answer(
+            "ask: git",
+            0,
+            &format!("{at}\tHEAD\n{at}\trefs/tags/v1.2.0\n"),
+        );
+    };
+    let (at_work, mut works) = off_the_path_at(&d, "v2.2.0");
+    works.plugins = s.plugins.clone();
+    let before = at_work.calls().len();
+    open(&at_work, &"2".repeat(40));
+    let factory = Answers::at_work();
+    let r = command_create(&at_work, &factory, &d, &works).await;
+    let Err(provision::lifecycle::Stop::Settings(e)) = r else {
+        panic!("{r:?}");
+    };
+    assert!(e.contains("plugin notes: its version 1.2.0 is at"), "{e}");
+    assert_eq!(factory.asked(), Vec::<String>::new());
+    assert!(at_work.pushed().is_empty(), "{:?}", at_work.pushed());
+    let calls = at_work.calls();
+    assert!(
+        calls[before..].iter().all(|c| c.starts_with("ask: git ")),
+        "{calls:#?}"
+    );
+    // At the commit it goes on, to the question of the drain.
+    open(&at_work, &commit);
+    let r = command_create(&at_work, &factory, &d, &works).await;
+    assert!(
+        matches!(&r, Err(provision::lifecycle::Stop::Failed(e)) if e.contains("not drained")),
+        "{r:?}"
+    );
+    // And a new machine is made.
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag);
+    open(&fake, &commit);
+    command_create(&fake, &factory, &d, &s).await.unwrap();
 }
 
 /// The line that ran `tehas setup`, with its arguments.

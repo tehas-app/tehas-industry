@@ -469,6 +469,20 @@ fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
     );
 }
 
+/// What the new release's check notes and passes, such as a plugin whose
+/// repository gave no answer, is said by the upgrade (#3232).
+#[test]
+fn an_upgrade_says_the_notes_of_the_check_that_passed() {
+    let (_r, l, h) = host();
+    h.answer_containing("settings check", 0, "industry: plugin notes: it stands\n");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s == "plugin notes: it stands"),
+        "{said:#?}"
+    );
+}
+
 /// A host that runs Obeya on 2.0, with the names 2.0 writes, upgraded by
 /// this release's own program: nothing takes the names out. This
 /// release's load of its copy refuses them and says so, the new release's

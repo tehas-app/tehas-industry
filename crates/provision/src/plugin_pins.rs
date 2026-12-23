@@ -1,0 +1,230 @@
+//! Whether a plugin's version is still at the commit a person said yes to
+//! (#3232). A `[[plugin]]` entry with a `version` is held to its
+//! repository's tag `v<version>`, as git is told it with no account: by
+//! `industry settings check` for every entry, and by a push for the entries
+//! that are on for its factory, before anything is touched. The upgrade of
+//! a host runs the check. All of them judge alike:
+//!
+//! - A tag at another commit, or no such tag, refuses the entry.
+//! - With no answer an entry stands, and that is said, when this host's
+//!   record has this version of this repository at this commit, and not
+//!   otherwise. A repository that is down keeps nobody from an upgrade.
+//!
+//! The record ([`crate::layout::Layout::plugin_records`]) is written by root
+//! alone, so neither the settings nor the industry user can say what a
+//! repository confirmed. A push runs as the industry user and reads it: what
+//! enters it, or leaves it, is what a check run as root was told.
+
+use std::io::ErrorKind;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::create::Runner;
+
+/// How long the repositories may take, which are asked at once. `industry
+/// upgrade` gives the new release's whole check
+/// [`crate::create::ASK_BOUND`], 25 seconds, so one that never answers has to
+/// be given up well before.
+const BOUND: Duration = Duration::from_secs(10);
+
+/// A version at its commit, as a repository told it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    repo: String,
+    version: String,
+    commit: String,
+}
+
+/// What `industry settings check` refuses of the plugins' versions, a line
+/// for each entry, on for a factory or not. `at` is the folder of the
+/// settings `s`, which the command that confirms a version names.
+pub fn refused<R: Runner + ?Sized>(
+    r: &R,
+    s: &settings::Settings,
+    at: &Path,
+    say: &mut dyn FnMut(&str),
+) -> Vec<String> {
+    for p in s.plugins.iter().filter(|p| p.version.is_none()) {
+        say(&format!(
+            "plugin {}: it names no version, so it is held by its commit alone",
+            p.name
+        ));
+    }
+    judged(r, s.plugins.iter(), BOUND, at, say)
+}
+
+/// Holds the entries that are on for factory `f` to their versions, before
+/// a push of `words` touches anything. The settings are given with their
+/// folder, as to [`refused`]. Err names each entry that may not go.
+pub(crate) fn hold<R: Runner + ?Sized>(
+    r: &R,
+    (s, at): (&settings::Settings, &Path),
+    f: &settings::Factory,
+    words: &[&str],
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return Ok(());
+    }
+    let on = s.plugins.iter().filter(|p| p.factories.contains(&f.name));
+    let problems = judged(r, on, BOUND, at, say);
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Why each of `plugins` is refused, a line for each that is. All their
+/// repositories are asked at once, within `bound`, so that one that hangs
+/// takes no other's turn.
+fn judged<'a, R: Runner + ?Sized>(
+    r: &R,
+    plugins: impl Iterator<Item = &'a settings::Plugin>,
+    bound: Duration,
+    at: &Path,
+    say: &mut dyn FnMut(&str),
+) -> Vec<String> {
+    let held: Vec<(&str, Pair)> = plugins
+        .filter_map(|p| {
+            let pair = Pair {
+                repo: p.repo.clone(),
+                version: p.version.clone()?,
+                commit: p.commit.clone(),
+            };
+            Some((p.name.as_str(), pair))
+        })
+        .collect();
+    let asked: Vec<(&str, String)> = held
+        .iter()
+        .map(|(_, pair)| (pair.repo.as_str(), format!("v{}", pair.version)))
+        .collect();
+    let told = crate::releases::told_tags(r, &asked, bound);
+    let at = std::path::absolute(at).unwrap_or_else(|_| at.to_owned());
+    let host = Host {
+        file: &r.plugin_records().join("confirmed.json"),
+        confirms: &format!("`sudo industry settings check --repo {}`", at.display()),
+    };
+    held.iter()
+        .zip(told)
+        .filter_map(|((name, pair), told)| {
+            let mut say = |l: &str| say(&format!("plugin {name}: {l}"));
+            let why = host.judge(pair, told, &mut say).err()?;
+            Some(format!("plugin {name}: {why}"))
+        })
+        .collect()
+}
+
+/// What this host has to judge an answer by.
+struct Host<'a> {
+    /// Its record.
+    file: &'a Path,
+    /// The command a person runs for the record to follow what the
+    /// repositories say now.
+    confirms: &'a str,
+}
+
+impl Host<'_> {
+    /// Holds `pair` to what its repository `told`, which the record keeps,
+    /// and goes by the record when it told nothing.
+    fn judge(
+        &self,
+        pair: &Pair,
+        told: Result<Option<String>, String>,
+        say: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let Host { file, confirms } = self;
+        let Pair {
+            repo,
+            version,
+            commit,
+        } = pair;
+        let wrong = match told {
+            Ok(Some(at)) if at == *commit => None,
+            Ok(Some(at)) => Some(format!(
+                "its version {version} is at the commit {at}, not at {commit}"
+            )),
+            Ok(None) => Some(format!("{repo} has no tag v{version}")),
+            Err(why) => {
+                // The command comes before git's words: `industry upgrade`
+                // shows the start of the line alone.
+                let never = match read(file) {
+                    Ok(kept) if kept.contains(pair) => {
+                        say(&format!(
+                            "{why}; it was confirmed to this host before, so it stands"
+                        ));
+                        return Ok(());
+                    }
+                    Ok(_) => "never confirmed to this host, and no answer now".to_owned(),
+                    Err(e) => e,
+                };
+                return Err(format!(
+                    "{never}; run {confirms} once its repository answers: {why}"
+                ));
+            }
+        };
+        match keep(file, pair, wrong.is_none()) {
+            Ok(true) => {}
+            Ok(false) => say(&format!(
+                "this host's record still has it as confirmed; to take it out, run {confirms}"
+            )),
+            Err(e) => say(&format!("what its repository told is not kept: {e}")),
+        }
+        wrong.map_or(Ok(()), Err)
+    }
+}
+
+/// Puts `pair` in the record, in place of its version at any other commit,
+/// or takes it out. False: it had to go out, and this is not root, who alone
+/// writes the record.
+fn keep(file: &Path, pair: &Pair, confirmed: bool) -> Result<bool, String> {
+    let dir = file.parent().unwrap_or(file);
+    // One writer at a time, by a file only root opens. The folder's mode is
+    // set on one that was there too.
+    let lock = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)))
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(dir.join("lock"))
+        })
+        .and_then(|f| f.lock().map(|()| f));
+    let _lock = match lock {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            return Ok(confirmed || !read(file)?.contains(pair));
+        }
+        lock => lock.map_err(|e| format!("{}: {e}", dir.display()))?,
+    };
+    // One that does not parse is left for a person to look at.
+    let mut kept = read(file)?;
+    if confirmed {
+        kept.retain(|k| (&k.repo, &k.version) != (&pair.repo, &pair.version));
+        kept.push(pair.clone());
+    } else {
+        kept.retain(|k| k != pair);
+    }
+    let bytes = serde_json::to_vec(&kept).map_err(|e| format!("{}: {e}", file.display()))?;
+    crate::downloads::write_whole(file, &bytes, Some(0o644))?;
+    Ok(true)
+}
+
+/// The pairs in the record `file`, none when it is not there.
+fn read(file: &Path) -> Result<Vec<Pair>, String> {
+    let at = file.display();
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| format!("move away {at}, which does not parse")),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{at} cannot be read ({e})")),
+    }
+}
+
+#[cfg(test)]
+mod tests;
