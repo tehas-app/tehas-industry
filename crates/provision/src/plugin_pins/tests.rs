@@ -649,3 +649,41 @@ fn another_user_goes_by_what_root_confirmed() {
     let said = std::str::from_utf8(&ran.stdout).unwrap();
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
 }
+
+/// A repository that sends git on to another address has not answered: what
+/// a person said yes to is the address in the settings. git is told not to
+/// follow, and the refusal says what to write.
+#[test]
+fn a_redirect_is_not_followed_and_is_no_answer() {
+    let dir = testing::TestDir::new("plugin-redirect");
+    for code in ["301", "302", "303", "307", "308"] {
+        let moved = || Err(format!("The requested URL returned error: {code}"));
+        for judge in BOTH {
+            let (refused, _) = judge(&dir, moved(), &entry(C1));
+            assert!(refused.contains("never confirmed"), "{refused}");
+            assert!(
+                refused.contains("write the address the repository has now"),
+                "{code}: {refused}"
+            );
+        }
+    }
+    for other in ["404", "503", "3011"] {
+        let (refused, _) = check(
+            &dir,
+            Err(format!("The requested URL returned error: {other}")),
+            &entry(C1),
+        );
+        assert!(!refused.contains("has now"), "{other}: {refused}");
+    }
+    let git = git(&dir, at(C1));
+    let (_dir, s) = settings_of(&entry(C1));
+    assert_eq!(
+        refused(&git, &s.settings, Path::new(AT), &mut |_| ()),
+        Vec::<String>::new()
+    );
+    let asked = git.asked.borrow();
+    assert!(
+        asked[0].contains("-c http.followRedirects=false "),
+        "{asked:?}"
+    );
+}
