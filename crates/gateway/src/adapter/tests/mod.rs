@@ -954,6 +954,24 @@ fn the_factory_cap_binds_one_factory_alone() {
     );
 }
 
+/// The adapter host of tehas v2.2.1 answers 16 callers at once, each with
+/// a connection of its own to the listener. A share below that number has
+/// the listener close a request the host had begun to send, and a write
+/// closed so ends as one that may have been done
+/// (tehas-app/tehas-factory#5719).
+#[test]
+fn a_share_holds_every_connection_of_one_adapter_host() {
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..16 {
+        let row = limits.enter_row("industry:0000abcd");
+        assert!(row.is_some(), "a row's adapter host was refused at {i}");
+        let factory = limits.enter_factory("acme-web");
+        assert!(factory.is_some(), "a factory's was refused at {i}");
+        held.push((row, factory));
+    }
+}
+
 #[test]
 fn the_row_cap_binds_one_row_alone() {
     let limits = Limits::new();
@@ -1040,8 +1058,8 @@ async fn the_rooms_close_under_load_and_the_door_stands_open() {
         &[],
     )
     .await;
-    // The rooms filled to their shares: both factories at sixteen, the
-    // row at eight.
+    // The rooms filled to their shares: both factories and the row at
+    // sixteen each.
     let mut held = Vec::new();
     for letter in ["a", "b"] {
         for _ in 0..CONNECTIONS_PER_FACTORY_MAX {

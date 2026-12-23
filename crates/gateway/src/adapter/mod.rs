@@ -171,13 +171,15 @@ const HEAD: Duration = Duration::from_secs(10);
 /// factories' own room.
 const CONNECTIONS_MAX: usize = 48;
 /// The most connections of one factory at once, so no single factory can
-/// fill its room.
+/// fill its room: as many as its adapter host serves callers at once.
 const CONNECTIONS_PER_FACTORY_MAX: usize = 16;
 /// The most row connections the listener has open at once, in the rows'
 /// own room, apart from the factories'.
 const ROWS_MAX: usize = 64;
-/// The most connections of one row at once.
-const ROWS_PER_ROW_MAX: usize = 8;
+/// The most connections of one row at once: as many as the adapter host
+/// of the pinned tehas serves callers, each with a connection of its own
+/// (16 from tehas v2.2.1, 8 before; tehas-app/tehas-factory#5719).
+const ROWS_PER_ROW_MAX: usize = 16;
 /// The most connections at the door, before any of them is known: the
 /// two rooms' number together, so a flood cannot eat the host and the
 /// rooms are what bind a served connection.
