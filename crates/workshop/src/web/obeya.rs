@@ -281,7 +281,7 @@ impl App {
             Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
             Err(r) => {
                 if r.signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, person);
                 }
                 Err(Box::new(replied(
                     r.status,
@@ -785,7 +785,7 @@ impl App {
     ) -> Response<Out> {
         eprintln!("industry-workshop: {f}: release: {why}");
         if signed_out && let Some(auth) = self.auth.get() {
-            auth.end_login(&person.login);
+            self.refused_by_provider(auth, person);
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         }
         error(
@@ -950,7 +950,7 @@ impl App {
             if let Err(r) = placed {
                 let why = match r {
                     Refused::SignedOut(why) => {
-                        auth.end_login(&person.login);
+                        self.refused_by_provider(auth, person);
                         signed_out = true;
                         why
                     }
@@ -1825,7 +1825,7 @@ impl App {
         let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
             if r.signed_out {
-                auth.end_login(&person.login);
+                self.refused_by_provider(auth, person);
             }
             return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
@@ -1928,7 +1928,7 @@ impl App {
         lost: &str,
     ) -> Box<Response<Out>> {
         if *o == Outcome::SignedOut {
-            auth.end_login(&person.login);
+            self.refused_by_provider(auth, person);
             return refuse(StatusCode::UNAUTHORIZED, "sign in first");
         }
         eprintln!(
@@ -2063,7 +2063,7 @@ impl App {
                 Ok(()) => {}
                 Err(Refused::SignedOut(why)) => {
                     eprintln!("industry-workshop: {f}: #{n}: {why}");
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, person);
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
                 }
                 Err(Refused::Conflict(why) | Refused::Failed(why)) => {
@@ -2177,7 +2177,7 @@ impl App {
                     self.wake_sync(f);
                 }
                 if r.signed_out {
-                    auth.end_login(&person.login);
+                    self.refused_by_provider(auth, person);
                 }
                 // Only the person acts' wait is reworded: it gives a time.
                 if r.status == 409 && r.error() == Some(ticket_acts::PRESS_WAITS) {

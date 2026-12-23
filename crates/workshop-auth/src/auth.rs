@@ -94,6 +94,8 @@ pub struct Person {
     ends: i64,
     /// The session's key: what the workshop's lender knows this person by.
     key: String,
+    /// Whether the Interface's program holds the sign-in, by a handle.
+    by_handle: bool,
 }
 
 impl Person {
@@ -116,7 +118,21 @@ impl Person {
             // browser's token, so the word comes from the system's source
             // and the process stops when that one cannot answer.
             key: random_id().expect("the system hands out random words"),
+            by_handle: false,
         }
+    }
+
+    /// The same person, for a sign-in that a handle names.
+    pub fn held_by_handle(self) -> Person {
+        Person {
+            by_handle: true,
+            ..self
+        }
+    }
+
+    /// Whether a handle names the sign-in.
+    pub fn by_handle(&self) -> bool {
+        self.by_handle
     }
 
     /// The person's GitHub token, for a write made as them.

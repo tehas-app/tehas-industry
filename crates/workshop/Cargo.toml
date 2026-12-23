@@ -96,6 +96,7 @@ service-containers = { path = "../service-containers" }
 # The prototype's oracle kit is checked against its hash list.
 sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
+tokio = { workspace = true, features = ["test-util"] }
 # The gated-route test reads the surface's own route table, the one owner
 # of the route list (#2189).
 xtask = { path = "../xtask" }

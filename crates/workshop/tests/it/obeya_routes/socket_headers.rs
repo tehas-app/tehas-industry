@@ -573,16 +573,16 @@ async fn an_annex_is_sent_neither_header() {
     .await;
 }
 
-/// The workshop starts with no handles, so one that is sent to it is refused
-/// on the socket: `inside_reads` holds what [`workshop::no_handles`] knows.
+/// The handles the workshop answers to on the socket are those of its own
+/// people: `inside_reads` holds what [`workshop::handles_of`] knows.
 #[test]
-fn the_workshop_starts_with_no_handles() {
+fn the_workshop_s_handles_are_its_own_people_s() {
     let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
     let main = std::fs::read_to_string(main).unwrap();
     let named: Vec<&str> = main.lines().filter(|l| l.contains("handles")).collect();
     let named: Vec<&str> = named.iter().map(|l| l.trim()).collect();
     let want = [
-        "let handles = workshop::no_handles();",
+        "let handles = workshop::handles_of(app.people());",
         "if let Err(e) = workshop::serve_program(app, program, listen, handles).await {",
     ];
     assert_eq!(named, want);

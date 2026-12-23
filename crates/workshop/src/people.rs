@@ -1,0 +1,366 @@
+//! The people signed in through the Interface's program
+//! (tehas-app/tehas-interface, `docs/plans/2026-12-15-interface-program.md`,
+//! 3.2). Industry holds each person's token, and the program a random handle
+//! that names one sign-in.
+//!
+//! Everything of a sign-in is here, in memory alone, under one lock: a restart
+//! ends them all, and what hangs on a sign-in goes with its entry.
+//!
+//! A handle ends when the program gives it back, when the code host refuses
+//! its token, at the token's own end, [`AGE_MAX`] after it was made, and when
+//! its account opens one more than [`ACCOUNT_MAX`] and it is the oldest. The
+//! program alone counts how long a person was idle, since it sees every
+//! request of theirs and industry does not.
+//!
+//! The handle is another word than [`Person::key`], which goes to the adapter
+//! hosts with each call made as the person.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use redact::Secret;
+use settings::secrets::random_id;
+use sha2::{Digest, Sha256};
+use workshop_auth::Person;
+
+/// How long a handle lives at the most. The program ends its sessions 24 hours
+/// after the sign-in, and the ten minutes more let it come first. The clock
+/// stands still while the host is suspended, and a handle lives as much longer,
+/// if its token does.
+const AGE_MAX: Duration = Duration::from_secs(24 * 3600 + 600);
+/// How long a token must still be good for, in seconds, to begin with.
+const TOKEN_MIN: i64 = 60;
+/// The most sign-ins of one account. One more ends the oldest of them.
+const ACCOUNT_MAX: usize = 32;
+/// The most sign-ins in all. One more is refused.
+const HANDLES_MAX: usize = 8192;
+
+/// A moment by both clocks: a token's end is told by the wall's, and an age by
+/// the one that nobody sets.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    /// Seconds since 1970.
+    pub wall: i64,
+    pub steady: Instant,
+}
+
+impl Moment {
+    pub fn now() -> Moment {
+        Moment {
+            wall: net::now(),
+            steady: Instant::now(),
+        }
+    }
+}
+
+/// Why no handle was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoHandle {
+    /// There are [`HANDLES_MAX`].
+    Full,
+    /// The token ends within [`TOKEN_MIN`].
+    Ending,
+    /// The system gave no random word.
+    NoWord,
+}
+
+/// What a handle is kept by, so that the handle itself is kept nowhere.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Hashed([u8; 32]);
+
+impl Hashed {
+    fn of(handle: &str) -> Hashed {
+        Hashed(Sha256::digest(handle.as_bytes()).into())
+    }
+}
+
+/// One sign-in.
+struct SignIn {
+    person: Person,
+    made: Instant,
+}
+
+impl SignIn {
+    fn is_over(&self, now: Moment) -> bool {
+        let age = now.steady.saturating_duration_since(self.made);
+        self.person.ended(now.wall) || age >= AGE_MAX
+    }
+}
+
+/// The sign-ins, by their handles.
+#[derive(Default)]
+pub struct People {
+    held: Mutex<HashMap<Hashed, SignIn>>,
+}
+
+impl fmt::Debug for People {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let held = self.held().len();
+        f.debug_struct("People").field("held", &held).finish()
+    }
+}
+
+impl People {
+    fn held(&self) -> MutexGuard<'_, HashMap<Hashed, SignIn>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new handle for `person`, who has just signed in: 64 lower-case hex
+    /// digits.
+    pub fn open(&self, person: Person, now: Moment) -> Result<Secret, NoHandle> {
+        if person.ends().saturating_sub(now.wall) < TOKEN_MIN {
+            return Err(NoHandle::Ending);
+        }
+        let handle = random_id().map_err(|_| NoHandle::NoWord)?;
+        let mut held = self.held();
+        held.retain(|_, s| !s.is_over(now));
+        let its = |s: &SignIn| s.person.account() == person.account();
+        if held.values().filter(|s| its(s)).count() >= ACCOUNT_MAX {
+            let oldest = held.iter().filter(|(_, s)| its(s));
+            let oldest = oldest.min_by_key(|(_, s)| s.made).map(|(h, _)| *h);
+            oldest.and_then(|h| held.remove(&h));
+        }
+        if held.len() >= HANDLES_MAX {
+            return Err(NoHandle::Full);
+        }
+        let sign_in = SignIn {
+            person: person.held_by_handle(),
+            made: now.steady,
+        };
+        held.insert(Hashed::of(&handle), sign_in);
+        Ok(Secret::new(handle))
+    }
+
+    /// The person a call names by `handle`, and None for one that names nobody,
+    /// or nobody any more.
+    pub fn person(&self, handle: &str, now: Moment) -> Option<Person> {
+        let hashed = Hashed::of(handle);
+        let mut held = self.held();
+        let sign_in = held.get(&hashed)?;
+        if sign_in.is_over(now) {
+            held.remove(&hashed);
+            return None;
+        }
+        Some(sign_in.person.clone())
+    }
+
+    /// The person whose [`Person::key`] is `key`, for the lender.
+    pub fn person_by_key(&self, key: &str, now: Moment) -> Option<Person> {
+        let held = self.held();
+        let sign_in = held.values().find(|s| s.person.key() == key)?;
+        (!sign_in.is_over(now)).then(|| sign_in.person.clone())
+    }
+
+    /// Ends `handle`. One that names nobody is as good as ended.
+    pub fn end(&self, handle: &str) {
+        self.held().remove(&Hashed::of(handle));
+    }
+
+    /// Ends the sign-in whose [`Person::key`] is `key`. Whether there was one.
+    pub fn end_by_key(&self, key: &str) -> bool {
+        let mut held = self.held();
+        let before = held.len();
+        held.retain(|_, s| s.person.key() != key);
+        held.len() < before
+    }
+
+    /// Drops every sign-in past its time. Each look above goes by the time
+    /// itself, so this only frees what nobody asks for.
+    pub fn sweep(&self, now: Moment) {
+        self.held().retain(|_, s| !s.is_over(now));
+    }
+
+    /// How many sign-ins are held.
+    pub fn count(&self) -> usize {
+        self.held().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: i64 = 1_800_000_000;
+    const FAR: i64 = 4_000_000_000;
+
+    fn person(account: &str, ends: i64) -> Person {
+        let login = format!("person-{account}");
+        Person::signed_in(login, account.to_owned(), "hush-token".to_owned(), ends)
+    }
+
+    fn start() -> Moment {
+        Moment {
+            wall: START,
+            steady: Instant::now(),
+        }
+    }
+
+    fn at(start: Moment, seconds: u64) -> Moment {
+        Moment {
+            wall: start.wall + seconds as i64,
+            steady: start.steady + Duration::from_secs(seconds),
+        }
+    }
+
+    #[test]
+    fn each_sign_in_has_a_handle_of_its_own() {
+        let (people, now) = (People::default(), start());
+        let one = people.open(person("1", FAR), now).unwrap();
+        let two = people.open(person("1", FAR), now).unwrap();
+        for handle in [&one, &two] {
+            let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+            assert!(handle.expose().len() == 64 && handle.expose().bytes().all(hex));
+            let person = people.person(handle.expose(), now).unwrap();
+            assert_ne!(person.key(), handle.expose(), "the lender's key is another");
+        }
+        assert_ne!(one.expose(), two.expose());
+        people.end(one.expose());
+        people.end(one.expose());
+        assert!(people.person(one.expose(), now).is_none());
+        assert!(people.person(two.expose(), now).is_some());
+    }
+
+    #[test]
+    fn what_is_no_handle_names_nobody() {
+        let (people, now) = (People::default(), start());
+        let handle = people.open(person("1", FAR), now).unwrap();
+        let key = people
+            .person(handle.expose(), now)
+            .unwrap()
+            .key()
+            .to_owned();
+        let upper = handle.expose().to_uppercase();
+        for odd in ["", "person-1", &handle.expose()[..63], &upper, &key] {
+            assert!(people.person(odd, now).is_none());
+            people.end(odd);
+        }
+        assert!(people.person(handle.expose(), now).is_some());
+        // A restart begins with none.
+        assert!(People::default().person(handle.expose(), now).is_none());
+    }
+
+    /// The last second a handle lives, and the first it does not.
+    #[test]
+    fn a_handle_ends_at_the_first_of_its_ends() {
+        let start = start();
+        let age = AGE_MAX.as_secs();
+        for (what, ends, last) in [
+            ("the token's end", START + 3600, 3599),
+            ("its age", FAR, age - 1),
+        ] {
+            for (seconds, lives) in [(last, true), (last + 1, false)] {
+                let people = People::default();
+                let who = person("1", ends);
+                let key = who.key().to_owned();
+                people.open(who, start).unwrap();
+                let then = at(start, seconds);
+                assert_eq!(people.person_by_key(&key, then).is_some(), lives, "{what}");
+                people.sweep(then);
+                assert_eq!(people.count(), usize::from(lives), "{what}, swept");
+
+                // The uses in between make it no younger.
+                let handle = people.open(person("1", ends), start).unwrap();
+                for used in [0, seconds / 2, last] {
+                    let named = people.person(handle.expose(), at(start, used));
+                    assert!(named.is_some(), "{what}, at {used}");
+                }
+                let named = people.person(handle.expose(), then);
+                assert_eq!(named.is_some(), lives, "{what}, named");
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_about_to_end_opens_nothing() {
+        let (people, now) = (People::default(), start());
+        for ends in [i64::MIN, 0, START, START + TOKEN_MIN - 1] {
+            assert_eq!(
+                people.open(person("1", ends), now).unwrap_err(),
+                NoHandle::Ending
+            );
+        }
+        assert!(people.open(person("1", START + TOKEN_MIN), now).is_ok());
+    }
+
+    /// The wall's clock set back makes no handle younger.
+    #[test]
+    fn an_age_goes_by_the_clock_that_nobody_sets() {
+        let (people, start) = (People::default(), start());
+        let handle = people.open(person("1", FAR), start).unwrap();
+        people.person(handle.expose(), start).unwrap();
+        let mut then = at(start, AGE_MAX.as_secs());
+        then.wall = START - 3600;
+        assert!(people.person(handle.expose(), then).is_none());
+    }
+
+    #[test]
+    fn an_end_by_the_lender_s_key_ends_its_sign_in() {
+        let (people, now) = (People::default(), start());
+        let one = people.open(person("1", FAR), now).unwrap();
+        let two = people.open(person("1", FAR), now).unwrap();
+        let key = people.person(one.expose(), now).unwrap().key().to_owned();
+        assert!(people.end_by_key(&key));
+        assert!(!people.end_by_key(&key), "it is over already");
+        assert!(people.person(one.expose(), now).is_none());
+        assert!(people.person(two.expose(), now).is_some());
+    }
+
+    #[test]
+    fn an_account_and_all_of_them_have_a_limit() {
+        let (people, start) = (People::default(), start());
+        let open = |account: &str, seconds| people.open(person(account, FAR), at(start, seconds));
+        let first = open("1", 0).unwrap();
+        // Another account that had the same login before.
+        let other = Person::signed_in("person-1".into(), "2".into(), "hush".into(), FAR);
+        let other = people.open(other, start).unwrap();
+        let second = open("1", 1).unwrap();
+        for n in 2..=ACCOUNT_MAX as u64 {
+            // The account may have another login by now.
+            let renamed = Person::signed_in(format!("New-{n}"), "1".into(), "hush".into(), FAR);
+            people.open(renamed, at(start, n)).unwrap();
+        }
+        assert!(people.person(first.expose(), start).is_none(), "the oldest");
+        for stays in [&second, &other] {
+            assert!(people.person(stays.expose(), start).is_some());
+        }
+        for n in people.count()..HANDLES_MAX {
+            open(&format!("a{n}"), 0).unwrap();
+        }
+        assert_eq!(open("3", 0).unwrap_err(), NoHandle::Full);
+        // An account at its own limit changes its oldest for the new one.
+        let newest = open("1", 100).unwrap();
+        for (handle, lives) in [(&second, false), (&other, true), (&newest, true)] {
+            assert_eq!(people.person(handle.expose(), start).is_some(), lives);
+        }
+        assert_eq!(people.count(), HANDLES_MAX);
+        // Those past their time make room.
+        assert!(open("3", AGE_MAX.as_secs()).is_ok());
+    }
+
+    #[test]
+    fn nothing_of_a_sign_in_is_printed() {
+        let (people, now) = (People::default(), start());
+        let handle = people.open(person("1", FAR), now).unwrap();
+        let person = people.person(handle.expose(), now).unwrap();
+        let printed = format!("{people:?} {handle:?} {:?}", NoHandle::Full);
+        for hidden in [handle.expose(), person.key(), "hush", "person-1"] {
+            assert!(!printed.contains(hidden), "{printed}");
+        }
+    }
+
+    /// An end stands against looks at the same time.
+    #[test]
+    fn no_look_beside_an_end_brings_a_handle_back() {
+        for _ in 0..1000 {
+            let (people, now) = (People::default(), start());
+            let handle = people.open(person("1", FAR), now).unwrap();
+            std::thread::scope(|s| {
+                s.spawn(|| people.person(handle.expose(), now));
+                s.spawn(|| people.end(handle.expose()));
+            });
+            assert!(people.person(handle.expose(), now).is_none());
+        }
+    }
+}

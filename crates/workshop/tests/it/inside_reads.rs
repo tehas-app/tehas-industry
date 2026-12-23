@@ -292,7 +292,7 @@ async fn a_person_reads_what_they_may_read() {
 }
 
 /// A handle that names nobody is refused everywhere, also where nobody
-/// signed in is answered; and the workshop as it starts knows none.
+/// signed in is answered.
 #[tokio::test]
 async fn a_handle_nobody_has_is_refused() {
     let r = rig(true).await;
@@ -300,8 +300,45 @@ async fn a_handle_nobody_has_is_refused() {
         let want = all_but("signed-out", &[]);
         assert_eq!(every(&r, FACTORY, &of(handle)).await, want, "{handle}");
     }
-    for handle in [READER, PERSON, ""] {
-        assert!(workshop::no_handles()(handle).is_none());
+}
+
+/// The handles of the workshop's own people: each names its person until it
+/// ends.
+#[tokio::test]
+async fn a_handle_names_its_person_until_it_ends() {
+    let r = rig(false).await;
+    let people = r.w.app.people();
+    let now = workshop::Moment::now();
+    let handle = people.open(r.w.person.clone().unwrap(), now).unwrap();
+    let handles = workshop::handles_of(people.clone());
+    assert_eq!(handles(handle.expose()).unwrap().login, PERSON);
+    people.end(handle.expose());
+    assert!(handles(handle.expose()).is_none());
+}
+
+/// A read that the code host refuses for the person's token ends the handle it
+/// came with. That is all: their other handle and their session on the web go
+/// on, also when a call that was under way with the ended one is refused.
+#[tokio::test]
+async fn a_refused_read_ends_its_own_handle() {
+    let r = rig(false).await;
+    let (people, now) = (r.w.app.people(), workshop::Moment::now());
+    let open = || {
+        let account = "7".to_owned();
+        let person = Person::signed_in(PERSON.into(), account, "made-up".into(), now.wall + 3600);
+        people.open(person, now).unwrap()
+    };
+    let (gone, other) = (open(), open());
+    let lives = |handle: &redact::Secret| people.person(handle.expose(), now);
+    let asked = lives(&gone).unwrap();
+    r.w.people.lock().unwrap().insert("asked".into(), asked);
+    for _ in 0..2 {
+        let queue = r.inside.queue(FACTORY, &of("asked")).await;
+        assert_eq!(said(queue), "signed-out");
+        assert!(lives(&gone).is_none() && lives(&other).is_some());
+        let cookie = [("cookie", r.cookie.as_str())];
+        let (status, _, _) = raw(r.w.addr, "GET", CHAT, "/api/factories", &cookie, None).await;
+        assert_eq!(status, 200);
     }
 }
 
