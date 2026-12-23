@@ -36,6 +36,18 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>, Vec<wire::view_list::Entry
     (serde_json::from_value(v).expect("a snapshot"), repos, lists)
 }
 
+/// A later industry may serve an API this one does not know: its status
+/// reads all the same, and is valid by this schema.
+#[test]
+fn a_status_may_name_an_api_this_industry_does_not_know() {
+    let mut v = json(SAMPLE);
+    v["apis"]["later"] = "4.2".into();
+    valid(&v);
+    let read: View = serde_json::from_value(v).expect("the view reads");
+    assert_eq!(read.apis["later"], "4.2");
+    assert_eq!(read.apis["obeya"], json(SAMPLE)["apis"]["obeya"]);
+}
+
 #[test]
 fn the_samples_are_valid() {
     valid(&json(SAMPLE));

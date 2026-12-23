@@ -777,8 +777,8 @@ generator's `NOT_PUBLIC` as building.
   goes off with the factory's next push: a create, with the factory drained,
   or an upgrade to another tag without `--no-drain`. An upgrade of a factory
   that is at its tag pushes nothing, unless one before it failed after its
-  drain: then it makes that push. Both commands say so while this release
-  gives no factory a plugin.
+  drain: then it makes that push. While this release gives no factory a
+  plugin, both commands say that it gives none.
   An entry with a `version` is held to its repository's tag `v<version>`,
   which git is asked for over https with no account. The settings check asks
   for every entry, and `industry factory create` and `upgrade` for those that
@@ -3838,9 +3838,12 @@ signout`, with the bodies and answers Obeya's four have. It names itself in
 `x-industry-annex-key`. The name in the path, the name in the header and the
 key must be of one annex: every other pair, and a name nothing registers, is
 refused with 401 and `The annex's key is missing or wrong.`, so the door does
-not say which annexes there are. Under `/annex/obeya/` the 401 has Obeya's own
-sentence, with Obeya on or not. `who?factory=<f>` for a factory
-the annex is not on for is 404 and `The annex is not on for that factory.`
+not say which annexes there are. A path that is not plain (`..`, `%2f`) is
+refused with 400 before any door, and that answer has `x-industry-apis` under
+`/annex/obeya/` alone, so it does not say so either. Under `/annex/obeya/`
+the 401 has Obeya's own sentence, with Obeya on or not. `who?factory=<f>` for
+a factory the annex is not on for is 404 and `The annex is not on for that
+factory.`
 A person's one-use code and session are of the annex they were made for and
 nothing at another's, and a sign-out on the landing site ends them all.
 
@@ -3852,13 +3855,26 @@ and no other, and the workshop starts and says why in its log. `industry
 status` says it too, as of the workshop's last start: in `--json` that annex
 has `door_fault`, which is left out while its door is open. When the
 workshop's file on it can't be read, `door_fault` says that it is not known;
-an annex registered since the last start has none yet. A key
+an annex registered since the last start has none yet. When that file can't be
+written at a start, the workshop's log says so and `industry status` goes on
+showing the reasons of the start before. A key
 two annexes hold shuts doors as well: both stay shut, but never Obeya's.
 Obeya's own rule stays: without its key the workshop does not start. Its
 routes, answers and sentences are as they were.
 
+The four routes are an API of their own, `door`, first at 2.0, beside
+`obeya`, which keeps every route under `/annex/obeya/`: its record is
+`api/versions/door/2.0.txt`, and `x-industry-apis`, `industry status --json`
+and Obeya's `industry_apis` name it with the others. An annex names the
+`door` version it needs in its release's declaration, and goes by a refusal's
+status and the last word of its `type`, such as `key-refused`,
+`grant-refused`, `sign-in` or `not-on`: the sentence in `title` is for people
+and may change. Obeya's sentences, the grant's among them, stay as they are,
+since released Obeyas compare them.
+
 No host has such an annex yet: `industry settings check` refuses one until
-industry can run it (#3224).
+industry can run it (#3224). Until then the four routes are in the record
+and not in the public list of names or `api/openapi.yaml`.
 
 ### The surface has a 2.1 list and a departures file
 

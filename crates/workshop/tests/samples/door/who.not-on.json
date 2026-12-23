@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "body": {
+    "type": "urn:tehas:industry:not-on",
+    "title": "The annex is not on for that factory.",
+    "status": 404
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "body": {
+    "login": "jules",
+    "can_read": true,
+    "can_file": true,
+    "visibility": "private",
+    "number": 7,
+    "may_withdraw": true,
+    "may_change": true,
+    "allowed": false
+  }
+}
