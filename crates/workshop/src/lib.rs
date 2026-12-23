@@ -3,6 +3,7 @@
 //! `docs/plans/2026-11-07-workshop-rename.md`.
 
 mod alerts;
+mod annex_door;
 mod attach;
 mod config;
 mod console;
@@ -27,6 +28,7 @@ pub mod web;
 // re-exported here by a named list, no glob. A name two private modules share
 // takes its module word at the root.
 pub use alerts::said;
+pub use annex_door::{AnnexAccess, AnnexDoors, annex_doors};
 pub use attach::{Format, Images, Ocr, See, VISION_WAIT, Vision, format_of, read_document};
 pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,

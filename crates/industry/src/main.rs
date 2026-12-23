@@ -2397,7 +2397,8 @@ fn status_json<R: provision::create::Runner>(
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
         let plugins = annex_plugins(settings);
-        view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+        view.annexes = industry_host::with_doors(runner, settings, annexes);
         json_value(&view, None)
     })
 }
@@ -2577,7 +2578,8 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // it is on and its release, the kept set which plugins it embeds, the
     // list's entry whether it answered.
     let plugins = annex_plugins(settings);
-    view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    let annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
+    view.annexes = industry_host::with_doors(&runner, settings, annexes);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
