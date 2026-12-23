@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
       - name: cargo-deny at a pinned version, checked against its checksum
         env:
+          GH_TOKEN: ${{ github.token }}
           # A new version: its tag on EmbarkStudios/cargo-deny, and for each
           # archive the asset id from the release in the GitHub API and the
           # checksum from the .sha256 file published beside it.
@@ -47,10 +48,15 @@ jobs:
           dir=$RUNNER_TEMP/cargo-deny
           rm -rf "$dir" && mkdir -p "$dir"
           # Through the API by asset id: the releases/download/ address has
-          # answered 504 at times when this one worked.
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
-            -H 'Accept: application/octet-stream' -o "$dir/$name.tar.gz" \
-            "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/$asset"
+          # answered 504 at times when this one worked. With the job's token:
+          # without one, GitHub allows 60 calls an hour for all our machines
+          # together, and this job was refused with 403 when they were used up.
+          # The token goes in on stdin, not on the command line, and curl does
+          # not pass it on to the other host that the answer sends it to.
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -H 'Accept: application/octet-stream' -o "$dir/$name.tar.gz" \
+              "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/$asset"
           echo "$sum  $dir/$name.tar.gz" | sha256sum -c -
           tar xzf "$dir/$name.tar.gz" -C "$dir"
           echo "$dir/$name" >> "$GITHUB_PATH"
