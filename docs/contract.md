@@ -250,6 +250,7 @@ the night guard (removed in 2.0: see "Changed in 2.0"), remanufacture, the engin
 engineer's scoring is removed in 2.0: see "The industrial engineer and cycle
 scoring are gone". The concierge shipped in 1.0 too; 2.0 removes it ("Changed
 in 2.0", "The concierge is gone").
+Achievements are removed in 2.3: see "The achievements panel is removed".
 
 The token budgets ship (Decisions): `[budget]` in `factory.toml`,
 `[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
@@ -1589,7 +1590,7 @@ it has a name for the case:
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`, the gate's reads). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -4252,6 +4253,31 @@ keeps it: the `init --units-only` of an upgrade takes
 | `industry secrets list` names no line that the grammar refuses, nor one that may be a value with no name (on the raw line: a name followed by `==` or `=#`, or by `=` and then nothing but more `=`, blanks or a comment, unless the name is written as programs name their variables; a value in quotes keeps the line listed): it tells the first as `<layer>: line <N>: <why>` and the second as `note: <layer>: line <N>: <why>`, on standard error, and exits 0. Such a line stood on standard output before. A name in upper case with a `_`, one that ends in `_proxy`, and one with an empty value in quotes are listed | behaviour, log line | Operators, and scripts that read the list (tehas-app/tehas-industry#3112) |
 | `industry settings check` and `industry doctor` say a line that may be a value with no name (on the raw line: a name followed by `==` or `=#`, or by `=` and then nothing but more `=`, blanks or a comment, unless the name is written as programs name their variables; a value in quotes keeps the line listed) by its layer and number, with `note: ` in front: it may be a value with no name. The note says that the line stays in use, for `industry.env` that it goes on to every factory, and what can be done. The exit status is as it was. Nothing is said of a line that the list names | log line | Operators (tehas-app/tehas-industry#3112) |
 | `industry secrets unset --line <N> [--factory <project>]` takes out one line that `industry secrets list` tells by its number, and says the number alone. The number of any other line is refused with 1, and `--line` beside a name, twice, or with no number with 64. The readers restart and the previous layer is kept as for a name | `flag` | Operators. `flag industry secrets unset --line` joins `api/surface-2.2.txt` (tehas-app/tehas-industry#3112) |
+
+## Changed in 2.3
+
+What industry 2.3 changes in this contract, with the readers of each
+change.
+
+### The achievements panel is removed
+
+The owner dropped the achievements panel on 2026-12-20
+(tehas-app/tehas-industry#3128). It is not moved to a plugin. No name of
+the public surface goes: the pages, `/factory/<name>/*` and the gate's own
+words are internal ("What is internal"). Every field of `usage --json`
+stays, `by_issue` and `issue` among them: the workshop's queue shows the
+tokens of the work that is going on from `by_issue`.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
+| `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
+| The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows that the read failed |
+| The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
+| `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
+
+No `factory-api` item changes, so the end-to-end tests are not affected.
 
 ## Contract changes by date
 

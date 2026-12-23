@@ -498,6 +498,31 @@ fn a_cursor_file_with_nothing_on_its_line_is_refused() {
     );
 }
 
+/// What the gate's history read of 2.2 kept for the achievements panel lies
+/// beside the archive's own files on a host that was upgraded. Nothing reads
+/// it, and the archive's run leaves each file as it is.
+#[test]
+fn what_the_achievements_read_kept_is_left_as_it_is() {
+    let d = dir();
+    put_cursor(d.path(), "acme-web", "1731-4-9");
+    let history = provision::history_dir(d.path(), "acme-web");
+    let kept = [
+        ("lines.jsonl", "{\"kind\":\"work\",\"issue\":7}\n"),
+        ("lines.cursor", "1731-9-9\n"),
+        ("history.lock", ""),
+    ];
+    for (name, text) in kept {
+        std::fs::write(history.join(name), text).unwrap();
+    }
+    let f = Fake::new();
+    steps(&f, "/tmp/industry-archive.exp", "1731-5-1");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1731-5-1");
+    for (name, text) in kept {
+        assert_eq!(std::fs::read_to_string(history.join(name)).unwrap(), text);
+    }
+}
+
 /// The most likely operator mistake: an editor left open on the cursor file.
 /// It is said at that file, not by tehas exiting 64 on the export.
 #[test]

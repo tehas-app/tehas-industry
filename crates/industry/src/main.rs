@@ -176,7 +176,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
                   live --json, usage --json <project>, or factory drain,
                   undrain, hold, api, status, disk [--full], clean
-                  [--dry-run], history, history --issue <n>, order, order
+                  [--dry-run], history --issue <n>, order, order
                   clear, order --issues <list> --only, plugin-skills
                   --chat <obeya|wizard|assistant>, plugin-approve <name>
                   <commit>, answer <n> <choice>
@@ -191,16 +191,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.
-                  factory history reads the factory's finished cycles into
-                  [archive] dir and keeps its cursor, then prints its answer
-                  with the lines of the last 8 days: an empty list for a
-                  factory with none, and lines null with exit 1 for one that
-                  has no history or did not answer, so the panel never reads a
-                  failure as no hours. Without [archive], or when the host's
-                  own files cannot be read or written (its archive directory,
-                  its lines cursor), it exits 78 before the panel sees an
-                  answer, as a host fault is not a factory with no work.
-                  One read per project: a second one exits 75.
                   A request that names a factory whose own files have a
                   problem exits 78 with them; the others are answered.
                   Anything else exits 77, and settings without [workshop] exit 78,
@@ -2072,9 +2062,6 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Clean { name, dry_run } => {
             return pass_through(backend.clean(name, *dry_run).await, &asked, record);
         }
-        Gated::History(name) => {
-            return gate_history(&backend, name, s, &asked, record).await;
-        }
         Gated::FactoryStatus(name) => {
             let factory = provision::Factory::new(&backend, name);
             return pass_through(factory.status().await, &asked, record);
@@ -2151,76 +2138,6 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Err(e) => {
             record(&format!("{asked}: failed: {e}"));
             ExitCode::from(EX_FAILED)
-        }
-    }
-}
-
-/// The gate's `factory history <p>`: one factory's finished cycles, read into
-/// the archive and printed as `{"api":1,"lines":[...]}`. The line is all
-/// the workshop reads; what went wrong is the one line on stderr, and a history
-/// that cannot be read prints `lines: null` and exits 1 rather than an empty
-/// list, which the panel would read as a factory that did nothing.
-async fn gate_history<B: provision::Backend>(
-    backend: &B,
-    name: &str,
-    s: &Settings,
-    asked: &str,
-    record: impl Fn(&str),
-) -> ExitCode {
-    // Fail closed, as `factory archive` does: without the archive the lines
-    // have nowhere to be kept, so the command does not read the factory.
-    let Some(archive) = s.archive.as_ref() else {
-        record(&format!("{asked}: stopped: no [archive] in industry.toml"));
-        return ExitCode::from(EX_CONFIG);
-    };
-    let dir = &archive.dir;
-    if let Err(e) = provision::check_dir(dir) {
-        record(&format!("{asked}: stopped: {e}"));
-        return ExitCode::from(EX_CONFIG);
-    }
-    // One read per project, the way `factory archive` holds its lock: the
-    // cursor is read, moved and written by this command alone. 75, as there:
-    // try again later, since the other run is doing the same work.
-    let _lock = match provision::history_lock(dir, name) {
-        Ok(l) => l,
-        Err(settings::Locked::Held(path)) => {
-            record(&format!(
-                "{asked}: another read holds {path}; only one may read {name}'s history"
-            ));
-            return ExitCode::from(EX_BUSY);
-        }
-        Err(settings::Locked::Failed(e)) => {
-            record(&format!("{asked}: stopped: {e}"));
-            return ExitCode::from(EX_CONFIG);
-        }
-    };
-    let now = match utc_of(now()) {
-        Ok(stamp) => stamp,
-        Err(_) => {
-            record(&format!("{asked}: stopped: the clock is out of range"));
-            return ExitCode::from(EX_CONFIG);
-        }
-    };
-    match provision::history_read(backend, name, dir, now).await {
-        // The lines kept and 0, or `lines: null` and 1: the panel says it has
-        // no history for this factory, never 0 hours. The line on stderr tells
-        // a person whether the factory has no history or did not answer.
-        Ok(kept) => {
-            println!("{}", kept.print());
-            record(&format!("{asked}: {}", kept.said()));
-            ExitCode::from(kept.status())
-        }
-        // The read stopped before it could ask the factory, or before what it
-        // read could be kept: the archive is not there, its directory cannot be
-        // made, or its cursor is not a cursor. 78, the answer the gate gives any
-        // host fault it cannot work around — a broken cursor is an operator's
-        // edit, not a factory with no work, and the panel's answer is the same
-        // `lines: null` either way, so the status is what tells a person to fix
-        // the host rather than wait for the factory to finish something.
-        Err(e) => {
-            println!("{}", provision::no_answer());
-            record(&format!("{asked}: stopped: {e}"));
-            ExitCode::from(EX_CONFIG)
         }
     }
 }
