@@ -318,6 +318,22 @@ impl<'a, B: Backend> Factory<'a, B> {
         Ok(())
     }
 
+    /// `tehas wake`: ask the factory for a poll now (feature `wake`). It
+    /// returns at once and does not wait for the poll; only its exit says
+    /// the poll was asked for.
+    pub async fn wake(&self) -> Result<(), ReadFailure> {
+        const WAKE: &str = "tehas wake";
+        let out = self
+            .backend
+            .run(self.name, &wake_args())
+            .await
+            .map_err(|e| ReadFailure::failed(WAKE, e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed(WAKE, out.failure()));
+        }
+        Ok(())
+    }
+
     /// `tehas api --json`, read for its features and not for its answer:
     /// the object is read whatever the exit says, since tehas prints it
     /// even on a stale status. An answer that is no object is a refusal to
@@ -756,6 +772,11 @@ pub(crate) fn limit_args() -> Vec<String> {
 /// The arguments after `tehas` for `tehas limit clear`.
 pub(crate) fn limit_clear_args() -> Vec<String> {
     words(&["limit", "clear"])
+}
+
+/// The arguments after `tehas` for `tehas wake`.
+pub(crate) fn wake_args() -> Vec<String> {
+    words(&["wake"])
 }
 
 /// The arguments after `tehas` for `tehas drain --json`.
