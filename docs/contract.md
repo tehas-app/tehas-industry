@@ -90,7 +90,8 @@ for them.
   `api/surface-2.3-departures.txt` and "Changed in 2.3". The cases: #1550 (the owner allowed factory-api's new items),
   #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
   host but the owner's runs: tehas-obeya is a private repository) and #2745
-  (the ticket wizard), and in 2.3 #3127 (remanufacture). For
+  (the ticket wizard), and in 2.3 #3127 (remanufacture) and #3129
+  (`[workshop] vision_model`, with the chat about a ticket). For
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
@@ -338,8 +339,9 @@ is as before this change. Three things hold:
 
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
-**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` (the
-person's own chat with the ticket assistant among them) follow one rule. A chat item always carries `text`, a
+**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` follow
+one rule. Since 2.3 they are the presses and the ticket's history alone ("The
+chat about a ticket is removed"). A chat item always carries `text`, a
 complete plain-text rendering of it. Items may gain fields and kinds
 within 2.x; the field name `blocks` is reserved for typed content. A
 reader that does not know a kind or a field shows `text`. Industry's own
@@ -563,8 +565,7 @@ pressed, or the sentence that says why not: the factory's features (below),
 an account the factory takes no work from, "The question is answered
 already." when the factory asks nothing, or "The factory's question could
 not be read just now. Look again in a minute." The workshop's own buttons
-and the assistant's proposed answers send the press of an answer's
-`choice`; a proposed answer's `press` in the chat is that press.
+send the press of an answer's `choice`.
 
 **Only by `tehas answer`.** Industry 2.0 answers a question through the
 verbs alone. Whether a factory has them is read from its feature words
@@ -1592,7 +1593,7 @@ it has a name for the case:
 | 0 | Done |
 | 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule. `factory upgrade` may: a run that fails leaves the factory drained and marks that drain as the upgrade's. The next run at the same tag runs the install and its checks again, skipping only the move, and clears that drain when it succeeds. A drain a person set before the upgrade stays (#1074) |
 | 64 | The command line is not one the usage text names |
-| 75 | Busy: another run holds the lock (`factory archive`). Try again later |
+| 75 | Busy: another run holds the lock (`factory archive`), or the gateway cannot say yet what is to be reconciled (`usage reconcile`). Try again later |
 | 77 | Refused: not root where root is needed, or a word the gate does not run |
 | 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
 
@@ -4351,11 +4352,59 @@ tokens of the work that is going on from `by_issue`.
 | The landing page and a factory's page draw no Achievements panel, and the landing page's menu has no item for it | page | People |
 | `/factory/<name>/usage.json` answers `panel` alone, without `achievements` | page | The page's own script, which swaps the token panel in with or without the key |
 | The workshop reads no closed tickets every 600 s, so the adapter's caller `workshop.achievements` is in no meter row any more | behaviour | Operators who read the meter |
-| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs during an upgrade shows one failed read of the achievements, until the upgrade restarts it |
+| The gate refuses `factory history <project>` with 77, and its help does not name it. `factory history <project> --issue <n>` stays | behaviour, exit status | The workshop's achievements read was its one caller; industry and the workshop ship together. A workshop of 2.2 that still runs shows one failed read of the achievements per factory, again every ten minutes, until its container is up to date |
 | The workshop no longer says at its start that achievements history is off without `[archive]` | log line | Operators |
 | `lines.jsonl`, `lines.cursor` and `history.lock` under `<archive>/history/<project>/` are left where they are | state | Operators who clean up a host by hand: `deploy/README.md` says which files are the archive's own |
 
 No `factory-api` item changes, so the end-to-end tests are not affected.
+
+### The chat about a ticket is removed
+
+The chat with the assistant on a ticket's page leaves industry
+(tehas-app/tehas-industry#3129), and nothing takes its place on that page: a
+person talks about a ticket with Obeya. On a factory Obeya is not on for,
+nobody answers questions about a ticket. The box that writes to the logbook
+stays on the page, as a comment on GitHub in the person's name, and so do the
+presses, the history and the logbook. The chat with a factory's millwright,
+beside its queue, is another chat and stays.
+
+One name leaves the public surface: `setting industry.toml [workshop]
+vision_model`, the model that read images for the assistant. A file that has
+it loads, whatever it holds, with the note `industry.toml: [workshop]
+vision_model is ignored, since 2.3 has no chat about a ticket; take it out of
+the settings repository once no host that shares it runs industry 2.2.x`.
+That note is deprecated, for removal in v3.0.
+
+What people wrote in the chat stays in the workshop's store and is shown to
+nobody. No command reads or deletes it.
+
+Obeya's answers keep their shape. In a ticket's view `chat` holds rows of the
+kinds `press` and `line` alone, and `assistant` is always
+`{"on": false, "thinking": false}`. Three sentences of `progress` change,
+since they sent people to the chat:
+
+| Sentence before | Sentence now | Samples |
+| --- | --- | --- |
+| `The plan has one open question, in the chat below.` | `The plan has one open question. Answer it.` | none |
+| `The factory asks a question, in the chat below.` | `The factory asks a question. Answer it.` | `act.answer.recorded.json`, `act.answer.words.json`, `act.reply.json` |
+| `Waits on a person:` with ` retry or change it from the chat` | `Waits on a person:` with ` retry or change it` | `ticket.json`, `ticket.stopped.json` |
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[workshop] vision_model` loads ignored with a note | `setting`, behaviour | Settings repository authors, `industry settings check` and `cargo xtask config-check` |
+| `POST` of a ticket's `say` answers 404, on the landing site, the chat's site and a factory's host site | page | The ticket page's own script |
+| A ticket's `chat` holds presses and history alone, and `assistant.on` is always false | field's content | Obeya, and the ticket page |
+| The three sentences above, and the refusal of a withdrawal while the ticket is worked on, which ends "Hold it instead." | words | People |
+| "Add to logbook" takes the text and a key of the press. The same press sent again posts nothing twice and answers as the first did. The answer is the whole view, and once the comment is posted no answer says that it was not | page | The ticket page's own script |
+| A press may name its person in the header `x-industry-login`. When that is not who is signed in, whatever the letters' case, the answer is 409 and nothing is done; under `/relay/` that answer carries `x-industry-relay: refused`. A press without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
+| `industry-workshop serve --relay` is still taken and held to its shape, and nothing reads it | behaviour | `industry workshop create`, whose unit names it no more |
+| The workshop's container gets no `tesseract-ocr`. An installed one is left | host | Operators |
+
+No `factory-api` item changes: `ChatHost::Assistant` and `Shaping` stay, and
+so does `--chat assistant` of the gate's `plugin-skills`. Three things beside
+the chat stay as they were: the annex's `POST /annex/<annex>/f/<f>/file` with
+the grant `tickets.write`, a gateway that sends a message with an image on
+unchanged, and `image` in the `input` of a model in `models.json`.
 
 ## Contract changes by date
 

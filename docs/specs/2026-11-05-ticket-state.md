@@ -7,6 +7,13 @@ manages it from there. GitHub labels become tehas's input and output, not the
 place a person reads or manages work. The ticket page of #398 is built on
 this.
 
+> **The chat with the assistant is removed in 2.3**
+> (tehas-app/tehas-industry#3129). What this page says of the assistant, of a
+> person's own chat about a ticket, of its message box and files, and of plugin
+> skills in it is not built any more and stays as the record. The presses, the
+> history, the progress line and the logbook are, and the logbook has a box of
+> its own that posts a comment as the person.
+
 ## Why
 
 Managing work through labels takes a lot of clicking, one label at a time,

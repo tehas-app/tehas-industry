@@ -161,6 +161,12 @@ async fn industry_s_status_is_asked_for_as_json() {
         let got = gate_client::industry_status(&gate_running(script)).await;
         assert!(got.is_err(), "{script}");
     }
+    // A body that is not JSON says which of the gate's answers it was, and
+    // none of the body.
+    let why = gate_client::industry_status(&gate_running("echo hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(why, "the gate's status --json is not JSON");
 }
 
 /// The least answer `usage --json` gives: nothing read yet.

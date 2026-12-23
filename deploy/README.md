@@ -614,8 +614,9 @@ industry:industry <dir>` gives them back.
 Industry 2.2 and before kept three more files in that directory for the
 workshop's achievements panel: `lines.jsonl`, the factory's finished cycles
 of the last eight days, `lines.cursor` and `history.lock`. Since 2.3 the
-panel is gone and no command reads, moves or deletes them. Delete them by
-hand once no industry 2.2 runs on the host; `cursor`, `archive.lock` and
+panel is gone and no command reads, moves or deletes them. Delete the
+three by hand only when 2.2 will not come back to the host: a return to it
+reads them again. `cursor`, `archive.lock` and
 `cycles` beside them are the archive's own and stay.
 
 What it does, in order:

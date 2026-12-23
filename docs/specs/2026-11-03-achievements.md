@@ -1,5 +1,9 @@
 # Achievements
 
+Withdrawn by the owner's decision of 2026-12-20. The panel was removed in 2.3
+(tehas-app/tehas-industry#3128). Nothing below is built any more; it stays as
+the record.
+
 > **Names as of the spec's date.** The chat (`industry-chat`, `[chat]`, `crates/chat`) became foreman (`industry-foreman`, `[foreman]`, `crates/foreman`) on 2026-11-03, and foreman is the workshop now (`industry-workshop`, `[workshop]`, `crates/workshop`). Read the old names as the workshop's.
 
 Date: 2026-11-03. A new panel on foreman's landing page, beside Token use and
