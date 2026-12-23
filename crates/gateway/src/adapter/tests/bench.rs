@@ -370,7 +370,7 @@ impl Bench {
             .sites
             .credentials(self.repo, &entry)
             .expect("the row's credential port opens");
-        tokio::task::spawn_blocking(move || call(port.as_mut()))
+        tokio::task::spawn_blocking(move || call(&mut port))
             .await
             .unwrap()
     }
@@ -934,7 +934,7 @@ impl Bench {
             .sites
             .credentials(repo, &entry)
             .expect("the row's credential port opens");
-        tokio::task::spawn_blocking(move || call(port.as_mut()))
+        tokio::task::spawn_blocking(move || call(&mut port))
             .await
             .unwrap()
     }
