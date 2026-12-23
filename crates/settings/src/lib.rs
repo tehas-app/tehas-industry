@@ -5158,8 +5158,8 @@ fn is_plugin_repo(s: &str) -> bool {
 /// Whether the path of `s`, a plugin's address, has a part and none that is
 /// empty, `.` or `..`. git folds `.` and `..` away before it asks, so a
 /// person would read another address than the one asked, and an empty part is
-/// a second spelling of one. One slash at the end changes nothing, as in the
-/// factory's own rule.
+/// a second spelling of one. One slash at the end changes nothing, and
+/// the factory takes it too.
 fn is_whole_path(s: &str) -> bool {
     s.strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
