@@ -19,7 +19,7 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use nix::sys::prctl;
-use nix::unistd::{ROOT, User, getuid, setgid, setgroups, setuid};
+use nix::unistd::{ROOT, getuid, setgid, setgroups, setuid};
 use tokio::sync::{broadcast, mpsc};
 use workshop::FactoryConfig;
 use workshop::record;
@@ -1357,7 +1357,7 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
     // Read as root, before the drop: after it these files are not this
     // process's to read.
     let sign_in = read_sign_in(keys);
-    let user = match User::from_name(name) {
+    let user = match workshop::user_named(name) {
         Ok(Some(u)) => u,
         Ok(None) => {
             eprintln!("industry-workshop: serve: no user {name:?}");

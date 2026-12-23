@@ -667,7 +667,7 @@ async fn a_socket_with_no_user_to_ask_on_it_is_78() {
     s.fakes();
     let secrets = s.secrets();
     let handed = || s.handed(&secrets, workshop::PROGRAM_SOCKET, "$$");
-    let user = nix::unistd::User::from_name(workshop::PROGRAM_USER).unwrap();
+    let user = workshop::user_named(workshop::PROGRAM_USER).unwrap();
     if user.is_some() {
         let served = s.serve_by(|| handed().0).await;
         let path = s.d.path().join("handed.sock");
