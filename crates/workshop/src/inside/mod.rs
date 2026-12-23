@@ -190,12 +190,13 @@ mod tests {
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = tokio::sync::broadcast::channel(1);
         let app = App::new(store, notify, Vec::new());
+        let annex = settings::view::annex::NAME;
         let origin = "http://industry.example.org:8080".to_owned();
         let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin })
             .with_factories(["acme-web".to_owned()])
             .with_host_sites(true);
         app.sign_in_with(Arc::new(auth));
-        app.view_list_annexes(ViewListAnnexes::serving(&[("obeya", "v1.0.0")]));
+        app.view_list_annexes(ViewListAnnexes::serving(&[(annex, "v1.0.0")]));
         let landing = app.landing_site().unwrap();
         let got = origins(&app, &landing, &["acme-web".to_owned()]);
         let hosts: Vec<&str> = got.iter().map(|o| o.host.as_str()).collect();
@@ -205,10 +206,10 @@ mod tests {
                 "industry.example.org",
                 "chat.example.org",
                 "acme-web-host.example.org",
-                "obeya-view.example.org",
+                &format!("{annex}-view.example.org"),
             ]
         );
-        let annex = "obeya".to_owned();
+        let annex = annex.to_owned();
         assert_eq!(got[3].site, hello::OriginSite::AnnexView { annex });
     }
 }
