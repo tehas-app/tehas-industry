@@ -106,6 +106,8 @@ pub const MESSAGE_MAX: usize = 8 << 10;
 /// The most text one "Add to logbook" posts, in characters: under
 /// GitHub's limit for a comment.
 pub const LOG_MAX: usize = 60_000;
+/// The header in which a page's press names the person it was drawn for.
+pub const LOGIN_HEADER: &str = "x-industry-login";
 /// Why a signed-in person may not act in a factory's chat, and the fix.
 pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
      Add the person's login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
@@ -1825,7 +1827,7 @@ fn auth_router() -> Router<Arc<App>> {
 /// read gate of #2943 is next: the one that asks GitHub whether a factory's
 /// page may answer for the person asking it, the way the Obeya gate does.
 async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
-    match app.gate_check(&req) {
+    match app.gate_check(&req).or_else(|| app.check_named(&req)) {
         Some(r) => r,
         // The millwright's own queue read keeps its door: a program with
         // no session, which the gate's table already exempted (#2943).
@@ -4148,6 +4150,44 @@ impl App {
         } else {
             Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
         }
+    }
+
+    /// Refuses a press that was made as another person than the one signed
+    /// in now. A page names whom it was drawn for in
+    /// [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER); the cookie is
+    /// the browser's of the moment, so after a change of person in another
+    /// tab it would write as somebody else. Asked once, at the door,
+    /// for every request that is no read, so no press can be without it. The
+    /// header is no proof of anything and gives nobody a right: a press
+    /// without it, a program's among them, goes on as before. The sign-in's
+    /// own routes are no presses, and a call under `/annex/` comes from an
+    /// annex, whose person is in its session and not in a cookie. Nothing else reads the header or sends it
+    /// on: who somebody is, the session says alone. Under the relay the
+    /// answer is said as the relay's `refused`, or the view would take it for
+    /// the annex's own.
+    fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
+        let path = req.uri().path();
+        if matches!(*req.method(), Method::GET | Method::HEAD)
+            || path.starts_with("/auth/")
+            || path.starts_with("/annex/")
+        {
+            return None;
+        }
+        let named = req.headers().get(settings::view::annex::LOGIN_HEADER)?;
+        let login = self.login(req)?;
+        let same = named
+            .to_str()
+            .is_ok_and(|n| queue::login::same_login(n.trim(), &login));
+        (!same).then(|| {
+            let why = format!(
+                "You are signed in as {login} now, so nothing was posted. \
+                 Load the page again to go on as {login}."
+            );
+            if relay_route(path) {
+                return relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why);
+            }
+            error(StatusCode::CONFLICT, &why)
+        })
     }
 
     /// The landing site's origin, which names each factory's own site,
