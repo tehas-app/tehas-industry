@@ -2479,7 +2479,7 @@ async fn the_landing_site_serves_the_shells_pages() {
     );
     let (status, _, page) = shell_get(&s, LANDING, "/room", "").await;
     assert_eq!(status, 200, "{page}");
-    assert!(page.contains("Obeya's room"), "{page}");
+    assert!(page.contains("An annex keeps the room."), "{page}");
     assert!(
         page.contains("aria-current=\"page\" href=\"/room\">Room</a>"),
         "{page}"

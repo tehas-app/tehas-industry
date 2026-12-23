@@ -18,7 +18,7 @@ use workshop_auth::Person;
 use workshop_sessions::Keep;
 use workshop_sync::ticket_chat::Setup;
 
-use crate::inside::{PERSON, Program, Workshop};
+use crate::inside::{PERSON, Program, Workshop, menu_links};
 use crate::ports_fake::{self, Counted, PersonSite};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
@@ -730,8 +730,13 @@ async fn the_room_is_the_same_from_both() {
         let (status, _, body) = raw(addr, "GET", LANDING, "/room", &with, None).await;
         (status, String::from_utf8(body.to_vec()).unwrap())
     };
-    let ours = ask(w.addr, &cookie).await;
-    assert_eq!(ours.0, 200);
-    assert_eq!(ask(program.addr, &theirs).await, ours);
+    let (status, mut ours) = ask(w.addr, &cookie).await;
+    assert_eq!(status, 200);
+    // The landing page's list of differences has this one, with why.
+    for link in menu_links() {
+        assert!(ours.contains(&link), "{link}");
+        ours = ours.replace(&link, "");
+    }
+    assert_eq!(ask(program.addr, &theirs).await, (200, ours));
     program.stop().await;
 }

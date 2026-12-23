@@ -127,6 +127,60 @@ async fn a_gate_that_prints_something_else_reads_as_not_available() {
     panel_says(&s, gate, "Token use is not available.").await;
 }
 
+/// An answer of the right form with a time that is none was an answer: the
+/// page may not say that the gate gave none.
+#[tokio::test]
+async fn an_answer_the_pages_cannot_read_is_kept_as_unreadable() {
+    let s = setup();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    let mut used: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    used["at"] = json!("no time");
+    let gate = gate_running(&format!("cat <<'END'\n{used}\nEND"));
+    panel_says(&s, gate, "Token use is not available.").await;
+    let failed = s.app.board().usage.lock().unwrap().failed;
+    let kind = failed.expect("it failed").kind;
+    assert_eq!(kind, workshop_sync::FailureKind::Unreadable);
+}
+
+/// The time a pass keeps, of a good read and of a failed one, is the one the
+/// read began at: the pages count the age from there.
+#[tokio::test]
+async fn a_pass_keeps_the_time_of_its_read() {
+    let s = setup();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
+    let missing = s._dir.path().join("no-memory.db");
+    let folder = s._dir.path().to_owned();
+    for (gate, memory, good) in [
+        (
+            gate_running(&format!("cat {}", path.display())),
+            missing,
+            true,
+        ),
+        (gate_running("exit 1"), folder, false),
+    ] {
+        let before = net::now();
+        let usage = workshop_sync::keep_usage(s.app.clone(), gate, FACTORY.to_owned());
+        let activity = workshop_sync::keep_activity(s.app.clone(), memory);
+        let passes = [tokio::spawn(usage), tokio::spawn(activity)];
+        let times = || {
+            let usage = s.app.board().usage.lock().unwrap();
+            let activity = s.app.board().activity.lock().unwrap();
+            if good {
+                let used = usage.last.as_ref().map(|(_, at)| *at);
+                [used, activity.last.as_ref().map(|(_, at)| *at)]
+            } else {
+                [usage.failed.map(|f| f.at), activity.failed.map(|f| f.at)]
+            }
+        };
+        until("both reads", || times().iter().all(Option::is_some)).await;
+        passes.iter().for_each(tokio::task::JoinHandle::abort);
+        let during = before..=net::now();
+        for at in times().into_iter().flatten() {
+            assert!(during.contains(&at), "good {good}: {at} not in {during:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn keep_usage_keeps_what_the_gate_printed() {
     let s = setup();

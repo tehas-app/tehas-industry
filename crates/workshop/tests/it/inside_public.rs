@@ -1,0 +1,727 @@
+//! `ANY /v1/public/...` on the program's socket (`src/inside/public.rs`):
+//! the public addresses it passes on are answered as at the people's
+//! address, by the same checks, and nothing else is reached that way. The
+//! real program stands in front of it where the test is of both.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Frame, Incoming};
+use hyper::header::HeaderMap;
+use hyper::{Request, Response};
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{AccountKind, Site, Standing};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixListener, UnixStream};
+use workshop::AnnexAccess;
+use workshop::web::{BODY_MAX, Sender};
+use workshop_auth::challenge;
+
+use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
+use crate::route_snapshots::raw;
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys};
+
+const CHAT: &str = "chat.example.org";
+const HOST_SITE: &str = "acme-web-host.example.org";
+const VIEW_SITE: &str = "obeya-view.example.org";
+const SENDER_KEY: &str = "sender-key-made-up";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const KEY: [(&str, &str); 2] = [
+    ("x-industry-annex", "obeya"),
+    ("x-industry-annex-key", OBEYA_KEY),
+];
+/// The same of a second annex.
+const MEMO_KEY: [(&str, &str); 2] = [
+    ("x-industry-annex", "memo"),
+    ("x-industry-annex-key", "memo-key-made-up"),
+];
+/// What the socket says of a call it does not have.
+const NO_CALL: &str = "There is no such call.";
+
+/// The public routes that are not passed on, by the public list's line, and
+/// why. A new public route is on neither list: it fails
+/// [`every_public_route_is_passed_on_or_says_why_not`] until it is either
+/// opened to the socket or named here.
+const KEPT: [(&str, &str); 5] = [
+    (
+        "GET /auth/frame",
+        "a person's page, which the program draws",
+    ),
+    ("GET /health", "the program answers for itself"),
+    ("GET /relay/<annex>/<path>", "a person's session"),
+    ("GET /v/<part>/<view>", "a person's page"),
+    ("POST /relay/<annex>/<path>", "a person's session"),
+];
+
+/// A workshop whose public routes all have what they ask for, and the
+/// session cookie of [`PERSON`].
+async fn workshop() -> (Workshop, String) {
+    let (w, cookie) = Workshop::read().await;
+    let memo = MEMO_KEY[1].1.to_owned();
+    w.app
+        .annex_keys_with(obeya_keys().with_key("memo".to_owned(), memo));
+    let access = AnnexAccess::new("http://memo.tehas".to_owned(), [FACTORY.to_owned()]);
+    w.app
+        .annexes_with(BTreeMap::from([("memo".to_owned(), access)]));
+    w.app.senders_with(vec![Sender {
+        name: "work-session".into(),
+        key: redact::Secret::new(SENDER_KEY),
+        factories: BTreeSet::from([FACTORY.to_owned()]),
+    }]);
+    let person = w.person.clone().unwrap();
+    let world = World::new()
+        .private()
+        .with_account(PERSON, AccountKind::Person, Standing::Write);
+    world
+        .clone()
+        .person(person.key(), PERSON)
+        .ticket(9, |t| t.title("Issue 9").author(PERSON));
+    let site = Arc::new(FakeSite::new(&world)) as Arc<dyn Site>;
+    w.app.keep_tickets(
+        vec![workshop_sync::ticket_chat::Setup {
+            factory: FACTORY.to_owned(),
+            repo: REPO.to_owned(),
+            tickets: settings::Tickets::Managed,
+            markers: BTreeSet::from([PERSON.to_owned()]),
+            machine: Default::default(),
+        }],
+        BTreeMap::from([(FACTORY.to_owned(), site)]),
+    );
+    (w, cookie)
+}
+
+/// One request on `stream`, answered as far as its head.
+async fn send<S, B>(
+    stream: S,
+    (method, host, path): (&str, &str, &str),
+    headers: &[(&str, &str)],
+    body: B,
+) -> Response<Incoming>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", host);
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    tx.send_request(req.body(body).unwrap()).await.unwrap()
+}
+
+/// An answer without the headers that tell the time or frame the bytes.
+#[derive(Debug, PartialEq)]
+struct Said {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Bytes,
+}
+
+impl Said {
+    fn of((status, headers, body): (u16, HeaderMap, Bytes)) -> Said {
+        let mut headers: Vec<_> = headers
+            .iter()
+            .filter(|(k, _)| !["date", "content-length"].contains(&k.as_str()))
+            .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+            .collect();
+        headers.sort();
+        Said {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    fn is_no_call(&self) -> bool {
+        let v: Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        self.status == 404 && v["title"] == NO_CALL && self.headers.len() == 1
+    }
+}
+
+type Ask<'a> = (&'a str, &'a str, &'a str);
+
+/// `ask` as the program passes it on, on the socket.
+async fn passed(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &str) -> Said {
+    let (method, host, path) = ask;
+    let stream = UnixStream::connect(&w.socket).await.unwrap();
+    let path = format!("/v1/public{path}");
+    let body = Full::new(Bytes::from(body.to_owned()));
+    let got = send(stream, (method, host, &path), headers, body).await;
+    let (status, headers) = (got.status().as_u16(), got.headers().clone());
+    Said::of((
+        status,
+        headers,
+        got.into_body().collect().await.unwrap().to_bytes(),
+    ))
+}
+
+/// `ask` at the people's address, the workshop's or the program's.
+async fn at(
+    addr: std::net::SocketAddr,
+    (method, host, path): Ask<'_>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Said {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let body = Full::new(Bytes::from(body.to_owned()));
+    let got = send(stream, (method, host, path), headers, body).await;
+    let (status, headers) = (got.status().as_u16(), got.headers().clone());
+    Said::of((
+        status,
+        headers,
+        got.into_body().collect().await.unwrap().to_bytes(),
+    ))
+}
+
+/// Every public route of the workshop, as the public list's own generator
+/// reads them from the web server's code: the line, and a call of it on the
+/// site that has it.
+fn public_routes() -> Vec<(String, String, &'static str, String)> {
+    let list = xtask::surface::generate(&xtask::root()).expect("the surface reads");
+    let routes = list.names.iter().filter_map(|l| l.strip_prefix("route "));
+    let filled = |path: &str| {
+        path.replace("<factory>", FACTORY)
+            .replace("<n>", "9")
+            .replace("<id>", "1")
+            .replace("<annex>", "obeya")
+            .replace("<part>", "obeya")
+            .replace("<view>", "room")
+            .replace("<path>", "f/notes")
+    };
+    routes
+        .map(|line| {
+            let (method, path) = line.split_once(' ').unwrap();
+            let host = match path.split('/').nth(1).unwrap() {
+                "host" => FACTORY_SITE,
+                "api" => CHAT,
+                _ => LANDING,
+            };
+            let path = filled(path);
+            assert!(!path.contains('<'), "{line}: a placeholder this test fills");
+            (line.to_owned(), method.to_owned(), host, path)
+        })
+        .collect()
+}
+
+/// Stands between the program and the socket and keeps what the program
+/// sends.
+fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
+    let at = to.with_file_name("tap.sock");
+    let listener = UnixListener::bind(&at).unwrap();
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (keeps, to) = (Arc::clone(&kept), to.to_owned());
+    tokio::spawn(async move {
+        while let Ok((ours, _)) = listener.accept().await {
+            let theirs = UnixStream::connect(&to).await.unwrap();
+            let (mut asks, mut hears) = ours.into_split();
+            let (mut says, mut takes) = theirs.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut says, &mut hears).await });
+            let keeps = Arc::clone(&keeps);
+            tokio::spawn(async move {
+                let mut piece = [0; 4096];
+                while let Ok(n @ 1..) = asks.read(&mut piece).await {
+                    keeps.lock().unwrap().extend_from_slice(&piece[..n]);
+                    if takes.write_all(&piece[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (at, kept)
+}
+
+/// The three lists are one: the public routes of the web server's table, the
+/// ones open on the socket, and the ones the program passes on. A route that
+/// is passed on is answered to the byte as at the people's address, asked
+/// with nothing, so each one's own check is met, and with Obeya's key, which
+/// takes its routes past that check; one that is not is no call of the
+/// socket.
+#[tokio::test]
+async fn every_public_route_is_passed_on_or_says_why_not() {
+    let (mut w, _) = workshop().await;
+    let (tap, sent) = tapped(&w.socket);
+    let socket = std::mem::replace(&mut w.socket, tap);
+    let program = Program::start(&w).await;
+    w.socket = socket;
+    let routes = public_routes();
+    for (line, why) in KEPT {
+        assert!(routes.iter().any(|r| r.0 == line), "{line} ({why}) is gone");
+    }
+    assert_eq!(routes.len(), 38, "a public route came or went");
+    for (line, method, host, path) in &routes {
+        let ask = (method.as_str(), *host, path.as_str());
+        let kept = KEPT.iter().any(|(l, _)| l == line);
+        let got = passed(&w, ask, &[], "").await;
+        assert_eq!(got.is_no_call(), kept, "{line}: {got:?}");
+        sent.lock().unwrap().clear();
+        let through = at(program.addr, ask, &[], "").await;
+        let head = format!("{method} /v1/public{path} HTTP/1.1\r\n");
+        let bytes = sent.lock().unwrap().clone();
+        let went = String::from_utf8_lossy(&bytes).contains(&head);
+        assert_eq!(went, !kept, "{line}: what the program sends");
+        if !kept {
+            let direct = at(w.addr, ask, &[], "").await;
+            assert_eq!(got, direct, "{line}");
+            assert_eq!(through, direct, "{line}: through the program");
+            let direct = at(w.addr, ask, &KEY, "").await;
+            assert_eq!(passed(&w, ask, &KEY, "").await, direct, "{line}: a key");
+        }
+    }
+    program.stop().await;
+}
+
+/// Pages, presses, the sign-in, streams, files, the relay and the socket's
+/// own calls: none is reached, on any site, with a person's good session, a
+/// handle of the program's, or a word that the caller is somebody. The
+/// queue is among them, which millwright alone moves with no session.
+#[tokio::test]
+async fn nothing_that_wants_a_person_is_reached() {
+    let (w, cookie) = workshop().await;
+    let who = [
+        ("cookie", cookie.as_str()),
+        ("x-industry-person", PERSON),
+        ("x-viewer", "millwright"),
+        ("x-forwarded-for", "127.0.0.1"),
+        ("x-industry-relay", "call"),
+        ("x-industry-login", PERSON),
+        ("x-forwarded-host", LANDING),
+        ("x-forwarded-proto", "https"),
+        ("origin", "https://industry.example.org"),
+    ];
+    let signed_in = at(w.addr, ("GET", LANDING, "/usage.json"), &who[..1], "").await;
+    assert_eq!(signed_in.status, 200, "the session is a good one");
+    let paths = [
+        "/",
+        "/usage.json",
+        "/live",
+        "/room",
+        "/signin",
+        "/health",
+        "/factory/acme-web",
+        "/factory/acme-web/milestones",
+        "/factory/acme-web/releases.json",
+        "/factory/acme-web/usage.json",
+        "/factory/acme-web/live",
+        "/f/acme-web/t/9",
+        "/v/obeya/room",
+        "/relay/obeya/f/notes",
+        "/auth/signin",
+        "/auth/signout",
+        "/auth/take",
+        "/auth/frame",
+        "/chat/acme-web",
+        "/ticket/9",
+        "/acme-web/ticket/9",
+        "/api/factories",
+        "/api/ticket/9",
+        "/api/ticket/9/act",
+        "/api/acme-web/ticket/9",
+        "/api/acme-web/ticket/9/act",
+        "/api/acme-web/lines",
+        "/api/acme-web/events",
+        "/api/acme-web/queue",
+        "/api/acme-web/waits",
+        "/api/acme-web/say",
+        "/api/acme-web/control",
+        "/api//messages",
+        "/api/acme-web/messages/",
+        "/annex",
+        "/annex/obeya",
+        "//annex/obeya/serves",
+        "/v1/hello",
+        "/v1/public/annex/obeya/serves",
+        "/plugin/room/dist/view/index.html",
+    ];
+    for host in [
+        LANDING,
+        CHAT,
+        HOST_SITE,
+        FACTORY_SITE,
+        VIEW_SITE,
+        "",
+        "elsewhere.example",
+    ] {
+        for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+            for path in paths {
+                let got = passed(&w, (method, host, path), &who, "").await;
+                assert_eq!(got.status, 404, "{method} {host}{path}: {got:?}");
+                let no_call = got.is_no_call() || method == "HEAD";
+                assert!(no_call, "{method} {host}{path}: {got:?}");
+            }
+        }
+    }
+}
+
+/// Each public route is open on its own site alone and by its own method.
+#[tokio::test]
+async fn a_public_route_is_open_on_its_own_site_alone() {
+    let (w, _) = workshop().await;
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let with = [KEY[0], KEY[1], ("authorization", bearer.as_str())];
+    let hosts = [
+        LANDING,
+        CHAT,
+        HOST_SITE,
+        FACTORY_SITE,
+        VIEW_SITE,
+        "",
+        "elsewhere.example",
+    ];
+    for (method, own, path) in [
+        ("GET", LANDING, "/annex/obeya/serves"),
+        ("GET", FACTORY_SITE, "/host/bridge.json"),
+        ("GET", FACTORY_SITE, "/host/obeya/ticket/9"),
+        ("GET", CHAT, "/api/acme-web/messages/1"),
+        ("POST", CHAT, "/api/acme-web/messages"),
+    ] {
+        for host in hosts {
+            let got = passed(&w, (method, host, path), &with, "{}").await;
+            assert_eq!(
+                got.is_no_call(),
+                host != own,
+                "{method} {host}{path}: {got:?}"
+            );
+        }
+    }
+    for (method, host, path) in [
+        ("POST", FACTORY_SITE, "/host/bridge.json"),
+        ("DELETE", CHAT, "/api/acme-web/messages/1"),
+        ("PUT", CHAT, "/api/acme-web/messages"),
+    ] {
+        let got = passed(&w, (method, host, path), &with, "{}").await;
+        assert!(got.is_no_call(), "{method} {path}: {got:?}");
+    }
+}
+
+/// Every annex's door is passed on, not the first one's alone, and each
+/// opens to its own key: another's, and a name with no door, are refused
+/// alike.
+#[tokio::test]
+async fn every_annex_s_door_is_passed_on() {
+    let (w, _) = workshop().await;
+    let served = json!({"factories": [FACTORY]}).to_string();
+    for (name, key, want) in [
+        ("obeya", KEY, 200),
+        ("memo", MEMO_KEY, 200),
+        ("memo", KEY, 401),
+        ("obeya", MEMO_KEY, 401),
+        ("nobody", MEMO_KEY, 401),
+    ] {
+        let path = format!("/annex/{name}/serves");
+        let ask = ("GET", LANDING, path.as_str());
+        let got = passed(&w, ask, &key, "").await;
+        assert_eq!(got.status, want, "{path}: {got:?}");
+        assert_eq!(got.body == served, want == 200, "{path}: {got:?}");
+        assert_eq!(got, at(w.addr, ask, &key, "").await, "{path}");
+    }
+}
+
+/// A path that climbs or hides a part is refused as at the people's address,
+/// and reaches no other route.
+#[tokio::test]
+async fn a_path_that_is_not_plain_is_refused() {
+    let (w, cookie) = workshop().await;
+    let with = [KEY[0], KEY[1], ("cookie", cookie.as_str())];
+    for (host, path) in [
+        (LANDING, "/annex/obeya/../../usage.json"),
+        (LANDING, "/annex/obeya/%2e%2e/serves"),
+        (LANDING, "/annex/obeya/f%2Facme-web%2Fqueue"),
+        (FACTORY_SITE, "/host/../usage.json"),
+        (CHAT, "/api/../messages/1"),
+        (CHAT, "/api/acme-web/messages/%2e%2e"),
+    ] {
+        let ask = ("GET", host, path);
+        let got = passed(&w, ask, &with, "").await;
+        assert_eq!(got.status, 400, "{path}: {got:?}");
+        assert_eq!(got, at(w.addr, ask, &with, "").await, "{path}");
+    }
+}
+
+/// The senders' key, the factory it is for and the size of a body are held
+/// as at the people's address, and a message that passes is kept once.
+#[tokio::test]
+async fn a_senders_message_meets_every_check() {
+    let (w, cookie) = workshop().await;
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let good = ("authorization", bearer.as_str());
+    let post = ("POST", CHAT, "/api/acme-web/messages");
+    let text = r#"{"text":"hold #9"}"#;
+    let large = json!({"text": "x".repeat(BODY_MAX)}).to_string();
+    for (ask, key, body, want) in [
+        (post, None, text, 401),
+        (post, Some(("authorization", "Bearer other")), text, 401),
+        (
+            ("POST", CHAT, "/api/acme-api/messages"),
+            Some(good),
+            text,
+            403,
+        ),
+        (post, Some(good), "{}", 400),
+        (post, Some(good), &large, 413),
+    ] {
+        let with: Vec<_> = key.into_iter().collect();
+        let got = passed(&w, ask, &with, body).await;
+        assert_eq!(got.status, want, "{got:?}");
+        assert_eq!(got, at(w.addr, ask, &with, body).await, "{want}");
+    }
+    // A session is no sender's key.
+    let person = [("cookie", cookie.as_str()), ("x-industry-person", PERSON)];
+    assert_eq!(passed(&w, post, &person, text).await.status, 401);
+    let got = passed(&w, post, &[good], text).await;
+    assert_eq!(got.status, 202, "{got:?}");
+    let v: Value = serde_json::from_slice(&got.body).unwrap();
+    let answer = format!("/api/acme-web/messages/{}", v["id"]);
+    let got = passed(&w, ("GET", CHAT, &answer), &[good], "").await;
+    assert_eq!(&got.body[..], br#"{"state":"waiting"}"#);
+}
+
+/// A cookie that comes over the socket signs nobody in, also where the
+/// people's address looks at who is signed in: a press made as somebody else
+/// is refused there, and here there is nobody to be another than.
+#[tokio::test]
+async fn a_cookie_signs_nobody_in() {
+    let (w, cookie) = workshop().await;
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let with = [
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-industry-login", "person-2"),
+    ];
+    let post = ("POST", CHAT, "/api/acme-web/messages");
+    let text = r#"{"text":"hold #9"}"#;
+    assert_eq!(at(w.addr, post, &with, text).await.status, 409);
+    assert_eq!(passed(&w, post, &with, text).await.status, 202);
+}
+
+/// The program names the person of its own calls with a handle. On a call it
+/// passes on, a good one names nobody: each answer is the one without it, and
+/// what wants a person stays out of reach. Two of them, and two windows, are
+/// as little read, and the call for the annexes, which is for no person,
+/// reads none either.
+#[tokio::test]
+async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
+    const HANDLE: &str = "handle-of-person-1";
+    let (w, _) = workshop().await;
+    let person = w.person.clone().unwrap();
+    w.people.lock().unwrap().insert(HANDLE.to_owned(), person);
+    let handle = [
+        ("x-industry-person", HANDLE),
+        ("x-industry-viewer", "w0123456789abcdef01234567"),
+    ];
+    let two = [
+        handle[0],
+        handle[1],
+        ("x-industry-person", "another"),
+        ("x-industry-viewer", "w-another"),
+    ];
+    let own = async |path: &str, with: &[(&str, &str)]| {
+        let stream = UnixStream::connect(&w.socket).await.unwrap();
+        let nothing = Full::new(Bytes::new());
+        let got = send(stream, ("GET", LANDING, path), with, nothing).await;
+        let status = got.status().as_u16();
+        (status, got.into_body().collect().await.unwrap().to_bytes())
+    };
+    let factories = own("/v1/factories", &handle).await;
+    assert_eq!(factories.0, 200, "the handle is a good one");
+    assert_eq!(own("/v1/factories", &two).await.0, 401);
+    let annexes = own("/v1/annexes", &[]).await;
+    assert_eq!(annexes.0, 200);
+    assert_eq!(own("/v1/annexes", &handle).await, annexes);
+    assert_eq!(own("/v1/annexes", &two).await, annexes);
+
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let sender = ("authorization", bearer.as_str());
+    for (ask, with, want) in [
+        (("GET", LANDING, "/annex/obeya/who"), &KEY[..], 401),
+        (
+            ("GET", LANDING, "/annex/obeya/f/acme-web/tickets"),
+            &KEY,
+            401,
+        ),
+        (("GET", LANDING, "/annex/obeya/serves"), &KEY, 200),
+        (("GET", LANDING, "/annex/obeya/serves"), &[], 401),
+        (("GET", FACTORY_SITE, "/host/bridge.json"), &[], 200),
+        (("GET", CHAT, "/api/acme-web/messages/1"), &[], 401),
+        (("GET", CHAT, "/api/acme-web/queue"), &[], 404),
+        (("GET", CHAT, "/api/factories"), &[], 404),
+        (("GET", LANDING, "/usage.json"), &[], 404),
+    ] {
+        let without = passed(&w, ask, with, "").await;
+        assert_eq!(without.status, want, "{ask:?}: {without:?}");
+        for named in [&handle[..], &two] {
+            let with = [with, named].concat();
+            assert_eq!(passed(&w, ask, &with, "").await, without, "{ask:?}");
+        }
+    }
+    // Said to be another's press, which is refused of somebody signed in.
+    let with = [
+        sender,
+        handle[0],
+        handle[1],
+        ("x-industry-login", "person-2"),
+    ];
+    let post = ("POST", CHAT, "/api/acme-web/messages");
+    let got = passed(&w, post, &with, r#"{"text":"hold #9"}"#).await;
+    assert_eq!(got.status, 202, "{got:?}");
+}
+
+/// A body that is as long as somebody holds its other end.
+struct Pieces(tokio::sync::mpsc::UnboundedReceiver<Bytes>);
+
+impl hyper::body::Body for Pieces {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
+    }
+}
+
+/// A body with no length is read piece by piece, and refused at the limit
+/// while the rest of it was never sent.
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused_before_its_end() {
+    let (w, _) = workshop().await;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    tx.send(Bytes::from(vec![b' '; BODY_MAX + 1])).unwrap();
+    let body = Pieces(rx);
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let with = [("authorization", bearer.as_str())];
+    let stream = UnixStream::connect(&w.socket).await.unwrap();
+    let ask = ("POST", CHAT, "/v1/public/api/acme-web/messages");
+    let got = tokio::time::timeout(Duration::from_secs(20), send(stream, ask, &with, body)).await;
+    let got = got.expect("an answer with the body still open");
+    assert_eq!(got.status(), 413);
+    drop(tx);
+}
+
+/// The session of a frame of Obeya's, as its plant gets one: the page's code
+/// traded at `addr` with its key.
+async fn frame_session(w: &Workshop, cookie: &str, addr: std::net::SocketAddr) -> String {
+    let page = frame_path(OBEYA, &challenge(VERIFIER));
+    let signed = [("cookie", cookie)];
+    let (status, _, page) = raw(w.addr, "GET", LANDING, &page, &signed, None).await;
+    assert_eq!(status, 200);
+    let code = code_in(&String::from_utf8_lossy(&page));
+    let traded = json!({"code": code, "verifier": VERIFIER}).to_string();
+    let take = ("POST", LANDING, "/annex/obeya/take");
+    let got = at(addr, take, &KEY, &traded).await;
+    assert_eq!(got.status, 200, "{got:?}");
+    let v: Value = serde_json::from_slice(&got.body).unwrap();
+    v["session"].as_str().unwrap().to_owned()
+}
+
+/// What a call asks after its path, its method and what the workshop could
+/// not read go over whole: each answer is the people's address's own, and
+/// not one that any call would get.
+#[tokio::test]
+async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
+    let (w, cookie) = workshop().await;
+    let session = frame_session(&w, &cookie, w.addr).await;
+    let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
+    for (method, path, want, says) in [
+        ("GET", "who?factory=acme-web", 200, "\"allowed\":true"),
+        (
+            "GET",
+            "who?factory=acme-api",
+            404,
+            "not on for that factory",
+        ),
+        ("GET", "f/acme-web/activity?issue=9", 200, "It was next."),
+        ("GET", "f/acme-web/activity?issue=8", 200, "[]"),
+        ("GET", "f/acme-web/activity", 400, "not a number"),
+        ("PUT", "who", 404, "Not found."),
+        ("DELETE", "serves", 404, "Not found."),
+        ("OPTIONS", "serves", 404, "Not found."),
+        ("HEAD", "who", 404, ""),
+        (
+            "GET",
+            "f/acme-web/activity?issue=9",
+            503,
+            "have not been read yet",
+        ),
+    ] {
+        if want == 503 {
+            *w.app.board().activity.lock().unwrap() = Default::default();
+        }
+        let path = format!("/annex/obeya/{path}");
+        let ask = (method, LANDING, path.as_str());
+        let got = passed(&w, ask, &with, "").await;
+        let body = String::from_utf8_lossy(&got.body);
+        assert_eq!(got.status, want, "{method} {path}: {body}");
+        assert!(body.contains(says), "{method} {path}: {body}");
+        assert_eq!(got, at(w.addr, ask, &with, "").await, "{method} {path}");
+    }
+}
+
+/// A whole visit of an annex, through the program: the code of its frame is
+/// traded by its key, its calls carry its session, and its stream comes
+/// event by event while it stays open.
+#[tokio::test]
+async fn an_annex_s_stream_comes_event_by_event_through_the_program() {
+    let (w, cookie) = workshop().await;
+    let program = Program::start(&w).await;
+    let session = frame_session(&w, &cookie, program.addr).await;
+    let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
+    let who = at(
+        program.addr,
+        ("GET", LANDING, "/annex/obeya/who"),
+        &with,
+        "",
+    )
+    .await;
+    assert_eq!(&who.body[..], br#"{"login":"person-1"}"#);
+
+    let events = format!("/annex/obeya/f/{FACTORY}/events");
+    let stream = TcpStream::connect(program.addr).await.unwrap();
+    let nothing = Full::new(Bytes::new());
+    let got = send(stream, ("GET", LANDING, &events), &with, nothing);
+    let got = tokio::time::timeout(Duration::from_secs(20), got).await;
+    let got = got.expect("the head while the stream is open");
+    assert_eq!(got.status(), 200);
+    assert_eq!(got.headers()["content-type"], "text/event-stream");
+    let mut body = got.into_body();
+    assert!(piece(&mut body).await.starts_with("event: queue\n"));
+    w.app.refilled(
+        FACTORY,
+        workshop_sync::milestones::Refilled {
+            release: "0.11 Kirkas Kettu".into(),
+            tickets: vec![9],
+        },
+    );
+    // Hints of what else changed come on the same stream.
+    while !piece(&mut body).await.starts_with("event: refill\n") {}
+    drop(body);
+    program.stop().await;
+}
+
+/// The next piece of an open answer.
+async fn piece(body: &mut Incoming) -> String {
+    let next = tokio::time::timeout(Duration::from_secs(20), body.frame()).await;
+    let next = next.expect("a piece while the answer is open");
+    let data = next
+        .expect("the answer ended")
+        .unwrap()
+        .into_data()
+        .unwrap();
+    String::from_utf8(data.to_vec()).unwrap()
+}

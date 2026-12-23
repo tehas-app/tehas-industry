@@ -21,8 +21,7 @@ use workshop::{
 };
 use workshop_sessions::Sink;
 
-use workshop_sync::Known;
-use workshop_sync::Store;
+use workshop_sync::{Failure, FailureKind, Known, Store};
 
 use crate::support::{FACTORY, Quiet, page_file, seconds_now};
 
@@ -59,6 +58,14 @@ impl Feed for App {
         let live = workshop_sync::read_live(&v.to_string())?;
         self.board().set_live(live, at);
         Ok(())
+    }
+}
+
+/// The gate asked just now, with nothing for an answer.
+fn no_answer() -> Failure {
+    Failure {
+        kind: FailureKind::NoAnswer,
+        at: seconds_now(),
     }
 }
 
@@ -368,14 +375,17 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app.board().set_activity(vec![workshop_sync::Act {
-        seq: 1,
-        at: seconds_now() - 60,
-        factory: "acme-web".to_owned(),
-        issue: 42,
-        verb: "label".to_owned(),
-        detail: "owner priority: queued with tehas:ready".to_owned(),
-    }]);
+    s.app.board().set_activity(
+        vec![workshop_sync::Act {
+            seq: 1,
+            at: seconds_now() - 60,
+            factory: "acme-web".to_owned(),
+            issue: 42,
+            verb: "label".to_owned(),
+            detail: "owner priority: queued with tehas:ready".to_owned(),
+        }],
+        seconds_now(),
+    );
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -511,7 +521,7 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
 async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
-    s.app.board().usage_failed();
+    s.app.board().usage_failed(no_answer());
     let v = s.app.usage_json();
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
     assert_eq!(v["at"], usage()["at"]);
@@ -530,7 +540,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
 #[tokio::test]
 async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let s = server().await;
-    s.app.board().usage_failed();
+    s.app.board().usage_failed(no_answer());
     s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
@@ -780,7 +790,7 @@ async fn a_factorys_panel_says_when_nothing_has_been_read() {
     )
     .unwrap();
     assert!(v["panel"].as_str().unwrap().contains("not been read yet"));
-    s.app.board().usage_failed();
+    s.app.board().usage_failed(no_answer());
     let html = s
         .get("/factory/acme-web", "industry.example.org")
         .await

@@ -250,15 +250,20 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_moves_nothing(
     let queue = workshop::mill_queue(FACTORY);
     let people = format!("/api/{FACTORY}/queue");
     let say = format!("/v1/f/{FACTORY}/say");
+    let passed = format!("/v1/public{people}");
     let theirs = ["hello", "status", "usage", "live", "known", "activity"];
-    let theirs = theirs.iter().chain(&["line", "factories"]);
+    let theirs = theirs.iter().chain(&["line", "factories", "annexes"]);
     let of_one = ["milestones", "releases", "ticket/9", "ticket/9/events"];
     let of_one = of_one.iter().chain(&["lines", "events", "waits"]);
     let of_one = of_one.map(|p| format!("/v1/f/{FACTORY}/{p}"));
     let theirs: Vec<String> = theirs.map(|p| format!("/v1/{p}")).chain(of_one).collect();
     let theirs = theirs.iter().map(|p| ("mill.sock", "GET", p.as_str()));
     for (socket, method, path) in theirs.chain([
+        ("mill.sock", "GET", "/v1/public/host/bridge.json"),
         ("mill.sock", "POST", say.as_str()),
+        ("mill.sock", "POST", &passed),
+        ("ui.sock", "GET", &passed),
+        ("ui.sock", "POST", &passed),
         ("mill.sock", "GET", &people),
         ("mill.sock", "PUT", &queue),
         ("mill.sock", "DELETE", &queue),

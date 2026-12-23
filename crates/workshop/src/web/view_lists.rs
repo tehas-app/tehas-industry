@@ -529,8 +529,7 @@ impl App {
     /// beside the landing site. None with no sign-in set up, as there is
     /// then no landing site.
     pub(super) fn plugin_views(&self) -> Vec<PluginView> {
-        let (Some((on, pins)), Some(landing)) = (self.view_annexes.get(), self.landing_site())
-        else {
+        let Some((on, pins)) = self.view_annexes.get() else {
             return Vec::new();
         };
         let dir = self
@@ -544,10 +543,7 @@ impl App {
             let Some(pinned) = pins.now(annex) else {
                 continue;
             };
-            let site = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
-            let Some(origin) =
-                settings::dashboard_origin(&landing, &site).filter(|o| settings::is_origin(o))
-            else {
+            let Some(origin) = self.view_site(annex) else {
                 continue;
             };
             let read = vouched(dir, &pinned, annex, &origin);
@@ -555,6 +551,14 @@ impl App {
             out.extend(read.views);
         }
         out
+    }
+
+    /// The origin of `annex`'s view site beside the landing site, whether
+    /// it is served or not. None with no sign-in set up, as there is then
+    /// no landing site.
+    pub(crate) fn view_site(&self, annex: &str) -> Option<String> {
+        let site = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+        settings::dashboard_origin(&self.landing_site()?, &site).filter(|o| settings::is_origin(o))
     }
 }
 
@@ -1004,12 +1008,17 @@ impl App {
 }
 
 impl Kept {
+    /// Every annex the settings register, as the start read them.
+    pub(crate) fn annexes(&self) -> &[Annex] {
+        self.annexes.get().map(Vec::as_slice).unwrap_or_default()
+    }
+
     /// One round of the poll: each annex asked in turn, each answer kept
     /// under its own name, then one write of the file. `clock` is read
     /// once, after the asks, for the keeping and the writing, so the file
     /// says what the keeper said at one instant.
     async fn round(&self, client: &Asker, door: Option<SocketAddr>, clock: impl Fn() -> i64) {
-        let annexes = self.annexes.get().map(Vec::as_slice).unwrap_or_default();
+        let annexes = self.annexes();
         let mut asked = Vec::with_capacity(annexes.len());
         for annex in annexes {
             asked.push((annex.name.as_str(), ask_annex(client, door, annex).await));

@@ -19,6 +19,7 @@ use wire::View as Status;
 
 use crate::activity;
 use crate::board::{Board, read_live};
+use crate::failure::{Failure, FailureKind, ReadError};
 use crate::fields;
 use crate::news::News;
 use crate::open_work;
@@ -838,9 +839,13 @@ pub async fn keep_usage(app: Arc<impl Hub>, gate: Gate, factory: String) {
     loop {
         let at = net::now();
         let read = gate_client::industry_usage(&gate, &factory).await;
-        if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
+        let kept = read.map_err(ReadError::from).and_then(|v| {
+            let unreadable = |why| ReadError::new(FailureKind::Unreadable, why);
+            app.set_usage(v, at).map_err(unreadable)
+        });
+        if let Err(e) = kept {
             eprintln!("industry-workshop: token use: {e}");
-            app.board().usage_failed();
+            app.board().usage_failed(Failure { kind: e.kind, at });
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }
@@ -907,20 +912,22 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
 
 /// Reads millwright's actions from its memory at `memory` every
 /// `STATUS_EVERY` for the landing page, off the async threads: SQLite
-/// blocks. A failed read keeps the last one, and the page says why.
+/// blocks. A failed read keeps the last one: the page says of which kind the
+/// failure is, and the log has its text.
 pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
     let memory: Arc<Path> = memory.into();
     loop {
         let factories = app.board().known_factories();
         let path = Arc::clone(&memory);
+        let at = net::now();
         let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
             .await
-            .unwrap_or_else(|e| Err(format!("read: {e}")));
+            .unwrap_or_else(|e| Err(ReadError::new(FailureKind::Other, format!("read: {e}"))));
         match read {
-            Ok(acts) => app.board().set_activity(acts),
+            Ok(acts) => app.board().set_activity(acts, at),
             Err(e) => {
                 eprintln!("industry-workshop: millwright activity: {e}");
-                app.board().activity_failed(e);
+                app.board().activity_failed(Failure { kind: e.kind, at });
             }
         }
         tokio::time::sleep(STATUS_EVERY).await;

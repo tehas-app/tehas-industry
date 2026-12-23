@@ -61,7 +61,9 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Floor;
 use workshop_sync::milestones::{self, Press, Refused, Setup};
 use workshop_sync::obeya::Admit;
-use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
+use workshop_sync::{
+    Board, BoardChange as Change, BoardLines as Lines, Book, Failure, Known, Tab, Usage,
+};
 
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Store};
@@ -81,6 +83,7 @@ pub fn people_lender(
     lender::Sessions::new(auth, people)
 }
 mod obeya;
+mod passed_on;
 mod reader;
 mod relay;
 mod view_page;
@@ -191,6 +194,25 @@ impl ViewListAnnexes {
                     .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
                     .collect(),
             )),
+        )
+    }
+
+    /// The annexes `names`, none served, pinned by the settings clone at
+    /// `repo`, with `between` done just after each read of it.
+    #[cfg(test)]
+    pub(crate) fn read_from(
+        repo: &std::path::Path,
+        names: &[&str],
+        between: impl Fn() + Send + Sync + 'static,
+    ) -> ViewListAnnexes {
+        let annex = |name: &&str| view_lists::Annex {
+            name: (*name).to_owned(),
+            origin: Some(format!("http://{name}.example.org")),
+        };
+        ViewListAnnexes(
+            names.iter().map(annex).collect(),
+            BTreeSet::new(),
+            Some(annex_view::Pins::of(repo.to_path_buf()).with_between(between)),
         )
     }
 
@@ -431,7 +453,7 @@ pub struct App {
     fragment_faults: Mutex<BTreeMap<String, String>>,
     /// Each part's last good view list, which the list poll keeps until
     /// the shell (#2098) draws views from it.
-    view_lists: view_lists::Kept,
+    pub(crate) view_lists: view_lists::Kept,
     /// The folder of the annexes' view copies when a test names one, else
     /// [`annex_view::FOLDER`], the annexes whose view site is served, set
     /// at boot, and the settings clone's pins, read at serve time (#2528).
@@ -1007,6 +1029,14 @@ fn lower_first(s: &str) -> String {
         Some(f) => f.to_lowercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// The reads of the token use that a [`Panel`] is made of.
+pub(crate) struct UsageRead<'a> {
+    /// The last that went well, and how many seconds ago it was.
+    pub(crate) last: Option<(&'a Usage, i64)>,
+    /// The last, when it failed.
+    pub(crate) failed: Option<Failure>,
 }
 
 /// An SSE body fed from a channel: the stream's task writes, hyper reads.
@@ -3507,18 +3537,17 @@ impl App {
         // Under the board's lock, so no page draws one with the other's age.
         self.drawn.set_usage(drawn);
         k.last = Some((read, at));
-        k.failed = false;
+        k.failed = None;
         drop(k);
         let _ = self.board.changes.send(Change::Usage);
         Ok(())
     }
 
-    /// `then`, on the panel as it stands, with the kept answer and its age.
-    pub(crate) fn usage_view<T>(
-        &self,
-        then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T,
-    ) -> T {
+    /// `then`, on the panel as it stands, with the reads it is made of.
+    pub(crate) fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, UsageRead<'_>) -> T) -> T {
         let k = lock(&self.board.usage);
+        let failed = k.failed;
+        let none = UsageRead { last: None, failed };
         match (&k.last, self.drawn.usage()) {
             (Some((read, at)), Some(drawn)) => {
                 let age = self.drawing_at().saturating_sub(*at).max(0);
@@ -3527,13 +3556,14 @@ impl App {
                     usage: &drawn,
                     book: &k.book,
                     age,
-                    failed: k.failed,
+                    failed: failed.is_some(),
                     live: live.as_deref(),
                 };
-                then(&view, Some((read, age)))
+                let last = Some((read, age));
+                then(&view, UsageRead { last, failed })
             }
-            _ if k.failed => then(&Panel::Unavailable, None),
-            _ => then(&Panel::Unread, None),
+            _ if failed.is_some() => then(&Panel::Unavailable, none),
+            _ => then(&Panel::Unread, none),
         }
     }
 
@@ -3545,7 +3575,7 @@ impl App {
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let k = lock(&self.board.usage);
         let (Some((_, at)), Some(drawn)) = (&k.last, self.drawn.usage()) else {
-            return then(if k.failed {
+            return then(if k.failed.is_some() {
                 &Panel::Unavailable
             } else {
                 &Panel::Unread
@@ -3560,7 +3590,7 @@ impl App {
             usage: &read,
             book: &book,
             age: self.drawing_at().saturating_sub(*at).max(0),
-            failed: k.failed,
+            failed: k.failed.is_some(),
             live: live.as_ref(),
         })
     }
@@ -3574,14 +3604,17 @@ impl App {
     pub fn usage_json(&self) -> Value {
         self.usage_view(|view, kept| {
             let mut out = serde_json::Map::new();
-            if let Some((u, _)) = kept {
+            if let Some((u, _)) = kept.last {
                 let a = u.answer();
                 out.insert("at".to_owned(), json!(a.at));
                 out.insert("live_at".to_owned(), json!(a.live_at));
                 out.insert("behind_bytes".to_owned(), json!(a.behind_bytes));
                 out.insert("unreadable".to_owned(), json!(a.unreadable));
             }
-            out.insert("age_seconds".to_owned(), json!(kept.map(|(_, age)| age)));
+            out.insert(
+                "age_seconds".to_owned(),
+                json!(kept.last.map(|(_, age)| age)),
+            );
             out.insert("panel".to_owned(), json!(usage::body(view)));
             Value::Object(out)
         })

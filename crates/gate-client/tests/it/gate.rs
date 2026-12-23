@@ -176,7 +176,8 @@ const USAGE: &str = r#"{"at":"2026-11-01T12:00:07Z","behind_bytes":0,"last_5m":[
 /// nothing after them: the gate splits the request on single spaces and
 /// matches it whole, so `usage --json acme-web --json` is refused with 77
 /// (tehas-industry#450). JSON that is not an answer, and a gate that does not
-/// know the form, as an older gate, are failed reads.
+/// know the form, as an older gate, are failed reads, and which of the two
+/// it was is told.
 #[tokio::test(flavor = "current_thread")]
 async fn a_factory_s_usage_is_asked_for_of_that_factory() {
     let gate = gate_running(&format!(
@@ -186,9 +187,19 @@ async fn a_factory_s_usage_is_asked_for_of_that_factory() {
         .await
         .unwrap();
     assert_eq!(v.at, "2026-11-01T12:00:07Z");
-    for script in [r#"echo '{"n":3}'"#, "exit 77"] {
+    for (script, no_answer) in [
+        (r#"echo '{"n":3}'"#, false),
+        ("echo no JSON at all", false),
+        ("exit 77", true),
+        ("kill $", true),
+        ("echo", true),
+    ] {
         let got = gate_client::industry_usage(&gate_running(script), "acme-web").await;
-        assert!(got.is_err(), "{script}");
+        let nothing = match got.unwrap_err() {
+            gate_client::UsageFault::NoAnswer(_) => true,
+            gate_client::UsageFault::Unreadable(_) => false,
+        };
+        assert_eq!(nothing, no_answer, "{script}");
     }
 }
 
