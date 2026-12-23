@@ -360,6 +360,13 @@ struct Bumps {
     refuse_merge: Mutex<Option<Outcome>>,
     /// While it holds one, a bump is answered with it, nothing made.
     refuse_propose: Mutex<Option<Outcome>>,
+    /// While it holds one, the next bump says that it began and waits.
+    hold_propose: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
 }
 
 /// The number the first bump of a test is given.
@@ -649,6 +656,11 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
             let mut stopped = tehas_ports::Applied::default();
             stopped.stopped = Some((tehas_ports::ProposalPart::Branch, o));
             return Err(stopped);
+        }
+        let held = self.bumps.hold_propose.lock().unwrap().take();
+        if let Some((began, go)) = held {
+            let _ = began.send(());
+            let _ = go.recv();
         }
         let mut done = self.inner.propose(p, files)?;
         let n = self.bumps.github(done.change.id.get());
@@ -8394,4 +8406,80 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 401, "{what}: the sessions ended");
     }
+}
+
+/// A press for a release whose connection is cut while its pull request
+/// opens is still made whole (#3244): the bump is the recorded one, the
+/// pass is woken, and a press of the other kind is refused for it.
+async fn cut_off(path: &str, headers: &[(&str, &str)], body: Value) {
+    use tokio::io::AsyncWriteExt;
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let (began, opening) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    *r.bumps.hold_propose.lock().unwrap() = Some((began, wait));
+    let body = body.to_string();
+    let mut ask = format!(
+        "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {}\r\n\
+         x-industry-session: {session}\r\ncontent-length: {}\r\n",
+        r.cookie,
+        body.len()
+    );
+    for (k, v) in headers {
+        ask.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let mut stream = TcpStream::connect(r.addr).await.unwrap();
+    stream
+        .write_all(format!("{ask}\r\n{body}").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), opening)
+        .await
+        .expect("the press reaches the code host in time")
+        .expect("the press reaches the code host");
+    let woken = r.app.milestones_wanted(FACTORY).unwrap();
+    drop(stream);
+    // The server has the time to see that the connection is gone: without
+    // it the press would end as one never cut off, and the test pass.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    go.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), woken.notified())
+        .await
+        .expect("the press ends and wakes the pass");
+    assert_eq!(r.proposed(), ["jules"]);
+    assert_eq!(r.app_pending().map(|p| p.pull), Some(FIRST_BUMP));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(r.proposed(), ["jules"], "no second bump");
+}
+
+#[tokio::test]
+async fn a_prepare_cut_off_while_its_bump_opens_is_made_whole() {
+    cut_off(
+        &format!("/annex/obeya/f/{FACTORY}/releases/prepare"),
+        &[
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", OBEYA_KEY),
+        ],
+        json!({"kind": "minor"}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_milestones_press_cut_off_while_its_bump_opens_is_made_whole() {
+    cut_off(
+        &format!("/factory/{FACTORY}/milestones"),
+        &[("origin", &format!("http://{LANDING}"))],
+        json!({"action": "release"}),
+    )
+    .await;
 }

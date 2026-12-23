@@ -5907,11 +5907,16 @@ impl App {
             );
         };
         let key = self.hold_person(&person);
-        let done =
-            milestones::press(sites, setup, &self.store, &person.login, key, &what, now()).await;
-        if let Some(w) = m.wake.get(name) {
-            w.notify_one();
-        }
+        let (sites, setup, store) = (sites.clone(), setup.clone(), Arc::clone(&self.store));
+        let (login, wake) = (person.login.clone(), m.wake.get(name).cloned());
+        let done = to_its_end(async move {
+            let done = milestones::press(&sites, &setup, &store, &login, key, &what, now()).await;
+            if let Some(w) = wake {
+                w.notify_one();
+            }
+            done
+        })
+        .await;
         match done {
             Ok(p) => json_answer(StatusCode::OK, &json!({ "ok": true, "said": p.said })),
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
@@ -6773,6 +6778,20 @@ fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
             .insert(settings::view::annex::APIS_HEADER, v);
     }
     answer
+}
+
+/// `work` run to its end, also when the connection that asks for it goes
+/// away meanwhile. The server drops a request whose client is gone, and a
+/// release press dropped halfway has opened its pull request and recorded
+/// none (#3244). A panic in `work` goes on in the caller.
+async fn to_its_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    match tokio::spawn(work).await {
+        Ok(done) => done,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Nothing here aborts it, so the runtime is shutting down, and the
+        // caller with it.
+        Err(_) => std::future::pending().await,
+    }
 }
 
 /// Whether `path` is under the door of the annex the module names,

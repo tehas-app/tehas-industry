@@ -190,8 +190,12 @@ impl App {
             (&Method::POST, ["queue"]) => self.obeya_move(f, &person, req).await,
             (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
             (&Method::GET, ["skills"]) => self.skills_answer(f, factory_api::ChatHost::Obeya).await,
-            (&Method::POST, ["releases", "prepare"]) => self.obeya_prepare(f, &person, req).await,
-            (&Method::POST, ["releases", "release"]) => self.obeya_release(f, &person, req).await,
+            (&Method::POST, ["releases", "prepare"]) => {
+                Arc::clone(&self).obeya_prepare(f, &person, req).await
+            }
+            (&Method::POST, ["releases", "release"]) => {
+                Arc::clone(&self).obeya_release(f, &person, req).await
+            }
             (&Method::POST, ["releases", "plan"]) => self.obeya_plan(f),
             (&Method::POST, ["releases", "apply"]) => self.obeya_apply(f, &person, req).await,
             (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
@@ -803,7 +807,7 @@ impl App {
     /// the Milestones page's own press. It opens the version bump pull
     /// request as the person, and nothing is merged.
     async fn obeya_prepare<B>(
-        &self,
+        self: Arc<Self>,
         f: &str,
         person: &auth::Person,
         req: Request<B>,
@@ -828,17 +832,23 @@ impl App {
             Press::Patch
         };
         let key = self.hold_person(person);
-        let done = workshop_sync::milestones::press(
-            &gh,
-            setup,
-            &self.store,
-            &person.login,
-            key,
-            &what,
-            now(),
-        )
+        let (app, setup) = (Arc::clone(&self), setup.clone());
+        let (name, login) = (f.to_owned(), person.login.clone());
+        let done = to_its_end(async move {
+            let done = workshop_sync::milestones::press(
+                &gh,
+                &setup,
+                &app.store,
+                &login,
+                key,
+                &what,
+                now(),
+            )
+            .await;
+            app.release_pressed(&name);
+            done
+        })
         .await;
-        self.release_pressed(f);
         match done {
             Ok(Pressed {
                 pending: Some(p), ..
@@ -866,7 +876,7 @@ impl App {
     /// still merges every release. Read again from GitHub first; the pass
     /// then tags the merge commit.
     async fn obeya_release<B>(
-        &self,
+        self: Arc<Self>,
         f: &str,
         person: &auth::Person,
         req: Request<B>,
@@ -890,9 +900,14 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
         let key = self.hold_person(person);
-        let done =
-            workshop_sync::milestones::release_bump(&gh, setup, &self.store, key, kind).await;
-        self.release_pressed(f);
+        let (app, setup, name) = (Arc::clone(&self), setup.clone(), f.to_owned());
+        let done = to_its_end(async move {
+            let done =
+                workshop_sync::milestones::release_bump(&gh, &setup, &app.store, key, kind).await;
+            app.release_pressed(&name);
+            done
+        })
+        .await;
         match done {
             Ok(r) => json_answer(
                 StatusCode::OK,
