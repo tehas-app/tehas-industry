@@ -956,7 +956,7 @@ async fn withdraw(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     if !ticket::may_withdraw(&t.ticket, t.has_pr, t.cycle_started) {
         return fail(
             409,
-            "it is being worked on, so it cannot be withdrawn. Hold it or ask in the chat.",
+            "it is being worked on, so it cannot be withdrawn. Hold it instead.",
         );
     }
     // A retry after a close that failed finds its comment already there.

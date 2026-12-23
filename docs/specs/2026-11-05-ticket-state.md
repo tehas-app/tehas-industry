@@ -481,10 +481,10 @@ last stage, has one too.
 | In line | Its place in foreman's order ("3rd in line") and the tickets ahead, as links |
 | Planning, a turn runs | The turn ("turn 2") and how long this turn has run |
 | Planning, the turns not read | "The factory's planning turns could not be read." and "not read" under the stage, when the status read but its `planning` did not read whole |
-| Planning, a question waits | "Waiting on an answer. The plan has one open question, in the chat below." |
+| Planning, a question waits | "Waiting on an answer. The plan has one open question. Answer it." |
 | Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
 | Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
-| Stopped | Why, in plain words ("Stopped while fixing review findings"), the round it stopped in, and "Waits on a person: retry or change it from the chat". No tick row |
+| Stopped | Why, in plain words ("Stopped while fixing review findings"), the round it stopped in, and "Waits on a person: retry or change it". No tick row |
 | Shipped | "Shipped", the pull request and who merged it, the milestone; then planning time, production time and tokens |
 
 - **Time is shown only for work the factory does**: a planning turn and a

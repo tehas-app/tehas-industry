@@ -616,7 +616,7 @@ fn question(r: &Read<'_>) -> Line {
     if r.in_planning() {
         let row = vec![
             what("Waiting on an answer."),
-            text("The plan has one open question, in the chat below."),
+            text("The plan has one open question. Answer it."),
         ];
         return Line {
             stages: r.stages(PLAN, Mark::Now, r.last_turn()),
@@ -625,7 +625,7 @@ fn question(r: &Read<'_>) -> Line {
     }
     let row = vec![
         what("Waiting on an answer."),
-        text("The factory asks a question, in the chat below."),
+        text("The factory asks a question. Answer it."),
     ];
     Line {
         stages: r.stages(PROD, Mark::Wait, fact("waits on a person")),
@@ -719,11 +719,7 @@ fn stopped(r: &Read<'_>) -> Line {
     };
     let rows = vec![
         first,
-        vec![value(
-            "",
-            "Waits on a person:",
-            " retry or change it from the chat",
-        )],
+        vec![value("", "Waits on a person:", " retry or change it")],
     ];
     Line {
         stages: r.stages(at, Mark::Stop, under),
