@@ -523,10 +523,11 @@ fn a_filed_draft_keeps_its_row_as_before() {
     let pending = Filed::Pending { at: Some(1_700) };
     s.set_filed("acme-web", "Jules", "d1", &pending).unwrap();
     assert_eq!(s.filed("acme-web", "jules", "d1").unwrap(), Some(pending));
-    let issue = Filed::Issue {
-        number: 42,
-        url: "https://github.com/acme/acme-web/issues/42".into(),
+    let made = |number| Filed::Issue {
+        number,
+        url: format!("https://github.com/acme/acme-web/issues/{number}"),
     };
+    let issue = made(42);
     s.set_filed("acme-web", "jules", "d2", &issue).unwrap();
     s.set_filed("acme-web", "jules", "d3", &Filed::Pending { at: None })
         .unwrap();
@@ -550,7 +551,16 @@ fn a_filed_draft_keeps_its_row_as_before() {
     );
     assert_eq!(kept("wizard-draft:jules:d3"), r#"{"pending":true}"#);
     assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), Some(issue));
+    // The numbers of every person's drafts on the factory, and no pending
+    // press, other factory's row or other key.
+    s.set_filed("acme-web", "Amy", "d2", &made(43)).unwrap();
+    s.set_filed("lab", "jules", "d2", &made(44)).unwrap();
+    let other = r#"{"number":45,"url":"https://code.example/45"}"#;
+    s.set_cursor("acme-web", other).unwrap();
+    assert_eq!(s.filed_numbers("acme-web").unwrap(), [42, 43].into());
+    assert_eq!(s.filed_numbers("none").unwrap(), [].into());
     s.forget_filed("acme-web", "jules", "d2").unwrap();
+    assert_eq!(s.filed_numbers("acme-web").unwrap(), [43].into());
     assert_eq!(s.filed("acme-web", "jules", "d2").unwrap(), None);
 }
 

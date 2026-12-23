@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
     AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Mark, Marker,
-    Outcome, Passing, Realm, Scope, Sent, Site, Standing, TicketKey, Write,
+    Outcome, Passing, Realm, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
 };
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -4485,6 +4485,236 @@ async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainl
         body["title"],
         "The last press may still be filing this ticket. Look for it before pressing File again."
     );
+}
+
+/// The rig, its filings numbered from 52 and made now: the look for a lost
+/// press asks for the person's tickets since it, and the World's own
+/// tickets are older.
+async fn rig_filing_now() -> Rig {
+    let r = rig().await;
+    r.tracker.world.set_now(At::new(now()));
+    *r.tracker.shaped.state.numbers.lock().unwrap() = [52, 53, 54].into();
+    r
+}
+
+/// An answer to the create that does not read may be of a ticket that was
+/// made: the draft stays pending as after a lost answer, and the next press
+/// finds the ticket and files no second one (tehas-app/tehas-industry#3192).
+#[tokio::test]
+async fn a_filing_whose_answer_does_not_read_is_looked_for_and_not_filed_twice() {
+    for lost in [
+        Outcome::Unread(Unread::Malformed),
+        Outcome::Unread(Unread::Unknown),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        },
+    ] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        *r.tracker.shaped.state.lose_file.lock().unwrap() = Some(lost.clone());
+        let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+        let (status, body) = r
+            .obeya(&session, "POST", "file", Some(filing.clone()))
+            .await;
+        assert_eq!(status, 502, "{lost:?}: {body}");
+        let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
+        assert_eq!((status, &body["number"]), (200, &json!(52)), "{lost:?}");
+        assert_eq!(posted(&r).len(), 1, "{lost:?}");
+    }
+}
+
+/// Where no ticket is found, a young press waits and one long past files:
+/// an answer that did not read holds the draft no longer than a lost one.
+#[tokio::test]
+async fn a_filing_whose_answer_did_not_read_files_again_once_it_is_old() {
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    *r.tracker.shaped.state.fail_file.lock().unwrap() = Some(Outcome::Unread(Unread::Malformed));
+    let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+    let press = || r.obeya(&session, "POST", "file", Some(filing.clone()));
+    assert_eq!(press().await.0, 502);
+    let (status, body) = press().await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["title"],
+        "The last press may still be filing this ticket. Look for it before pressing File again."
+    );
+    assert!(posted(&r).is_empty());
+    let old = workshop_sync::Filed::Pending {
+        at: Some(now() - 301),
+    };
+    r.store
+        .set_filed(FACTORY, "jules", "obeya-p-d9", &old)
+        .unwrap();
+    let (status, body) = press().await;
+    assert_eq!((status, &body["number"]), (200, &json!(52)), "{body}");
+    assert_eq!(posted(&r).len(), 1);
+}
+
+/// The look for a lost press gets no answer either: nothing is filed, the
+/// person is told that the look failed, and the draft still waits for one
+/// that answers.
+#[tokio::test]
+async fn a_look_with_no_answer_files_nothing_and_says_so() {
+    for silent in [
+        Outcome::Unread(Unread::Malformed),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        },
+    ] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        *r.tracker.shaped.state.lose_file.lock().unwrap() =
+            Some(Outcome::Unread(Unread::Malformed));
+        let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+        let press = || r.obeya(&session, "POST", "file", Some(filing.clone()));
+        assert_eq!(press().await.0, 502);
+        *r.tracker.shaped.state.fail_look.lock().unwrap() = Some(silent.clone());
+        let (status, body) = press().await;
+        assert_eq!(status, 502, "{silent:?}: {body}");
+        let said = body["title"].as_str().unwrap();
+        assert!(said.contains("look for the issue"), "{said}");
+        assert_eq!(body["number"], Value::Null, "{silent:?}");
+        assert_eq!(posted(&r).len(), 1, "{silent:?}");
+        let (status, body) = press().await;
+        assert_eq!((status, &body["number"]), (200, &json!(52)), "{silent:?}");
+        assert_eq!(posted(&r).len(), 1, "{silent:?}");
+    }
+}
+
+/// The outcomes of a create that may have made the ticket.
+fn maybe_made() -> [Outcome; 2] {
+    [
+        Outcome::Unread(Unread::Malformed),
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        },
+    ]
+}
+
+/// The filings the site took, as (number, the text's last line, login).
+fn taken(r: &Rig) -> Vec<(u64, String, String)> {
+    let filed = r.tracker.shaped.state.filed.lock().unwrap();
+    filed
+        .iter()
+        .map(|(n, _, text, who)| (*n, text.lines().last().unwrap().to_owned(), who.clone()))
+        .collect()
+}
+
+/// A press whose answer was lost, and which made no ticket, is never matched
+/// to the ticket another draft of the same title filed: it waits, then files
+/// its own text (tehas-app/tehas-industry#3193).
+#[tokio::test]
+async fn a_lost_press_is_never_matched_to_another_drafts_ticket() {
+    for lost in maybe_made() {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        let of = |draft: &str, text: &str| json!({"draft": draft, "kind": "idea", "title": "Same", "body": text});
+        let press = |v: Value| r.obeya(&session, "POST", "file", Some(v));
+        *r.tracker.shaped.state.fail_file.lock().unwrap() = Some(lost.clone());
+        assert_eq!(press(of("a", "Text A")).await.0, 502, "{lost:?}");
+        let (status, body) = press(of("b", "Text B")).await;
+        assert_eq!((status, &body["number"]), (200, &json!(52)), "{lost:?}");
+        let (status, body) = press(of("a", "Text A")).await;
+        assert_eq!(status, 409, "{lost:?}: {body}");
+        assert_eq!(body["number"], Value::Null, "{lost:?}");
+        let old = workshop_sync::Filed::Pending {
+            at: Some(now() - 301),
+        };
+        r.store
+            .set_filed(FACTORY, "jules", "obeya-p-a", &old)
+            .unwrap();
+        let (status, body) = press(of("a", "Text A")).await;
+        assert_eq!((status, &body["number"]), (200, &json!(53)), "{lost:?}");
+        assert_eq!(
+            taken(&r),
+            [
+                (52, "Text B".to_owned(), "jules".to_owned()),
+                (53, "Text A".to_owned(), "jules".to_owned()),
+            ],
+            "{lost:?}"
+        );
+    }
+}
+
+/// A part with its parent's title whose answer was lost is never taken for
+/// the parent, filed a moment before by the same press.
+#[tokio::test]
+async fn a_lost_part_is_never_matched_to_its_parent_of_the_same_title() {
+    let r = rig_filing_now().await;
+    let session = r.session().await;
+    let filing = json!({"draft": "a", "kind": "idea", "title": "Same", "body": "Parent",
+        "subs": [{"title": "Same", "body": "Part"}]});
+    let press = || r.obeya(&session, "POST", "file", Some(filing.clone()));
+    // The parent is filed; the part's create gets an answer that does not
+    // read, and makes nothing.
+    let state = Arc::clone(&r.tracker.shaped.state);
+    let fail = move || {
+        *state.fail_file.lock().unwrap() = Some(Outcome::Unread(Unread::Malformed));
+    };
+    let once = Arc::clone(&r.tracker.as_written);
+    *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || {
+        *once.lock().unwrap() = Some(Box::new(fail));
+    }));
+    assert_eq!(press().await.0, 502);
+    assert_eq!(taken(&r), [(52, "Parent".to_owned(), "jules".to_owned())]);
+    let (status, body) = press().await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(taken(&r).len(), 1);
+}
+
+/// A made ticket whose answer was lost is found, though a newer one of the
+/// same title is another draft's; and another person's press of that title
+/// files their own. Each text is filed once and each press names its own
+/// ticket.
+#[tokio::test]
+async fn a_lost_press_finds_its_own_ticket_beside_others_of_the_title() {
+    for lost in maybe_made() {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        r.tracker.writer("amy");
+        let amy = r.signed_in("amy", "amy-token").await;
+        let of = |draft: &str, text: &str| json!({"draft": draft, "kind": "idea", "title": "Same", "body": text});
+        *r.tracker.shaped.state.lose_file.lock().unwrap() = Some(lost.clone());
+        let mut said = Vec::new();
+        for (who, draft, text) in [
+            (&session, "a", "Text A"),
+            (&session, "b", "Text B"),
+            (&amy, "a", "Amy's text"),
+            (&session, "a", "Text A"),
+            (&session, "a", "Text A"),
+            (&session, "b", "Text B"),
+            (&amy, "a", "Amy's text"),
+        ] {
+            let (status, body) = r.obeya(who, "POST", "file", Some(of(draft, text))).await;
+            said.push((status, body["number"].as_u64()));
+        }
+        assert_eq!(
+            said,
+            [
+                (502, None),
+                (200, Some(53)),
+                (200, Some(54)),
+                (200, Some(52)),
+                (200, Some(52)),
+                (200, Some(53)),
+                (200, Some(54)),
+            ],
+            "{lost:?}"
+        );
+        assert_eq!(
+            taken(&r),
+            [
+                (52, "Text A".to_owned(), "jules".to_owned()),
+                (53, "Text B".to_owned(), "jules".to_owned()),
+                (54, "Amy's text".to_owned(), "amy".to_owned()),
+            ],
+            "{lost:?}"
+        );
+    }
 }
 
 #[tokio::test]

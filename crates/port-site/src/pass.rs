@@ -236,17 +236,63 @@ pub enum Marked {
 /// text holds no marker, so a site that answers true for it too cannot tell.
 /// One that answers false can tell now, and may have lost its first answer:
 /// it is asked about `text` once more.
+///
+/// One quoted in code counts too. The code host's plugin reads such a
+/// marker as plain words from v2.0.1 on, but a report that quotes an older
+/// one is still taken for it by a search of its text (`industry om
+/// intake`), and a factory on an older tehas may still read it. So where
+/// the site finds none, it is asked about the text's comment openings alone
+/// ([`openings`]), which no code holds.
 pub fn marked(site: &dyn Site, text: &str) -> Marked {
-    if !site.holds_marker(text) {
-        Marked::No
-    } else if site.holds_marker("") {
-        Marked::Untold
-    } else if site.holds_marker(text) {
-        Marked::Yes
-    } else {
-        Marked::No
+    told(|text| site.holds_marker(text), text)
+}
+
+/// [`marked`] over the port's one question.
+fn told(holds: impl Fn(&str) -> bool, text: &str) -> Marked {
+    let ask = |text: &str| {
+        if !holds(text) {
+            Marked::No
+        } else if holds("") {
+            Marked::Untold
+        } else if holds(text) {
+            Marked::Yes
+        } else {
+            Marked::No
+        }
+    };
+    match ask(text) {
+        Marked::No => match openings(text) {
+            none if none.is_empty() => Marked::No,
+            some => ask(&some),
+        },
+        said => said,
     }
 }
+
+/// Every comment opening of `text` with the first word after it, each at
+/// the start of a line of its own: the site tells a marker by that word.
+/// The word ends before a backtick or a tilde, so the lines hold no sign
+/// and no indent that could make code of one. All else of the text is left
+/// out: words of ours with no opening before them are not asked about here.
+fn openings(text: &str) -> String {
+    let mut out = String::new();
+    for after in text.split(OPENING).skip(1) {
+        let word = after
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || c == '`' || c == '~')
+            .next()
+            .unwrap_or_default();
+        if !word.is_empty() {
+            out.push_str(OPENING);
+            out.push_str(word);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// What opens a comment, and so a marker as it is written.
+const OPENING: &str = "<!--";
 
 #[cfg(test)]
 mod tests {
@@ -441,6 +487,80 @@ mod tests {
                 why: tehas_ports::Passing::Unreachable,
                 sent: tehas_ports::Sent::No,
             })
+        );
+    }
+
+    /// A site as the code host's plugin reads a text from v2.0.1 on, its
+    /// marker an opening and `note:`: one in fenced or indented code, or in
+    /// a code span on one line, is plain words.
+    #[cfg(feature = "testing")]
+    fn blind_to_code(text: &str) -> bool {
+        let mut fence: Option<&str> = None;
+        let mut may_open = true;
+        for line in text.split(['\n', '\r']) {
+            let bare = line.trim_start_matches([' ', '\t']);
+            let lead = &line[..line.len() - bare.len()];
+            let indented = lead.contains('\t') || lead.len() >= 4;
+            let sign = ["```", "~~~"].into_iter().find(|s| bare.starts_with(s));
+            if let Some(open) = fence {
+                if !indented && sign == Some(open) {
+                    fence = None;
+                }
+                continue;
+            }
+            if bare.is_empty() {
+                may_open = true;
+                continue;
+            }
+            if !indented && sign.is_some() {
+                fence = sign;
+                continue;
+            }
+            if indented && may_open {
+                continue;
+            }
+            may_open = false;
+            let ours = |run: &str| {
+                run.split("<!--")
+                    .skip(1)
+                    .any(|after| after.trim_start().starts_with("note:"))
+            };
+            if line.split('`').step_by(2).any(ours) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Each quote of the table is told as a marker by a site that reads
+    /// none in code, and each text that holds none is not. Every row that
+    /// fails is named.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_marker_quoted_in_code_is_told_as_a_marker() {
+        use crate::testing::{quoted, unmarked};
+        let marker = "<!-- note:7 -->";
+        let mut wrong = Vec::new();
+        for (name, text) in quoted(marker) {
+            if super::told(blind_to_code, &text) != super::Marked::Yes {
+                wrong.push(name);
+            }
+        }
+        for (name, text) in unmarked(marker) {
+            if super::told(blind_to_code, &text) != super::Marked::No {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "told wrongly: {wrong:#?}");
+    }
+
+    /// A site whose word on the openings is lost cannot tell.
+    #[test]
+    fn an_answer_lost_at_the_second_question_is_untold() {
+        let lost = |text: &str| !text.contains('`');
+        assert_eq!(
+            super::told(lost, "a `<!-- word -->`"),
+            super::Marked::Untold
         );
     }
 

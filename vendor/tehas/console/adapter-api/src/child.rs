@@ -182,12 +182,14 @@ impl Child {
                 Err(why) => {
                     return Err(Down {
                         why: format!("the child {program:?} does not start: {why}"),
+                        turned_away: false,
                     });
                 }
             }
         };
         let stdin = process.stdin.take().ok_or_else(|| Down {
             why: "the child has no stdin to hold".to_string(),
+            turned_away: false,
         })?;
         // The ready line arrives after the component compiled, which is
         // the slowest thing the child does before it serves: the read
@@ -195,6 +197,7 @@ impl Child {
         // hang.
         let out = process.stdout.take().ok_or_else(|| Down {
             why: "the child has no stdout to read".to_string(),
+            turned_away: false,
         })?;
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
@@ -223,6 +226,7 @@ impl Child {
                 let _ = process.wait();
                 return Err(Down {
                     why: "the child ended before it said ready".to_string(),
+                    turned_away: false,
                 });
             }
             Ok((Err(why), _)) => {
@@ -230,6 +234,7 @@ impl Child {
                 let _ = process.wait();
                 return Err(Down {
                     why: format!("the child's ready line does not read: {why}"),
+                    turned_away: false,
                 });
             }
             Err(_) => {
@@ -237,6 +242,7 @@ impl Child {
                 let _ = process.wait();
                 return Err(Down {
                     why: format!("the child said nothing within {} seconds", start.as_secs()),
+                    turned_away: false,
                 });
             }
         };
@@ -246,6 +252,7 @@ impl Child {
             let _ = process.wait();
             Down {
                 why: format!("{} is too deep a base for a socket", dir.display()),
+                turned_away: false,
             }
         })?;
         Ok(Child {
@@ -272,6 +279,7 @@ impl Child {
         if self.handed.swap(true, Ordering::SeqCst) {
             return Err(Down {
                 why: "the child's peer has been handed over once already".to_string(),
+                turned_away: false,
             });
         }
         let bot = bot.map(|b| b.get());
@@ -324,7 +332,12 @@ impl Child {
 /// absolute: a child's directory stands under the runtime directory,
 /// the temporary one, or `/tmp`.
 fn ready_dir(line: &str) -> Result<PathBuf, Down> {
-    let bad = |why: String| Err(Down { why });
+    let bad = |why: String| {
+        Err(Down {
+            why,
+            turned_away: false,
+        })
+    };
     let words: Vec<&str> = line.trim_end().split(' ').collect();
     match words.as_slice() {
         ["ready", dir] | ["ready", dir, "unconfined"] => {

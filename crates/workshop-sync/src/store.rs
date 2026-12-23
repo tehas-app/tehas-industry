@@ -6,7 +6,7 @@
 //! Raw pi output is not kept here: it goes to `<state>/transcripts/` as it
 //! came.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -204,6 +204,9 @@ pub struct ChatRow {
 
 /// The most rows of a chat one read gives: the newest of them.
 pub const CHAT_MAX: u32 = 500;
+
+/// What the key of every filed draft's row begins with, as 2.0 kept them.
+const DRAFTS: &str = "wizard-draft:";
 
 /// What a filing did for one draft of one person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -596,6 +599,29 @@ impl Store {
     ) -> Result<(), String> {
         let json = serde_json::to_string(row).map_err(|e| format!("store: {e}"))?;
         self.set(factory, &Self::draft_key(login, draft), &json)
+    }
+
+    /// The issue numbers recorded for the drafts of `factory`, whoever's
+    /// they are.
+    pub fn filed_numbers(&self, factory: &str) -> Result<BTreeSet<u64>, String> {
+        let db = self.rd();
+        let mut q = db
+            .prepare("SELECT value FROM kv WHERE factory = ?1 AND key GLOB ?2")
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, format!("{DRAFTS}*")], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(sqlerr)?;
+        let mut out = BTreeSet::new();
+        for row in rows {
+            let row = serde_json::from_str(&row.map_err(sqlerr)?)
+                .map_err(|e| format!("store: filed draft: {e}"))?;
+            if let Filed::Issue { number, .. } = row {
+                out.insert(number);
+            }
+        }
+        Ok(out)
     }
 
     /// Drops a draft's row: GitHub refused, so nothing was filed.
@@ -1206,7 +1232,7 @@ impl Store {
     // The keys keep the words 2.0 stored them under, so the drafts and the
     // changes noted before 2.1 are still found.
     fn draft_key(login: &str, draft: &str) -> String {
-        format!("wizard-draft:{}:{draft}", login.to_ascii_lowercase())
+        format!("{DRAFTS}{}:{draft}", login.to_ascii_lowercase())
     }
 
     /// Records that `login` changed issue `number` of `factory` at `at`.

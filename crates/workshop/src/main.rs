@@ -1279,7 +1279,7 @@ impl web::CredentialOpener for HomeCredentials {
             port_site::entry::SHIPPED_PIN,
             port_site::entry::SHIPPED_WORLD,
         )?;
-        self.sites.credentials(repo, &adapter)
+        Ok(Box::new(self.sites.credentials(repo, &adapter)?))
     }
 }
 

@@ -1172,6 +1172,7 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 4,
             slice_containers: Some(4),
@@ -8481,6 +8482,7 @@ fn pushed(
         &settings::view::Pushed {
             models,
             app_id,
+            adapter_app_id: false,
             millwright,
             concurrency,
             slice_containers: None,
@@ -8522,6 +8524,56 @@ fn the_pushed_instance_env_names_only_the_app_it_acts_as() {
         ),
         "a last line with no newline gets one"
     );
+}
+
+/// The app is pushed under the name the release that reads the file reads
+/// it by: `TEHAS_ADAPTER_APP_ID` for tehas 2.2, which warns on every call
+/// that reads the old name, and the 2.1 name for 2.1, which reads that name
+/// alone. Never both: the factory's own line of either name
+/// goes, and only industry's name stands (tehas-app/tehas-industry#3181).
+#[test]
+fn the_pushed_app_is_named_as_the_release_reads_it() {
+    let push = |text: &str, adapter_app_id: bool| {
+        settings::view::instance_env(
+            text,
+            &settings::view::Pushed {
+                models: &[],
+                app_id: 5,
+                adapter_app_id,
+                millwright: None,
+                concurrency: 1,
+                slice_containers: None,
+                plugins: &[],
+                upstream: None,
+                bot_login: None,
+            },
+        )
+        .unwrap()
+    };
+    let text = format!("{ENV}TEHAS_ADAPTER_APP_ID=77\nexport TEHAS_GITHUB_APP_ID=78\n");
+    assert_eq!(
+        push(&text, true),
+        format!(
+            "{ENV}{HOST_LINES}# Set by industry: the app it acts as.\nTEHAS_ADAPTER_APP_ID=5\n{}",
+            size_lines(1)
+        )
+    );
+    assert_eq!(
+        push(&text, false),
+        format!("{ENV}{HOST_LINES}{ID_LINES}{}", size_lines(1))
+    );
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_ADAPTER_APP_ID=9 TEHAS_X=1\n"),
+    );
+    refused(
+        &repo,
+        "TEHAS_ADAPTER_APP_ID is set by industry, which drops only a line that sets it and nothing else",
+    );
+    repo.write("factories/acme-web/instance.env", &text);
+    assert!(repo.load().is_ok(), "a line of its own is dropped");
 }
 
 #[test]
@@ -9862,6 +9914,7 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
                 &settings::view::Pushed {
                     models: &[],
                     app_id: 5,
+                    adapter_app_id: false,
                     millwright: None,
                     concurrency: 1,
                     slice_containers: None,
@@ -9910,6 +9963,7 @@ fn push_upstream(
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 1,
             slice_containers: None,
@@ -10668,6 +10722,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 1,
             slice_containers: None,
@@ -10700,6 +10755,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 1,
             slice_containers: None,
@@ -10732,6 +10788,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 1,
             slice_containers: None,
@@ -10872,6 +10929,7 @@ fn pushed_upstream(listen: &str) -> String {
         &settings::view::Pushed {
             models: &[],
             app_id: 5,
+            adapter_app_id: false,
             millwright: None,
             concurrency: 1,
             slice_containers: None,

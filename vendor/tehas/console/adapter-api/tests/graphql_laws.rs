@@ -1640,54 +1640,75 @@ fn a_redirect_onto_a_search_of_another_repository_is_refused() {
     assert_eq!(g.wire().urls.len(), 1);
 }
 
+/// The least time of three runs each of `small` and `large`, taken in
+/// turn so both meet the same load. A law of linear time holds the one
+/// against the other, never against the wall clock, which a loaded
+/// machine slows.
+fn least_times(mut small: impl FnMut(), mut large: impl FnMut()) -> (Duration, Duration) {
+    let (mut s, mut l) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        let at = Instant::now();
+        small();
+        s = s.min(at.elapsed());
+        let at = Instant::now();
+        large();
+        l = l.min(at.elapsed());
+    }
+    (s, l)
+}
+
 /// A text of many searches each nested in the arguments of the one
 /// before it is made and held in time that grows with its length alone:
-/// sixteen thousand of them, about 400 KB, within a second in a debug
-/// build, where a scan per search took many.
+/// sixteen thousand of them, about 400 KB, take less than 64 times as
+/// long as a thousand. Linear time takes about 16 times; a scan per
+/// search, about 256.
 #[test]
 fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
-    let n = 16_000;
-    let text = format!(
-        "query S($q: String!) {{ x{}{} }}",
-        "search(query: $q, a: [".repeat(n),
-        "])".repeat(n)
-    );
-    let started = Instant::now();
-    let made = op_new("S", Kind::Query, &sum(&text), &text).unwrap();
-    let mut g = Gate::new(
-        "adapter",
-        "tehas-tehas",
-        Some("acme/widgets"),
-        Grant::with_reach(
-            vec![Origin::new(
-                "api",
-                "https://api.example.com",
-                true,
-                &["POST"],
-                Body::Bounded(1 << 20),
+    let made_and_held = |n: usize| {
+        let text = format!(
+            "query S($q: String!) {{ x{}{} }}",
+            "search(query: $q, a: [".repeat(n),
+            "])".repeat(n)
+        );
+        let made = op_new("S", Kind::Query, &sum(&text), &text).unwrap();
+        let mut g = Gate::new(
+            "adapter",
+            "tehas-tehas",
+            Some("acme/widgets"),
+            Grant::with_reach(
+                vec![Origin::new(
+                    "api",
+                    "https://api.example.com",
+                    true,
+                    &["POST"],
+                    Body::Bounded(1 << 20),
+                )
+                .unwrap()],
+                &[],
+                &[],
+                reach(),
             )
-            .unwrap()],
-            &[],
-            &[],
-            reach(),
-        )
-        .unwrap(),
-        Limits::default(),
-        FakeWire::default(),
-        FakeKeys,
+            .unwrap(),
+            Limits::default(),
+            FakeWire::default(),
+            FakeKeys,
+        );
+        let mut route = route(
+            made,
+            false,
+            vec![arg("q", Type::Text(256), "repo:acme/widgets")],
+        );
+        route.body = Some(1 << 20);
+        g.begin(call(vec![route], 0), soon(), None).unwrap();
+        for _ in 0..3 {
+            g.request(post(&named("S"))).unwrap();
+        }
+    };
+    let (small, large) = least_times(|| made_and_held(1_000), || made_and_held(16_000));
+    assert!(
+        large < small * 64,
+        "{small:?} for 1000, {large:?} for 16000"
     );
-    let mut route = route(
-        made,
-        false,
-        vec![arg("q", Type::Text(256), "repo:acme/widgets")],
-    );
-    route.body = Some(1 << 20);
-    g.begin(call(vec![route], 0), soon(), None).unwrap();
-    for _ in 0..3 {
-        g.request(post(&named("S"))).unwrap();
-    }
-    let took = started.elapsed();
-    assert!(took < Duration::from_secs(1), "{took:?}");
 }
 
 /// A persisted operation's route takes no query key, nor does any route
@@ -1742,23 +1763,27 @@ fn a_persisted_route_with_a_query_key_never_begins() {
     }
 }
 
-/// A text of many searches, each of its own variable, is made and held
-/// in time that grows with its length alone: sixteen thousand of them,
-/// about 1 MB, within a second in a debug build, where a scan of the
-/// variables found per search took several.
+/// A text of many searches, each of its own variable, is made in time
+/// that grows with its length alone: thirty-two thousand of them, about
+/// 2 MB, take less than 96 times as long as a thousand. Linear time
+/// takes about 32 times; a scan of the variables found per search,
+/// about 300.
 #[test]
 fn a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time() {
-    let n = 16_000;
-    let defs: Vec<String> = (0..n).map(|i| format!("$q{i}: String!")).collect();
-    let fields: String = (0..n)
-        .map(|i| format!("s{i}: search(query: $q{i}, first: 1) {{ issueCount }} "))
-        .collect();
-    let text = format!("query S({}) {{ {fields}}}", defs.join(", "));
-    let started = Instant::now();
-    let made = op_new("S", Kind::Query, &sum(&text), &text);
-    let took = started.elapsed();
-    assert!(made.is_ok());
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    let text = |n: usize| {
+        let defs: Vec<String> = (0..n).map(|i| format!("$q{i}: String!")).collect();
+        let fields: String = (0..n)
+            .map(|i| format!("s{i}: search(query: $q{i}, first: 1) {{ issueCount }} "))
+            .collect();
+        format!("query S({}) {{ {fields}}}", defs.join(", "))
+    };
+    let (few, many) = (text(1_000), text(32_000));
+    let made = |text: &str| assert!(op_new("S", Kind::Query, &sum(text), text).is_ok());
+    let (small, large) = least_times(|| made(&few), || made(&many));
+    assert!(
+        large < small * 96,
+        "{small:?} for 1000, {large:?} for 32000"
+    );
 }
 
 /// A variable the adapter gives is typed before any effect: a value that

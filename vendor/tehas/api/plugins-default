@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "376c30d1864a8aad3197bc08aa67962d56bf97b2",
-        "version": "2.0.0",
-        "dist_sha256": "824f8b1410a160b56d29b205754afe93c9b5d7c2ae17551d54b6e2bea354024d",
-        "manifest_sha256": "8bca9ecb952fe6779541c97bef71235c9c66372839d9dbfb971a1fc74026291f",
-        "routes_sha256": "49b9c07f9aa3a0fdc13ee1d996ddd912e5914bea282cc011953809fdc1ee1250",
+        "commit": "826f6ac0a6328b055e66ad7033f31087038d0e1e",
+        "version": "2.0.2",
+        "dist_sha256": "58af910c4b8b2b26bc03ace17563c9d7b7baad594aeca5f73406ce365af0468e",
+        "manifest_sha256": "b2f4d1359b32620d94e0a13dd89c78d1fff7a7851a8d69da3b8ff62a71a86921",
+        "routes_sha256": "9d85c5ca1803683d592021723a262f61527a7d850ad8eca794c7f63b2fb4b76e",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "db97fc318b4b382d48b3e5762104ac889779899ab0c5ab9781c3879ec2022e44",
+            "sha256": "7b2d6d7b15456ee578064b2dc4eae5067f86f49346320c5ce700e40731cfed78",
             "rebuilt": true
           }
         },
@@ -212,7 +212,7 @@
               "path": "/repos/{owner}/{name}/installation",
               "vars": {
                 "name": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "instance"
                 },
                 "owner": {
@@ -614,7 +614,7 @@
                   "source": "taken"
                 },
                 "name": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "instance"
                 },
                 "owner": {
@@ -717,7 +717,7 @@
                   "source": "adapter"
                 },
                 "name": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "instance"
                 },
                 "no": {
@@ -746,7 +746,7 @@
                   "source": "adapter"
                 },
                 "name": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "instance"
                 },
                 "no": {
@@ -855,7 +855,7 @@
               "path": "/{owner}/{name}/legacy.tar.gz/{sha}",
               "vars": {
                 "name": {
-                  "ty": "tag",
+                  "ty": "filename",
                   "source": "instance"
                 },
                 "owner": {
@@ -1127,7 +1127,7 @@
         "tests": "passed",
         "blessed": true,
         "state": "vetted",
-        "at": "2026-12-22T17:32:04Z",
+        "at": "2026-12-23T06:06:48Z",
         "by": "tehas-app/tehas-factory release",
         "refusal": null
       }

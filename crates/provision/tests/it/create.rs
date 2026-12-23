@@ -22,13 +22,15 @@ use decision::Priority;
 use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
-    Act, Boot, FOLLOW_UPS, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct,
-    Probe, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
-    create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
-    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
-    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
-    run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    Act, ActingApp, Boot, FOLLOW_UPS, FOLLOW_UPS_AGAIN, FOLLOW_UPS_REFUSED, From, ISOLATED, Ids,
+    InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe, RELEASE_KEY, RELOAD_BOUND, Runner,
+    SHARED, Setup, Sources, Step, USER_BOUND, boot_state, create, cycles_behind, endpoint,
+    factory_tokens, factory_trees, forget_steps, grow, install, install_steps, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, merge_tokens,
+    refused_tokens, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
+    upgrade_files, with_mcp,
 };
+use provision::releases::Causeless;
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
     HostPath, Keep, LostAs, MachineName, Machines, Op as MachineOp, Owner, Presence, Ran, Refusal,
@@ -39,12 +41,24 @@ const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
+/// The app ID's name before tehas 2.2, the only one tehas 2.1 reads.
+const OLD_APP_ID: &str = "TEHAS_GITHUB_APP_ID";
 /// A factory's own lines for the app ID and the millwright's app, which
 /// industry writes itself.
 const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_MILLWRIGHT_APP=other-app\n";
 
 /// `[adapter].app_id` of the settings these tests use.
 const APP_ID: u64 = 5452597;
+
+/// [`APP_ID`] in an upgrade's copy that a 2.1 release reads too, under the
+/// name both read.
+fn app_2_1() -> ActingApp {
+    ActingApp {
+        id: APP_ID,
+        adapter_app_id: false,
+    }
+}
+
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 /// The start of every token tehas's fake World mints for the App.
@@ -97,6 +111,12 @@ struct Fake {
     /// The outcome every credential call answers when a law says the
     /// site is down or its budget spent; `None` takes the world.
     cred_refusal: RefCell<Option<Outcome>>,
+    /// What the next credential calls answer, one each: a failure with the
+    /// cause the row's host names beside it, or the world where it is None.
+    /// Past them the world answers.
+    cred_fails: RefCell<std::collections::VecDeque<Option<CredFail>>>,
+    /// The waits the run asked for: no law waits them.
+    pauses: RefCell<Vec<Duration>>,
     /// The opener's own refusal line, when a law scripts the row itself
     /// as missing or its sockets as never stood; `None` opens the world.
     cred_err: RefCell<Option<String>>,
@@ -126,6 +146,8 @@ struct Guest {
 struct Code {
     world: World,
     fault: RefCell<Option<(Op, Fault)>>,
+    /// How many calls the fault answers, when not every one.
+    times: std::cell::Cell<Option<u32>>,
 }
 
 impl Default for Code {
@@ -133,6 +155,7 @@ impl Default for Code {
         Code {
             world: World::new().named("tehas-app/tehas-factory"),
             fault: RefCell::default(),
+            times: std::cell::Cell::default(),
         }
     }
 }
@@ -258,6 +281,8 @@ impl Default for Fake {
             cred: RefCell::new(Some(whole_road())),
             cred_refusal: RefCell::default(),
             cred_err: RefCell::default(),
+            cred_fails: RefCell::default(),
+            pauses: RefCell::default(),
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             cred_asks: Arc::new(Mutex::new(Vec::new())),
@@ -323,6 +348,46 @@ impl Credentials for CredRefused {
 
     fn app_made(&mut self, _code: &SetupCode) -> Got<AppMade> {
         Err(self.o.clone())
+    }
+}
+
+/// A failure of a credential call and the cause named beside it.
+type CredFail = (Outcome, Option<&'static str>);
+
+/// A row's port whose host names `cause` beside its one outcome.
+struct CredCaused(CredRefused, &'static str);
+
+impl Reports for CredCaused {
+    fn take_reports(&mut self) -> Got<Vec<tehas_ports::Report>> {
+        self.0.take_reports()
+    }
+}
+
+impl Credentials for CredCaused {
+    fn app(&mut self) -> Got<AppFacts> {
+        self.0.app()
+    }
+
+    fn is_group(&mut self, name: &Login) -> Got<bool> {
+        self.0.is_group(name)
+    }
+
+    fn mint(&mut self, scope: Scope) -> Got<Minted> {
+        self.0.mint(scope)
+    }
+
+    fn signed_in(&mut self, code: &SignInCode, back: &WebLink) -> Got<SignedIn> {
+        self.0.signed_in(code, back)
+    }
+
+    fn app_made(&mut self, code: &SetupCode) -> Got<AppMade> {
+        self.0.app_made(code)
+    }
+}
+
+impl provision::releases::RoadPort for CredCaused {
+    fn cause(&self) -> Option<&str> {
+        Some(self.1)
     }
 }
 
@@ -709,11 +774,16 @@ impl Fake {
     }
 
     fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
-        // The clone makes the checkout, as git would, with the words of
-        // its own features file when a test says them.
+        // The clone makes the checkout, as git would, with the pinned
+        // label table every tree holds and the words of its own features
+        // file when a test says them.
         if line.starts_with("git clone") {
             let at = Path::new(args.last().unwrap());
-            std::fs::create_dir_all(at)?;
+            std::fs::create_dir_all(at.join("host"))?;
+            std::fs::write(
+                at.join(provision::releases::LABELS_MEMBER),
+                provision::releases::pinned_labels(),
+            )?;
             if let Some(words) = self.clone_features.borrow().clone() {
                 std::fs::create_dir_all(at.join("api"))?;
                 std::fs::write(
@@ -782,11 +852,17 @@ impl Runner for Fake {
     /// These laws' worlds are shown to a stranger, so the site stands
     /// for the stranger's eye. Nothing of the fetch can tell the two
     /// apart.
-    fn release_site(&self, _repo: &str) -> Result<(Arc<dyn tehas_ports::Site>, bool), String> {
+    fn release_site(
+        &self,
+        _repo: &str,
+    ) -> Result<(Arc<dyn tehas_ports::Site>, bool), provision::releases::Unanswered> {
         let site = FakeSite::new(&self.code.world);
         Ok((
             match *self.code.fault.borrow() {
-                Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
+                Some((op, fault)) => {
+                    let times = self.code.times.get().unwrap_or(u32::MAX);
+                    Arc::new(Faulty::new(site).on(op, fault).times(times))
+                }
                 None => Arc::new(site),
             },
             true,
@@ -811,6 +887,20 @@ impl Runner for Fake {
             inner: FakeSite::new(&world),
             log: self.cred_asks.clone(),
         }))
+    }
+
+    /// The next failure a law scripted, else [`Runner::credentials`].
+    fn road_port(&self, repo: &str) -> Result<Box<dyn provision::releases::RoadPort>, String> {
+        match self.cred_fails.borrow_mut().pop_front().flatten() {
+            Some((o, Some(cause))) => Ok(Box::new(CredCaused(CredRefused { o }, cause))),
+            Some((o, None)) => Ok(Box::new(Causeless(Box::new(CredRefused { o })))),
+            None => Ok(Box::new(Causeless(self.credentials(repo)?))),
+        }
+    }
+
+    /// The wait is kept and not waited.
+    fn pause(&self, time: Duration) {
+        self.pauses.borrow_mut().push(time);
     }
 
     /// The site, asked as the factory's own app.
@@ -1060,7 +1150,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         app: None,
     };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
+    let src = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -1118,7 +1208,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None)
+    let what: Vec<String> = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -1180,7 +1270,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
+    upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -1189,7 +1279,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1205,13 +1295,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
+    upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+    let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -1224,7 +1314,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // value, before the copy reaches the machine (#1773).
     for (name, value) in UPSTREAM_LINES {
         std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
-        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+        let e = match upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None) {
             Ok(_) => panic!("{name} set by the factory is refused"),
             Err(e) => e,
         };
@@ -3559,6 +3649,11 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
 
+/// [`ID_LINES`] for a tag that reads the app under tehas 2.2's name, such
+/// as [`PAST_THE_KIT`] (tehas-app/tehas-industry#3181).
+const ID_LINES_2_2: &str = "# Set by industry: the app it acts as.\n\
+                            TEHAS_ADAPTER_APP_ID=5452597\n";
+
 /// The line industry writes for a factory whose own `instance.env` sets no
 /// TEHAS_HOST_ADDR, so the host's front proxy reaches its dashboard (#2941).
 const HOST_LINES: &str = "# Set by industry: the dashboard listens on every address of the machine.\n\
@@ -3591,7 +3686,7 @@ fn upgrade_copy(d: &Dirs, own: &str) -> String {
     let path = d.repo.join("factories/acme-web/instance.env");
     std::fs::write(&path, own).unwrap();
     let f = d.release().factories["acme-web"].clone();
-    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).unwrap();
+    let src = upgrade_files(&f, app_2_1(), None, "TEHAS_X=1\n", &[], &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -3683,6 +3778,32 @@ fn create_writes_only_the_app_id() {
         .find(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup"))
         .expect("the key is pushed");
     assert!(key.ends_with("mode 0600"), "{key}");
+}
+
+/// The create pushes the app under the name the factory's tag reads: the
+/// 2.1 name for a 2.1 tag, which reads it alone, and tehas 2.2's from the
+/// first release that reads it, which warns on every call that reads the
+/// old one. One name each, never both (tehas-app/tehas-industry#3181).
+#[test]
+fn a_create_names_the_app_as_the_factorys_tag_reads_it() {
+    for (tag, name, not) in [
+        ("v2.1.3", OLD_APP_ID, "TEHAS_ADAPTER_APP_ID"),
+        ("v2.2.0-alpha.9", OLD_APP_ID, "TEHAS_ADAPTER_APP_ID"),
+        ("v2.2.0-alpha.10", "TEHAS_ADAPTER_APP_ID", OLD_APP_ID),
+        ("v2.2.1", "TEHAS_ADAPTER_APP_ID", OLD_APP_ID),
+    ] {
+        let d = Dirs::new();
+        let fake = fresh_machine();
+        fake.exits("sh -c test", 1, "");
+        publish_signed(&fake, tag);
+        let mut s = d.release();
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let env = Dirs::instance_env_pushed(&fake);
+        let line = format!("# Set by industry: the app it acts as.\n{name}=5452597\n");
+        assert!(env.contains(&line), "{tag}: {env}");
+        assert!(!env.contains(not), "{tag}: {env}");
+    }
 }
 
 #[test]
@@ -3882,6 +4003,179 @@ fn a_release_read_that_fails_touches_no_machine() {
         "only the question whether it runs the tag: {:#?}",
         fake.calls()
     );
+}
+
+// --- The first reads of a create, asked again (tehas-app/tehas-industry#3214) ---
+
+fn seconds(of: &[u64]) -> Vec<Duration> {
+    of.iter().map(|s| Duration::from_secs(*s)).collect()
+}
+
+/// What a host answers for a call its upstream did not serve.
+fn unreachable_site() -> Outcome {
+    Outcome::Unavailable {
+        why: tehas_ports::Passing::Unreachable,
+        sent: tehas_ports::Sent::Maybe,
+    }
+}
+
+/// Two passing failures of the release's read lead to a create that goes
+/// on, with a line and a wait for each.
+#[test]
+fn a_release_read_that_fails_and_passes_leads_to_a_create_that_goes_on() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    *fake.code.fault.borrow_mut() = Some((
+        Op::CodeHost(CodeHostOp::Release),
+        Fault::Server { applied: false },
+    ));
+    fake.code.times.set(Some(2));
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let again: Vec<&str> = said
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.contains("trying again"))
+        .collect();
+    assert_eq!(again.len(), 2, "{said:#?}");
+    let what = "the release v2.0.0 of tehas-app/tehas-factory: the site failed";
+    for (line, end) in again.iter().zip([
+        "trying again in 30s (2 of 4)",
+        "trying again in 60s (3 of 4)",
+    ]) {
+        assert!(line.starts_with(what) && line.ends_with(end), "{line}");
+    }
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30, 60]));
+    assert!(!fake.pushed().is_empty(), "the create went on");
+}
+
+/// The gateway road's calls: each cause that passes is said in the host's
+/// own words, and the reads of one create share their tries, so two that
+/// fail wait no longer than one that fails as often.
+#[test]
+fn a_busy_upstream_on_the_road_is_asked_again_with_its_cause() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = road_fake(&s, login_open());
+    fake.cred_fails.borrow_mut().extend([
+        Some((unreachable_site(), Some("upstream busy"))),
+        Some((unreachable_site(), Some("upstream error"))),
+    ]);
+    *fake.code.fault.borrow_mut() = Some((Op::CodeHost(CodeHostOp::Download), Fault::Unreachable));
+    fake.code.times.set(Some(1));
+    let said = run_create(&fake, &d, &s).unwrap();
+    let again: Vec<&String> = said.iter().filter(|l| l.contains("trying again")).collect();
+    let road = format!("the adapter's app of the gateway road on {ROAD_REPO}");
+    assert_eq!(again.len(), 3, "{said:#?}");
+    assert_eq!(
+        *again[0],
+        format!("{road}: upstream busy; trying again in 30s (2 of 4)")
+    );
+    assert_eq!(
+        *again[1],
+        format!("{road}: upstream error; trying again in 60s (3 of 4)")
+    );
+    assert!(
+        again[2].ends_with("the site could not be reached; trying again in 90s (4 of 4)"),
+        "{}",
+        again[2]
+    );
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30, 60, 90]));
+}
+
+/// The question about the app is answered and the proof token's mint
+/// fails: a busy upstream is asked again, a mint that failed is not.
+#[test]
+fn a_mint_that_fails_after_the_apps_facts_goes_by_its_cause() {
+    let failing = |cause| {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        let mint = Some((unreachable_site(), Some(cause)));
+        fake.cred_fails.borrow_mut().extend([None, mint]);
+        let got = run_create(&fake, &d, &s);
+        assert_eq!(fake.cred_asks()[0], "app", "the app's facts were answered");
+        (fake, got)
+    };
+    let (fake, got) = failing("upstream busy");
+    let line = format!(
+        "a token of the adapter's app for {ROAD_REPO}: upstream busy; trying again in 30s (2 of 4)"
+    );
+    assert!(got.unwrap().contains(&line));
+    assert_eq!(*fake.pauses.borrow(), seconds(&[30]));
+    assert_eq!(fake.cred_asks(), ["app", "app", "mint"]);
+
+    let (fake, got) = failing("mint failed");
+    let e = got.unwrap_err();
+    assert!(e.contains("a token of the adapter's app"), "{e}");
+    assert!(!e.contains("tries"), "{e}");
+    assert_eq!(fake.cred_asks(), ["app"], "nothing was asked again");
+    assert!(fake.pauses.borrow().is_empty());
+    assert!(fake.pushed().is_empty());
+}
+
+/// A cause that stays ends the tries within three minutes, with the cause and the word that the command can be run again, and nothing
+/// of the machine changed.
+#[test]
+fn the_tries_of_the_first_reads_end_within_three_minutes() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = road_fake(&s, login_open());
+    fake.cred_fails.borrow_mut().extend(
+        std::iter::repeat_with(|| Some((unreachable_site(), Some("upstream busy")))).take(20),
+    );
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("(the last of 4 tries ended in: upstream busy); the command can be run again"),
+        "{e}"
+    );
+    assert_eq!(fake.cred_fails.borrow().len(), 16, "four tries and no more");
+    assert_eq!(
+        fake.pauses.borrow().iter().sum::<Duration>(),
+        Duration::from_secs(180)
+    );
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+    assert!(fake.pushed().is_empty());
+}
+
+/// What a person or an hour must cure is asked once: a refusal, a fault of
+/// the key or the certificate, a spent budget, a call out of its time and a
+/// host that is not there.
+#[test]
+fn a_refusal_of_the_first_reads_is_not_asked_again() {
+    let spent = Outcome::Spent {
+        pool: Pool::Calls,
+        until: At::new(1_800_000_600),
+    };
+    let late = Outcome::Unavailable {
+        why: tehas_ports::Passing::Timeout,
+        sent: tehas_ports::Sent::Maybe,
+    };
+    for (o, cause) in [
+        (
+            Outcome::Forbidden,
+            Some("the app is not installed on this project"),
+        ),
+        (
+            Outcome::Forbidden,
+            Some("the app is installed and may not do this"),
+        ),
+        (unreachable_site(), Some("upstream key mismatch")),
+        (unreachable_site(), Some("client certificate expired")),
+        (unreachable_site(), Some("a word this copy does not know")),
+        (unreachable_site(), None),
+        (late, Some("upstream busy")),
+        (spent, None),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        let name = format!("{o:?} {cause:?}");
+        fake.cred_fails.borrow_mut().push_back(Some((o, cause)));
+        let e = run_create(&fake, &d, &s).expect_err(&name);
+        assert!(!e.contains("tries"), "{name}: {e}");
+        assert!(fake.pauses.borrow().is_empty(), "{name} waited");
+        assert!(fake.pushed().is_empty(), "{name}");
+    }
 }
 
 // --- The MCP server of a factory in [workshop] -----------------------------------
@@ -6046,6 +6340,45 @@ fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
     }
 }
 
+/// `tehas update --pending` ending 78 is the factory's refusal, such as a
+/// mint its adapter host refused: the create stops with the factory's own
+/// line and says to fix it first. 75 alone says to run it again. A factory
+/// before tehas 2.2.1 ends 75 with this one line for a refused mint and for
+/// a host that is not there, so the words say where the two are told apart
+/// (tehas-app/tehas-factory#5725).
+#[test]
+fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
+    // The factory's own last lines: tehas 2.2.1's for a refused mint, and
+    // the one of every tehas 2.2 for ids that are still owed.
+    const REFUSED: &str = "tehas update: no token was minted through the upstream: the mint was \
+                           refused, so the ids of the accounts were not recorded and nothing \
+                           moved: fix what the refusal above names, then run tehas update \
+                           --pending again";
+    const OWED: &str = "tehas update: the ids of the accounts are still owed: no token was minted \
+                        through the upstream, so nothing was recorded and no follow-up ran; once \
+                        the adapter host answers, run tehas update --pending again";
+    let d = Dirs::new();
+    for (code, why, means) in [
+        (78, REFUSED, FOLLOW_UPS_REFUSED),
+        (75, OWED, FOLLOW_UPS_AGAIN),
+    ] {
+        let fake = fresh_release_machine();
+        fake.exits(PENDING, code, why);
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert_eq!(e, format!("{FOLLOW_UPS}: exit {code}: {why}; {means}"));
+        let calls = fake.calls();
+        assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
+    }
+    for means in [FOLLOW_UPS_REFUSED, FOLLOW_UPS_AGAIN] {
+        assert!(means.contains("run tehas update --pending as the factory's user"));
+        assert!(means.contains("the lines above the last"));
+    }
+    assert!(!FOLLOW_UPS_REFUSED.contains("once one does"));
+    assert!(FOLLOW_UPS_AGAIN.contains("run the command again once one does"));
+    assert!(FOLLOW_UPS_AGAIN.contains("before tehas 2.2.1"));
+    assert!(FOLLOW_UPS_AGAIN.contains("the line does not tell which"));
+}
+
 /// A factory that is up owes nothing: the create asks once, and tehas
 /// answers that nothing is owed.
 #[test]
@@ -6853,7 +7186,7 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     r.unwrap();
     let env = Dirs::instance_env_pushed(&fake);
     assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
-    assert!(env.contains(ID_LINES), "{env}");
+    assert!(env.contains(ID_LINES_2_2), "{env}");
     let setup = setup_line(&fake);
     assert!(
         setup.ends_with("--endpoint https://models.example/v1"),
@@ -7163,7 +7496,7 @@ fn a_create_of_a_factory_that_names_neither_pair_part_keeps_the_app_key_path() {
         let env = Dirs::instance_env_pushed(&fake);
         assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
         assert!(!env.contains("TEHAS_BOT_LOGIN"), "{env}");
-        assert!(env.contains(ID_LINES), "{env}");
+        assert!(env.contains(ID_LINES_2_2), "{env}");
         let setup = setup_line(&fake);
         assert!(
             setup.ends_with(
@@ -7337,6 +7670,271 @@ fn a_create_never_restarts_the_manager_under_a_running_cycle() {
     }
 }
 
+/// The factory's own answers to the commands industry runs as its user,
+/// by their arguments after `tehas`, and each command it was asked. One it
+/// was given no answer for fails, as a factory that cannot answer does.
+#[derive(Default)]
+struct Answers {
+    said: Mutex<BTreeMap<String, Output>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Answers {
+    fn says(self, args: &str, status: i32, stdout: &str) -> Answers {
+        self.said.lock().unwrap().insert(
+            args.to_owned(),
+            Output {
+                status: Some(status),
+                stdout: stdout.as_bytes().to_vec(),
+                ..Output::default()
+            },
+        );
+        self
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// A factory at work and not drained: its status reads, and it holds
+    /// no limit.
+    fn at_work() -> Answers {
+        Answers::default()
+            .says("status --json", 0, FACTORY_STATUS)
+            .says("limit --json", 0, r#"{"api":1,"state":"none"}"#)
+    }
+
+    /// A factory that holds a drain, with the cycles `running` still at
+    /// work: tehas exits 3 while one runs.
+    fn drained(running: &[u64]) -> Answers {
+        let drain = serde_json::json!({
+            "api": 1,
+            "drained": running.is_empty(),
+            "running": running,
+            "limit": {"state": "ok", "cycles": 0, "plan": false, "reason": "draining"},
+        });
+        Answers::default()
+            .says("status --json", 0, FACTORY_STATUS)
+            .says(
+                "limit --json",
+                0,
+                r#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#,
+            )
+            .says(
+                "drain --json",
+                if running.is_empty() { 0 } else { 3 },
+                &drain.to_string(),
+            )
+    }
+
+    /// A factory that holds a limit until cleared which is not industry's
+    /// drain, cycles 0 all the same: `limit` is its `tehas limit --json`.
+    /// Its `tehas drain` would answer, as tehas places a drain over any
+    /// limit, so a create that asked it would replace the limit.
+    fn held(limit: &str) -> Answers {
+        Answers::drained(&[]).says("limit --json", 0, limit)
+    }
+}
+
+impl provision::Backend for Answers {
+    async fn run(&self, _factory: &str, args: &[String]) -> io::Result<Output> {
+        let line = args.join(" ");
+        self.asked.lock().unwrap().push(line.clone());
+        Ok(self
+            .said
+            .lock()
+            .unwrap()
+            .get(&line)
+            .cloned()
+            .unwrap_or(Output {
+                status: Some(1),
+                stderr: "no answer".to_owned(),
+                ..Output::default()
+            }))
+    }
+}
+
+/// A factory's `tehas status --json`: tehas's own sample of a quiet one.
+const FACTORY_STATUS: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
+
+/// `industry factory create` of acme-web, as the command runs it, with
+/// `factory` answering for the factory.
+async fn command_create(
+    fake: &Fake,
+    factory: &Answers,
+    d: &Dirs,
+    s: &settings::Settings,
+) -> Result<(), provision::lifecycle::Stop> {
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
+}
+
+/// The restart of the manager the create of a factory at work would make,
+/// with no drain: the command stops before it touches the machine, names
+/// the project and the unit, and says to drain, create and undrain. A
+/// factory that holds a drain while a cycle still runs stops the same way.
+/// Nothing is fetched, pushed, installed or restarted
+/// (tehas-app/tehas-industry#3147).
+#[tokio::test]
+async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_before_the_machine() {
+    for (factory, says) in [
+        (Answers::at_work(), "not drained"),
+        (Answers::drained(&[7]), "cycles still run: #7"),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let e = command_create(&fake, &factory, &d, &s).await.unwrap_err();
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        for part in [
+            says,
+            MANAGER,
+            "acme-web: ",
+            "sudo industry factory drain acme-web",
+            "sudo industry factory create acme-web",
+            "sudo industry factory undrain acme-web",
+        ] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+        assert_eq!(read_as_stranger(&fake), 0, "no release was fetched");
+        let calls = fake.calls();
+        for part in [
+            "port push",
+            "port resize",
+            "port launch",
+            "port start",
+            "/install --version",
+            "bootstrap.sh",
+            "systemctl restart",
+        ] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A factory held until cleared by a limit that is not industry's drain, a
+/// person's with cycles 0 or one in a state industry does not know, is
+/// never drained by the create: `tehas drain` would replace that limit. The
+/// create stops before it touches the machine, as `industry factory drain`
+/// refuses it, names the limit, and asks nothing that writes to the
+/// factory, whether a cycle runs or not.
+#[tokio::test]
+async fn a_create_never_drains_over_a_limit_that_is_not_industrys_drain() {
+    for (limit, says) in [
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":true,"reason":"maintenance by ops"}"#,
+            "maintenance by ops",
+        ),
+        (
+            r#"{"api":1,"state":"ok","cycles":0,"plan":false}"#,
+            "no reason",
+        ),
+        (
+            r#"{"api":1,"state":"frozen","cycles":0,"reason":"draining"}"#,
+            "does not know",
+        ),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let factory = Answers::held(limit);
+        let e = command_create(&fake, &factory, &d, &s).await.unwrap_err();
+        let provision::lifecycle::Stop::Failed(e) = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(
+            factory.asked(),
+            ["status --json", "limit --json"],
+            "{says}: the limit is read, and nothing writes to it"
+        );
+        for part in [says, MANAGER, "acme-web: ", "nothing was changed"] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert!(fake.pushed().is_empty(), "{says}: {:?}", fake.pushed());
+        let calls = fake.calls();
+        for part in ["port push", "/install --version", "systemctl restart"] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{says}: {part} in {calls:#?}"
+            );
+        }
+    }
+}
+
+/// A drained factory where no cycle runs is created as before, with the
+/// one restart of its manager after the plugins part.
+#[tokio::test]
+async fn a_drained_factory_is_created_with_the_restart_of_its_manager() {
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    let factory = Answers::drained(&[]);
+    command_create(&fake, &factory, &d, &s).await.unwrap();
+    assert_eq!(
+        factory.asked(),
+        ["status --json", "limit --json", "drain --json"],
+        "the drain is read as the stop reads it"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let plugins = at("bootstrap.sh plugins tehas");
+    let restart = at(&format!("systemctl restart {MANAGER}"));
+    assert!(plugins < restart, "{calls:#?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+}
+
+/// A create that will restart nothing is not stopped, drained or not, and
+/// the factory is asked nothing: a manager that holds the group of the
+/// factory's own instance already, and one that does not run. Nor is a
+/// machine with no instance yet asked about a drain, whatever its manager.
+#[tokio::test]
+async fn a_create_that_restarts_nothing_or_finds_no_instance_asks_no_drain() {
+    for (case, set) in [
+        (
+            "holds the group",
+            (|f: &Fake| manager_at(f, "1001 2002")) as fn(&Fake),
+        ),
+        ("does not run", |f: &Fake| {
+            f.answers_with(
+                &format!("systemctl show -p MainPID --value {MANAGER}"),
+                ran(0, b"0\n", ""),
+            );
+        }),
+        ("no instance yet", |f: &Fake| {
+            f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, "");
+        }),
+    ] {
+        for factory in [Answers::at_work(), Answers::drained(&[])] {
+            let d = Dirs::new();
+            let (fake, s) = off_the_path_at(&d, "v2.2.0");
+            set(&fake);
+            command_create(&fake, &factory, &d, &s)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert!(factory.asked().is_empty(), "{case}: {:?}", factory.asked());
+            assert!(
+                fake.calls().iter().any(|c| c.contains("/bin/tehas setup")),
+                "{case}: the create ran whole"
+            );
+        }
+    }
+}
+
 /// Off the path too, a plugins part that fails puts the pushed files back
 /// and never sets up, and a create that stops after the part says what it
 /// left on the machine, a failed restart of the user manager included.
@@ -7491,8 +8089,8 @@ fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_m
 /// a setting to fix, before anything is asked: the install's own stop
 /// would be a failure, exit 1, after the release's download had begun. The
 /// factory named its client pair, so it asked for the path.
-#[test]
-fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
+#[tokio::test]
+async fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
@@ -7500,15 +8098,9 @@ fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
-    let r = provision::lifecycle::create_factory(
-        &fake,
-        &s,
-        &d.repo,
-        &d.secrets,
-        "acme-web",
-        INDUSTRY_VERSION,
-        &mut |_: &str| {},
-    );
+    let factory = Answers::default();
+    let r = command_create(&fake, &factory, &d, &s).await;
+    assert!(factory.asked().is_empty(), "the factory was asked nothing");
     assert_eq!(
         r,
         Err(provision::lifecycle::Stop::Settings(format!(
@@ -9527,8 +10119,8 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
     echo "bootstrap: made the user $user"
   fi
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}"
+  again "the package lists" apt-get update -qq
+  again "the system packages" apt-get install -y -qq "${packages[@]}"
   usermod -aG docker "$user"
   loginctl enable-linger "$user"
   systemctl enable --now docker >/dev/null
@@ -9914,7 +10506,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "00f1a041dfdc5945006911ce77564f75fd031f42e4e4845963d229be3c1c6f31",
+        "481f5fa8cbb97d158cd25ddbec4d47f64aaa129ffd86b52a3bb40e24a7e01ff0",
     ),
     (
         "host/versions.env",
@@ -9965,7 +10557,8 @@ const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
 /// owns the step it guards and standing before it. The redo steps run on
 /// every rerun, and they redo rather than preserve: `apt-get update`
 /// refreshes the package lists on every run, and `apt-get install` of the
-/// one package set may upgrade a package once a newer candidate appears;
+/// one package set may upgrade a package once a newer candidate appears,
+/// each tried once more after a pause when its download broke;
 /// `usermod -aG docker` keeps a member a member; `loginctl enable-linger`
 /// and `systemctl enable --now docker` are the same commands again. They
 /// are the same end the first run reaches at that moment, so the rerun
@@ -11014,7 +11607,7 @@ fn the_road_refuses_every_failure_by_name_and_touches_nothing() {
         (
             "a budget that is spent",
             &[
-                "spent until 1800000600",
+                "spent until 2027-01-15T08:10:00Z",
                 "nothing was touched, and ask again when it answers",
             ],
             None,

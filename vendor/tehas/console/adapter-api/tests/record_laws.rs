@@ -89,8 +89,36 @@ fn asked(name: &str, lie: Lie) -> (Did, [u32; 2], Vec<String>) {
     drop(site);
     drop(served);
     let lines = lines_of(&record);
-    std::fs::remove_dir_all(&home).expect("the scratch goes");
+    scratch_goes(&home, &record);
     (fetched, past, lines)
+}
+
+/// Removes the record's scratch folder. The host writes the meter call's
+/// own line after that call's end went out, on a connection thread the drop
+/// of `Served` does not wait for, and with no held record each line opens
+/// the file by its path to create and append. So under load the line can
+/// land while the folder goes: the record file comes back between its
+/// unlink and the folder's, and the removal finds the folder not empty.
+/// It is asked again a few times; past those only that record file may be
+/// left, never anything else.
+fn scratch_goes(home: &std::path::Path, record: &std::path::Path) {
+    for _ in 0..5 {
+        match std::fs::remove_dir_all(home) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => panic!("the scratch goes: {e:?}"),
+        }
+    }
+    let left: Vec<PathBuf> = std::fs::read_dir(home)
+        .expect("the scratch is read")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert!(
+        left.iter().all(|path| path == record),
+        "the scratch keeps more than the record: {left:?}"
+    );
 }
 
 /// The record's lines of the two downloads. A line holds its six words
