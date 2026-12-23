@@ -275,6 +275,59 @@ fn a_frame_code_is_used_once() {
     assert_eq!(a.frame_take(Seat::Obeya, &code, VERIFIER, 1_011), None);
 }
 
+/// A code and a session are of one annex. Another's, by its name, takes
+/// neither: it cannot trade or spend the code, read who the person is, see that the
+/// session lives or end it.
+#[test]
+fn a_frame_is_of_one_annex() {
+    let a = auth();
+    let (mine, other) = (Seat::Annex("crane"), Seat::Annex("hoist"));
+    for (mine, other) in [(mine, other), (Seat::Obeya, mine), (mine, Seat::Obeya)] {
+        let code = a.frame_code(mine, &jules(), &challenge(VERIFIER), 1_000);
+        let code = code.unwrap();
+        assert_eq!(a.frame_take(other, &code, VERIFIER, 1_001), None);
+        // Nor does its try spend the code.
+        let id = a.frame_take(mine, &code, VERIFIER, 1_001).unwrap();
+        assert!(a.frame_person(other, &id, 1_002).is_none());
+        assert!(!a.frame_alive(other, &id, 1_002));
+        assert!(!a.frame_end(other, &id));
+        assert!(a.frame_alive(mine, &id, 1_002));
+        assert_eq!(a.frame_person(mine, &id, 1_002).unwrap().login, "jules");
+        assert!(a.frame_end(mine, &id));
+        assert!(!a.frame_alive(mine, &id, 1_002));
+    }
+}
+
+/// A person's sign-out ends their session at every annex, and nobody else's.
+#[test]
+fn a_sign_out_ends_the_persons_frames_at_every_annex() {
+    let a = auth();
+    let other = Person::new("ada".into(), "gho_other".into());
+    let open = |seat, who: &Person| {
+        let code = a.frame_code(seat, who, &challenge(VERIFIER), 1_000);
+        a.frame_take(seat, &code.unwrap(), VERIFIER, 1_000).unwrap()
+    };
+    let seats = [Seat::Obeya, Seat::Annex("crane")];
+    let ids = seats.map(|s| (s, open(s, &jules()), open(s, &other)));
+    a.end_login("jules");
+    for (seat, gone, kept) in &ids {
+        assert!(!a.frame_alive(*seat, gone, 1_001));
+        assert!(a.frame_alive(*seat, kept, 1_001));
+    }
+}
+
+/// Obeya's seat is the one of its name, however it is written.
+#[test]
+fn obeyas_seat_is_the_one_of_its_name() {
+    let a = auth();
+    let named = Seat::Annex(settings::view::annex::NAME);
+    for (made, asked) in [(Seat::Obeya, named), (named, Seat::Obeya)] {
+        let code = a.frame_code(made, &jules(), &challenge(VERIFIER), 1_000);
+        let id = a.frame_take(asked, &code.unwrap(), VERIFIER, 1_001);
+        assert!(a.frame_end(made, &id.unwrap()));
+    }
+}
+
 #[test]
 fn a_frame_code_needs_its_verifier() {
     let a = auth();
