@@ -104,6 +104,14 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
+    /// Which plugin versions a repository confirmed to this host: written by
+    /// root alone, and so outside the `industry` user's home, and read by
+    /// anyone, since a push runs as that user. The settings check and a push
+    /// go by it when the repository gives no answer (#3232).
+    pub fn plugin_records(&self) -> PathBuf {
+        self.at("var/lib/industry-plugins")
+    }
+
     /// Where `industry annex apply` keeps the releases of the annex `annex`,
     /// a folder per tag: root's alone, for the reason [`Layout::upgrade`]
     /// is. Root reads the program it unpacks there and installs it in the

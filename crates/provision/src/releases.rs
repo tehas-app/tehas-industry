@@ -1533,26 +1533,129 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
         .git_origin()
         .ok_or_else(|| format!("{what}: the vetted entry names no address for git"))?;
     let url = format!("{origin}/{}.git", repo.as_str());
-    let full = format!("refs/tags/{}", name.as_str());
-    let peeled = format!("{full}^{{}}");
-    let words = argv_owners::git_argv(&[
-        // No folder of a repository, so none lends its configuration.
-        "-C",
-        "/",
-        "-c",
-        "credential.helper=",
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "protocol.https.allow=always",
-        "ls-remote",
-        "--",
-        &url,
-        &full,
-        &peeled,
-    ]);
-    let args: Vec<String> = words[1..].iter().map(|w| (*w).to_owned()).collect();
-    let env = [
+    let q = Question::new(what.clone(), &url, name.as_str(), &[]);
+    let bound = crate::create::ASK_BOUND;
+    q.told(r.ask_git(
+        argv_owners::GIT_PROGRAM,
+        &q.args,
+        &git_env(),
+        TOLD_MAX,
+        bound,
+    ))?
+    .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+}
+
+/// For each repository of `asked`, the commit its tag names, told as
+/// [`stranger_tag`]'s is; all are asked at once, within `bound`. None: git
+/// answered, and there is no such tag. The HEAD is asked for beside it, which
+/// a repository tells when its default branch has a commit: a server that
+/// answers 200 with nothing makes git end well with nothing told, and that is
+/// no answer.
+pub(crate) fn told_tags<R: Runner + ?Sized>(
+    r: &R,
+    asked: &[(&str, String)],
+    bound: Duration,
+) -> Vec<Result<Option<String>, String>> {
+    let questions: Vec<Result<Question, String>> = asked
+        .iter()
+        .map(|(url, tag)| {
+            let what = format!("the tag {tag:?} of {url}");
+            Ok(Question::new(what, url, tag_of(tag)?.as_str(), &["HEAD"]))
+        })
+        .collect();
+    let argvs: Vec<Vec<String>> = questions.iter().flatten().map(|q| q.args.clone()).collect();
+    let mut told = r
+        .ask_gits(
+            argv_owners::GIT_PROGRAM,
+            &argvs,
+            &git_env(),
+            TOLD_MAX,
+            bound,
+        )
+        .into_iter();
+    questions
+        .into_iter()
+        .map(|q| {
+            let q = q?;
+            let none = || Err(std::io::Error::other("it was not asked"));
+            q.told(told.next().unwrap_or_else(none))
+        })
+        .collect()
+}
+
+/// The question to git of [`stranger_tag`] and [`told_tags`].
+struct Question {
+    /// Names it in a failure.
+    what: String,
+    full: String,
+    peeled: String,
+    args: Vec<String>,
+    /// Other refs are asked for too, of which one at least has to be told.
+    beside: bool,
+}
+
+impl Question {
+    /// `url` is asked for the tag `name`, and for the refs `beside` it.
+    fn new(what: String, url: &str, name: &str, beside: &[&str]) -> Question {
+        let full = format!("refs/tags/{name}");
+        let peeled = format!("{full}^{{}}");
+        let mut asked = vec![
+            // No folder of a repository, so none lends its configuration.
+            "-C",
+            "/",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "ls-remote",
+            "--",
+            url,
+            &full,
+            &peeled,
+        ];
+        asked.extend(beside);
+        let args = argv_owners::git_argv(&asked)[1..]
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect();
+        Question {
+            what,
+            full,
+            peeled,
+            args,
+            beside: !beside.is_empty(),
+        }
+    }
+
+    /// What git's answer says of the tag.
+    fn told(&self, out: std::io::Result<crate::Output>) -> Result<Option<String>, String> {
+        let what = &self.what;
+        let out = out.map_err(|e| format!("{what}: git: {e}"))?;
+        // Before the exit: a git that tells more is ended at the bound.
+        if out.stdout.len() > TOLD_MAX {
+            return Err(format!(
+                "{what}: git's answer is longer than {TOLD_MAX} bytes"
+            ));
+        }
+        if !out.ok() {
+            // git passes on what the server wrote, which may be anything.
+            let why = out.failure().replace(char::is_control, "?");
+            return Err(format!("{what}: git could not ask it: {why}"));
+        }
+        let said = std::str::from_utf8(&out.stdout)
+            .map_err(|_| format!("{what}: git's answer is not text"))?;
+        if self.beside && said.trim().is_empty() {
+            return Err(format!("{what}: the server told git nothing"));
+        }
+        told_of_tag(said, &self.full, &self.peeled).map_err(|e| format!("{what}: {e}"))
+    }
+}
+
+/// What git is given of its surroundings: nothing of the host's.
+fn git_env() -> [(String, String); 5] {
+    [
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_TERMINAL_PROMPT", "0"),
@@ -1560,24 +1663,7 @@ fn stranger_tag<R: Runner + ?Sized>(r: &R, repo: &str, tag: &str) -> Result<Stri
         // Where a .netrc would stand.
         ("HOME", "/nonexistent"),
     ]
-    .map(|(k, v)| (k.to_owned(), v.to_owned()));
-    let out = r
-        .ask_git(words[0], &args, &env, TOLD_MAX)
-        .map_err(|e| format!("{what}: git: {e}"))?;
-    // Before the exit: a git that tells more is ended at the bound.
-    if out.stdout.len() > TOLD_MAX {
-        return Err(format!(
-            "{what}: git's answer is longer than {TOLD_MAX} bytes"
-        ));
-    }
-    if !out.ok() {
-        return Err(format!("{what}: git could not ask it: {}", out.failure()));
-    }
-    let said = std::str::from_utf8(&out.stdout)
-        .map_err(|_| format!("{what}: git's answer is not text"))?;
-    told_of_tag(said, &full, &peeled)
-        .map_err(|e| format!("{what}: {e}"))?
-        .ok_or_else(|| format!("{what} is neither a full commit nor a tag of it"))
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
 }
 
 /// What the lines `said` of `git ls-remote` say the tag `full` names: the
