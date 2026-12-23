@@ -1948,4 +1948,4 @@ Reach::GitHub	#2932
 
 # The annex registry's two lists in the code: the settings carry it as a value.
 annex::KNOWN	#3223
-annex::REGISTRY	#3223
+\bREGISTRY\b	#3223

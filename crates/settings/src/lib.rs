@@ -639,7 +639,7 @@ pub struct Settings {
     /// (epic #2155 item 2). The annex module's view reads them.
     pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
     /// The annexes industry knows, each with the data its recipe reads. An
-    /// annex is in use only when [`Settings::annexes`] registers it.
+    /// annex is in use only when an `[annex.<name>]` entry registers it.
     pub registry: view::annex::Registry,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
