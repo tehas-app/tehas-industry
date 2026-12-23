@@ -12,7 +12,7 @@ use crate::factory::{
     AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
     api_args, api_read_ok, drain_args, drain_wait_args, labels_args, limit_args, limit_clear_args,
     order_args, quote, state_pack_args, state_unpack_args, status_args, status_text_args,
-    update_args, update_pending_args,
+    update_args, update_pending_args, wake_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -264,6 +264,7 @@ fn every_command_built_is_one_tehas_lists() {
     now(f.history()).unwrap();
     now(f.limit()).unwrap();
     now(f.limit_clear()).unwrap();
+    now(f.wake()).unwrap();
     now(f.drain()).unwrap();
     now(f.drain_wait(5)).unwrap();
     now(f.disk(false)).unwrap();
@@ -516,6 +517,18 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
             .unwrap_err()
             .to_string(),
         "tehas limit clear: exit 1: store busy"
+    );
+
+    // The wake asks for a poll, and only its exit says it was asked.
+    let a = answers(0, "");
+    now(Factory::new(&a, "acme-web").wake()).unwrap();
+    assert_eq!(*a.1.lock().unwrap(), [wake_args()]);
+    let a = answers(1, "");
+    assert_eq!(
+        now(Factory::new(&a, "acme-web").wake())
+            .unwrap_err()
+            .to_string(),
+        "tehas wake: exit 1: store busy"
     );
 }
 

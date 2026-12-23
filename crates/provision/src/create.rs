@@ -2577,6 +2577,62 @@ impl UpgradeFiles {
     }
 }
 
+/// The step of an install that starts the factory's enabled timers and
+/// paths. An upgrade's install leaves it out: the upgrade runs it once its
+/// drain is cleared ([`start_timers`]).
+pub(crate) const START_UNITS: &str = "start the enabled timers and paths";
+
+/// The factory's dispatch timer, which runs its polls: the poll writes the
+/// health file `tehas status` prints, and the loop goes by that status.
+pub(crate) const DISPATCH_TIMER: &str = "tehas-dispatch.timer";
+
+/// The step of an upgrade that starts the dispatch timer when it is not
+/// active after the timers and paths started.
+pub(crate) const START_DISPATCH: &str = "start the dispatch timer where it is not active";
+
+/// [`START_UNITS`] as a step, as the factory's user.
+fn start_units_step(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    as_user(
+        m,
+        ids,
+        &m.home(),
+        START_UNITS,
+        &[
+            "bash",
+            "-c",
+            "systemctl --user list-unit-files --state=enabled --plain --no-legend \
+             'tehas-*.timer' 'tehas-*.path' \
+             | cut -d' ' -f1 | xargs -r systemctl --user start",
+        ],
+    )
+}
+
+/// What the end of an upgrade starts once its drain is cleared, so the
+/// first poll after it finds no drain (tehas-app/tehas-industry#3197):
+/// the enabled timers and paths, as an install starts them, and then the
+/// dispatch timer where it is not active, through the factory's own
+/// `systemctl --user`. A release's own steps can leave the dispatch timer
+/// stopped, and with it no poll runs.
+pub(crate) fn start_timers(m: &Machine<'_>, ids: Ids) -> Result<Vec<Step>, String> {
+    let home = m.home();
+    let active = m.user_run(
+        ids,
+        &home,
+        &argv_owners::systemd_user_argv("is-active", &["--quiet"], &[DISPATCH_TIMER]),
+    )?;
+    Ok(vec![
+        start_units_step(m, ids)?,
+        as_user(
+            m,
+            ids,
+            &home,
+            START_DISPATCH,
+            &argv_owners::systemd_user_argv("start", &[], &[DISPATCH_TIMER]),
+        )?
+        .unless_in(m.name, active),
+    ])
+}
+
 /// [`install_steps`], in its [`Parts`].
 pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Parts, String> {
     let home = m.home();
@@ -2664,18 +2720,9 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     // Starts what `adopt` stopped, as tehas's operating.md does after a
     // restore: every enabled timer and path. A unit
     // that runs is left alone. The MCP unit is not in the list: it is
-    // started below, with its key.
-    let start_units = user(
-        &home,
-        "start the enabled timers and paths",
-        &[
-            "bash",
-            "-c",
-            "systemctl --user list-unit-files --state=enabled --plain --no-legend \
-             'tehas-*.timer' 'tehas-*.path' \
-             | cut -d' ' -f1 | xargs -r systemctl --user start",
-        ],
-    )?;
+    // started below, with its key. An upgrade leaves it out and runs it
+    // after its undrain ([`start_timers`]).
+    let start_units = start_units_step(m, ids)?;
     // The cleaner makes the state store's daily backup (tehas `store
     // upkeep`), and install.sh installs its timer without enabling it, as
     // tehas setup does. Enabled here, the start below runs it.
@@ -3365,6 +3412,9 @@ fn apply<R: Runner>(
     ids: Ids,
     src: &Sources<'_>,
     plugins: Option<PluginsRun<'_>>,
+    // Whether the finish starts the timers and paths: an upgrade's does
+    // not, as it starts them once its drain is cleared ([`start_timers`]).
+    units: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     // The client's files went on first ([`client_first`]): a failure
@@ -3452,7 +3502,12 @@ fn apply<R: Runner>(
     // less memory than its gate needs.
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
-    run_steps(runner, &parts.finish, say)
+    let finish: Vec<Step> = parts
+        .finish
+        .into_iter()
+        .filter(|s| units || s.what != START_UNITS)
+        .collect();
+    run_steps(runner, &finish, say)
 }
 
 /// The words of a failure of the pushed files, of the create's plugins
@@ -5107,6 +5162,8 @@ pub fn install<R: Runner>(
     repo: &Path,
     secrets: &Path,
     name: &str,
+    // An upgrade's install starts no timer or path: the upgrade starts
+    // them once its drain is cleared ([`start_timers`]).
     upgrade: bool,
     // Whether this very run saw its own `tehas update` of the factory to
     // its tag exit 0: the only thing that lets the upgrade's root step
@@ -5413,7 +5470,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, None, say)?;
+            apply(runner, &m, ids, &src, None, !upgrade, say)?;
             if !upgrade && client.on() {
                 // After the install, which set the instance up: the labels
                 // made above are pinned only by the factory's own command.
@@ -5665,7 +5722,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, plugins_run, say).map_err(after_root)?;
+            apply(runner, &m, ids, &src, plugins_run, !upgrade, say).map_err(after_root)?;
             if !upgrade && client.on() {
                 // After `tehas setup`, which set the instance up: the
                 // labels made above are pinned only by the factory's own
