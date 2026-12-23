@@ -207,9 +207,13 @@ impl App {
             (&Method::GET, ["ticket", n, "session"]) => {
                 self.obeya_session(f, n, req.uri().query()).await
             }
-            (&Method::POST, ["ticket", n, "act"]) => self.obeya_act(f, n, &person, req).await,
+            (&Method::POST, ["ticket", n, "act"]) => {
+                let (f, n) = (f.to_owned(), (*n).to_owned());
+                to_its_end(async move { self.obeya_act(&f, &n, &person, req).await }).await
+            }
             (&Method::POST, ["ticket", n, "comment"]) => {
-                self.obeya_comment(f, n, &person, req).await
+                let (f, n) = (f.to_owned(), (*n).to_owned());
+                to_its_end(async move { self.obeya_comment(&f, &n, &person, req).await }).await
             }
             (&Method::POST, ["ticket", n, "withdraw"]) => {
                 self.obeya_walk(f, n, ticket_acts::Walk::Withdraw, &person, req)

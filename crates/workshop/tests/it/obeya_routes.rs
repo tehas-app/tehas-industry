@@ -8415,22 +8415,42 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
     }
 }
 
-/// Sends `body` to `path` and cuts the connection while the press writes to
-/// the code host, then lets that write go on. Ends when the press has woken
-/// the pass, which a press that is dropped with its connection never does
-/// (#3244).
+/// Longer than any press of a test takes.
+const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Sends `body` to `path` of the landing site and cuts the connection while
+/// the press writes to the code host, then lets that write go on. Ends when
+/// the press has woken the pass, which a press that is dropped with its
+/// connection never does (#3244).
 async fn cut_off(r: &Rig, session: &str, path: &str, headers: &[(&str, &str)], body: Value) {
-    use tokio::io::AsyncWriteExt;
-    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
     let woken = r.app.milestones_wanted(FACTORY).unwrap();
     // The wake of a press before this one is not this one's.
     let _ = tokio::time::timeout(std::time::Duration::ZERO, woken.notified()).await;
     let (began, writing) = tokio::sync::oneshot::channel();
     let (go, wait) = std::sync::mpsc::channel();
     *r.bumps.hold.lock().unwrap() = Some((began, wait));
+    hang_up(r, LANDING, session, path, headers, body, writing).await;
+    go.send(()).unwrap();
+    tokio::time::timeout(LONG, woken.notified())
+        .await
+        .expect("the press ends and wakes the pass");
+}
+
+/// Sends `body` to `path` of `host` and closes the connection once
+/// `writing` says that the press writes to the code host.
+async fn hang_up(
+    r: &Rig,
+    host: &str,
+    session: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+    writing: tokio::sync::oneshot::Receiver<()>,
+) {
+    use tokio::io::AsyncWriteExt;
     let body = body.to_string();
     let mut ask = format!(
-        "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {}\r\n\
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {}\r\n\
          x-industry-session: {session}\r\ncontent-length: {}\r\n",
         r.cookie,
         body.len()
@@ -8451,10 +8471,6 @@ async fn cut_off(r: &Rig, session: &str, path: &str, headers: &[(&str, &str)], b
     // The server has the time to see that the connection is gone: without
     // it the press would end as one never cut off, and the test pass.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    go.send(()).unwrap();
-    tokio::time::timeout(LONG, woken.notified())
-        .await
-        .expect("the press ends and wakes the pass");
 }
 
 /// Obeya's key, for a route under its door.
@@ -8516,4 +8532,118 @@ async fn a_release_cut_off_while_it_merges_wakes_the_pass() {
     let path = format!("/annex/obeya/f/{FACTORY}/releases/release");
     cut_off(&r, &session, &path, &AS_OBEYA, minor).await;
     assert_eq!(r.merges().len(), 1);
+}
+
+/// Holds the next write of a person: says that it began, and waits.
+fn hold_write(
+    r: &Rig,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (began, writing) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || {
+        let _ = began.send(());
+        let _ = wait.recv();
+    }));
+    (writing, go)
+}
+
+/// Waits until `done` holds, which a press dropped with its connection
+/// never brings about.
+async fn ends(what: &str, done: impl Fn() -> bool) {
+    let all = async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(LONG, all).await.expect(what);
+}
+
+/// A comment with a key whose connection is cut while it is posted is
+/// recorded: the same press again answers its address and posts nothing
+/// (#3246).
+#[tokio::test]
+async fn a_comment_cut_off_while_it_is_posted_is_not_posted_twice() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = asked_with_key("One word.", "chat-9");
+    let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/comment");
+    let (writing, go) = hold_write(&r);
+    hang_up(
+        &r,
+        LANDING,
+        &session,
+        &path,
+        &AS_OBEYA,
+        asked.clone(),
+        writing,
+    )
+    .await;
+    go.send(()).unwrap();
+    ends("the comment's address is recorded", || {
+        matches!(
+            r.store.claim(FACTORY, 432, "jules", "chat-9", 0, true),
+            Ok(workshop_sync::CommentKey::Posted(_))
+        )
+    })
+    .await;
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/comment", Some(asked))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A hold cut short after its note, then pressed again from `host` with a
+/// connection that is cut while that press finishes it, and stopped at the
+/// same place: what is left to finish is kept, so the press after it posts
+/// no second note (#3246).
+async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker
+        .world
+        .clone()
+        .ticket(432, |t| t.mark(mark_of(ticket::READY)));
+    // A note is looked for among those posted since the press began.
+    r.tracker.world.set_now(At::new(now()));
+    let hold = json!({"kind": "hold", "reason": "wait"});
+    let may = |standing| {
+        let world = r.tracker.world.clone();
+        world.with_account("jules", AccountKind::Person, standing);
+    };
+    // Who may comment and not take a label off leaves the press cut short.
+    may(Standing::Read);
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/act", Some(hold.clone()))
+        .await;
+    assert_eq!(status, 502, "{body}");
+    let left = || r.store.cut(FACTORY, 432, "jules").unwrap().is_some();
+    assert!(left(), "the first press is cut short");
+    let (writing, go) = hold_write(&r);
+    hang_up(&r, host, &session, path, headers, hold.clone(), writing).await;
+    assert!(!left(), "the second press has taken the cut");
+    go.send(()).unwrap();
+    ends("what is left to finish is kept", left).await;
+    may(Standing::Write);
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/act", Some(hold))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one note in all");
+}
+
+#[tokio::test]
+async fn a_cut_press_finished_from_obeya_and_cut_off_posts_one_note() {
+    let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/act");
+    finished_once(LANDING, &path, &AS_OBEYA).await;
+}
+
+#[tokio::test]
+async fn a_cut_press_finished_on_the_ticket_page_and_cut_off_posts_one_note() {
+    let host = "chat.example.org";
+    let path = format!("/api/{FACTORY}/ticket/432/act");
+    finished_once(host, &path, &[("origin", &format!("http://{host}"))]).await;
 }
