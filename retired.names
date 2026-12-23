@@ -1950,3 +1950,6 @@ Reach::GitHub	#2932
 annex::KNOWN	#3223
 \bREGISTRY\b	#3223
 annex::name_refused	#3223
+
+# The step that only said where the pages are.
+cargo xtask web	#3276

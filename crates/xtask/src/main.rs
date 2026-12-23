@@ -24,8 +24,6 @@
 //! tokens look like, from the vetted list it took, and refuses a list whose
 //! shapes would blind the mask before it writes anything. Every check
 //! refuses that file when the list gives another. Commit the two together.
-//! `cargo xtask web` does nothing but say where the pages are: their files
-//! and the step that names them are the Interface's.
 //! `cargo xtask surface` writes the surface list of the line this tree is
 //! on, `api/surface-2.3.txt` here, the public names of industry 2.3, from
 //! the code; `cargo xtask surface check` fails when the file is not what
@@ -126,12 +124,6 @@ fn main() -> ExitCode {
         ["tehas", "adapter", tag] => adapter_to_pin(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
         ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
-        ["web"] | ["web", "check"] => {
-            // AGENTS.md names the command still; it goes when that does
-            // (tehas-app/tehas-interface#23).
-            println!("the pages are the Interface's, which names their files: docs/pages.md");
-            Ok(())
-        }
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
         ["api-versions"] => api_versions(false),
