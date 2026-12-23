@@ -1157,8 +1157,21 @@ reads that file at, 16384 bytes for the key and 65536 for the
 certificate, and a longer file is refused naming the bound too; a file
 of exactly the bound is taken. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file.
-When the command runs as root (the normal `sudo industry factory
-create`), the two files sit under the factory's own folder,
+The normal `sudo industry factory create <project>`, and `upgrade`, read
+the two files as the user `industry`, so both files are that user's, in
+folders that are root's:
+
+```
+sudo chown industry:industry /etc/industry/upstream/<factory>/client.pem /etc/industry/upstream/<factory>/client.key
+sudo chmod 755 /etc/industry/upstream /etc/industry/upstream/<factory>
+```
+
+With files that only root can read, the command stops with 78 and
+"permission denied" before it touches anything. A command you run as root
+with `--repo` takes only files that are root's, and refuses these.
+
+When the command runs as root (with an explicit `--repo`), the two files
+sit under the factory's own folder,
 `/etc/industry/upstream/<factory>/`, the one the example above uses: the
 open walks the path one part at a time from `/`, follows no link, and
 takes the file only when the path stays under that folder and every part
