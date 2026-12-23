@@ -16,8 +16,9 @@ that links to Obeya's prototype
 Open `index.html` in a browser, or serve this folder with any static
 server. Each view has an address after the `#`, such as
 `index.html#/factory/acme-web/milestones`. A sample world is chosen with
-`?sample=<name>`: `default`, `signed-out`, `empty-chat`, `unread` or
-`part-350` (a second part's menu view at 350, #2227).
+`?sample=<name>`: `default`, `signed-out`, `empty-chat`, `unread`,
+`part-350` (a second part's menu view at 350, #2227) or `not-a-reader` (a
+person who may not read acme-api's repository, #2943).
 
 ## The oracle
 
