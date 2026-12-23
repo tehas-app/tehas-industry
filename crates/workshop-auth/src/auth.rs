@@ -193,23 +193,40 @@ struct Handoff {
     family: String,
 }
 
-/// The program a frame's code and session are for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seat {
+/// The program a frame's code and session are for: an annex, by the name
+/// `[annex.<name>]` registers it under. Both are kept with that name, so
+/// one annex's code or session is nothing at another's.
+#[derive(Clone, Copy, Debug)]
+pub enum Seat<'a> {
+    /// Obeya's, the annex of [`settings::view::annex::NAME`].
     Obeya,
+    /// The annex of this name.
+    Annex(&'a str),
+}
+
+impl<'a> Seat<'a> {
+    /// The annex's name: what two seats are compared by.
+    fn name(self) -> &'a str {
+        match self {
+            Seat::Obeya => settings::view::annex::NAME,
+            Seat::Annex(name) => name,
+        }
+    }
 }
 
 /// A code handed to a program's frame, until the program takes it.
 struct FrameCode {
     at: i64,
-    seat: Seat,
+    /// The name of the seat it was made for.
+    seat: String,
     challenge: String,
     person: Person,
 }
 
 /// A session a program's frame holds, sent as a header.
 struct Frame {
-    seat: Seat,
+    /// The name of the seat it is for.
+    seat: String,
     person: Person,
     last: i64,
 }
@@ -696,7 +713,7 @@ impl Auth {
     /// `challenge` the frame sent: good for [`HANDOFF_TTL`] seconds.
     pub fn frame_code(
         &self,
-        seat: Seat,
+        seat: Seat<'_>,
         person: &Person,
         challenge: &str,
         now: i64,
@@ -718,7 +735,7 @@ impl Auth {
             code.clone(),
             FrameCode {
                 at: now,
-                seat,
+                seat: seat.name().to_owned(),
                 challenge: challenge.to_owned(),
                 person: person.clone(),
             },
@@ -729,11 +746,21 @@ impl Auth {
     /// `seat` takes a frame's code with the verifier the frame kept: once,
     /// right or wrong, within [`HANDOFF_TTL`] seconds, and only when the code
     /// was made for `seat` and the verifier's [`challenge`] is the one it was
-    /// made for. The answer is a new frame session of the same person.
-    pub fn frame_take(&self, seat: Seat, code: &str, verifier: &str, now: i64) -> Option<String> {
-        let c = lock(&self.frame_codes).remove(code)?;
-        if c.seat != seat
-            || now - c.at > HANDOFF_TTL
+    /// made for. Another seat's try leaves the code as it is. The answer is a
+    /// new frame session of the same person.
+    pub fn frame_take(
+        &self,
+        seat: Seat<'_>,
+        code: &str,
+        verifier: &str,
+        now: i64,
+    ) -> Option<String> {
+        let c = {
+            let mut codes = lock(&self.frame_codes);
+            codes.get(code).filter(|c| c.seat == seat.name())?;
+            codes.remove(code)?
+        };
+        if now - c.at > HANDOFF_TTL
             || !is_verifier(verifier)
             || !same(challenge(verifier).as_bytes(), c.challenge.as_bytes())
         {
@@ -745,7 +772,7 @@ impl Auth {
         frames.insert(
             id.clone(),
             Frame {
-                seat,
+                seat: seat.name().to_owned(),
                 person: c.person,
                 last: now,
             },
@@ -755,9 +782,9 @@ impl Auth {
 
     /// The person a frame session of `seat` belongs to, if it is live; a
     /// live session's clock starts again.
-    pub fn frame_person(&self, seat: Seat, id: &str, now: i64) -> Option<Person> {
+    pub fn frame_person(&self, seat: Seat<'_>, id: &str, now: i64) -> Option<Person> {
         let mut frames = lock(&self.frames);
-        let f = frames.get_mut(id).filter(|f| f.seat == seat)?;
+        let f = frames.get_mut(id).filter(|f| f.seat == seat.name())?;
         if now - f.last > IDLE {
             frames.remove(id);
             return None;
@@ -768,17 +795,17 @@ impl Auth {
 
     /// Whether a frame session is live, without starting its clock again:
     /// an open stream is not a request.
-    pub fn frame_alive(&self, seat: Seat, id: &str, now: i64) -> bool {
+    pub fn frame_alive(&self, seat: Seat<'_>, id: &str, now: i64) -> bool {
         lock(&self.frames)
             .get(id)
-            .is_some_and(|f| f.seat == seat && now - f.last <= IDLE)
+            .is_some_and(|f| f.seat == seat.name() && now - f.last <= IDLE)
     }
 
     /// Ends one frame session of `seat`, as its program signs the person
     /// out. Whether it was there.
-    pub fn frame_end(&self, seat: Seat, id: &str) -> bool {
+    pub fn frame_end(&self, seat: Seat<'_>, id: &str) -> bool {
         let mut frames = lock(&self.frames);
-        if frames.get(id).is_some_and(|f| f.seat == seat) {
+        if frames.get(id).is_some_and(|f| f.seat == seat.name()) {
             frames.remove(id);
             return true;
         }
