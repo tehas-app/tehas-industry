@@ -297,6 +297,15 @@ fn main() -> ExitCode {
     match command {
         Command::Queue { factory, m } => run(|| queue_command(&factory, m)),
         Command::Serve(s) => {
+            // First of all, while no program was started that could inherit
+            // a descriptor systemd handed over.
+            let program = match workshop::program_socket(workshop::PROGRAM_USER) {
+                Ok(h) => h,
+                Err(why) => {
+                    eprintln!("industry-workshop: {why}");
+                    return ExitCode::from(78);
+                }
+            };
             // The drop happens here, before the runtime and every thread of
             // it exist: the sign-in is read as root before it, and nothing
             // that runs after it runs as root.
@@ -304,7 +313,7 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            run(|| serve(s, handed))
+            run(|| serve(s, handed, program))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Relay(r) => run(|| relay_command(r)),
@@ -775,7 +784,11 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     })
 }
 
-async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
+async fn serve(
+    s: Serve,
+    handed: Option<SignIn>,
+    program: Option<workshop::ProgramSocket>,
+) -> ExitCode {
     // The root start read the three as root before the drop; the plain
     // start reads them here, as the user it was started as.
     let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
@@ -1228,6 +1241,15 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
+    // Only where systemd handed its socket over; else nothing asks.
+    if let Some(program) = program {
+        let (app, listen) = (Arc::clone(&app), r.workshop.listen);
+        tokio::spawn(async move {
+            if let Err(e) = workshop::serve_program(app, program, listen).await {
+                eprintln!("industry-workshop: the program's socket: {e}");
+            }
+        });
+    }
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {
         () = app.serve(listener) => {}

@@ -7,6 +7,8 @@ mod attach;
 mod config;
 mod console;
 pub mod fragment;
+// What the Interface's program asks the workshop over a local socket.
+mod inside;
 mod issues_kept;
 pub mod record;
 pub mod report;
@@ -30,6 +32,7 @@ pub use config::{
     FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
 };
 pub use console::{CHUNK, Consoles, clean};
+pub use inside::{PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, program_socket, serve_program};
 pub use issues_kept::IssuesKept;
 pub use ticket_acts::{
     Appended, Changed, Reply, SHAPED, Who, Withdrawn, may_close, reason_of, walk_back,
