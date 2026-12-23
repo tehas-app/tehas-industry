@@ -1494,12 +1494,9 @@ async fn factory(
             .await
             .map_err(lifecycle::Stop::Failed)
         }
-        Op::Undrain => {
-            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain_held(&runner, &backend, name, &mut say)
-                .await
-                .map_err(lifecycle::Stop::Failed)
-        }
+        Op::Undrain => lifecycle::undrain_asked(&runner, &backend, name, &mut say)
+            .await
+            .map_err(lifecycle::Stop::Failed),
         Op::Start => lifecycle::start(&runner, name, &mut say).map_err(lifecycle::Stop::Failed),
         Op::Stop => lifecycle::stop(&runner, &backend, name, hold, &mut say)
             .await
@@ -1984,8 +1981,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Undrain(name) => {
             record(&format!("{asked}: started"));
-            lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            lifecycle::undrain_held(&runner, &backend, name, &mut say).await
+            lifecycle::undrain_asked(&runner, &backend, name, &mut say).await
         }
         Gated::Hold(name) => {
             return match provision::hold_read(&runner, name) {
@@ -2765,9 +2761,29 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 industry_loop::unreadable(current, &mut memory.reviews, &refresh, t, why);
             }
         }
+        // The upgrades' marks are machine notes, read in the project the
+        // settings name, one read for each factory: a factory under one
+        // gets no limit, and one whose mark does not read is counted as
+        // under one.
+        let marks = provision::create::OnProject::new(match &current.backend {
+            Backend::Incus { project, .. } => project.clone(),
+        });
+        let upgrades = current
+            .factories
+            .keys()
+            .filter_map(|name| {
+                let read = match provision::lifecycle::upgrade_marked(&marks, name) {
+                    Ok(false) => return None,
+                    Ok(true) => industry_loop::tick::Upgrading::Marked,
+                    Err(e) => industry_loop::tick::Upgrading::Unread(e),
+                };
+                Some((name.clone(), read))
+            })
+            .collect();
         let state_dir = industry_loop::tick::StateDir {
             path: state,
             disk: provision::disk::hold_beside(state, t),
+            upgrades,
         };
         // The budgets' totals, from the gateway's `usage.db` beside its
         // records (the loop runs as the gateway's user, so it can).

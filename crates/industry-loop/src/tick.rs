@@ -334,11 +334,42 @@ pub struct RefreshHold {
 
 /// The loop's `--state`, with the disk guard's hold the caller read beside
 /// it for this turn. The guard's finding is provision's to read
-/// (`provision::disk::hold_beside`), so the hold comes in.
+/// (`provision::disk::hold_beside`), so the hold comes in, and so do the
+/// upgrades' marks (`provision::lifecycle::upgrade_marked`).
 #[derive(Clone, Debug)]
 pub struct StateDir<'a> {
     pub path: &'a Path,
     pub disk: Hold,
+    /// The factories under an upgrade's mark, or whose mark did not read,
+    /// this turn. A factory left out carries no mark.
+    pub upgrades: BTreeMap<String, Upgrading>,
+}
+
+/// What the caller read of a factory's upgrade mark. Either way the
+/// factory gets no limit: an upgrade drains it and runs `tehas update`,
+/// which keeps its status stale, and a limit sent then would replace the
+/// drain. What it runs still counts at its pool's ceiling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Upgrading {
+    /// An upgrade's mark is on the factory's machine.
+    Marked,
+    /// The mark did not read, in these words: it may be on.
+    Unread(String),
+}
+
+impl Upgrading {
+    /// The line said once while it holds.
+    fn line(&self, name: &str) -> String {
+        let way = format!(
+            "`industry factory upgrade {name}` finishes it, `industry factory undrain {name}` clears it"
+        );
+        match self {
+            Upgrading::Marked => format!("under an upgrade, no limit sent: {way}"),
+            Upgrading::Unread(why) => format!(
+                "its upgrade mark does not read ({why}), so it may be under an upgrade: no limit sent; {way}"
+            ),
+        }
+    }
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
@@ -480,16 +511,23 @@ pub async fn tick<B: Backend + Sync>(
         .filter(|n| memory.managed.get(*n) == Some(&true) && !settings.refused.contains_key(*n))
         .collect();
     let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
+    // The factories under an upgrade's mark. They get no limit, whatever
+    // their status says, and are not asked for their limit.
+    let upgrades: BTreeMap<String, Upgrading> = state
+        .as_ref()
+        .map(|st| st.upgrades.clone())
+        .unwrap_or_default();
     // The status is a file the factory's poll publishes, so it shows a drain
     // only after the next poll. Whether a factory is held is read from the
     // limit itself, as drain and undrain read it, or the loop would overwrite
     // a drain made since the last poll (AGENTS.md rule 2). Only a factory
-    // the status says is free is asked: one stale or held gets no limit
-    // anyway.
+    // the status says is free is asked: one stale, held or under an upgrade
+    // gets no limit anyway.
     let free =
         |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !left_alone(&s.limit));
+    let upgrades = &upgrades;
     let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
-        if free(a) {
+        if free(a) && !upgrades.contains_key(*n) {
             Some(read_limit(backend, n).await)
         } else {
             None
@@ -529,7 +567,9 @@ pub async fn tick<B: Backend + Sync>(
                     }
                     None => {}
                 }
-                if s.stale {
+                if let Some(u) = upgrades.get(*name) {
+                    note(&mut log, memory, name, u.line(name));
+                } else if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
                 } else if !limit_known(&s.limit) {
                     note(
@@ -562,7 +602,13 @@ pub async fn tick<B: Backend + Sync>(
                 }
                 statuses.insert(name, s);
             }
-            Err(e) => note(&mut log, memory, name, format!("no status: {e}")),
+            Err(e) => {
+                let line = match upgrades.get(*name) {
+                    Some(u) => u.line(name),
+                    None => format!("no status: {e}"),
+                };
+                note(&mut log, memory, name, line);
+            }
         }
     }
 
@@ -779,10 +825,12 @@ pub async fn tick<B: Backend + Sync>(
     // gets none: it did not say it takes one. Nor does one whose status was
     // not read this turn, as it may hold a drain that a limit would undo;
     // its last limit expires and it starts nothing. Nor one that holds a
-    // limit until cleared.
+    // limit until cleared, nor one under an upgrade's mark: what it runs
+    // still counts, as one kept at the limit it holds.
     let due: Vec<(&String, factory_api::LimitSet)> = allowances
         .iter()
         .filter(|(n, _)| memory.managed.get(*n) == Some(&true))
+        .filter(|(n, _)| !upgrades.contains_key(n.as_str()))
         .filter(|(n, _)| {
             statuses
                 .get(n.as_str())

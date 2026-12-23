@@ -446,6 +446,12 @@ impl Status {
     pub fn last_start(&self) -> Option<DateTime<Utc>> {
         self.running.iter().filter_map(|r| r.since).max()
     }
+
+    /// When the health file was written: at the dispatcher's last poll, or
+    /// when a cycle last ended. What the status says is as of then.
+    pub fn time(&self) -> DateTime<Utc> {
+        self.time
+    }
 }
 
 /// `versions` of `status --json`. Each value is none when the factory does
