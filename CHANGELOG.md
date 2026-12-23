@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.2.1-rc.1 (2026-12-23)
+
 ### Changes
 
 - The vendored tehas kit, the adapter host and the front door move to the factory's signed v2.2.1-rc.1 release, with the GitHub plugin v2.0.2 in place of v2.0.0. A project whose name begins with a dot, as `.github`, or ends in `.lock` gets a token again, so a factory can work on it (tehas-app/tehas-plugin-github#310). On a row of the workshop the agent's `edit-change` and `close-change` are no longer refused: the plugin sends them by the issues' route, which the scope `agent` may write (tehas-app/tehas-factory#5661).
@@ -23,6 +25,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 - On an upgrade from 2.1, `sudo industry workshop create` writes the workshop's settings pull its own credential files before the pull first runs, so `industry-workshop-pull.service` no longer fails once with `could not read Username for 'https://github.com'` and stays listed by `systemctl --failed` in the container (tehas-app/tehas-industry#3171).
 - A ticket filed from Obeya is no longer filed twice when the code host's answer cannot be read. The next press of the draft looks for the ticket first, as it does when no answer came (tehas-app/tehas-industry#3192).
 - A ticket filed from Obeya whose answer was lost is no longer taken for a ticket of the same title that is already recorded for another draft. The text is filed instead of being dropped (tehas-app/tehas-industry#3193).
+- The adapter hosts that industry runs for itself, on the host and in the workshop, may use 2 GiB of memory each, up from 1 GiB, and the gateway takes 16 connections at once from each, up from 8. The adapter host of tehas v2.2.1 serves 16 callers at once, up from 8, and needs both. `sudo industry upgrade` writes the changed units and restarts them (tehas-app/tehas-factory#5719)
 
 ### Known issues
 
