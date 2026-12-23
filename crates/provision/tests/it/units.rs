@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::{ENABLE, INSTANCE_ONLY, units};
+use provision::layout::{ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, units};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();
@@ -207,4 +207,18 @@ fn every_file_of_deploy_system_is_written() {
         seen += 1;
     }
     assert_eq!(seen, written.len(), "{written:?}");
+}
+
+/// The adapter host may give each connection 64 MiB of wasm memory, and
+/// from tehas v2.2.1 it serves 16 at once: 1 GiB for them, and as much
+/// again for the host's own work beside them, as the factory's own unit
+/// says (tehas-app/tehas-factory#5719). The container's unit is held to
+/// the same lines by the law in service-containers.
+#[test]
+fn the_adapter_hosts_memory_holds_sixteen_connections() {
+    let max: Vec<&str> = ADAPTER_TEMPLATE
+        .lines()
+        .filter_map(|l| l.strip_prefix("MemoryMax="))
+        .collect();
+    assert_eq!(max, ["2G"], "{ADAPTER_TEMPLATE}");
 }

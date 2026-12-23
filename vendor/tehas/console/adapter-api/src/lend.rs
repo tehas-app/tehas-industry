@@ -1000,20 +1000,30 @@ mod tests {
 
     /// The watch is read in one pass over an answer, however many tokens
     /// it holds: 64 tokens against an answer of the largest size a gate
-    /// takes, 16 MiB, in well under a second of a debug build, and a
-    /// token at its very end, or at its start, is found.
+    /// takes, 16 MiB, in less than 8 times the time of one token, where
+    /// a pass for each token takes 64 times. The least of three runs of
+    /// each, taken in turn, so both meet the same load. A token at the
+    /// answer's very end, or at its start, is found.
     #[test]
     fn a_full_watch_reads_a_large_answer_in_one_pass() {
         let desk = Desk::new(Duration::from_secs(540));
+        let one = Desk::new(Duration::from_secs(540));
         let secrets: Vec<String> = (0..64).map(|n| format!("ghs_{n:036}")).collect();
         for s in &secrets {
             assert!(desk.watch(&token(s)));
         }
+        assert!(one.watch(&token(&secrets[0])));
         let mut answer = vec![b'g'; 16 << 20];
-        let at = Instant::now();
-        assert!(!desk.secret_in(&answer));
-        let took = at.elapsed();
-        assert!(took < Duration::from_secs(1), "{took:?}");
+        let (mut alone, mut all) = (Duration::MAX, Duration::MAX);
+        for _ in 0..3 {
+            let at = Instant::now();
+            assert!(!one.secret_in(&answer));
+            alone = alone.min(at.elapsed());
+            let at = Instant::now();
+            assert!(!desk.secret_in(&answer));
+            all = all.min(at.elapsed());
+        }
+        assert!(all < alone * 8, "{alone:?} for one, {all:?} for 64");
         let last = secrets[63].as_bytes();
         let end = answer.len() - last.len();
         answer[end..].copy_from_slice(last);

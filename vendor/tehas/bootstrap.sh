@@ -98,6 +98,26 @@ packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync ut
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
+# A download breaks in transit now and then: a TLS read cut short, a mirror
+# caught mid-sync. A step run through here is tried once more after a pause, as
+# the sandbox build tries its apt steps, and a second failure is the step's
+# failure as before: the apt steps, the files checked against versions.env,
+# npm ci, cargo install, the codebase-memory installer and the fetches of the
+# pi-rukas clone. The clone itself, the Rust toolchain and ls-remote are tried
+# once. The retry is said on a line of its own.
+again_wait=30
+again() { # <what> <command> [<arg>...]
+  local what=$1
+  shift
+  "$@" && return 0
+  echo "bootstrap: the download of $what failed, trying once more in $again_wait seconds" >&2
+  sleep "$again_wait"
+  "$@"
+}
+# <command> [<arg>...]: run it with what it says on either stream in $why, the
+# words of its last try when again runs it.
+with_why() { why=$("$@" 2>&1); }
+
 supported() {
   local id="" version="" arch
   # shellcheck source=/etc/os-release  # $os_release holds this unless a test names a stand-in
@@ -140,8 +160,8 @@ do_root() {
     echo "bootstrap: made the user $user"
   fi
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}"
+  again "the package lists" apt-get update -qq
+  again "the system packages" apt-get install -y -qq "${packages[@]}"
   usermod -aG docker "$user"
   loginctl enable-linger "$user"
   systemctl enable --now docker >/dev/null
@@ -441,8 +461,8 @@ do_clock() {
   machine=${virtual:-bare metal}
   if [ -n "$virtual" ]; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq || die "apt-get update failed; nothing was installed"
-    apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
+    again "the package lists" apt-get update -qq || die "apt-get update failed; nothing was installed"
+    again qemu-guest-agent apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
     # The unit is what a person looks at with systemctl, so the status line names
     # it: "none" is this part's own word for a host that is no VM and was never
     # asked for the agent. A unit that will not start is a failure of the part.
@@ -1685,12 +1705,19 @@ EOF
 
 # --- user ---------------------------------------------------------------------
 # fetch <url> <sha256> <file>: download and verify; a kept download is reused.
+# A download that breaks is tried again; one that does not match its sum is not.
 fetch() {
   local url=$1 sha=$2 to=$3
   if [ ! -f "$to" ] || ! echo "$sha  $to" | sha256sum -c --status; then
-    curl -fsSL "$url" -o "$to"
+    again "$url" download "$url" "$to" || die "could not download $url"
   fi
   echo "$sha  $to" | sha256sum -c --status || die "checksum mismatch for $(basename "$to")"
+}
+# <url> <file>: a download cut short leaves nothing at <file>.
+download() {
+  curl -fsSL "$1" -o "$2.part" && mv -f "$2.part" "$2" && return 0
+  rm -f "$2.part"
+  return 1
 }
 
 # step <name> <found function> <expected> <install function>
@@ -1815,7 +1842,7 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   rm -rf "$new"
   mkdir -p "$new"
   install -m 644 "$src/package.json" "$src/package-lock.json" "$new/"
-  (cd "$new" && npm ci --no-fund --no-audit "$@" >/dev/null) || {
+  again "the npm tree $name" npm_ci "$new" "$@" || {
     rm -rf "$new"
     die "npm ci installed nothing for $pkg from $src: $dir is as it was"
   }
@@ -1843,6 +1870,10 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   done <<<"$bins"
   # What an earlier bootstrap left in npm's global tree is not used again.
   rm -rf "$HOME/.local/lib/node_modules/$pkg"
+}
+
+npm_ci() { # <directory> [npm flags...]
+  (cd "$1" && shift && npm ci --no-fund --no-audit "$@" >/dev/null)
 }
 
 install_pi() { npm_ci_pin pi "@earendil-works/pi-coding-agent" --ignore-scripts; }
@@ -1877,11 +1908,11 @@ ready_made() { # <name> <found function> <version>
 # write over one it did not install.
 install_vipune() {
   ready_made vipune found_vipune "$VIPUNE_VERSION" ||
-    cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
+    again "vipune $VIPUNE_VERSION" cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
 }
 install_oo() {
   ready_made oo found_oo "$OO_VERSION" ||
-    cargo install double-o --version "$OO_VERSION" --locked --quiet --force
+    again "double-o $OO_VERSION" cargo install double-o --version "$OO_VERSION" --locked --quiet --force
 }
 install_cbm() {
   # Its installer refuses a group- or world-writable install directory, and
@@ -1892,7 +1923,9 @@ install_cbm() {
   # checks the archive against the release's own checksum list.
   fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
   # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
-  CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
+  # The installer downloads the archive, so a break runs the verified script again.
+  again "codebase-memory-mcp $CBM_VERSION" \
+    env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
 install_rukas() {
@@ -1904,7 +1937,7 @@ install_rukas() {
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
-    why=$(git -C "$dir" fetch --tags --force origin 2>&1) ||
+    again "the pi-rukas tags" with_why git -C "$dir" fetch --tags --force origin ||
       die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
   else
     mkdir -p "$TEHAS_HOME/repos"
@@ -1912,12 +1945,15 @@ install_rukas() {
       die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
   fi
   # A release's pin may be on no tag or branch upstream any more.
-  why=$("$(console_of)" rukas fetch "$dir" "$rukas_want" 2>&1) || die "$why"
+  # It asks upstream only when the clone does not hold the commit already.
+  again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
   # installer would pull that name, fail, and build upstream's image over it.
-  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
+  # Its image step runs only when Docker's daemon answers: with none at
+  # DOCKER_HOST it pulls no floating :latest of its own, which tehas never runs.
+  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE DOCKER_HOST=unix:///dev/null ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
     die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
 }
 

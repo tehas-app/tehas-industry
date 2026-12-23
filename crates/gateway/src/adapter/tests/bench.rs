@@ -864,6 +864,36 @@ async fn each_of_our_three_words_is_a_marker_to_the_component() {
     assert_eq!(said, [Marked::Yes; 3], "tehas:, industry: and tehas-om");
 }
 
+/// The component's own word on each quote of a marker in code, and on each
+/// text that holds none: the rows the fake site of port-site is held to.
+/// Every row that fails is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marker_quoted_in_any_code_is_told_over_the_component() {
+    let bench = Bench::of(Place::Host, FACTORY).await;
+    let wrong = bench
+        .site_says(|site| {
+            let wrote = site.marker_text(&Marker::HoldCleared);
+            let words = wrote
+                .trim_start_matches("<!--")
+                .trim_end_matches("-->")
+                .trim();
+            let marker = wrote.replace(words, "tehas:blocked by=12");
+            let quoted = port_site::testing::quoted(&marker)
+                .into_iter()
+                .map(|row| (row, Marked::Yes));
+            let plain = port_site::testing::unmarked(&marker)
+                .into_iter()
+                .map(|row| (row, Marked::No));
+            quoted
+                .chain(plain)
+                .filter(|((_, text), want)| marked(site, text) != *want)
+                .map(|((name, _), _)| name)
+                .collect::<Vec<_>>()
+        })
+        .await;
+    assert!(wrong.is_empty(), "told wrongly: {wrong:#?}");
+}
+
 /// The ask of the sweep's stopped issues: of the two open tickets the one
 /// that carries the stop mark.
 #[tokio::test(flavor = "multi_thread")]

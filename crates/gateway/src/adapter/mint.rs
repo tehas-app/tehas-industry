@@ -140,9 +140,10 @@ pub(crate) const ADAPTER_READ: [(&str, Level); 3] = [
 
 /// The list of the workshop's agent: the full one with the code and the
 /// pull requests read and not written, so what goes out under it pushes,
-/// merges and tags nothing, and closes, reopens, retargets, edits or approves
-/// no pull request. Its comments and labels on a pull request go by the
-/// issues' routes, which the issues' write allows.
+/// merges and tags nothing, and opens, retargets, reviews or approves no pull
+/// request. The issues' routes take a pull request's number too, and the
+/// issues' write allows them: on a pull request it comments, labels, edits
+/// the title and the body, closes and reopens.
 pub(crate) const AGENT: [(&str, Level); 7] = [
     ("contents", Level::Read),
     ("issues", Level::Write),

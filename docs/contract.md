@@ -919,9 +919,11 @@ generator's `NOT_PUBLIC` as building.
   a pull request's number too, so on a pull request a token of it can
   comment, label, retitle, change the body, close and reopen. It can not
   open a pull request, change its base, merge, review or approve one, push
-  or tag. tehas's `open-change`, `edit-change` and `close-change` go by the
-  pull requests' routes, so the adapter refuses them over `agent`, a known
-  issue of v2.2.0. The gateway judges each request of a row of the workshop by one reading of the
+  or tag. tehas's `open-change` goes by the pull requests' route alone, so
+  it is refused over `agent`, a known issue
+  (tehas-app/tehas-factory#5661). `edit-change` and `close-change`, refused
+  on that route, are sent once more by the issues' route from the GitHub
+  plugin v2.0.1 on. The gateway judges each request of a row of the workshop by one reading of the
   settings: a project, a repository those two settings name, or neither,
   which is held as the settings repository's row. The gateway reads that list
   while it runs, again when a settings file changed; while the settings do not load
