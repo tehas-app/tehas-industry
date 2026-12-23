@@ -2640,6 +2640,7 @@ dependencies = [
  "site",
  "tehas-adapter-api",
  "tehas-interface-auth",
+ "tehas-interface-inside",
  "tehas-interface-model",
  "tehas-interface-pages",
  "tehas-interface-program",

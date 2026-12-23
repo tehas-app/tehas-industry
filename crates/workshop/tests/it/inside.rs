@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -39,7 +39,7 @@ use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, item}
 
 /// Half a minute after the fixture of the token use was made.
 const NOW: i64 = 1_793_534_437;
-const PERSON: &str = "person-1";
+pub(crate) const PERSON: &str = "person-1";
 const FACTORY_SITE: &str = "acme-web.example.org";
 
 fn fixture(name: &str) -> Value {
@@ -99,13 +99,18 @@ impl State {
 }
 
 /// A workshop with its people's address and the program's socket.
-struct Workshop {
+pub(crate) struct Workshop {
     _dir: TestDir,
-    app: Arc<App>,
-    addr: SocketAddr,
-    socket: PathBuf,
+    pub(crate) app: Arc<App>,
+    pub(crate) store: Arc<Store>,
+    pub(crate) addr: SocketAddr,
+    pub(crate) socket: PathBuf,
     /// What `hello` names as the people's address: free, for the program.
     listen: SocketAddr,
+    /// The people a handle on the socket names: nobody, until a test says.
+    pub(crate) people: Arc<Mutex<BTreeMap<String, Person>>>,
+    /// Who the session cookie of [`Workshop::at`] is of.
+    pub(crate) person: Option<Person>,
 }
 
 impl Workshop {
@@ -120,7 +125,11 @@ impl Workshop {
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
         let tab = |f: &&str| -> (String, Arc<dyn Sink>) { ((*f).to_owned(), Arc::new(Quiet)) };
-        let app = App::new(store, notify, factories.iter().map(tab).collect());
+        let app = App::new(
+            Arc::clone(&store),
+            notify,
+            factories.iter().map(tab).collect(),
+        );
         app.draw_at(NOW);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -128,29 +137,35 @@ impl Workshop {
         let socket = dir.path().join("ui.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
+        let named = Arc::clone(&people);
         tokio::spawn(serve_program(
             Arc::clone(&app),
             ProgramSocket { listener, uid },
             listen,
+            Arc::new(move |handle| named.lock().unwrap().get(handle).cloned()),
         ));
         Workshop {
             _dir: dir,
             app,
+            store,
             addr,
             socket,
             listen,
+            people,
+            person: None,
         }
     }
 
     /// One whose reads all came.
-    async fn read() -> (Workshop, String) {
+    pub(crate) async fn read() -> (Workshop, String) {
         Workshop::at(State::Read).await
     }
 
     /// One in `state`, else as the route snapshots build it, with the
     /// session cookie of [`PERSON`].
     async fn at(state: State) -> (Workshop, String) {
-        let w = Workshop::bare(own_uid()).await;
+        let mut w = Workshop::bare(own_uid()).await;
         let app = &w.app;
         let mut view = queue::View::default();
         view.loose.insert(9, item(9, queue::State::CanStart));
@@ -211,18 +226,23 @@ impl Workshop {
             app.board().set_live(live, net::now());
         }
         let person = Person::new(PERSON.into(), "made-up".into());
-        let id = auth.session_for(person, net::now()).unwrap();
+        let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{}={id}", auth.names(&origin).0);
+        w.person = Some(person);
         (w, cookie)
     }
 
     /// One call on the socket: the status and the body.
-    async fn call(&self, method: &str, path: &str) -> (u16, Bytes) {
+    pub(crate) async fn call(&self, method: &str, path: &str) -> (u16, Bytes) {
         let (status, _, body) = self.call_with_headers(method, path).await;
         (status, body)
     }
 
-    async fn call_with_headers(&self, method: &str, path: &str) -> (u16, HeaderMap, Bytes) {
+    pub(crate) async fn call_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> (u16, HeaderMap, Bytes) {
         let stream = UnixStream::connect(&self.socket).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -468,14 +488,14 @@ impl Exchange for Provider {
 }
 
 /// The program, started on a workshop's socket.
-struct Program {
-    addr: SocketAddr,
+pub(crate) struct Program {
+    pub(crate) addr: SocketAddr,
     stop: oneshot::Sender<()>,
     life: tokio::task::JoinHandle<Result<(), interface_program::Error>>,
 }
 
 impl Program {
-    async fn start(w: &Workshop) -> Program {
+    pub(crate) async fn start(w: &Workshop) -> Program {
         let (stop, stopped) = oneshot::channel::<()>();
         let mount = Mount {
             exchange: Provider,
@@ -505,7 +525,7 @@ impl Program {
     }
 
     /// Signs in as a browser does, and gives back the session's cookie.
-    async fn sign_in(&self) -> String {
+    pub(crate) async fn sign_in(&self) -> String {
         let back = "/auth/signin?back=%2F";
         let (status, headers, _) = raw(self.addr, "GET", LANDING, back, &[], None).await;
         assert_eq!(status, 303, "the button");
@@ -519,7 +539,7 @@ impl Program {
         cookie_of(&headers)
     }
 
-    async fn stop(self) {
+    pub(crate) async fn stop(self) {
         self.stop.send(()).unwrap();
         self.life.await.unwrap().unwrap();
     }
@@ -677,9 +697,9 @@ const KNOWN: &[Known] = &[
     },
     Known {
         name: "what is in flight this second",
-        why: "the workshop draws it from the gate's live stream, which the \
-              socket does not carry yet; the program has the count of the \
-              last answer",
+        why: "the workshop draws it from the gate's live line; the program \
+              draws its page from the last answer alone, and has the line \
+              with the second event of the page's stream",
         mends: "tehas-app/tehas-interface#151",
         states: State::USAGE_NEW,
         undo: |ours, theirs| {

@@ -51,7 +51,7 @@ fn comment(who: &str, body: &str) -> Value {
     })
 }
 
-fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
+pub(crate) fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
     json!({
         "__typename": "Issue",
         "number": n,

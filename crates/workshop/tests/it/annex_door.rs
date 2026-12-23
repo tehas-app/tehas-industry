@@ -425,7 +425,11 @@ async fn a_factory_route_is_no_route_of_another_annex() {
 
 /// The settings of the example with Obeya and `annexes` registered, all on
 /// for `FACTORY` unless it has a list of its `own`.
-fn settings_with(d: &TestDir, annexes: &[&str], own: Option<&[&str]>) -> settings::Settings {
+pub(crate) fn settings_with(
+    d: &TestDir,
+    annexes: &[&str],
+    own: Option<&[&str]>,
+) -> settings::Settings {
     let repo = d.join("repo");
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
