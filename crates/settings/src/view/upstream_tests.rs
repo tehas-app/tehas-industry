@@ -1137,7 +1137,6 @@ fn factory_with_cert(cert: std::path::PathBuf) -> crate::Factory {
         alerts: crate::Alerts::default(),
         repo: "acme/acme-web".to_owned(),
         domain: None,
-        remanufacture: crate::Remanufacture::default(),
         models: crate::RoleModels::default(),
         app: None,
         om_outbox: None,

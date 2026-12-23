@@ -3,7 +3,8 @@
 # docs/contract.md says what each kind means, what is internal and what is
 # building. crates/xtask/tests/it/surface.rs fails when this file is not
 # what the generator writes, and when a name of api/surface-2.0.txt is gone
-# from the code without its line in api/surface-2.1-departures.txt.
+# from the code without its line in api/surface-2.1-departures.txt or in
+# api/surface-2.3-departures.txt.
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 
@@ -42,9 +43,6 @@ command industry millwright
 command industry millwright-gate
 command industry pool
 command industry pool set
-command industry remanufacture
-command industry remanufacture count
-command industry remanufacture sent
 command industry secrets
 command industry secrets list
 command industry secrets set
@@ -60,7 +58,6 @@ command industry workshop
 command industry workshop create
 exit industry 0
 exit industry 1
-exit industry 3
 exit industry 64
 exit industry 75
 exit industry 77
@@ -705,13 +702,6 @@ flag industry pool set --no-budget
 flag industry pool set --repo
 flag industry pool set --tokens-per-day
 flag industry pool set --tokens-per-month
-flag industry remanufacture count --clone
-flag industry remanufacture count --json
-flag industry remanufacture count --repo
-flag industry remanufacture count --state
-flag industry remanufacture sent --clone
-flag industry remanufacture sent --repo
-flag industry remanufacture sent --state
 flag industry secrets list --factory
 flag industry secrets set --factory
 flag industry secrets unset --factory
@@ -1232,7 +1222,6 @@ section factory.toml [budget]
 section factory.toml [github]
 section factory.toml [models]
 section factory.toml [release]
-section factory.toml [remanufacture]
 section factory.toml [workshop]
 section industry.toml [[developer]]
 section industry.toml [[pool.<name>.servers]]
@@ -1275,7 +1264,6 @@ setting factory.toml [models] ops
 setting factory.toml [release] files
 setting factory.toml [release] pattern
 setting factory.toml [release] roll
-setting factory.toml [remanufacture] depth
 setting factory.toml [workshop] annexes
 setting factory.toml [workshop] milestones
 setting factory.toml [workshop] tickets

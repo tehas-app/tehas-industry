@@ -1076,7 +1076,6 @@ dependencies = [
  "provision",
  "queue",
  "redact",
- "remanufacture",
  "serde",
  "serde_json",
  "service-containers",
@@ -1820,21 +1819,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "remanufacture"
-version = "0.1.0"
-dependencies = [
- "argv-owners",
- "bounded",
- "chrono",
- "port-site",
- "queue",
- "serde",
- "serde_json",
- "settings",
- "testing",
-]
 
 [[package]]
 name = "ring"

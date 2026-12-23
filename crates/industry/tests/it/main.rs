@@ -15,7 +15,6 @@ mod obeya_guide;
 mod om;
 mod om_kept;
 mod refused_command;
-mod remanufacture;
 mod root_loads;
 mod secrets_dir;
 mod status;
