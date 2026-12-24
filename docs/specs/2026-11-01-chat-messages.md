@@ -77,6 +77,9 @@ Authorization: Bearer <key>
 -> 202 {"id": 412}
 ```
 
+- Since 2.3 a message may have a key, `{"key": "...", "message": "..."}`, so
+  that posted again it is in the chat once: `docs/contract.md`, "A sender's
+  message has a key" (#3354).
 - The route takes no `X-Viewer`, so presence and control do not apply to it.
 - The text is at most 8 KiB. A sender may send 10 messages an hour per factory:
   past that, 429.

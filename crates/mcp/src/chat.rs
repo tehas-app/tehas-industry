@@ -16,6 +16,8 @@ use super::{Bounded, TIMEOUT, connect_of, http_client, system_lookup};
 
 /// The longest text the chat takes from a sender (the workshop's `MESSAGE_MAX`).
 pub const TEXT_MAX: usize = 8 << 10;
+/// How the chat refuses a message with no text, in every release since 2.1.
+const NO_TEXT: &str = "the message has no text";
 /// An answer is a reply of one turn; far past this it is not one.
 const ANSWER_MAX: usize = 1 << 20;
 
@@ -27,9 +29,14 @@ pub enum ChatError {
     /// 404 on the answer: no message of this sender has that id, or the chat
     /// has no such factory.
     NotFound,
-    /// The chat did not take the request, and that is certain: no connection
-    /// to it was made, or it refused in its own words.
+    /// No connection to the chat was made, so it did not take the request.
+    NoConnection(String),
+    /// The chat did not take the request, and that is certain: it refused in
+    /// its own words.
     NotTaken(String),
+    /// The chat is of a release that reads no keys, and it did not take the
+    /// message.
+    NoKeys,
     /// The chat did not answer, or answered something else. A message that
     /// was posted may have been taken. The words say what came.
     Failed(String),
@@ -40,7 +47,10 @@ impl fmt::Display for ChatError {
         match self {
             ChatError::Refused(status) => write!(f, "the chat refused the key: {status}"),
             ChatError::NotFound => f.write_str("the chat has no such message of this sender"),
-            ChatError::NotTaken(why) | ChatError::Failed(why) => f.write_str(why),
+            ChatError::NoKeys => f.write_str("the chat reads no keys of messages"),
+            ChatError::NoConnection(why) | ChatError::NotTaken(why) | ChatError::Failed(why) => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -106,7 +116,18 @@ impl Chat {
     /// Posts `text` to the session of `factory`. Gives the message's id. After
     /// [`ChatError::Failed`] nobody can tell whether the message arrived.
     pub async fn send(&self, factory: &str, text: &str) -> Result<u64, ChatError> {
-        let body = json!({"text": text}).to_string();
+        self.post(factory, json!({"text": text}).to_string()).await
+    }
+
+    /// [`Chat::send`] under `key`: posted again, the message is in the chat
+    /// once, and its id is the first one's. A chat that reads no keys takes
+    /// nothing: [`ChatError::NoKeys`].
+    pub async fn send_once(&self, factory: &str, key: &str, text: &str) -> Result<u64, ChatError> {
+        let body = json!({"key": key, "message": text}).to_string();
+        self.post(factory, body).await
+    }
+
+    async fn post(&self, factory: &str, body: String) -> Result<u64, ChatError> {
         let path = format!("/api/{factory}/messages");
         let (status, answer) = self.request(Method::POST, &path, Some(body)).await?;
         if status != 202 {
@@ -131,6 +152,10 @@ impl Chat {
     fn failure(&self, what: &str, status: u16, answer: &Value) -> ChatError {
         if matches!(status, 401 | 403) {
             return ChatError::Refused(status);
+        }
+        // What a chat that knows `text` alone says of a message with a key.
+        if status == 400 && answer["title"] == NO_TEXT {
+            return ChatError::NoKeys;
         }
         // A refusal's sentence is its `title` (#2093), said there alone
         // (#2187).
@@ -174,7 +199,7 @@ impl Chat {
         let (status, bytes) = tokio::time::timeout(TIMEOUT, async {
             let res = self.http.request(req).await.map_err(|e| {
                 if e.is_connect() {
-                    ChatError::NotTaken(connect_of(&e))
+                    ChatError::NoConnection(connect_of(&e))
                 } else {
                     ChatError::Failed(format!("the chat: {e}"))
                 }
@@ -199,6 +224,16 @@ impl Chat {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
     }
+}
+
+/// A key for one message that no other message has: 128 random bits.
+pub fn new_key() -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bits = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bits)
+        .map_err(|_| "the system gives no random numbers".to_owned())?;
+    Ok(bits.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The id of a posted message, `{"id": 412}`.

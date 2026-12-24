@@ -41,7 +41,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
                                           [--kind <retry|change|person|ask>]
        industry-mcp millwright-inbox [--repo <project>]
-       industry-mcp chat-send <factory> [--wait <seconds>] < text
+       industry-mcp chat-send <factory> [--wait <seconds>]
+                                          [--retry <seconds>] < text
   call          the tool's structured content, one line of JSON
   status        factory_status as short lines: health, the health text,
                 pause, limit, queue, one line a cycle and a planning
@@ -75,7 +76,12 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   chat-send     the text on standard input, as a message to the factory's
                 chat session from this sender; prints the session's answer
                 once the turn that took it ends. Waits 300 seconds unless
-                --wait says otherwise, at most 3600
+                --wait says otherwise, at most 3600. While the chat cannot be
+                reached it tries again, for 120 seconds unless --retry says
+                otherwise, at most 600; 0 tries once. Every try has the
+                message's own key, so the message is in the chat once. To a
+                chat of an older release, which reads no keys, it sends the
+                message once
   MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
   MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
@@ -114,6 +120,14 @@ const CHAT_WAIT: Duration = Duration::from_secs(300);
 const CHAT_WAIT_MAX: Duration = Duration::from_secs(3600);
 /// How often the answer is read while the message waits.
 const CHAT_POLL: Duration = Duration::from_secs(1);
+/// How long after the first try `chat-send` begins another when `--retry` is
+/// not given: longer than the chat takes to restart.
+const CHAT_RETRY: Duration = Duration::from_secs(120);
+/// The longest `--retry` taken, far shorter than the chat keeps a key.
+const CHAT_RETRY_MAX: Duration = Duration::from_secs(600);
+/// The pauses between two tries: the first, doubled each time up to the last.
+const CHAT_PAUSE: Duration = Duration::from_secs(1);
+const CHAT_PAUSE_MAX: Duration = Duration::from_secs(15);
 
 enum Command {
     Call {
@@ -151,6 +165,7 @@ enum Command {
     ChatSend {
         factory: String,
         wait: Duration,
+        retry: Duration,
     },
 }
 
@@ -310,29 +325,44 @@ fn parse(args: &[String]) -> Result<Command, String> {
             if !settings::is_name(factory) {
                 return Err(format!("not a factory name: {factory}"));
             }
-            let wait = match rest {
-                [] => CHAT_WAIT,
-                [flag, n] if flag == "--wait" => match n.parse::<u64>() {
-                    Ok(s) if s > 0 && n.bytes().all(|b| b.is_ascii_digit()) => {
-                        let wait = Duration::from_secs(s);
-                        if wait > CHAT_WAIT_MAX {
-                            return Err(format!(
-                                "--wait is at most {} seconds",
-                                CHAT_WAIT_MAX.as_secs()
-                            ));
-                        }
-                        wait
-                    }
-                    _ => return Err(format!("not a number of seconds: {n}")),
-                },
-                _ => return Err(USAGE.into()),
-            };
+            let (mut wait, mut retry) = (None, None);
+            let mut rest = rest;
+            while let [flag, n, more @ ..] = rest {
+                let (to, least, most) = match flag.as_str() {
+                    "--wait" => (&mut wait, 1, CHAT_WAIT_MAX),
+                    "--retry" => (&mut retry, 0, CHAT_RETRY_MAX),
+                    _ => return Err(USAGE.into()),
+                };
+                if to.is_some() {
+                    return Err(USAGE.into());
+                }
+                *to = Some(seconds(flag, n, least, most)?);
+                rest = more;
+            }
+            if !rest.is_empty() {
+                return Err(USAGE.into());
+            }
             Ok(Command::ChatSend {
                 factory: factory.clone(),
-                wait,
+                wait: wait.unwrap_or(CHAT_WAIT),
+                retry: retry.unwrap_or(CHAT_RETRY),
             })
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// `n` as the seconds of `flag`, from `least` up to `most`.
+fn seconds(flag: &str, n: &str, least: u64, most: Duration) -> Result<Duration, String> {
+    match n.parse::<u64>() {
+        Ok(s) if s >= least && n.bytes().all(|b| b.is_ascii_digit()) => {
+            let given = Duration::from_secs(s);
+            if given > most {
+                return Err(format!("{flag} is at most {} seconds", most.as_secs()));
+            }
+            Ok(given)
+        }
+        _ => Err(format!("not a number of seconds: {n}")),
     }
 }
 
@@ -468,8 +498,13 @@ async fn main() -> ExitCode {
             }
         };
     }
-    if let Command::ChatSend { factory, wait } = &command {
-        return chat_send(factory, *wait).await;
+    if let Command::ChatSend {
+        factory,
+        wait,
+        retry,
+    } = &command
+    {
+        return chat_send(factory, *wait, *retry).await;
     }
     let (client, pair) = match client() {
         Ok(c) => c,
@@ -542,12 +577,55 @@ fn chat_text() -> Result<String, String> {
     Ok(text)
 }
 
+/// Posts `text` to `factory` under a key of its own, again and again while the
+/// chat cannot be reached, the last time at most `retry` after the first.
+/// Gives the message's id, or the last failure and whether it is certain that
+/// no try was taken. A chat that reads no keys gets the message once, without
+/// one, and only when no earlier try may have been taken.
+async fn chat_post(
+    chat: &Chat,
+    factory: &str,
+    text: &str,
+    retry: Duration,
+) -> Result<u64, (ChatError, bool)> {
+    let key = chat::new_key().map_err(|why| (ChatError::NotTaken(why), true))?;
+    let last = tokio::time::Instant::now() + retry;
+    let mut pause = CHAT_PAUSE;
+    let mut none_taken = true;
+    loop {
+        let e = match chat.send_once(factory, &key, text).await {
+            Ok(id) => return Ok(id),
+            Err(ChatError::NoKeys) if none_taken => {
+                return chat.send(factory, text).await.map_err(|e| {
+                    let certain = !matches!(e, ChatError::Failed(_));
+                    (e, certain)
+                });
+            }
+            Err(e) => e,
+        };
+        let again = match &e {
+            ChatError::Failed(_) => {
+                none_taken = false;
+                true
+            }
+            ChatError::NoConnection(_) => true,
+            _ => false,
+        };
+        let now = tokio::time::Instant::now();
+        if !again || now >= last {
+            return Err((e, none_taken));
+        }
+        tokio::time::sleep(pause.min(last - now)).await;
+        pause = (pause * 2).min(CHAT_PAUSE_MAX);
+    }
+}
+
 /// `chat-send`: post the message, then read its answer until the turn that
 /// took it ends or `wait` runs out. Once the chat gave its id, the message is
 /// delivered whatever comes after, and every failure says so, so a caller does
 /// not send it twice. A post that fails says "not delivered" only where that
 /// is certain.
-async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
+async fn chat_send(factory: &str, wait: Duration, retry: Duration) -> ExitCode {
     let fail = |code: u8, why: &str| {
         eprintln!("industry-mcp: chat-send: {why}");
         ExitCode::from(code)
@@ -560,20 +638,20 @@ async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
         Ok(t) => t,
         Err(why) => return fail(64, &why),
     };
-    let id = match chat.send(factory, &text).await {
+    let id = match chat_post(&chat, factory, &text, retry).await {
         Ok(id) => id,
-        Err(e @ ChatError::Refused(_)) => return fail(77, &format!("{e} ({pair})")),
-        Err(e @ ChatError::Failed(_)) => {
-            return fail(
-                1,
-                &format!(
-                    "{factory}: {e}; it is not known whether the message arrived: \
-                     look in the chat before you send it again"
-                ),
-            );
-        }
-        Err(e @ (ChatError::NotTaken(_) | ChatError::NotFound)) => {
-            return fail(1, &format!("{factory}: {e}; the message was not delivered"));
+        Err((e, certain)) => {
+            let (code, e) = match e {
+                ChatError::Refused(_) => (77, format!("{e} ({pair})")),
+                _ => (1, format!("{factory}: {e}")),
+            };
+            let end = if certain {
+                "the message was not delivered"
+            } else {
+                "it is not known whether the message arrived: \
+                 look in the chat before you send it again"
+            };
+            return fail(code, &format!("{e}; {end}"));
         }
     };
     let delivered = format!("message {id} was delivered to {factory}");
@@ -598,7 +676,7 @@ async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
                 return fail(1, &format!("{delivered}, but the chat no longer knows it"));
             }
             // The chat may be restarting; the bound below still holds.
-            Err(ChatError::NotTaken(why) | ChatError::Failed(why)) => Some(why),
+            Err(e) => Some(e.to_string()),
         };
         let now = tokio::time::Instant::now();
         if now >= deadline {
