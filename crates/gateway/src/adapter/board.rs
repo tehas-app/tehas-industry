@@ -22,7 +22,8 @@ use tehas_ports::json::{Word, read as read_json};
 use super::forward;
 use super::{Failure, Reach};
 
-/// The word of every refusal of the board, beside the `403`.
+/// The word of the board's refusals, beside the `403`, but for the one of
+/// [`UNKNOWN_QUERY`].
 pub(crate) const BOARD: &str = "board";
 
 /// The one refusal of the board: its reason is fixed words and holds no

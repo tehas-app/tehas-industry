@@ -1,0 +1,44 @@
+# The port methods a person's token is served by the contract of tehas 2.3,
+# `lend::PERSON_METHODS` in its order, read at
+# tehas-app/tehas-factory@0315db16876bdca3849a67b07cbb532de37c164f.
+# The vendored contract is of an earlier release and names a part of them:
+# this file goes when the vendored one names them all.
+identity.me
+code-host.facts
+board.work-item
+tickets.what-is
+tickets.filed-by
+ticket-writes.file
+ticket-writes.edit
+ticket-writes.apply
+ticket-writes.add-part
+ticket-writes.set-target
+ticket-writes.edit-target
+code-host-writes.propose
+code-host-writes.merge
+code-host.diff
+code-host.merge-ways
+code-host-writes.set-draft
+code-host-writes.merge-as
+blueprints.blueprint
+blueprints.comments
+blueprints.search
+tickets.ticket
+tickets.recent
+tickets.marks
+blueprint-writes.open-blueprint
+blueprint-writes.edit
+blueprint-writes.comment
+ticket-writes.mark
+ticket-writes.unmark
+ticket-writes.ensure-mark
+code-host.change
+code-host.changes
+code-host.reviews
+code-host.conversation
+code-host.checks
+code-host-writes.open-change
+code-host-writes.edit-change
+code-host-writes.comment-change
+runs.list-runs
+runs.run

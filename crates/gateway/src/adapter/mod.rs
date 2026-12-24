@@ -65,7 +65,7 @@
 //! minted token is narrowed to the certificate's one repository. A
 //! `person` request stands on the exact rows of its class, and from a row
 //! of the workshop on that project's root too, as far as [`person`] opens
-//! it. Without an App nothing is minted, without
+//! it, and from a factory's own certificate as far as [`session`] does. Without an App nothing is minted, without
 //! a client no sign-in is made, and without the entry's reach nothing is
 //! forwarded in the `adapter` class: each such route is answered `503` and
 //! `not-served`. The one `POST` the class does take is to the persisted
@@ -85,7 +85,8 @@
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
-//! one, and the status. Never another header's value, a
+//! one, and the status; of a person's request on a factory's certificate the
+//! port method and the verb too, as the listener's own list words them. Never another header's value, a
 //! credential, a token or a body. The records file and its lines are not
 //! touched. A forwarded request whose factory closes its connection before
 //! the answer is known still leaves its line, with the status
@@ -125,6 +126,7 @@ mod mint;
 #[cfg(test)]
 mod open;
 mod person;
+mod session;
 mod shown;
 mod signin;
 mod tls;
@@ -724,6 +726,8 @@ async fn connection(
                 supplier_request_id: None,
                 status: StatusCode::BAD_REQUEST.as_u16(),
                 cause: None,
+                port_method: None,
+                verb: None,
             });
             return;
         }
@@ -775,6 +779,13 @@ struct Line {
     /// suspended installation, when a suspension answered not-installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     cause: Option<&'static str>,
+    /// Of a person's request on a factory's own certificate: the port method,
+    /// where one of the listener's two lists has it, and the verb, where the
+    /// call stands. The words of the lists, never the request's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    port_method: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verb: Option<&'static str>,
 }
 
 /// A body of an answer: whole pieces, or a stream, so every way an answer
@@ -851,6 +862,20 @@ async fn handle(
     let supplier = reach.supplier.as_ref();
     let reply = match work {
         Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
+        Work::Person(out, holds) => {
+            let body = forward::bounded(
+                out.deadline,
+                now,
+                forward::read_request_body(req.into_body(), &out.headers, supplier.request_max()),
+            )
+            .await;
+            match body.and_then(|bytes| session::body_fits(holds, &bytes).map(|()| bytes)) {
+                Err(refused) => refused.response().map(boxed_body),
+                Ok(bytes) => {
+                    forwarded(&mut held, supplier, out, Full::new(bytes), Utc::now()).await
+                }
+            }
+        }
         Work::Adapter(mut out, asks) => {
             let credential = ask_token(
                 reach,
@@ -995,13 +1020,17 @@ async fn handle(
 /// The supplier's answer to `out`, or the upstream's failure, with the
 /// supplier's request id put on its line. A sink call's answer rides on as
 /// a stream; every other answer comes whole.
-async fn forwarded(
+async fn forwarded<B>(
     held: &mut Held,
     supplier: &Supplier,
     out: Outgoing,
-    body: hyper::body::Incoming,
+    body: B,
     now: DateTime<Utc>,
-) -> Response<BoxBody> {
+) -> Response<BoxBody>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<BoxError>,
+{
     let answer = if out.sink {
         forward::forward_stream(supplier, out, body, now).await
     } else {
@@ -1208,6 +1237,9 @@ enum Asks {
 enum Work {
     /// `none` or `person`, or a public file: forward as it is.
     Forward(Outgoing),
+    /// `person` on a factory's own certificate, a call whose body is held to
+    /// its keys: read the body once, judge it, forward the bytes as read.
+    Person(Outgoing, session::Holds),
     /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
     Adapter(Outgoing, Asks),
     /// `adapter` `POST` to the entry's persisted document: read the body
@@ -1463,6 +1495,8 @@ fn line_of(
         supplier_request_id: None,
         status,
         cause: None,
+        port_method: None,
+        verb: None,
     }
 }
 
@@ -1585,6 +1619,36 @@ fn answer<B>(
             };
             if public {
                 return Answer::Work(Work::Forward(out), line(0));
+            }
+            // A person's token on a factory's own certificate: a list of its
+            // own. Version 1 is as ever, and a row is held below.
+            if (*version, *class) == (Version::Two, Class::Person) && !bound.row {
+                let (Some(table), Some(origin)) = (reach.table.as_ref(), origin(reach, host))
+                else {
+                    return refuse(NOT_SERVED);
+                };
+                let asked = Asked {
+                    origin: origin.id.as_str(),
+                    method: req.method().as_str(),
+                    path: path.as_str(),
+                    query: query.as_deref(),
+                };
+                let judged = session::judge(table, &bound.repo, port_method, &asked, req.headers());
+                let kept = |status: u16, verb: Option<&'static str>| Line {
+                    port_method: judged.method,
+                    verb,
+                    ..line(status)
+                };
+                return match judged.call {
+                    Err(why) => Answer::Done(why.response(), kept(why.status.as_u16(), None)),
+                    Ok(stands) => {
+                        let work = match stands.holds {
+                            session::Holds::Texts(_) => Work::Person(out, stands.holds),
+                            session::Holds::Nothing | session::Holds::Json => Work::Forward(out),
+                        };
+                        Answer::Work(work, kept(0, Some(stands.verb)))
+                    }
+                };
             }
             match (class, &p.permissions, &p.scope) {
                 // Version 1 asks no row of a factory held to its own list, as

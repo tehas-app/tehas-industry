@@ -893,6 +893,35 @@ generator's `NOT_PUBLIC` as building.
   for the project it names. Nothing is minted or sent for a query refused with
   either word, and no answer, record or log holds anything of the body
   (tehas-app/tehas-industry#3341).
+  From 2.3 a factory's own certificate may ask `person` in version 2 for a dev
+  session on a person's own login, with that person's token, on paths of the
+  factory's own project alone (tehas-app/tehas-industry#3339): the project's
+  facts, a commit's checks, a pull request's reviews, opening an issue,
+  commenting on one, putting a label on and taking it off, making a label or
+  changing one, opening a pull request, changing its title and text, and
+  commenting on it, with the reads these methods make before or after their
+  write: of the issue, of the pull request, of the comments of either, and of
+  the pull requests of one head. A label whose name has a slash, a backslash, a
+  `?` or a `#` can be put on and not taken off or changed: its escape breaks
+  the path rules, and the request is `400` with `protocol`. The same holds for
+  a name with a `%` or a `;`, and the request is `403` with `destination`. The
+  person's own account is read as before, whatever the method. Each of these
+  methods has its own calls, by verb, path and the keys of the query. The body
+  of the change of a pull request is one JSON object of `title`, `body` or
+  both, each once and as text. Of any other `POST` or `PATCH` the gateway
+  judges that the body has no content coding and that its kind, where it names
+  one, is JSON, and not what it says. A body that comes with a `GET` or a
+  `DELETE` is not judged and goes on. A request that is none of its method's
+  calls is `403` with `destination`; a path that breaks the path rules and a
+  body that is too large, not whole or late are answered as on every other
+  path. Every other method is `503` with `not-served`, those that ask a stored
+  query, a search, a merge or a branch among them. Nothing is sent for any of
+  these refusals. The text of a `not-served` says why where the method is on
+  the adapter's list for a person: of a merge, that a session behind industry
+  merges in the browser. The method is the caller's own word, and the gateway
+  does not know whose session it is: the factory's host answers for the token.
+  The gateway keeps and logs no token and no login. The list may grow in any
+  release.
   `GET /v2/app`, which tells a factory what industry's App is and holds on
   its project, names that release from 2.3: `adapter` is an object of
   `release`, its tag, and `operations`, the sha256 of the bytes of the

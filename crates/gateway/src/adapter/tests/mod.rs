@@ -297,6 +297,8 @@ struct Seen {
     supplier_request_id: Option<String>,
     status: u16,
     cause: Option<String>,
+    port_method: Option<String>,
+    verb: Option<String>,
 }
 
 /// The adapter records once they hold `n` lines, each with its text. The
@@ -607,6 +609,8 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             supplier_request_id: None,
             status: 403,
             cause: None,
+            port_method: None,
+            verb: None,
         }
     );
     let core = Request::builder()
@@ -810,6 +814,8 @@ fn queue_line(i: usize) -> Line {
         supplier_request_id: None,
         status: 503,
         cause: None,
+        port_method: None,
+        verb: None,
     }
 }
 
@@ -3677,5 +3683,6 @@ mod public_files_laws;
 mod release_laws;
 mod rows_laws;
 mod scope_laws;
+mod session_laws;
 mod shown_laws;
 mod turned_away_laws;
