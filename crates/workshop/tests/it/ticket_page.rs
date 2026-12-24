@@ -119,12 +119,13 @@ impl Default for Fake {
         // GitHub's clock is ours, as a press's time is read against it.
         world.set_now(tehas_ports::At::new(seconds()));
         // The people signed in: jules may set marks, the teammate too, and
-        // a reader may only comment. `ghost` is signed in to the workshop,
-        // and GitHub no longer takes their token: the World holds no key.
+        // a reader may only comment. `ghost` is one whose token GitHub
+        // stops taking, once a test says so (`Server::ghost_out`).
         for (login, standing) in [
             ("jules", tehas_ports::Standing::Write),
             ("teammate", tehas_ports::Standing::Write),
             ("reader", tehas_ports::Standing::Read),
+            ("ghost", tehas_ports::Standing::Read),
         ] {
             world
                 .clone()
@@ -399,7 +400,7 @@ struct Server {
     mate: String,
     /// Signed in, and may only comment on GitHub.
     reader: String,
-    /// Signed in, with a token GitHub no longer takes.
+    /// Signed in, with a token GitHub stops taking (`Server::ghost_out`).
     ghost: String,
     /// The key the ghost's session holds, for what the World was sent.
     ghost_key: String,
@@ -422,18 +423,21 @@ async fn server_on(
     landing: &str,
     host_sites: bool,
 ) -> Server {
-    server_read(assistant, landing, host_sites, Some(true), "jules").await
+    server_read(assistant, landing, host_sites, Some(true), "jules", true).await
 }
 
 /// [`server_on`], with the factory's features read as `answer` says:
 /// whether they list `answer`, or None for a sync that has not read them;
-/// and jules written in `TEHAS_ALLOWED_LABELERS` as `labeller`.
+/// and jules written in `TEHAS_ALLOWED_LABELERS` as `labeller`. The workshop
+/// knows both factories' repositories, `private` or not, and every person
+/// here may read them.
 async fn server_read(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
     host_sites: bool,
     answer: Option<bool>,
     labeller: &str,
+    private: bool,
 ) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -467,12 +471,14 @@ async fn server_read(
     let ghost_id = auth.open_session(ghost.clone(), at).unwrap();
     app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
-    // The World knows each by the key of their own session. `ghost` is
-    // signed in to the workshop, and GitHub no longer takes their token:
-    // the World holds no key of theirs.
-    for p in [&jules, &mate, &reader] {
+    // The World knows each by the key of their own session.
+    for p in [&jules, &mate, &reader, &ghost] {
         fake.sign_in(p);
     }
+    if private {
+        fake.world().clone().private();
+    }
+    app.set_known(both_known());
     for n in [398, 399, 423, 424, 425] {
         fake.put(issue(n, &["tehas:ready"], Vec::new()));
     }
@@ -617,6 +623,12 @@ impl Server {
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
     }
 
+    /// GitHub takes the ghost's token no longer.
+    fn ghost_out(&self) {
+        let key = tehas_ports::PersonKey::new(self.ghost_key.clone());
+        self.fake.world().sign_out(&key);
+    }
+
     async fn stream(&self, session: &str, n: u64) -> Stream {
         let resp = self
             .send(
@@ -727,6 +739,7 @@ async fn a_signed_out_press_ends_the_sessions_once() {
     let s = server().await;
     let ghost = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(s.ghost_key.clone()));
     let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    s.ghost_out();
     let (status, why) = s
         .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
         .await;
@@ -844,6 +857,7 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
         false,
         Some(true),
         "JuleS",
+        true,
     )
     .await;
     s.store
@@ -1650,7 +1664,15 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
 /// them.
 #[tokio::test]
 async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
-    let s = server_read(None, "http://industry.example.org", false, None, "jules").await;
+    let s = server_read(
+        None,
+        "http://industry.example.org",
+        false,
+        None,
+        "jules",
+        true,
+    )
+    .await;
     let body = "The plan has one open point.\n\n1. Update this issue\n2. End this planning session\n\n<!-- tehas:question kind=plan issue=398 turn=1 -->";
     s.fake.put(issue(
         398,
@@ -1794,7 +1816,7 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
 #[tokio::test]
 async fn to_the_top_puts_it_first_in_priority() {
     let s = server().await;
-    let (status, _) = s.act(&s.mate, MANAGED, 399, json!({"kind": "top"})).await;
+    let (status, _) = s.act(&s.jules, MANAGED, 399, json!({"kind": "top"})).await;
     assert_eq!(status, 200);
     assert_eq!(s.store.order(MANAGED).unwrap().priority, [Pin::Issue(399)]);
     assert_eq!(s.fake.writes().len(), 1);
@@ -3751,7 +3773,7 @@ async fn a_cookie_another_name_could_set_is_not_a_host_site_s_session() {
 #[tokio::test]
 async fn a_host_site_takes_a_press_and_lends_a_read_to_no_other_origin() {
     let s = host_server().await;
-    let mine = jar(&[host_session(&s, &s.mate).await]);
+    let mine = jar(&[host_session(&s, &s.jules).await]);
     let top = json!({"kind": "top"});
     for origin in [
         Some(HTTPS_SITE_ORIGIN),
@@ -4409,6 +4431,14 @@ async fn a_press_behind_another_one_is_judged_for_itself() {
     let s = server().await;
     let top = json!({"kind": "top"});
     let (first, second) = s.press_behind(top.clone(), (&s.mate, top), true).await;
+    assert_eq!((first.0, second.0), (200, 409), "{first:?} {second:?}");
+    assert_eq!(s.fake.writes().len(), 1, "a move is not everybody's");
+
+    let s = server().await;
+    let close = json!({"kind": "close", "reason": "completed"});
+    let (first, second) = s
+        .press_behind(json!({"kind": "top"}), (&s.mate, close), true)
+        .await;
     assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 2, "two people");
@@ -4977,6 +5007,7 @@ async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
     let s = server().await;
     let ghost = format!("{COOKIE}={}", s.ghost);
     let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    s.ghost_out();
     let (status, _, body) = s
         .on(
             LANDING,
@@ -5210,4 +5241,522 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
     let js = include_str!("../../assets/milestones.js");
     assert!(js.contains("? tickets + n"), "{js}");
     assert!(!js.contains("/host/"), "{js}");
+}
+
+// --- a message on a ticket asks for the person's standing --------------------
+
+/// An image reader that counts what it was given.
+struct Looks(Arc<std::sync::atomic::AtomicU32>);
+
+impl workshop::See for Looks {
+    fn see<'a>(&'a self, _: &'a str, _: &'a [u8]) -> Fut<'a, String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok("words".to_owned()) })
+    }
+}
+
+/// Both factories, each with its repository.
+fn both_known() -> workshop_sync::Known {
+    workshop_sync::Known {
+        factories: [MANAGED.to_owned(), LABELS.to_owned()].into(),
+        repos: BTreeMap::from([
+            (MANAGED.to_owned(), "acme/acme-web".to_owned()),
+            (LABELS.to_owned(), "acme/acme-api".to_owned()),
+        ]),
+        endpoints: Vec::new(),
+    }
+}
+
+/// A server with host sites, and what a message there may leave behind.
+struct Standing {
+    s: Server,
+    model: Arc<Script>,
+    looks: Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// GitHub hides a repository from one who may not read it.
+const SHUT: tehas_ports::Outcome = tehas_ports::Outcome::NotFound;
+const SILENT: tehas_ports::Outcome = tehas_ports::Outcome::Unavailable {
+    why: tehas_ports::Passing::Timeout,
+    sent: tehas_ports::Sent::Maybe,
+};
+
+/// The repository private or public. Of a private one the code host tells
+/// the teammate nothing, and gives jules no answer; the reader may read it.
+async fn standing_server(private: bool) -> Standing {
+    let model = Script::new((0..8).map(|_| says("Read.")).collect());
+    let s = server_read(
+        Some((model.clone(), status())),
+        "https://industry.example.org",
+        true,
+        Some(true),
+        "jules",
+        private,
+    )
+    .await;
+    let looks = Arc::default();
+    s.app.keep_images(workshop::Images {
+        vision: None,
+        ocr: Box::new(Looks(Arc::clone(&looks))),
+    });
+    if private {
+        s.fake.site.tell("teammate", Some(SHUT));
+        s.fake.site.tell("jules", Some(SILENT));
+    }
+    Standing { s, model, looks }
+}
+
+impl Standing {
+    /// What a message on ticket `n` left: the reads of the ticket, the rows
+    /// of the person's chat, the turns of the assistant and the images read.
+    fn left(&self, n: u64, login: &str) -> (u32, usize, usize, u32) {
+        (
+            self.s.fake.reads(n),
+            self.s.store.chat(MANAGED, n, login).unwrap().len(),
+            self.model.seen.lock().unwrap().len(),
+            self.looks.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+}
+
+/// The three sites a ticket is served on: the site's host, its origin and
+/// the path of the ticket's API there.
+fn homes(n: u64) -> [(&'static str, &'static str, String); 3] {
+    [
+        (
+            CHAT,
+            "https://chat.example.org",
+            format!("/api/{MANAGED}/ticket/{n}"),
+        ),
+        (
+            LANDING,
+            "https://industry.example.org",
+            format!("/api/{MANAGED}/ticket/{n}"),
+        ),
+        (HOST, HOST_ORIGIN, format!("/api/ticket/{n}")),
+    ]
+}
+
+/// The cookie `session` has on `host`: the host site's by its hand-off.
+async fn cookie_on(s: &Server, host: &str, session: &str) -> String {
+    match host {
+        HOST => jar(&[host_session(s, session).await]),
+        _ => format!("{COOKIE}={session}"),
+    }
+}
+
+/// The status line and the body `s` answers a POST whose head names a body
+/// of which nothing is sent; None when it waits for that body.
+async fn head_alone(
+    s: &Server,
+    host: &str,
+    path: &str,
+    cookie: &str,
+    origin: &str,
+) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut c = TcpStream::connect(s.addr).await.unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\norigin: {origin}\r\n\
+         content-length: 64\r\n\r\n"
+    );
+    c.write_all(head.as_bytes()).await.unwrap();
+    let mut buf = vec![0; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(2), c.read(&mut buf))
+        .await
+        .ok()?
+        .unwrap();
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+/// A message on a ticket of a private repository is answered as the ticket
+/// itself is for the same person, on each site: one who may not read it, and
+/// one whose standing the code host does not say, get the answer of the GET,
+/// before the body is read; the ticket is not read, nothing is kept, the
+/// assistant is not woken and no file is read. One who may read it is
+/// answered with the ticket's page.
+#[tokio::test]
+async fn a_message_on_a_ticket_asks_for_the_persons_standing() {
+    let p = standing_server(true).await;
+    let s = &p.s;
+    let message = json!({
+        "text": "Noted.",
+        "files": [file("shot.png", b"\x89PNG\r\n\x1a\nrest")],
+    });
+    let mut wrong: Vec<String> = Vec::new();
+    for (login, session, want) in [
+        ("teammate", &s.mate, 403),
+        ("jules", &s.jules, 502),
+        ("reader", &s.reader, 200),
+    ] {
+        for (i, (host, origin, _)) in homes(0).into_iter().enumerate() {
+            // A ticket of its own on each site, so no read stands for another.
+            let n = [398, 399, 423][i];
+            let api = &homes(n)[i].2;
+            let cookie = cookie_on(s, host, session).await;
+            let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+            let who = format!("{login} on {host}");
+            let before = p.left(n, login);
+            let got = s.on(host, "GET", api, &headers, None).await;
+            assert_eq!(got.0, want, "GET, {who}: {}", got.2);
+            let say = format!("{api}/say");
+            if want != 200 {
+                assert_eq!(p.left(n, login), before, "GET, {who}");
+                match head_alone(s, host, &say, &cookie, origin).await {
+                    Some(a) if a.starts_with(&format!("HTTP/1.1 {want} ")) => {}
+                    a => wrong.push(format!("{who}: the head alone is answered {a:?}")),
+                }
+            }
+            let said = s
+                .on(host, "POST", &say, &headers, Some(message.clone()))
+                .await;
+            // Time for a turn of the assistant that was woken to show.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let after = p.left(n, login);
+            if want == 200 {
+                assert_eq!(said.0, 200, "{who}: {}", said.2);
+                assert!(after.1 >= 2, "{who}: the file and the message are kept");
+                continue;
+            }
+            if (said.0, &said.2) != (got.0, &got.2) {
+                wrong.push(format!(
+                    "{who}: the message is answered {} {}, the ticket {} {}",
+                    said.0, said.2, got.0, got.2
+                ));
+            }
+            if after != before {
+                wrong.push(format!(
+                    "{who}: reads, rows, turns, images {before:?} became {after:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A public repository's ticket takes a message of any account, as before.
+#[tokio::test]
+async fn a_message_on_a_public_ticket_is_anyones_who_signed_in() {
+    let p = standing_server(false).await;
+    // The host's ticket page is open to all once its repository is known,
+    // so the hand-off that signs in there comes before.
+    p.s.app.set_known(Default::default());
+    let host = cookie_on(&p.s, HOST, &p.s.mate).await;
+    p.s.app.set_known(both_known());
+    for (i, (at, origin, _)) in homes(0).into_iter().enumerate() {
+        let n = [398, 399, 423][i];
+        let say = format!("{}/say", homes(n)[i].2);
+        let cookie = match at {
+            HOST => host.clone(),
+            _ => cookie_on(&p.s, at, &p.s.mate).await,
+        };
+        let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+        let body = json!({"text": "Noted."});
+        let said = p.s.on(at, "POST", &say, &headers, Some(body)).await;
+        assert_eq!(said.0, 200, "{at}: {}", said.2);
+    }
+}
+
+/// While the code host does not tell of a person, their presses on a public
+/// factory are answered as its page is for them, signed in.
+#[tokio::test]
+async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
+    let p = standing_server(false).await;
+    let s = &p.s;
+    with_milestones(s);
+    s.fake.site.tell("jules", Some(SILENT));
+    let cookie = format!("{COOKIE}={}", s.jules);
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", "https://industry.example.org"),
+    ];
+    let ticket = format!("/api/{MANAGED}/ticket/398");
+    let page = s.on(LANDING, "GET", &ticket, &headers, None).await;
+    assert_eq!(page.0, 502, "{}", page.2);
+    for (press, body) in [
+        (format!("{ticket}/say"), json!({"text": "Noted."})),
+        (format!("{ticket}/act"), json!({"kind": "top"})),
+        (
+            format!("/factory/{MANAGED}/milestones"),
+            json!({"action": "patch"}),
+        ),
+    ] {
+        let got = s.on(LANDING, "POST", &press, &headers, Some(body)).await;
+        assert_eq!((got.0, &got.2), (page.0, &page.2), "{press}");
+    }
+    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+}
+
+// --- the door of a press (`App::press_gate`) ----------------------------------
+
+/// The presses the door stands before beside a message, by the site they
+/// are made on: the host, its origin, the page's own GET and the press.
+fn doors(n: u64) -> Vec<(&'static str, &'static str, String, String)> {
+    let mut all: Vec<_> = homes(n)
+        .into_iter()
+        .map(|(h, o, api)| (h, o, api.clone(), format!("{api}/act")))
+        .collect();
+    all.push((
+        LANDING,
+        "https://industry.example.org",
+        format!("/factory/{MANAGED}/milestones.json"),
+        format!("/factory/{MANAGED}/milestones"),
+    ));
+    all
+}
+
+/// The milestones of the managed factory, industry's to keep, on the site
+/// the tickets are read from.
+fn with_milestones(s: &Server) {
+    s.app.keep_milestones(
+        vec![workshop_sync::milestones::Setup {
+            factory: MANAGED.to_owned(),
+            repo: "acme/acme-web".to_owned(),
+            release: Some(settings::Release {
+                files: vec!["Cargo.toml".into()],
+                pattern: "version = \"{version}\"".into(),
+                roll: settings::Roll::Off,
+            }),
+            mode: settings::Milestones::Industry,
+            control: None,
+        }],
+        BTreeMap::from([(
+            MANAGED.to_owned(),
+            workshop_sync::milestones::Sites {
+                queue: workshop_sync::open_work::QueueSite::new(s.fake.site.site()),
+                person: Some(s.fake.site.site()),
+            },
+        )]),
+    );
+}
+
+/// Presses of these pages, each kind of them, and a body that is none.
+fn presses() -> Vec<Value> {
+    vec![
+        json!({"kind": "top"}),
+        json!({"kind": "hold", "reason": "not yet"}),
+        json!({"kind": "close", "reason": "completed"}),
+        json!({"kind": "log", "row": 1}),
+        json!({"issue": 398, "choice": "retry", "by": "jules"}),
+        json!({"action": "patch"}),
+        json!({"action": "pull", "epic": 405, "into": "next"}),
+        json!({"action": "drop", "milestone": 1}),
+        json!("no press"),
+    ]
+}
+
+/// A press by one who may not read the repository, and by one the code host
+/// does not tell of, is answered as the page is for them, whatever is
+/// pressed and whether the ticket is there or not, before the body is read.
+/// Nothing is asked of GitHub as the App, no pass is woken, and the work
+/// order stays. One who may read presses as before.
+#[tokio::test]
+async fn a_press_is_refused_as_its_page_is() {
+    let p = standing_server(true).await;
+    let s = &p.s;
+    with_milestones(s);
+    let wanted = s.app.milestones_wanted(MANAGED).unwrap();
+    let order = s.store.order(MANAGED).unwrap();
+    let ours = |s: &Server| {
+        [
+            tehas_ports::Actor::Ours(tehas_ports::Scope::Read),
+            workshop_sync::open_work::QUEUE_ACTOR,
+        ]
+        .map(|a| s.fake.world().sent_by(&a))
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    for (login, session, want) in [("teammate", &s.mate, 403), ("jules", &s.jules, 502)] {
+        // #777 is no ticket.
+        for n in [398, 777] {
+            for (host, origin, page, press) in doors(n) {
+                let cookie = cookie_on(s, host, session).await;
+                let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+                let who = format!("{login}, {host}{press}");
+                let (status, _, says) = s.on(host, "GET", &page, &headers, None).await;
+                assert_eq!(status, want, "{who}: {says}");
+                let before = (s.fake.reads(n), ours(s));
+                match head_alone(s, host, &press, &cookie, origin).await {
+                    Some(a) if a.starts_with(&format!("HTTP/1.1 {want} ")) => {}
+                    a => wrong.push(format!("{who}: the head alone is answered {a:?}")),
+                }
+                for body in presses() {
+                    let sent = Some(body.clone());
+                    let got = s.on(host, "POST", &press, &headers, sent).await;
+                    if (got.0, &got.2) != (status, &says) {
+                        wrong.push(format!("{who} {body}: {} {}", got.0, got.2));
+                    }
+                }
+                let after = (s.fake.reads(n), ours(s));
+                if after != before {
+                    wrong.push(format!("{who}: read {before:?} became {after:?}"));
+                }
+            }
+        }
+    }
+    let woken = tokio::time::timeout(Duration::from_millis(50), wanted.notified());
+    if woken.await.is_ok() {
+        wrong.push("the milestones pass was woken".to_owned());
+    }
+    if s.store.order(MANAGED).unwrap() != order {
+        wrong.push("the work order moved".to_owned());
+    }
+    if !s.fake.answers.lock().unwrap().is_empty() {
+        wrong.push("the factory was sent an answer".to_owned());
+    }
+    for w in s.fake.writes() {
+        wrong.push(format!("written: {w:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let cookie = format!("{COOKIE}={}", s.reader);
+    let headers = [
+        ("cookie", cookie.as_str()),
+        ("origin", "https://industry.example.org"),
+    ];
+    for (press, body) in [
+        (
+            format!("/api/{MANAGED}/ticket/400/act"),
+            json!({"kind": "top"}),
+        ),
+        (
+            format!("/factory/{MANAGED}/milestones"),
+            json!({"action": "patch"}),
+        ),
+    ] {
+        let got = s.on(LANDING, "POST", &press, &headers, Some(body)).await;
+        assert_eq!(got.0, 409, "{press}: {}", got.2);
+    }
+}
+
+/// The list of the managed factory's people names `names` from now on.
+fn labellers(s: &Server, names: &str) {
+    let d = dir();
+    let instance = d.path().join("instance.env");
+    std::fs::write(&instance, format!("TEHAS_ALLOWED_LABELERS=\"{names}\"\n")).unwrap();
+    s.app.read_labellers(&[workshop::web::Chatless {
+        setup: workshop_sync::ticket_chat::Setup {
+            factory: MANAGED.into(),
+            repo: String::new(),
+            tickets: settings::Tickets::Managed,
+            markers: Default::default(),
+            machine: Default::default(),
+        },
+        instance,
+    }]);
+}
+
+/// A factory whose repository the workshop does not know takes a press of
+/// the people on its own list, as its page answers them. To everybody else
+/// it is answered as one that is not there.
+#[tokio::test]
+async fn a_factory_with_no_known_repository_takes_the_presses_of_its_own_list() {
+    let p = standing_server(false).await;
+    let s = &p.s;
+    with_milestones(s);
+    s.app.set_known(workshop_sync::Known {
+        factories: [MANAGED.to_owned()].into(),
+        ..Default::default()
+    });
+    let presses = [
+        ("/api/F/ticket/398/say", json!({"text": "Noted."}), 200),
+        ("/api/F/ticket/398/act", json!({"kind": "top"}), 200),
+        // The door let it through: this project makes its own releases.
+        ("/factory/F/milestones", json!({"action": "patch"}), 409),
+    ];
+    let press = async |session: &str, f: &str, i: usize| {
+        let cookie = format!("{COOKIE}={session}");
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("origin", "https://industry.example.org"),
+        ];
+        let path = presses[i].0.replace("/F/", &format!("/{f}/"));
+        let body = Some(presses[i].1.clone());
+        let (status, _, says) = s.on(LANDING, "POST", &path, &headers, body).await;
+        (status, says)
+    };
+    let refused = async |session: &str, why: &str| {
+        for (i, p) in presses.iter().enumerate() {
+            let here = press(session, MANAGED, i).await;
+            assert_eq!(here.0, 404, "{why}, {}: {}", p.0, here.1);
+            assert_eq!(here, press(session, "acme-none", i).await, "{why}, {}", p.0);
+        }
+    };
+    refused(&s.jules, "no list").await;
+    labellers(s, "");
+    refused(&s.jules, "a list of nobody").await;
+    labellers(s, "mona JuleS");
+    refused(&s.mate, "not on the list").await;
+    assert_eq!(s.fake.reads(398), 0);
+    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+    let mut wrong = Vec::new();
+    for (i, (path, _, want)) in presses.iter().enumerate() {
+        let got = press(&s.jules, MANAGED, i).await;
+        if got.0 != *want {
+            wrong.push(format!("{path}: {} {}", got.0, got.1));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    labellers(s, "mona");
+    refused(&s.jules, "taken off the list").await;
+}
+
+/// The status of each answer to `bytes`, sent as they are on one connection
+/// whose last request asks to close it.
+async fn statuses_of(s: &Server, bytes: &str) -> Vec<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut c = TcpStream::connect(s.addr).await.unwrap();
+    c.write_all(bytes.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut out)).await;
+    read.expect("the connection closes").unwrap();
+    let out = String::from_utf8_lossy(&out).into_owned();
+    let heads = out.split("HTTP/1.1 ").skip(1);
+    heads.map(|h| h[..3].parse().unwrap()).collect()
+}
+
+/// A message as raw bytes, by `session` on the chat's site.
+fn raw_say(method: &str, path: &str, more: &str, session: &str) -> String {
+    let body = json!({"text": "Noted."}).to_string();
+    format!(
+        "{method} {path} HTTP/1.1\r\nhost: {CHAT}\r\n{more}cookie: {COOKIE}={session}\r\n\
+         origin: https://chat.example.org\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Another method, a doubled slash or a second host is no way to a press: a
+/// person who may not read has none taken, and nothing is left of it.
+#[tokio::test]
+async fn an_odd_request_is_no_press() {
+    let p = standing_server(true).await;
+    let say = format!("/api/{MANAGED}/ticket/398/say");
+    let doubled = [say.replace("/say", "//say"), format!("/{say}")];
+    let close = "connection: close\r\n";
+    let second = format!("{close}host: {LANDING}\r\n");
+    for (method, path, more) in [
+        ("PUT", &say, close),
+        ("PATCH", &say, close),
+        ("OPTIONS", &say, close),
+        ("POST", &doubled[0], close),
+        ("POST", &doubled[1], close),
+        ("POST", &say, &second),
+    ] {
+        let got = statuses_of(&p.s, &raw_say(method, path, more, &p.s.mate)).await;
+        assert!(
+            matches!(got[..], [400..=499]),
+            "{method} {path} {more}: {got:?}"
+        );
+    }
+    assert_eq!(p.left(398, "teammate"), (0, 0, 0, 0));
+}
+
+/// Two people on one connection are each asked for: the first may read, and
+/// the second is refused.
+#[tokio::test]
+async fn each_press_on_one_connection_asks_for_its_own_person() {
+    let p = standing_server(true).await;
+    let say = format!("/api/{MANAGED}/ticket/398/say");
+    let both = raw_say("POST", &say, "", &p.s.reader)
+        + &raw_say("POST", &say, "connection: close\r\n", &p.s.mate);
+    assert_eq!(statuses_of(&p.s, &both).await, [200, 403]);
+    assert_eq!(p.left(398, "teammate").1, 0);
 }

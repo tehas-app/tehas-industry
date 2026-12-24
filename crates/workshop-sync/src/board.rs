@@ -522,6 +522,10 @@ pub const SLOTS: usize = 6;
 /// The days the token panel draws, counted back from an answer's moment.
 pub const USAGE_DAYS: i64 = 30;
 
+/// Who a person's local work is told of to somebody who may not read its
+/// factory.
+pub const OTHERS: &str = "others";
+
 /// Which model holds which colour. Kept between reads and restarts: a
 /// colour follows its model, not its rank.
 pub type Book = [Option<String>; SLOTS];
@@ -571,6 +575,31 @@ impl Usage {
     /// The answer as the gate printed it.
     pub fn answer(&self) -> &Answer {
         &self.answer
+    }
+
+    /// The answer for somebody who may read the factories `may` takes: the
+    /// local work of a person on another factory is [`OTHERS`]'. Every total
+    /// stays, as a total names nobody.
+    pub fn naming(&self, may: impl Fn(&str) -> bool) -> Usage {
+        let mut a = self.answer.clone();
+        let hide = |factory: &str, person: &mut String| {
+            if !may(factory) && !person.is_empty() && person != wire::NO_PERSON {
+                OTHERS.clone_into(person);
+            }
+        };
+        for r in a.in_flight.iter_mut().flatten() {
+            hide(&r.factory, &mut r.person);
+        }
+        for r in a.last_5m.iter_mut().chain(&mut a.last_60m) {
+            hide(&r.factory, &mut r.person);
+        }
+        for r in a.minutes.iter_mut().chain(&mut a.hours).chain(&mut a.days) {
+            hide(&r.factory, &mut r.person);
+        }
+        Usage {
+            at: self.at,
+            answer: a,
+        }
     }
 
     /// The answer as one factory may see it: the rows of `factory` only, and

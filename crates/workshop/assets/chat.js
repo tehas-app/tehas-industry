@@ -21,6 +21,9 @@ import { events, readFactories, readWaits, viewerId } from "./industry-chat.wire
 
 export const Chat = (() => {
   const { el } = Kit;
+  // Said while the workshop does not know yet what the person may read.
+  const ASKING = "Industry is still finding out which factories you may read. What is missing comes by itself.";
+  const NONE = "There is no chat here that you may read.";
   const ISLANDS = ["industry-chat-bar", "industry-chat-talk", "industry-chat-queue"];
 
   // Resolves when every island in `root` has drawn.
@@ -82,6 +85,12 @@ export const Chat = (() => {
       ),
     );
 
+    // Whether the workshop is still finding out what the person may read.
+    let asking = false;
+    // The factories as last read: what the store is set to shows in it only
+    // after the page's next turn.
+    let listed = [];
+
     // Opens tab `name`, at line `seq` when one is given. A tab the person
     // opens adds an address to the history (`push`); an open the address
     // itself asked for (the first one at boot, back or forward, a pasted
@@ -105,6 +114,7 @@ export const Chat = (() => {
         // A host that takes no path keeps the tab open all the same.
       }
       actions.opened(name, seq);
+      if (asking) actions.note(ASKING);
       // A linked line is read from a little before it, however old it is.
       const from = seq ? "&after=" + Math.max(0, seq - Talk.CONTEXT - 1) : "&tail=" + Talk.SHOWN_MAX;
       follow(...events(me, name, from));
@@ -121,11 +131,20 @@ export const Chat = (() => {
       if (rows && keep === state.current) actions.waits(rows);
     });
 
+    // The list as it was read. What was listed stays while the workshop is
+    // finding out again: a tab does not go for the length of a question.
+    function take(got) {
+      const had = got.asking ? listed.filter((f) => !got.list.some((g) => g.name === f.name)) : [];
+      listed = [...got.list, ...had];
+      if (had.length) listed.sort((a, b) => (a.name < b.name ? -1 : 1));
+      actions.factories(listed);
+    }
+
     async function refreshDots() {
       try {
         const keep = state.current;
-        const list = await readFactories(env, me);
-        if (keep === state.current) actions.factories(list);
+        const got = await readFactories(env, me);
+        if (keep === state.current) take(got);
       } catch (_) {
         // The dots wait for the next read.
       }
@@ -133,45 +152,69 @@ export const Chat = (() => {
 
     const ready = (async () => {
       const drawn = mounted(root);
-      let factories;
+      let got;
       try {
-        factories = await readFactories(env, me);
+        got = await readFactories(env, me);
       } catch (e) {
         actions.note("The factories could not be read. Reload the page to try again.");
         await drawn;
         return;
       }
-      actions.factories(factories);
-      if (factories.length === 0) {
-        actions.note("No factory has a chat.");
-        await drawn;
-        return;
-      }
-      const names = factories.map((f) => f.name);
+      take(got);
+      asking = got.asking;
+      // The address first: a path under /chat/ names the tab to open
+      // (the shell's own spelling for a tab, spec 5's table).
       const linked = Talk.target(env.location.hash);
+      const named = tabOfPath(env.location.pathname);
       let kept = null;
       try {
         kept = env.local.getItem("tab");
       } catch (_) {
         kept = null;
       }
-      // The address first: a path under /chat/ names the tab to open
-      // (the shell's own spelling for a tab, spec 5's table).
-      const named = tabOfPath(env.location.pathname);
-      if (names.includes(linked.name)) open(linked.name, linked.seq);
-      else if (names.includes(named)) open(named);
-      else open(names.includes(kept) ? kept : names[0]);
+      const names = () => listed.map((f) => f.name);
+      // The tab opened because the one the address names was not there.
+      let instead = null;
+      const openFirst = () => {
+        const all = names();
+        if (all.includes(linked.name)) open(linked.name, linked.seq);
+        else if (all.includes(named)) open(named);
+        else {
+          instead = all.includes(kept) ? kept : all[0];
+          open(instead);
+        }
+      };
+      // While something is not known the list is read again, first soon and
+      // then as often as the dots.
+      const lookAgain = async () => {
+        try {
+          const now = await readFactories(env, me);
+          asking = now.asking;
+          take(now);
+          if (!asking) actions.unnote(ASKING);
+          const all = names();
+          const wanted = [linked.name, named].some((n) => n && n !== instead && all.includes(n));
+          if (all.length > 0 && (state.current === null || (state.current === instead && wanted))) openFirst();
+          else if (!all.length && !asking) actions.note(NONE);
+        } catch (_) {
+          // The next look reads it.
+        }
+        if (asking) env.later(lookAgain, 30000);
+      };
+      if (listed.length > 0) openFirst();
+      else actions.note(asking ? ASKING : NONE);
+      if (asking) env.later(lookAgain, 3000);
       env.every(refreshDots, 30000);
       // The address owns the tab the other way too: back and forward walk
       // the tabs the bar pushed (spec 5's table, #2285's trail).
       window.addEventListener("popstate", () => {
         const name = tabOfPath(env.location.pathname);
-        if (names.includes(name) && name !== state.current) open(name);
+        if (names().includes(name) && name !== state.current) open(name);
       });
       // A link to a line of this page, followed or pasted in the address bar.
       env.onHash(() => {
         const t = Talk.target(env.location.hash);
-        if (!names.includes(t.name)) return;
+        if (!names().includes(t.name)) return;
         if (t.name === state.current && t.seq !== null && shows(state, t.seq)) {
           actions.mark(t.seq);
           return;

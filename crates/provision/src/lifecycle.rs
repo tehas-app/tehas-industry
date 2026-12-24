@@ -1696,7 +1696,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 None => {
                     let at = settings::factory_file(name);
                     return Err(Stop::Settings(format!(
-                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert and adapter_client_key out of {at} and the upgrade will keep it on the key of the adapter's app; nothing was changed: no bump, no drain, no archive, no push"
+                        "{name}: this release does not move a running factory to the gateway; take adapter_client_cert, adapter_client_key and adapter_spki out of {at} and the upgrade will keep it on the key of the adapter's app; nothing was changed: no bump, no drain, no archive, no push"
                     )));
                 }
             }

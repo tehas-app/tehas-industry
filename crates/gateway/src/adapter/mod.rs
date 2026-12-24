@@ -23,7 +23,13 @@
 //! that shows a key the last read did not see reads it again before it is
 //! refused; a pin that is gone between the reads ends the connections it
 //! stands for, and a file that does not read keeps the old rows and says
-//! so. A pin the settings and the file both claim stops the start.
+//! so. The settings' pins are read again when that file is another one,
+//! and root writes it anew with every pull: a pin that is added to
+//! `adapter_spki` or taken out of it counts from then on, with no restart.
+//! The listener looks for that every few seconds too, with no connection
+//! ([`tls::look`]). Settings that cannot be read keep the pins they gave
+//! last and are read again after a pause. A pin the
+//! settings and the file both claim stops the start.
 //! A row speaks version 2 alone, and it is given no raw token but the
 //! host's own `read`, the settings repository's files reads and, on the
 //! host, those of a repository whose files the settings have it read now
@@ -184,6 +190,8 @@ const ROWS_PER_ROW_MAX: usize = 16;
 /// two rooms' number together, so a flood cannot eat the host and the
 /// rooms are what bind a served connection.
 const DOOR_MAX: usize = CONNECTIONS_MAX + ROWS_MAX;
+// The model listener leaves the descriptors of this many free.
+const _: () = assert!(DOOR_MAX == gateway::proxy::ADAPTER_DOOR);
 // The listener's reading function and certificate pair, from their one
 // place in the settings crate's view: the host reads the same words, and
 // neither the gateway nor the host keeps a second table of defaults.
@@ -231,10 +239,11 @@ pub(crate) struct Setup {
     /// The settings repository, `owner/name`: its rows may mint the files
     /// reads. None where its checkout names none.
     settings_repo: Option<String>,
-    /// The settings folder, which says while the gateway runs which projects
-    /// the workshop's rows are served for, and of which repositories the
-    /// host's rows may mint the files reads too ([`shown`]). None gives
-    /// neither.
+    /// The settings folder, which says while the gateway runs which pins the
+    /// factories have ([`tls::LivePins`]), which projects the workshop's rows
+    /// are served for, and of which repositories the host's rows may mint
+    /// the files reads too ([`shown`]). None keeps the pins of the start and
+    /// gives neither of the two.
     settings_at: Option<PathBuf>,
 }
 
@@ -324,22 +333,7 @@ impl Setup {
             (Some(_), None) => Some(MISSING_KEY),
             _ => None,
         };
-        let mut pins = Pins::new();
-        let mut by_factory = BTreeMap::new();
-        for f in settings.factories.values() {
-            let bound = Bound {
-                factory: f.name.clone(),
-                repo: f.repo.clone(),
-                origins: f.adapter_origins.clone(),
-                own_app: f.app.is_some(),
-                row: false,
-                workshop: false,
-            };
-            by_factory.insert(f.name.clone(), bound.clone());
-            for pin in &f.adapter_spki {
-                pins.insert(*pin, bound.clone());
-            }
-        }
+        let (pins, by_factory) = tls::given_by(settings);
         Ok(Setup {
             listen,
             cert,
@@ -366,7 +360,8 @@ impl Setup {
     /// said with its path: a pin two places claim stops the start.
     pub(crate) fn ready(self, records: &Path) -> Result<Ready, String> {
         let (chain, key) = tls::read_identity(&self.cert, &self.key)?;
-        let live = Arc::new(LivePins::new(self.pins, self.by_factory, self.rows)?);
+        let live = LivePins::new(self.pins, self.by_factory, self.rows)?;
+        let live = Arc::new(live.with_settings(self.settings_at.clone()));
         let config = tls::server_config(chain, key, Arc::clone(&live))?;
         if records.file_name().is_some_and(|n| n == RECORDS) {
             return Err(format!(
@@ -500,6 +495,7 @@ async fn serve_with(
 ) -> Result<(), String> {
     let acceptor = TlsAcceptor::from(Arc::clone(&ready.tls));
     let limits = Arc::new(Limits::new());
+    tokio::spawn(tls::look(Arc::clone(&ready.live)));
     loop {
         if writer.as_ref().is_some_and(|w| w.is_finished()) {
             return Err("adapter records writer stopped".to_owned());
@@ -718,10 +714,11 @@ async fn connection(
         }
     };
     let raw_hash = first.raw_hash;
-    // A pin that left the rows between the handshake and here ends the
-    // connection it stands for: nothing is forwarded and nothing answered.
+    // A pin that left the rows or the settings between the handshake and
+    // here, or stands for another now, ends the connection: nothing is
+    // forwarded and nothing answered.
     live.refresh();
-    if !live.stands(&pin) {
+    if live.bound(&pin).as_ref() != Some(&bound) {
         return;
     }
     let bound = Arc::new(bound);

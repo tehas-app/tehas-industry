@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use queue::milestone::{Version, history, next_name, title};
-use tehas_ports::fake::{ChangeSpec, FakeSite, Fault, Faulty, Op};
+use tehas_ports::fake::{ChangeSpec, FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
-    At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, TargetEdit,
+    AccountKind, At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, Standing,
+    TargetEdit,
 };
 use testing::TestDir;
 use workshop_sync::milestones::{
@@ -99,6 +100,11 @@ fn the_three() -> (String, String, String) {
 /// pass.
 fn project() -> Repo {
     let r = Repo::new();
+    fill(&r);
+    r
+}
+
+fn fill(r: &Repo) {
     r.world.set_now(At::new(900));
     let (current, next, backlog) = the_three();
     r.file("Cargo.toml", "[workspace.package]\nversion = \"0.9.2\"\n");
@@ -110,7 +116,6 @@ fn project() -> Repo {
     r.ticket(7, "fix: a crash", Some(1), Some(CloseReason::Done));
     r.ticket(50, "In the next", Some(2), Some(CloseReason::Done));
     r.epic(40, "An epic", None, &[41, 42]);
-    r
 }
 
 /// The bump pull request a press opened, the newest.
@@ -3004,7 +3009,7 @@ async fn release_is_refused_and_the_bump_closed_when_a_ticket_came_in_since() {
     let got = released(&r, &rolling(), &s, Kind::Minor).await;
     assert_eq!(
         got,
-        Err(Refused::Conflict(
+        Err(Refused::Closed(
             "0.10 gained a ticket since the bump was prepared. The bump is closed.".into()
         ))
     );
@@ -3024,6 +3029,143 @@ async fn release_is_refused_and_the_bump_closed_when_a_ticket_came_in_since() {
         s.releases("acme-web").unwrap().pending.unwrap().holds,
         vec![50, 51, 60]
     );
+}
+
+/// Reads the project and may not write to it.
+const CAROL: &str = "carol";
+
+fn with_a_reader(r: &Repo) {
+    let world = r.world.clone();
+    world
+        .with_account(CAROL, AccountKind::Person, Standing::Read)
+        .person(key(CAROL).as_str(), CAROL);
+}
+
+/// `got` is the refusal of a person who may not write to the repository.
+#[track_caller]
+fn may_not(got: Result<impl std::fmt::Debug, Refused>) {
+    let got = format!("{got:?}");
+    let said = "Your account cannot merge in this repository.";
+    assert!(got.starts_with("Err") && got.contains(said), "{got}");
+}
+
+/// Whoever may not write to the repository closes no bump by a press: it
+/// stays open and prepared, also one that somebody who may write would have
+/// closed.
+#[tokio::test]
+async fn a_bump_stays_as_it_is_for_a_person_who_may_not_write() {
+    let d = dir("reader-bump");
+    let s = store(&d);
+    let r = finished();
+    with_a_reader(&r);
+    keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
+    r.ticket(60, "feat: late", Some(2), None);
+    let prepared = s.releases("acme-web").unwrap().pending;
+    assert!(prepared.as_ref().is_some_and(|p| p.auto));
+    let wrote = r.wrote();
+    let got = release_bump(&r.sites(), &rolling(), &s, key(CAROL), Kind::Minor).await;
+    assert_eq!(r.wrote(), wrote);
+    assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
+    may_not(got);
+}
+
+/// Whether the person may write is asked before the press keeps others from
+/// theirs: it is the answer also while another press is being handled.
+#[tokio::test]
+async fn a_release_press_asks_first_whether_the_person_may_write() {
+    let d = dir("reader-first");
+    let s = store(&d);
+    let r = finished();
+    with_a_reader(&r);
+    let _another = s.pressing("acme-web").unwrap();
+    let (sites, at) = (r.sites(), setup(true));
+    for what in [&Press::Patch, &Press::Release] {
+        may_not(press(&sites, &at, &s, CAROL, key(CAROL), what, 900).await);
+    }
+    for kind in [Kind::Minor, Kind::Patch] {
+        may_not(release_bump(&sites, &at, &s, key(CAROL), kind).await);
+    }
+    assert_eq!(r.wrote(), []);
+}
+
+/// The finished project behind a site whose word on a standing is `fault`.
+fn finished_with(fault: Fault) -> Repo {
+    let standing = Op::Identity(IdentityOp::Standing);
+    let site = |w: &World| Faulty::new(FakeSite::new(w)).on(standing, fault);
+    let r = Repo::of(World::new(), |w| Arc::new(site(w)));
+    fill(&r);
+    r.ticket(51, "feat: part 51", Some(2), Some(CloseReason::Done));
+    r
+}
+
+/// A standing that does not read is the code host's to judge by what the
+/// person writes: they prepare and merge as ever, and nothing is written as
+/// the factory for their press.
+#[tokio::test]
+async fn a_standing_that_does_not_read_leaves_the_press_to_the_person_s_own_writes() {
+    let d = dir("standing-unread");
+    let s = store(&d);
+    let r = finished_with(Fault::Malformed);
+    let at = setup(true);
+    pressed(&r, &at, &s, &Press::Release, 900).await.unwrap();
+    released(&r, &at, &s, Kind::Minor).await.unwrap();
+    assert!(r.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
+    let wrote = r.world.wrote();
+    assert!(wrote.iter().all(|w| w.by.kind == AccountKind::Person));
+
+    let d = dir("standing-unread-gained");
+    let s = store(&d);
+    let r = finished_with(Fault::Malformed);
+    keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
+    r.ticket(60, "feat: late", Some(2), None);
+    let (wrote, prepared) = (r.wrote(), s.releases("acme-web").unwrap().pending);
+    assert!(prepared.is_some());
+    let got = released(&r, &rolling(), &s, Kind::Minor).await;
+    let said = "0.10 gained a ticket since the bump was prepared. Ask someone who may write to \
+                the repository to release it.";
+    assert_eq!(got, Err(Refused::Conflict(said.into())));
+    assert_eq!(r.wrote(), wrote);
+    assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
+}
+
+/// Where the code host does not say whether the person may write, the press
+/// is refused as failed, and nothing is done. That the factory's own sign-in
+/// is refused is no word on the person's.
+#[tokio::test]
+async fn a_release_press_does_nothing_while_the_standing_is_not_known() {
+    for fault in [Fault::Timeout, Fault::Unreachable, Fault::SignedOut] {
+        let d = dir("standing-silent");
+        let s = store(&d);
+        let r = finished_with(fault);
+        keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
+        r.ticket(60, "feat: late", Some(2), None);
+        let (wrote, prepared) = (r.wrote(), s.releases("acme-web").unwrap().pending);
+        assert!(prepared.is_some());
+        let got = released(&r, &rolling(), &s, Kind::Minor).await;
+        assert!(
+            matches!(
+                got,
+                Err(Refused::Unasked {
+                    signed_out: false,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+        let got = pressed(&r, &rolling(), &s, &Press::Patch, 1100).await;
+        assert!(
+            matches!(
+                got,
+                Err(Refused::Unasked {
+                    signed_out: false,
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
+        assert_eq!(r.wrote(), wrote);
+        assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
+    }
 }
 
 #[tokio::test]

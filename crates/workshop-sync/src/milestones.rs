@@ -714,6 +714,26 @@ pub enum Refused {
     /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut`):
     /// their sessions end, 401. What was said is for the log.
     SignedOut(String),
+    /// Refused as a conflict is, and the prepared bump was closed: 409.
+    Closed(String),
+    /// Whether the person may write to the repository could not be found out,
+    /// and nothing was done: 502. `signed_out` when their sign-in ended, which
+    /// ends their sessions: 401.
+    Unasked { why: String, signed_out: bool },
+}
+
+/// Whether a press that came to `done` may leave something for the next pass
+/// to see: one that was refused leaves nothing.
+pub fn wants_a_pass<T>(done: &Result<T, Refused>) -> bool {
+    !matches!(done, Err(Refused::Conflict(_) | Refused::Unasked { .. }))
+}
+
+/// The question whether the person may write failed on `f`.
+fn unasked(f: Failed) -> Refused {
+    Refused::Unasked {
+        signed_out: f.outcome == Some(tehas_ports::Outcome::SignedOut),
+        why: f.said,
+    }
 }
 
 /// A store's failure, or GitHub's in our words.
@@ -1224,13 +1244,13 @@ async fn roll_forward(
         .await
         {
             Ok(p) => prepared = Some(p),
-            Err(Refused::Conflict(why)) => checked.push(Checked {
+            Err(Refused::Conflict(why) | Refused::Closed(why)) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
                 why,
             }),
-            Err(Refused::Failed(e) | Refused::SignedOut(e)) => checked.push(Checked {
+            Err(Refused::Failed(e) | Refused::SignedOut(e) | Refused::Unasked { why: e, .. }) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
                 at: now,
@@ -1561,6 +1581,9 @@ pub async fn press(
     now: i64,
 ) -> Result<Pressed, Refused> {
     let gh = &Reach::press(sites);
+    if matches!(what, Press::Patch | Press::Release) {
+        writer(gh, &person).await?;
+    }
     let as_person = By::Person(person);
     if setup.mode != settings::Milestones::Industry {
         return Err(conflict("a person keeps this factory's milestones by hand"));
@@ -2062,9 +2085,25 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
     }
 }
 
+/// What a release press says to a person who may not write to the
+/// repository.
+pub const MAY_NOT_WRITE: &str = "Your account cannot merge in this repository.";
+
+/// Asks whether the person of `key` may write to the repository, and refuses
+/// the press where they may not. A release press asks it before it reads
+/// anything else or keeps other presses waiting. False where the answer does
+/// not read: the press then writes as the person alone, and nothing as the
+/// factory.
+async fn writer(gh: &Reach, key: &PersonKey) -> Result<bool, Refused> {
+    match gh.may_write(key).await.map_err(unasked)? {
+        Some(false) => Err(conflict(MAY_NOT_WRITE)),
+        may => Ok(may.is_some()),
+    }
+}
+
 /// The sentence a Release press refused for a ticket that came into the
-/// release after its bump was prepared.
-pub fn gained_said(version: &str, n: usize) -> String {
+/// release after its bump was prepared, the bump closed or not.
+pub fn gained_said(version: &str, n: usize, closed: bool) -> String {
     let short =
         Version::parse(version).map_or_else(|| version.to_owned(), |v| short(v.milestone()));
     let what = if n == 1 {
@@ -2072,7 +2111,11 @@ pub fn gained_said(version: &str, n: usize) -> String {
     } else {
         format!("{n} tickets")
     };
-    format!("{short} gained {what} since the bump was prepared. The bump is closed.")
+    let then = match closed {
+        true => "The bump is closed.",
+        false => "Ask someone who may write to the repository to release it.",
+    };
+    format!("{short} gained {what} since the bump was prepared. {then}")
 }
 
 /// What a release press merged.
@@ -2100,6 +2143,7 @@ pub async fn release_bump(
     kind: Kind,
 ) -> Result<Released, Refused> {
     let gh = &Reach::press(sites);
+    let may_write = writer(gh, &person).await?;
     let _pressing = store.pressing(&setup.factory).ok_or_else(|| {
         conflict("Another release press is being handled. Try again in a minute.")
     })?;
@@ -2125,6 +2169,9 @@ pub async fn release_bump(
         let all = gh.milestones().await.map_err(failed)?;
         let more = gained(gh, &all, &p).await.map_err(failed)?;
         if !more.is_empty() {
+            if !may_write {
+                return Err(conflict(gained_said(&p.version, more.len(), false)));
+            }
             gh.close(p.pull).await.map_err(failed)?;
             store
                 .update_releases(&setup.factory, |r| {
@@ -2134,7 +2181,7 @@ pub async fn release_bump(
                     Ok(())
                 })
                 .map_err(failed)?;
-            return Err(conflict(gained_said(&p.version, more.len())));
+            return Err(Refused::Closed(gained_said(&p.version, more.len(), true)));
         }
     }
     // Checks that do not read refuse the merge: the gate fails closed.

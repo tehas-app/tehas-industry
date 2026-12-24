@@ -269,6 +269,19 @@ pub struct Kept {
     adding: tokio::sync::Mutex<()>,
 }
 
+#[cfg(test)]
+impl Kept {
+    /// What GitHub said of each person and each repository, `secs` older.
+    pub(crate) fn age(&self, secs: i64) {
+        for (at, _) in self.who.lock().unwrap().values_mut() {
+            *at -= secs;
+        }
+        for (at, _) in self.public.lock().unwrap().values_mut() {
+            *at -= secs;
+        }
+    }
+}
+
 /// What a request is served with.
 pub struct Env<'a> {
     pub kept: &'a Kept,
@@ -425,6 +438,23 @@ fn refused(o: &Outcome, what: &str) -> Reply {
     }
 }
 
+/// What an outcome of a call `what` made as the App means to the person: the
+/// App's sign-in is not theirs, so no such outcome ends their sessions, and
+/// one GitHub no longer takes leaves the question open, as an outage does.
+fn app_refused(o: &Outcome, what: &str) -> Reply {
+    match o {
+        Outcome::SignedOut => fail(
+            502,
+            &format!(
+                "{} was asked to {what}: {}",
+                entry::label(),
+                outcome_clause(o, Speaker::Operator)
+            ),
+        ),
+        o => refused(o, what),
+    }
+}
+
 /// What GitHub says the person may do with the repository, kept five
 /// minutes: the repository's facts and the person's account as the person,
 /// then their standing as the App. A repository GitHub hides from them is
@@ -454,16 +484,17 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
             .me()?
             .id
             .ok_or(Outcome::Unread(Unread::Malformed))?;
-        let rank = match h.identity(&READER)?.standing(&id) {
-            Ok(r) => r,
-            Err(Outcome::NotFound) => Rank::None,
-            Err(o) => return Err(o),
-        };
+        // The App's own answer, kept apart from the person's above.
+        let rank = h.identity(&READER).and_then(|mut i| match i.standing(&id) {
+            Err(Outcome::NotFound) => Ok(Rank::None),
+            r => r,
+        });
         Ok(Some((facts, id, rank)))
     })
     .await;
     let s = match got {
-        Ok(Some((facts, id, rank))) => Standing {
+        Ok(Some((_, _, Err(o)))) => return Err(app_refused(&o, "read the repository")),
+        Ok(Some((facts, id, Ok(rank)))) => Standing {
             can_read: true,
             can_file: facts.tracker_on && !facts.archived,
             private: !facts.public,
@@ -524,10 +555,10 @@ async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
             return Err(match what {
                 Ok(Item::Change(_)) => fail(404, "that is a pull request, not an issue"),
                 Ok(_) | Err(Outcome::NotFound) => refused(&Outcome::NotFound, "read the issue"),
-                Err(o) => refused(&o, "read the issue"),
+                Err(o) => app_refused(&o, "read the issue"),
             });
         }
-        Err(o) => return Err(refused(&o, "read the issue")),
+        Err(o) => return Err(app_refused(&o, "read the issue")),
     };
     Ok(seen_of(&item))
 }
@@ -898,7 +929,7 @@ async fn found(
         )
     })
     .await
-    .map_err(|o| refused(&o, "look for the issue"))?;
+    .map_err(|o| app_refused(&o, "look for the issue"))?;
     let first = body.lines().next().unwrap_or("");
     let others = env
         .store

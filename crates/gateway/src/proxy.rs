@@ -10,6 +10,7 @@
 //! list of each server that answers, cut to the models it takes, so a
 //! factory that checks its models are offered sees every one of them.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -57,6 +59,21 @@ pub const CONNECT: Duration = Duration::from_secs(5);
 /// bounded: a long stream is not the gateway's problem.
 pub const HEAD: Duration = Duration::from_secs(30);
 
+/// The connections to one model server that are kept idle for the next call.
+/// One in use is never closed for it: a connection past this many idle is
+/// closed when its call ends.
+const IDLE_MAX: usize = 32;
+/// The most connections at the adapter listener's door, which the process
+/// serves beside the pools.
+pub const ADAPTER_DOOR: usize = 112;
+/// The descriptors the adapter listener needs: its door's connections, the
+/// one to a supplier that each may have, and as many that stand idle.
+const ADAPTER_DESCRIPTORS: usize = 3 * ADAPTER_DOOR;
+/// The descriptors of the rest: the records, the gaps and the live file,
+/// the rows and the settings when they are read again, the names asked of
+/// the resolver, the two listeners and the runtime's own.
+const FILE_DESCRIPTORS: usize = 48;
+
 /// The answer's body. axum's own: the route table below answers with
 /// it, and what the gateway wraps for the caller passes through it
 /// unchanged.
@@ -79,15 +96,28 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
+        Gateway::with_resolver(config, records, live, &net::Resolver::system())
+    }
+
+    /// The same, with the model servers' names found by `resolver`.
+    pub fn with_resolver(
+        config: Config,
+        records: mpsc::UnboundedSender<Record>,
+        live: InFlight,
+        resolver: &net::Resolver,
+    ) -> Arc<Self> {
         let tuning = net::Tuning {
             connect_timeout: Some(CONNECT),
             ..net::Tuning::default()
         };
         // A server's token goes over plain http only to a local address:
         // the connector holds that rule, whatever the pool file says.
-        let client = Client::builder(TokioExecutor::new()).build(net::https_tuned(&tuning));
+        let client = Client::builder(TokioExecutor::new())
+            .pool_max_idle_per_host(IDLE_MAX)
+            .build(net::Https::new(resolver.clone(), &tuning));
         let keyless = Client::builder(TokioExecutor::new())
-            .build(net::Https::keyless(net::Resolver::system(), &tuning));
+            .pool_max_idle_per_host(IDLE_MAX)
+            .build(net::Https::keyless(resolver.clone(), &tuning));
         Arc::new(Gateway {
             config,
             client,
@@ -107,41 +137,63 @@ impl Gateway {
         }
     }
 
-    /// Answer connections on `listener` for ever. The route table is the
-    /// server now (#2091): its own accept loop and HTTP/1 serving, and the
-    /// arms' answers are the whole replies. A connection the caller dropped
-    /// is not the gateway's error, and an accept error is not its death:
-    /// the serving's own loop sleeps and accepts again inside itself, as
-    /// the hand-written loop did. `axum::serve` is handed no shutdown and
-    /// its run answers never: the serving does not return to be handed a
-    /// fresh socket. What ends the serving is the socket never reaching
-    /// that loop: each step that hands it over names itself in the error
-    /// and the command says it and exits failed. The command keeps the
-    /// never-happening return as a guard: a serving that ever does return
-    /// is said like a stopped one and exits failed too (#2182, #2191).
+    /// Answer connections on `listener` for ever, within the limits of
+    /// [`net::serve`]. The route table is the server (#2091): the arms'
+    /// answers are the whole replies. A connection the caller dropped is not
+    /// the gateway's error, and an accept error is not its death. The
+    /// command keeps a return as a guard: a serving that ever does return is
+    /// said like a stopped one and exits failed (#2182, #2191).
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<(), String> {
-        let socket = listener
-            .into_std()
-            .map_err(|e| format!("socket hand-off: {e}"))?;
-        socket
-            .set_nonblocking(true)
-            .map_err(|e| format!("nonblocking mode: {e}"))?;
-        let table = static_router(Arc::clone(&self));
-        let next = TcpListener::from_std(socket).map_err(|e| format!("socket take-back: {e}"))?;
-        axum::serve(next, table.into_make_service())
-            .await
-            .map_err(|e| format!("serving stopped: {e}"))
+        let limits = net::Limits::of(
+            "gateway",
+            net::MODEL_MOST,
+            net::MODEL_EACH,
+            kept(self.model_servers()),
+            past_a_limit(),
+        );
+        let table = static_router(self);
+        net::serve(listener, limits, |_| {
+            TowerToHyperService::new(table.clone())
+        })
+        .await;
+        Ok(())
     }
+
+    /// The model servers the pools name, each counted once for each client
+    /// that keeps idle connections to it.
+    fn model_servers(&self) -> usize {
+        let servers: BTreeSet<(&str, bool)> = self
+            .config
+            .pools
+            .values()
+            .flat_map(|p| &p.servers)
+            .map(|s| (s.url.as_str(), s.token.is_some()))
+            .collect();
+        servers.len()
+    }
+}
+
+/// What a caller past the listener's limits reads, the one error shape: no
+/// route has read its request yet.
+fn past_a_limit() -> Arc<str> {
+    let said = site::problem_text(StatusCode::SERVICE_UNAVAILABLE, net::TOO_MANY);
+    net::refusal(site::PROBLEM_JSON, &said)
+}
+
+/// The descriptors the process needs beside the model listener's
+/// connections and those to a model server that each of them may have:
+/// the adapter listener's, the files', and the connections to `servers`
+/// model servers that stand idle.
+fn kept(servers: usize) -> usize {
+    ADAPTER_DESCRIPTORS + FILE_DESCRIPTORS + net::REFUSALS_MOST + IDLE_MAX * servers
 }
 
 /// The route table (#2091). A shape, not a parse: the handler keeps
 /// [`split`] as the one owner of what a pool path is and of the refusal
 /// words. A method no arm has answers the same refusal, never a 405:
-/// the arms take any method, as `handle` always did. The serving takes
-/// the connection's upgrade road, but no arm answers an upgrade ask, and
-/// hyper hands a connection to an upgrade only when an answer is a `101`,
-/// which no arm sends: the ask gets the refusal its request gets anyway
-/// (#2182, pinned in `tests/it/proxy.rs`).
+/// the arms take any method, as `handle` always did. The serving hands no
+/// connection to an upgrade and no arm answers an ask for one: it gets the
+/// answer its request gets anyway (#2182, pinned in `tests/it/proxy.rs`).
 fn static_router(gw: Arc<Gateway>) -> Router {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
@@ -513,6 +565,25 @@ fn refuse_problem(status: StatusCode, kind: &str, title: &str) -> Response<Out> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unit's descriptors hold the model listener's most beside what is
+    /// kept, with up to 99 model servers. With more of them the connections
+    /// are fewer and what is kept is not.
+    #[test]
+    fn the_units_descriptors_hold_every_connection_and_what_is_kept() {
+        let unit = include_str!("../../../deploy/system/industry-gateway.service");
+        let has: usize = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("LimitNOFILE="))
+            .and_then(|n| n.parse().ok())
+            .expect("the unit names its descriptors");
+        let most = |has: usize, servers| (has - kept(servers)) / 3;
+        assert!(most(has, 99) >= net::MODEL_MOST, "{}", most(has, 99));
+        assert!(most(has, 100) < net::MODEL_MOST, "{}", most(has, 100));
+        assert_eq!(most(DEFAULT, 2), 189, "a host with an older unit");
+    }
+    /// What systemd gives a unit that names no number.
+    const DEFAULT: usize = 1024;
 
     fn server(token: Option<&str>) -> Server {
         Server {

@@ -49,6 +49,9 @@ const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 const UNREAD_CONSOLE: &str = "The console could not be read.";
 /// How long one read of the factory for the console may take.
 const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// What a move says to a person the factory takes no work from.
+const MAY_NOT_MOVE: &str = "Only the people this factory takes work from may change the order of \
+     its work. Ask someone who may assign work here.";
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
@@ -517,6 +520,16 @@ impl App {
         json_answer(StatusCode::OK, &v)
     }
 
+    /// Whether `person` may move `f`'s work, in its order or between its
+    /// releases: one the factory takes work from, as on the queue's own page.
+    /// Asked before a word of the move is read.
+    fn may_move(&self, f: &str, person: &auth::Person) -> Result<(), Box<Response<Out>>> {
+        if self.allowed(f, &person.login) {
+            return Ok(());
+        }
+        Err(refuse(StatusCode::FORBIDDEN, MAY_NOT_MOVE))
+    }
+
     /// `POST .../queue`: a move in the work order as the person, as a drag on
     /// the queue makes it, named by their login.
     async fn obeya_move<B>(&self, f: &str, person: &auth::Person, req: Request<B>) -> Response<Out>
@@ -524,6 +537,9 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if let Err(r) = self.may_move(f, person) {
+            return *r;
+        }
         let Some(tab) = self.board.tabs.get(f) else {
             return not_found();
         };
@@ -748,7 +764,10 @@ impl App {
 
     /// The milestones pass of `f` reads the releases again, and every
     /// stream of the factory is told to.
-    fn release_pressed(&self, f: &str) {
+    fn release_pressed<T>(&self, f: &str, done: &Result<T, Refused>) {
+        if !workshop_sync::milestones::wants_a_pass(done) {
+            return;
+        }
         if let Some(w) = self.milestones_wanted(f) {
             w.notify_one();
         }
@@ -849,7 +868,7 @@ impl App {
                 now(),
             )
             .await;
-            app.release_pressed(&name);
+            app.release_pressed(&name, &done);
             done
         })
         .await;
@@ -866,12 +885,18 @@ impl App {
                 }),
             ),
             Ok(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Nothing was prepared."),
-            Err(Refused::Conflict(why)) => {
+            Err(Refused::Conflict(why)) if why == workshop_sync::milestones::MAY_NOT_WRITE => {
+                error(StatusCode::CONFLICT, &why)
+            }
+            Err(Refused::Conflict(why) | Refused::Closed(why)) => {
                 eprintln!("industry-workshop: {f}: prepare refused: {why}");
                 error(StatusCode::CONFLICT, PREPARE_REFUSED)
             }
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
+            Err(Refused::Unasked { why, signed_out }) => {
+                self.release_failed(f, person, &why, signed_out)
+            }
         }
     }
 
@@ -908,7 +933,7 @@ impl App {
         let done = to_its_end(async move {
             let done =
                 workshop_sync::milestones::release_bump(&gh, &setup, &app.store, key, kind).await;
-            app.release_pressed(&name);
+            app.release_pressed(&name, &done);
             done
         })
         .await;
@@ -922,9 +947,12 @@ impl App {
                     "pull": { "number": r.pull, "url": r.url },
                 }),
             ),
-            Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
+            Err(Refused::Conflict(why) | Refused::Closed(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
+            Err(Refused::Unasked { why, signed_out }) => {
+                self.release_failed(f, person, &why, signed_out)
+            }
         }
     }
 
@@ -978,7 +1006,10 @@ impl App {
                         signed_out = true;
                         why
                     }
-                    Refused::Conflict(why) | Refused::Failed(why) => why,
+                    Refused::Conflict(why)
+                    | Refused::Closed(why)
+                    | Refused::Failed(why)
+                    | Refused::Unasked { why, .. } => why,
                 };
                 eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
                 failed = Some(format!("#{} could not be moved: {why}", w.issue));
@@ -1053,6 +1084,9 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if let Err(r) = self.may_move(f, person) {
+            return *r;
+        }
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -1109,6 +1143,9 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
+        if let Err(r) = self.may_move(f, person) {
+            return *r;
+        }
         let asked = match object(req).await {
             Ok(v) => v,
             Err(r) => return *r,
@@ -2090,7 +2127,12 @@ impl App {
                     auth.end_login(&person.login);
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
                 }
-                Err(Refused::Conflict(why) | Refused::Failed(why)) => {
+                Err(
+                    Refused::Conflict(why)
+                    | Refused::Closed(why)
+                    | Refused::Failed(why)
+                    | Refused::Unasked { why, .. },
+                ) => {
                     eprintln!("industry-workshop: {f}: #{n}: {why}");
                     let mark = match marked {
                         true => "",
@@ -2324,7 +2366,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
+        let mut r = Response::new(axum::body::Body::new(Sse(rx, None)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,

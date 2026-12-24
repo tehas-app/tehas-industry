@@ -30,6 +30,8 @@ wire = { path = "../wire" }
 
 [dev-dependencies]
 testing = { path = "../testing" }
+# A paused clock for the relay's times.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

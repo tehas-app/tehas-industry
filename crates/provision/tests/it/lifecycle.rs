@@ -10432,9 +10432,10 @@ async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keep
         u.e
     );
     assert!(
-        u.e.contains("adapter_client_cert")
-            && u.e.contains("adapter_client_key")
-            && u.e.contains("key of the adapter's app"),
+        u.e.contains(
+            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
+             factories/a/factory.toml"
+        ) && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -10590,9 +10591,10 @@ async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_
         u.e
     );
     assert!(
-        u.e.contains("adapter_client_cert")
-            && u.e.contains("adapter_client_key")
-            && u.e.contains("key of the adapter's app"),
+        u.e.contains(
+            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
+             factories/a/factory.toml"
+        ) && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -10697,14 +10699,14 @@ fn naming(tag: &str, pair: &[&str]) -> Dirs {
 }
 
 /// The refusal of the pair at the 2.1 release `to`: a setting's 78 that says
-/// what cannot run, the two settings to take out and where, and the first
+/// what cannot run, the three settings to take out and where, and the first
 /// release that can, with nothing touched.
 fn refuses_the_pair(u: &Crossing, to: &str, case: &str) {
     assert_eq!(u.code, 78, "{case}: {}", u.e);
     for part in [
         "a: ",
         &format!("tehas {to} cannot run behind the gateway"),
-        "adapter_client_cert and adapter_client_key out of factories/a/factory.toml",
+        "adapter_client_cert, adapter_client_key and adapter_spki out of factories/a/factory.toml",
         "v2.2.0 or later",
     ] {
         assert!(u.e.contains(part), "{case}: no {part:?} in {}", u.e);

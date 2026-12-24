@@ -71,12 +71,16 @@ export async function post(current, path, body) {
   }
 }
 
-/** The factories that have a chat. Throws when they cannot be read. */
+/**
+ * The factories that have a chat and that the person may read, and whether
+ * the workshop is still finding out about some (202). Throws when they
+ * cannot be read.
+ */
 export async function readFactories(env, me) {
   const r = await env.fetch("/api/factories", { headers: { "X-Viewer": me } });
-  if (r.status !== 200) throw new Error("the factories could not be read");
+  if (r.status !== 200 && r.status !== 202) throw new Error("the factories could not be read");
   const list = await r.json();
-  return Array.isArray(list) ? list : [];
+  return { list: Array.isArray(list) ? list : [], asking: r.status === 202 };
 }
 
 /** What waits, as the server holds it, or null when it cannot be read. */

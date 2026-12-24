@@ -38,13 +38,16 @@ pub fn json(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
     reply(status, "application/json", v.to_string())
 }
 
+/// The content type of the one error shape.
+pub const PROBLEM_JSON: &str = "application/problem+json";
+
 /// `v` as a reply of `status`: an answer as `application/json`, a refusal
 /// (a status of 400 or more) as `application/problem+json`, the one error
 /// shape, its body a [`Problem`].
 pub fn answer(status: StatusCode, v: &impl Serialize) -> Response<Full<Bytes>> {
     let text = serde_json::to_string(v).unwrap_or_default();
     if status.is_client_error() || status.is_server_error() {
-        reply(status, "application/problem+json", text)
+        reply(status, PROBLEM_JSON, text)
     } else {
         reply(status, "application/json", text)
     }
@@ -76,6 +79,12 @@ pub struct Problem {
     /// The members of the refusal's own, as the millwright's `ask`.
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
+}
+
+/// The text of [`problem`]'s body, its kind the status's own ([`kind_of`]),
+/// for a server that refuses before it reads a request.
+pub fn problem_text(status: StatusCode, title: &str) -> String {
+    serde_json::to_string(&problem_body(status, kind_of(status), title, &())).unwrap_or_default()
 }
 
 /// [`problem`]'s body, with the members of `extra` (an object; anything

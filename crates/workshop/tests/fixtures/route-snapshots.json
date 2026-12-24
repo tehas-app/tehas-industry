@@ -603,7 +603,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=14791>"
+  "body": "<html title=example.org len=13521>"
  },
  {
   "name": "usage.json",
@@ -2178,7 +2178,7 @@
  },
  {
   "name": "obeya f POST queue",
-  "status": 400,
+  "status": 403,
   "headers": [
    [
     "content-type",
@@ -2193,7 +2193,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the people this factory takes work from may change the order of its work. Ask someone who may assign work here.\",\"status\":403}"
  },
  {
   "name": "obeya f GET releases",
@@ -2292,7 +2292,7 @@
  },
  {
   "name": "obeya f POST releases/apply",
-  "status": 400,
+  "status": 403,
   "headers": [
    [
     "content-type",
@@ -2307,11 +2307,11 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press names no plan.\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the people this factory takes work from may change the order of its work. Ask someone who may assign work here.\",\"status\":403}"
  },
  {
   "name": "obeya f POST releases/move",
-  "status": 400,
+  "status": 403,
   "headers": [
    [
     "content-type",
@@ -2326,7 +2326,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press needs a ticket and a release to move it to.\",\"status\":400}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the people this factory takes work from may change the order of its work. Ask someone who may assign work here.\",\"status\":403}"
  },
  {
   "name": "obeya f GET ticket/1",

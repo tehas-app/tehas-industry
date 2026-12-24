@@ -394,6 +394,29 @@ pub fn workshop_held(l: &Layout, why: &str) -> Option<String> {
     })
 }
 
+/// What `doctor` says of client files that no `factory.toml` names: a line
+/// for each folder ([`super::adapter::unnamed_pairs`]). None is a fault, and
+/// none is industry's to clear away.
+fn unnamed_pairs(l: &Layout, s: &Settings, say: &mut impl FnMut(&str)) {
+    match super::adapter::unnamed_pairs(l, Some(s)) {
+        Ok(folders) => folders.iter().for_each(|(factory, at)| {
+            say(&format!(
+                "{factory}: {at} holds files, and no adapter_client_cert of the settings names a \
+                 certificate for {factory}. Industry does not use them and never removes them. \
+                 They are yours, or a pair that a release from v2.2.0-alpha.5 up to v2.2.1, \
+                 or a candidate of v2.2.2, made; \
+                 those also made a new certificate from a key of yours, so the certificate does \
+                 not tell whose the key is. If you never put a key there, remove the folder with \
+                 sudo rm -r {at}; if you did, keep the key somewhere else first",
+                at = at.display()
+            ));
+        }),
+        Err(e) => say(&format!(
+            "whether client files stand there that no setting names is not known: {e}"
+        )),
+    }
+}
+
 /// Whether the gateway's file holds a row of the workshop.
 fn workshop_row(l: &Layout) -> bool {
     let workshop = settings::view::Place::Workshop.word();
@@ -584,6 +607,7 @@ pub fn doctor<R: HostRunner>(
 ) -> Result<(), Vec<String>> {
     extra_milestones(r, s, say);
     doubts(r, l, s, say);
+    unnamed_pairs(l, s, say);
     check(r, l, s, LastRun::Fails, say)
 }
 

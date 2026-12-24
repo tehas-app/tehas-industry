@@ -498,13 +498,13 @@ fn factory_row(
 
 fn pool_panel(
     p: &Pool,
+    running: u64,
     known: &Known,
     chat: &[String],
     domain: Option<&str>,
     obeya: Option<&ObeyaLinks>,
 ) -> String {
     let factories = &p.factories;
-    let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
     let ceiling = p.ceiling;
     let rows: String = factories
         .iter()
@@ -743,6 +743,8 @@ pub struct Landing {
     pub now: i64,
     /// The host the page was asked for, which the links are built from.
     pub domain: Option<String>,
+    /// What the person who reads the page may read.
+    pub reading: Reading,
     pub usage: String,
     pub activity: String,
     pub achievements: String,
@@ -754,6 +756,23 @@ pub struct Landing {
     pub shell: Option<Shell>,
 }
 
+/// What the landing page says of the factories it is drawn for beside their
+/// panels. By default they are all that there are.
+#[derive(Default)]
+pub struct Reading {
+    /// The cycles each pool runs, also those of factories left out.
+    pub running: BTreeMap<String, u64>,
+    /// Whether there are factories and the person may read none of them.
+    pub none: bool,
+    /// Whether something of the person's rights is not known yet.
+    pub asking: bool,
+}
+
+/// What the page says while a right is not known. It never says of which
+/// factory, or of how many.
+pub const ASKING: &str = "Industry is still finding out which factories you may read. \
+                          What is missing comes by itself.";
+
 /// Where Obeya is, `[annex.obeya] url`, and the factories it is on for.
 pub struct ObeyaLinks {
     pub origin: String,
@@ -762,6 +781,13 @@ pub struct ObeyaLinks {
 
 pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Landing) -> String {
     let mut body = String::new();
+    if opts.reading.asking {
+        // The page's script looks again while this stands (landing.js).
+        let _ = writeln!(
+            body,
+            "<p class=\"lede\" id=\"asking\" role=\"status\">{ASKING}</p>"
+        );
+    }
     if let Some(at) = status.map(|s| s.at) {
         let _ = writeln!(
             body,
@@ -778,12 +804,16 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
         ),
         Some(s) => {
             let pools = &s.pools;
-            if pools.is_empty() {
+            if opts.reading.none && !opts.reading.asking {
+                body.push_str("<p class=\"lede\">No factory here that you may read.</p>\n");
+            } else if pools.is_empty() && !opts.reading.asking {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
+                let kept = opts.reading.running.get(&p.name).copied();
                 body.push_str(&pool_panel(
                     p,
+                    kept.unwrap_or_else(|| p.running()),
                     known,
                     chat,
                     opts.domain.as_deref(),

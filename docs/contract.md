@@ -390,6 +390,16 @@ nothing (under `/api/`, or a `.json` file) answers the problem `There is
 nothing here by that name.` with kind `not-found`; a page's 404 and a
 host that names no site keep their plain `Not found.`.
 
+**Who may move and release.** Under `/annex/obeya/f/<f>/`, `POST queue`,
+`POST releases/move` and `POST releases/apply` are of the people the factory
+takes work from, `TEHAS_ALLOWED_LABELERS` in its `instance.env`. Anybody else
+who may read the repository gets 403 `forbidden`, `Only the people this
+factory takes work from may change the order of its work. Ask someone who may
+assign work here.`, before the body is read. `POST releases/prepare` and
+`POST releases/release` are of the people who may write to the repository.
+Anybody else gets 409 `conflict`, `Your account cannot merge in this
+repository.`; a release that is not prepared yet is said first.
+
 **The stream's events.** From 2.0.0 the stream of `/annex/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
 about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
@@ -620,6 +630,20 @@ samples are what pins it: `samples.rs` answers with a fake server's status
 and fails when a relayed sample's differs from it, which is the gateway
 making one up.
 
+The model listener, the workshop's web server and the sessions' relay serve
+within limits, whose numbers are the constants of `crates/net/src/listen.rs`
+and internal: how many connections are open at once, for the model listener
+also how many from one address, 30 s for the head of a connection's first
+request, and 150 s from the end of an answer to the end of the next request's
+head, so a connection kept open with no request is closed after that. An
+answer under way has no time limit while its reader takes it; a connection
+whose reader takes too little of a waiting answer for minutes is closed. A
+caller past a limit reads a `503` as `application/problem+json` with `type`,
+`title` and `status` and a `retry-after`, before any route (from the relay as
+plain text, as its other refusals), or finds its connection closed with no
+answer when many are refused at once. In both cases nothing of its request
+was read as a call: it may send the same request again.
+
 ## What is internal
 
 Internal names may change in any release. Each ships in the same release as
@@ -774,7 +798,13 @@ generator's `NOT_PUBLIC` as building.
   and `adapter_cert_key` in industry.toml and `adapter_spki` and
   `[[adapter_origins]]` in factory.toml, its `/v1/<class>/<host><path>`
   routes and the core-only routes, its headers and statuses, and its
-  `adapter.jsonl` records. It takes mutual TLS alone, on a socket of its
+  `adapter.jsonl` records. It looks for a settings pull that ended well at each
+  connection and every five seconds, and reads the factories' settings again
+  after one, so a changed `adapter_spki` counts with no restart. Settings that
+  cannot be read keep the pins that were read last, and are read again every
+  ten seconds. While the rows file cannot be read or looked at, its rows stay
+  as they were read last, a pin that left the settings goes and a new one
+  waits. It takes mutual TLS alone, on a socket of its
   own apart from the pool listener, and gates every request. The `none`
   and `person` classes forward, to the origins of the plugin's entry, each
   request on a row of that entry. A factory whose settings write the interim
@@ -1139,9 +1169,9 @@ generator's `NOT_PUBLIC` as building.
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
   every release the machine may run on, before anything of the machine
-  is touched: the tag `factory.toml` names, the target it is given, the
-  newest release a plain upgrade moves to, and the release the machine
-  runs now, each before the bump; every check comes before the drain,
+  is touched: the tag `factory.toml` names, unless that tag itself refuses
+  the pair, the target it is given, the newest release a plain upgrade
+  moves to, and the release the machine runs now, each before the bump; every check comes before the drain,
   the archive, the pushes and `tehas update`. On the path, `factory
   create` and `factory upgrade` read and check each file before anything
   is touched, and stop with `78`, naming the setting and the path and never
@@ -1431,7 +1461,8 @@ generator's `NOT_PUBLIC` as building.
   module scripts are CORS fetches; never with credentials, and never on a
   refusal) and a `frame-ancestors` of the landing and factory sites; no
   session is read there and no cookie set, and
-  anything else is a `404`. Each file is also served under a version
+  anything else is a `404`, or a `503` with `Retry-After` while too many
+  of the site's files are under way. Each file is also served under a version
   (#2582), `GET /_v/<version>/plugin/<name>/<path>`, the factory's
   scheme (tehas-app/tehas-factory#4617): the version is the first 16
   hex digits of the plugin's package digest in that set, so it changes

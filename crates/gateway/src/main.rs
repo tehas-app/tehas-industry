@@ -332,10 +332,9 @@ async fn main() -> ExitCode {
 /// stopped, or ever returned names its step and exits failed.
 fn serve_exit(answer: Result<(), String>) -> ExitCode {
     match answer {
-        // The never-happens guard (#2191): `axum::serve` is handed no
-        // shutdown and its run answers never, so a serving that ever
-        // returns has stopped answering without an error to name. It is
-        // said like a stopped one and fails closed.
+        // The never-happens guard (#2191): the accept loop has no end, so
+        // a serving that ever returns has stopped answering without an
+        // error to name. It is said like a stopped one and fails closed.
         Ok(()) => serve_stopped("serving returned"),
         Err(why) => serve_stopped(&why),
     }
@@ -405,8 +404,8 @@ mod tests {
     }
 
     /// A serving that ever returns has stopped answering without an
-    /// error to name: `axum::serve` is handed no shutdown and its run
-    /// answers never, so a return is never a success story (#2191).
+    /// error to name: the accept loop has no end, so a return is never a
+    /// success story (#2191).
     #[test]
     fn a_serving_that_returns_exits_failed() {
         assert_eq!(serve_exit(Ok(())), ExitCode::FAILURE);

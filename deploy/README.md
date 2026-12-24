@@ -1108,6 +1108,28 @@ runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
 
+The gateway keeps up to 1536 connections open at once, 384 of them from one
+address: a factory's machine, the workshop's container, or the host itself,
+which is where the calls of every person with a key come from. That is room
+for the 64 cycles a factory may have, with six streams each. The unit asks for
+the descriptors this needs with `LimitNOFILE=8192`. With a lower limit it
+takes fewer connections, and half of them at most for one address: about 190
+and 95 with two model servers at systemd's default of 1024, which a gateway
+started by hand or by an older unit has. A factory with more than about 23
+cycles of four streams then has calls refused, so give such a gateway more
+descriptors. It never takes fewer than 16. When it takes fewer than 1536, it
+says so once at its start, with both numbers and the descriptors it has.
+
+The workshop's web server keeps up to 384 connections open in the same way,
+and its unit asks for `LimitNOFILE=2048`. `incus exec workshop -- journalctl
+-u industry-workshop` says when it takes fewer.
+
+A caller past a limit reads a 503, or finds its connection closed with no
+answer, and may send its request again; `journalctl -u industry-gateway` names
+the address, at most once a minute. A connection kept open with no request for
+150 seconds is closed. So is one whose caller does not read its answer, after
+a few minutes.
+
 A product whose gates need a tool the sandbox image lacks puts it in
 `factories/<project>/sandbox.Dockerfile`, which tehas builds on top of its
 image (tehas `host/docs/new-project.md`). `create` and `upgrade` push it into
@@ -1129,9 +1151,10 @@ the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
 factory's release tehas v2.2.0 or later, the first that runs on it in
 the machine industry makes,
-and the factory's `factory.toml` naming its client pair; a host whose
-factories run an older tehas keeps them on the App key path, and so does
-every factory that names neither part of the pair, then and after it)
+and the factory's `factory.toml` naming its client pair; a
+factory on tehas 2.0 stays on the App key path, one on 2.1 that names the
+pair is refused, and every factory that names neither part of the pair
+keeps the App key, then and after it)
 reaches the gateway's
 adapter listener with mutual TLS, and needs a client certificate and its
 key. The operator makes them and keeps them on the industry host; industry
@@ -1402,47 +1425,130 @@ upstream it goes with the direct word and the factory's repository, and
 it carries no pin, client file or upstream line of the path with it.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki` beside
-the old one (at most two), wait for the settings pull, and run `sudo systemctl
-restart industry-gateway`, since the gateway reads these pins only when it
-starts. Then point the two settings at the new files, which belong to
-`industry`, the key with mode 600, wait for the pull, push the factory again,
-drop the old pin, wait for the pull, and restart the gateway once more. To push
-it, run `sudo industry factory upgrade <project>` when its tag moves. At the tag
-it runs an upgrade pushes nothing once its install is on record as done, so
-drain it, run `sudo industry factory create <project>`, then undrain it.
-Industry does not push the files again on its own when they change.
+the old one (at most two) and wait for the settings pull. Then point the two
+settings at the new files, which belong to `industry`, the key with mode 600,
+wait for the pull, push the factory again, and drop the old pin. The gateway
+takes a changed `adapter_spki` a few seconds after each pull that ends well,
+with no restart. While it cannot read the settings it keeps the pins it read
+last and tries again every ten seconds; `journalctl -u industry-gateway` says
+so once, with the reason, and once more when it is over. To push the factory,
+run `sudo industry factory upgrade <project>` when its tag moves. At the tag it
+runs an upgrade pushes nothing once its install is on record as done, so drain
+it, wait until no cycle runs, run `sudo industry factory create <project>`, then
+undrain it. Industry does not push the files again on its own when they change.
 
 ### Taking a factory off the gateway
 
-A factory leaves the gateway for the app's key in this order. If all three
-settings of step 2 are out already and the two files still lie in the folder,
-do step 4 first, then steps 1, 3 and 5.
+A factory leaves the gateway for the app's key in this order. Its three
+settings are `adapter_client_cert`, `adapter_client_key` and `adapter_spki`.
 
-1. Move `client.pem` and `client.key` out of
-   `/etc/industry/upstream/<project>/` to a safe place. Files left there count
-   as industry's own once the settings no longer name them: industry can
-   replace the certificate, and it deletes the whole folder, the key with it,
-   at the first settings pull after the factory's tag goes below v2.2.0, or
-   after the factory leaves the settings or gets an app of its own.
-2. Take `adapter_client_cert`, `adapter_client_key` and `adapter_spki` out of
-   its `factory.toml`, all three in one commit. With `adapter_spki` left
-   behind, every settings pull fails with `a pin stands in one place`.
-3. Wait for two settings pulls that end well. One comes every five minutes:
-   `journalctl -u industry-pull`.
-4. Bring the factory onto the app's key. When its tag moves, `sudo industry
+1. Take `adapter_client_cert` and `adapter_client_key` out of its
+   `factory.toml`, commit that, and wait for a settings pull that ends well.
+   One comes every five minutes: `journalctl -u industry-pull`. Leave
+   `adapter_spki` for step 3: until step 2 is done the factory still reaches
+   the code host with that key.
+2. Bring the factory onto the app's key. When its tag moves, `sudo industry
    factory upgrade <project>` does it. At the tag it runs, an upgrade does
    nothing once its install is on record as done: drain it with `sudo industry
    factory drain <project>`, wait until no cycle runs, run `sudo industry
    factory create <project>`, and undrain it with `sudo industry factory
    undrain <project>`. Do not leave out the drain: create does not always stop
    for a factory at work.
-5. Run `sudo systemctl restart industry-gateway`. The gateway reads the pins
-   of the settings only when it starts, so this takes the old key out of use.
-   `sudo industry upgrade` restarts it too. A factory still behind the gateway
-   with the old key cannot reach the code host from then on, so do step 4
-   before either.
+3. Take `adapter_spki` out too and wait for one more pull that ends well. A few
+   seconds later the gateway no longer takes the old key for a new request. A
+   request that it forwarded already runs to its end. Look at `journalctl -u
+   industry-gateway`: where its last line on the settings says that the
+   factories' pins stay, the gateway could not read them. See "The gateway
+   cannot read the settings" below.
+
+To be sure at once that the old key is out, do this in this order:
+
+1. See that the settings are right and that a pull ended well: `systemctl
+   status industry-pull.service` shows no failure. This has to print nothing:
+
+   ```
+   sudo grep -rn <old pin> /var/lib/industry/settings/factories /etc/industry/adapter/rows.json
+   ```
+
+2. Run `sudo systemctl restart industry-gateway`. The gateway reads the
+   settings when it starts. The restart ends the requests that are open. Do not
+   do it while the settings do not load: the gateway then does not start, and
+   every factory and every model call waits until they do.
+3. The command's own result does not say whether the gateway started. Look for
+   a new line `adapter listener: <name> on <address>` in `journalctl -u
+   industry-gateway`.
+4. Whoever still has the old pair can prove it:
+
+   ```
+   sudo curl -k --cert <old client.pem> --key <old client.key> https://<that address>/
+   ```
+
+   `access denied` says that the key is out. Any HTTP status says that it is
+   still taken. No connection proves nothing.
+
+A factory that does not run behind the gateway yet has nothing to lose: take
+all three out in one commit.
+
+To see which factory goes through the gateway, read
+`/var/lib/industry/state/gateway/adapter.jsonl`. The gateway writes a line there
+for each request, with the time and the project in `factory`. A factory with no
+new line while it works does not go through the gateway.
+
+If all three are out already and the factory was neither upgraded nor created
+since, it still goes through the gateway. Do step 2 before you upgrade industry
+to v2.2.2 or later: that upgrade cuts the factory off from the code host. It
+says so once it has, and step 2 then brings the factory back.
+
+The two files stay in `/etc/industry/upstream/<project>/`. Industry never
+changes or deletes a file there; `sudo industry doctor` names each folder no
+setting names. Remove the files yourself when you need them no more. Before
+you take the host back to a release before v2.2.2, move them to a safe place:
+an older release can replace or delete them. While they stay there and
+`adapter_spki` is still named, each settings pull of that release fails.
+`sudo industry upgrade` names the folders and the command.
 
 To keep a factory behind the gateway, change its key instead, as above.
+
+### The gateway cannot read the settings
+
+The gateway reads the settings as the user `industry`. That user has to be able
+to read each file and folder of the checkout, and the certificates that
+`industry.toml` names in `adapter_cert` and `adapter_cert_next`. Root can close
+one of them, for example by a `sudo git` in the checkout or a copy made with
+umask 077. Root still reads the settings then, but the gateway does not, and a
+key you took out of them is still taken.
+
+You see it in two places. `industry-pull.service` fails at each run, since its
+last step reads the settings as `industry` too: `journalctl -u industry-pull`
+names the file. `journalctl -u industry-gateway` says once that the factories'
+pins stay, with the reason.
+
+It takes root on the host to mend it. These list what `industry` cannot read.
+Run them from `/`, since `find` also needs to read the folder it starts in:
+
+```
+cd /
+sudo -u industry test -x /var/lib/industry/settings || echo "industry cannot get to the checkout"
+sudo -u industry find /var/lib/industry/settings ! -readable
+```
+
+Where `industry` cannot get to the checkout, a folder above it may be closed:
+`namei -l /var/lib/industry/settings` shows the owner and mode of each. Open
+that folder first. The `chown` below does not reach it.
+
+Then give the checkout back with `sudo chown -R industry:industry
+/var/lib/industry/settings`, and where a file is still listed, let its owner
+read it with `chmod u+r` (`u+rx` for a folder). Try a certificate outside the
+checkout with `sudo -u industry cat <file> > /dev/null`. The gateway reads the
+settings again within some fifteen seconds and says so. If you cannot mend it
+now, do not restart the gateway: it does not start on settings it cannot read.
+
+The gateway also looks into `/etc/industry/adapter`. Each settings pull sets
+that folder back to root's, mode 0755, and touches no file in it. A key you
+keep there needs a mode of its own that closes it. Where the gateway cannot
+look into the folder, for example because `/etc/industry` above it is closed,
+its journal says that the rows file cannot be looked at. Until it can, a key
+that left the settings is refused and a new one waits.
 
 ## Upgrading Incus
 
@@ -2240,7 +2346,12 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
    needs a sign-in and read access to that repository. What is not a
-   page of one repository stays behind the sign-in. The sign-in needs two
+   page of one repository stays behind the sign-in. The landing page, its
+   usage and the chat's list show a person the factories whose repository
+   they may read; the names of all factories stand in the menu for whoever is
+   signed in. The pages of a factory whose repository the workshop does not
+   know, one that `[workshop] factories` does not name, answer the people on
+   its `TEHAS_ALLOWED_LABELERS`. The sign-in needs two
    callback URLs on the App: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
@@ -2525,7 +2636,9 @@ own `models.json` that points straight at a server has no rows.
 
 The page is for the tailnet only. It follows the factory's repository: a page
 of a public repository answers without a sign-in, and a page of a private one
-needs a sign-in and read access to that repository. No page of the site
+needs a sign-in and read access to that repository. The page of a factory
+that `[workshop] factories` does not name needs a sign-in too, and answers the
+people on that factory's `TEHAS_ALLOWED_LABELERS`. No page of the site
 may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
@@ -2701,7 +2814,8 @@ Running the command again replaces the key. Every call needs a key: being on
 the tailnet is not enough.
 
 What they use shows on the landing page and on the project's page, said apart
-as local work. It counts against no budget, the factory's or the pool's. With
+as local work. On the landing page the person is named to those who may read
+the repository of the factory the work was on. It counts against no budget, the factory's or the pool's. With
 `[workshop] url`, the landing page lists the endpoints and their models, at the bottom.
 
 `industry doctor` says when a person has no key yet, when a

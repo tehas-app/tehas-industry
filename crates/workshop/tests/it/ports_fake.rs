@@ -38,6 +38,9 @@ struct Shared {
     next: Mutex<Option<(u64, std::sync::mpsc::Receiver<()>)>>,
     /// The id a test gave a comment, by the World's id of it.
     names: Mutex<BTreeMap<String, String>>,
+    /// What the code host answers each person here, by login, when they ask
+    /// for the repository; a person not here is answered by the World.
+    told: Mutex<BTreeMap<String, tehas_ports::Outcome>>,
 }
 
 /// A site over a World whose board counts each ticket's reads, and makes
@@ -63,6 +66,16 @@ impl Counted {
                 )))
             },
         ));
+        let s = Arc::clone(&shared);
+        hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+            if matches!(by, Actor::Person(_)) && !s.told.lock().unwrap().is_empty() {
+                let login = site.identity(by, c)?.me()?.login;
+                if let Some(o) = s.told.lock().unwrap().get(login.as_str()) {
+                    return Err(o.clone());
+                }
+            }
+            site.code_host(by, c)
+        }));
         Counted {
             world: world.clone(),
             pass: Arc::new(crate::ports_forward::PassSite::with(
@@ -80,6 +93,16 @@ impl Counted {
     /// This site as the workshop holds it.
     pub fn site(&self) -> Arc<dyn Site> {
         self.pass.clone()
+    }
+
+    /// From now on the code host answers `login` with `o` when they ask for
+    /// the repository; None: as the World does.
+    pub fn tell(&self, login: &str, o: Option<tehas_ports::Outcome>) {
+        let mut told = self.shared.told.lock().unwrap();
+        match o {
+            Some(o) => told.insert(login.to_owned(), o),
+            None => told.remove(login),
+        };
     }
 
     /// How many times ticket `n` was read.

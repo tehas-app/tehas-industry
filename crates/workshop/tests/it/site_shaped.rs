@@ -43,6 +43,9 @@ pub struct State {
     /// While it holds one, the next read of tickets for a page, which the
     /// look for a lost filing is, is answered with it.
     pub fail_look: Mutex<Option<Outcome>>,
+    /// While it holds one, the next read of the board for a page is answered
+    /// with it.
+    pub fail_board: Mutex<Option<Outcome>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
     /// GitHub's address of the project, `https://github.example/<repo>`.
@@ -86,6 +89,7 @@ impl Shaped {
             lose_file: Mutex::default(),
             key_file: AtomicBool::new(false),
             fail_look: Mutex::default(),
+            fail_board: Mutex::default(),
             debug: Mutex::default(),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
@@ -122,6 +126,11 @@ impl Shaped {
         {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if c == port_site::callers::WORKSHOP_PAGE
+                    && let Some(o) = state.fail_board.lock().unwrap().take()
+                {
+                    return Err(o);
+                }
                 let inner = site.board(by, c)?;
                 if c != port_site::callers::WORKSHOP_REPORT {
                     return Ok(inner);

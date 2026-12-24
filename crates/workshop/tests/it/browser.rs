@@ -9,6 +9,11 @@ fn the_chat_page_passes_in_a_browser() {
 }
 
 #[test]
+fn the_landing_page_passes_in_a_browser() {
+    run_page("crates/workshop/assets/landing.test.html", 1280, 800);
+}
+
+#[test]
 fn the_ticket_page_passes_at_a_phones_width() {
     let Some(v) = run_page("crates/workshop/assets/ticket.test.html", 390, 844) else {
         return;

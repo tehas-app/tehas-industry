@@ -153,11 +153,11 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
     out.push(dir(
         "the adapter's certificates",
         &crate::adapter::etc(l),
-        "root",
-        "0755",
+        provision::ROWS_FOLDER.0,
+        &format!("{:04o}", provision::ROWS_FOLDER.1),
     ));
     out.push(dir(
-        "the factories' client pairs",
+        "the folder of the operator's client files",
         &crate::adapter::upstream_base(l),
         "root",
         "0755",
