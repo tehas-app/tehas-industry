@@ -73,7 +73,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   any instance file is, and a value it refuses stops the
                   create with its reason; a release without the feature
                   settings-rules is refused, and so is a tag older than
-                  tehas v1.0.0, with 78. What
+                  tehas v1.0.0 or than the release the factory
+                  runs, with 78. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's

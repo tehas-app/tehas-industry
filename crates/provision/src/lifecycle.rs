@@ -1150,12 +1150,14 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// ([`create::refuse_pair`]), and an adapter upstream the push must write and
 /// cannot ([`create::upstream_push`]). The install stops on the last too,
 /// before anything is asked or touched, but as a failure, exit 1: this
-/// check makes it the 78 of a setting. The plugins that are on for the
-/// factory, and its own lines for them, are held to what its release takes
-/// after that ([`crate::plugin_pins::hold`]), so that nobody drains a
-/// factory for a create that is then refused. A create that will restart the
-/// manager of the factory's user under a factory that is not drained stops
-/// next, before the machine is touched ([`restart_takes_a_drain`]).
+/// check makes it the 78 of a setting. A tag that is older than the release
+/// the factory runs is refused next ([`refuse_going_back`]). The plugins that
+/// are on for the factory, and its own lines for them, are held to what its
+/// release takes after that ([`crate::plugin_pins::hold`]), so that nobody
+/// drains a factory for a create that is then refused. A create that will
+/// restart the manager of the factory's user under a factory that is not
+/// drained stops next, before the machine is touched
+/// ([`restart_takes_a_drain`]).
 /// Everything else that stops the create is [`Stop::Failed`].
 pub async fn create_factory<R: Runner, B: Backend>(
     runner: &R,
@@ -1175,6 +1177,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::refuse_pair(f, &words, &f.tag).map_err(Stop::Settings)?;
         create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
+        refuse_going_back(runner, backend, settings, f).await?;
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
@@ -1242,6 +1245,18 @@ fn drained_since_the_start<R: Runner>(
     ))
 }
 
+/// Whether the factory on the machine `m` says that it runs `tag`, asked from
+/// within a create as [`limit_on`] asks. No answer is a no.
+pub(crate) fn runs_on<R: Runner>(runner: &R, m: &create::Machine<'_>, tag: &str) -> bool {
+    let Ok(ids) = ids(runner, m) else {
+        return false;
+    };
+    let on = OnMachine { runner, m, ids };
+    let mut asked = std::pin::pin!(installed_tag(&on, m.name));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    matches!(asked.as_mut().poll(&mut cx), std::task::Poll::Ready(Ok(Some(t))) if t == tag)
+}
+
 /// The limit the factory holds now, asked on its machine `m` from within a
 /// create, which is no task: the one factory client, over [`OnMachine`].
 fn limit_on<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Result<Limit, String> {
@@ -1288,6 +1303,43 @@ impl<R: Runner> Backend for OnMachine<'_, R> {
             stderr: ran.said,
             stderr_bytes: 0,
         }))
+    }
+}
+
+/// Refuses a create that would put an older release over the one that the
+/// factory runs ([`create::newer_ahead`]). An upgrade to the older tag writes
+/// the lines that it can read first. A stopped machine is asked by the create
+/// itself, once it has started it.
+///
+/// A create that stopped after it moved the machine's link to a newer release
+/// and before `tehas setup` leaves the link ahead of the factory, which still
+/// runs the older one. Where the factory says so itself, the create goes on
+/// and puts the link right. No answer is a refusal: a factory whose lines a
+/// newer release wrote gives none. One case is not told apart: a setup killed
+/// after it copied the newer programs and before it wrote their version.
+async fn refuse_going_back<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+) -> Result<(), Stop> {
+    let (name, tag) = (&f.name, &f.tag);
+    if machine(runner, name).map_err(Stop::Failed)? != Machine::Running {
+        return Ok(());
+    }
+    match create::newer_ahead(runner, settings, name).map_err(Stop::Failed)? {
+        None => Ok(()),
+        Some(_)
+            if installed_tag(backend, name)
+                .await
+                .is_ok_and(|t| t.as_ref() == Some(tag)) =>
+        {
+            Ok(())
+        }
+        Some(runs) => {
+            let why = create::no_create_back(name, tag, &runs, "nothing was changed");
+            Err(Stop::Settings(why))
+        }
     }
 }
 

@@ -985,7 +985,12 @@ impl Machine<'_> {
 
     /// `program args` as root on the machine, asked as a question is: what
     /// it printed, or why the machine could not run it.
-    fn ask_root<R: Runner>(&self, runner: &R, program: &str, args: &[&str]) -> Result<Ran, String> {
+    pub(crate) fn ask_root<R: Runner>(
+        &self,
+        runner: &R,
+        program: &str,
+        args: &[&str],
+    ) -> Result<Ran, String> {
         self.exec(runner, &root_ask(program, args)?)
     }
 
@@ -5386,6 +5391,64 @@ pub fn restart_ahead<R: Runner>(
     Ok((!holds).then_some(unit))
 }
 
+/// The release that a create of `name` would replace by an older one, asked
+/// before the create touches the machine (tehas-app/tehas-industry#3396). The
+/// install puts the older release in place before the machine's `instance.env`
+/// is written anew, and one word there that it does not take stops every
+/// command of the factory.
+///
+/// The machine answers, as the factory may be one that a create is to put right
+/// ([`crate::incus::factory::release_in_use`]); the caller asks the factory
+/// whether it runs the older one all the same. `None` for a factory from a
+/// checkout, a machine with no release yet, one whose first create stopped
+/// before its instance stood, where no line is there to misread, and a tag
+/// that is no release. The caller has found the machine running.
+pub fn newer_ahead<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let Some(f) = settings.factories.get(name) else {
+        return Ok(None);
+    };
+    let settings::Backend::Incus {
+        user,
+        image,
+        source,
+        ..
+    } = &settings.backend;
+    if !matches!(source, settings::Source::Release { .. }) {
+        return Ok(None);
+    }
+    let m = Machine {
+        name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    };
+    newer_on(runner, &m, &f.tag)
+}
+
+/// [`newer_ahead`] of the machine `m`, for a create at `tag`.
+fn newer_on<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> Result<Option<String>, String> {
+    let Some(runs) = crate::incus::factory::release_in_use(runner, m)? else {
+        return Ok(None);
+    };
+    Ok((before(tag, &runs) && instance_there(runner, m.name, m.user)?).then_some(runs))
+}
+
+/// Why a create at `tag` stops before a factory that runs the newer `runs`,
+/// and both ways out. `changed` says what the create did until then.
+pub fn no_create_back(name: &str, tag: &str, runs: &str, changed: &str) -> String {
+    format!(
+        "{name}: its settings have the tag {tag} and it runs tehas {runs}, which is newer: a \
+         create would install the older release over settings that it may not read; {changed}. To \
+         go back, commit that tag and run sudo industry factory upgrade {name} --tag {tag}; to \
+         stay, set the tag to {runs}"
+    )
+}
+
 /// Whether the factory's instance directory is on the machine
 /// ([`instance_on_machine`]): an earlier create pushed it, and cycles may
 /// have run from it, unless that create was cut before `tehas setup`.
@@ -6207,11 +6270,25 @@ pub fn install<R: Runner>(
             // start with it: the drain that the restart of the user's manager
             // takes is asked of it as soon as it runs, before the installer
             // (tehas-app/tehas-industry#3219).
-            let unasked = !upgrade && plugins.is_some() && stopped(runner, &m)?;
+            // Nor which release is in use there ([`newer_ahead`]), which is
+            // asked first: a refusal then leaves no record of an install.
+            let unasked = !upgrade && stopped(runner, &m)?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
             if unasked {
-                crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
+                let changed = format!(
+                    "nothing was installed, and the machine, which was stopped, runs now (sudo \
+                     industry factory stop {name} stops it)"
+                );
+                let newer = newer_on(runner, &m, &f.tag);
+                if let Some(runs) = newer.map_err(|e| format!("{name}: {changed}: {e}"))?
+                    && !crate::lifecycle::runs_on(runner, &m, &f.tag)
+                {
+                    return Err(no_create_back(name, &f.tag, &runs, &changed));
+                }
+                if plugins.is_some() {
+                    crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
+                }
             }
             begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
