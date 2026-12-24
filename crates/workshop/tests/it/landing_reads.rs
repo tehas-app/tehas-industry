@@ -569,6 +569,15 @@ async fn the_landing_page_shows_what_a_person_may_read() {
             wrong.push(format!("the stranger and the name {f}"));
         }
     }
+    // A pool with no factory the person may read is not there, not even its
+    // name.
+    let pool = format!("Pool pool-{}", word(ALONE));
+    if !reads.contains(&pool) {
+        wrong.push(format!("jules does not see {pool:?}"));
+    }
+    if not.contains(&pool) {
+        wrong.push(format!("the stranger sees {pool:?}"));
+    }
     let counts = [
         // The parts and annexes that fail, and the lines that are missing.
         ("3 of 4 failing", "7 of 8 failing"),

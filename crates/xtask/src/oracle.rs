@@ -50,7 +50,7 @@ use tehas_ports::{
     Standing, TicketWrites, Tickets, WebLink,
 };
 use workshop::ASSETS_DIR;
-use workshop::web::{App, CredentialOpener, ViewListAnnexes};
+use workshop::web::{App, Chatless, CredentialOpener, ViewListAnnexes};
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Keep as _, Line, Sink, WaitRow, Waits};
 use workshop_sync::Known;
@@ -62,6 +62,8 @@ use workshop_sync::ticket_chat::Setup as TicketSetup;
 /// The two factories of the sample world, as the prototype names them.
 const ACME_WEB: &str = "acme-web";
 const ACME_API: &str = "acme-api";
+/// A factory with neither a chat nor a repository the workshop knows.
+const ACME_DOCS: &str = "acme-docs";
 /// The signed-in person every request of the fixture carries.
 const LOGIN: &str = "snap-person";
 /// The landing site's origin the seeded sign-in is armed with: the
@@ -268,7 +270,7 @@ fn status() -> wire::View {
         "pools": [
             {"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [web, api]},
             {"name": "spare", "ceiling": 1, "max_wait": 3600,
-             "factories": [factory("acme-docs", "normal", "v0.10.1", 0)]}
+             "factories": [factory(ACME_DOCS, "normal", "v0.10.1", 0)]}
         ],
         "liveness": [
             {"name": "chat", "factory": null, "failing_since": null, "why": null},
@@ -462,9 +464,7 @@ fn put_chat(app: &App, store: &Store) {
 /// names the landing page's tokens link leads to.
 fn known() -> Known {
     Known {
-        factories: [ACME_WEB.to_owned(), ACME_API.to_owned()]
-            .into_iter()
-            .collect(),
+        factories: [ACME_WEB, ACME_API, ACME_DOCS].map(str::to_owned).into(),
         repos: BTreeMap::from([
             (ACME_WEB.to_owned(), "acme/acme-web".to_owned()),
             (ACME_API.to_owned(), "acme/acme-api".to_owned()),
@@ -549,6 +549,22 @@ async fn build(
         ],
         BTreeMap::from([(ACME_WEB.to_owned(), site), (ACME_API.to_owned(), api_site)]),
     );
+
+    // acme-docs has no chat and no repository the workshop knows, so it is
+    // shown to the people on its own list.
+    let instance = world_dir.join("instance.env");
+    std::fs::write(&instance, format!("TEHAS_ALLOWED_LABELERS=\"{LOGIN}\"\n"))
+        .map_err(|e| format!("scratch: {e}"))?;
+    app.read_labellers(&[Chatless {
+        setup: TicketSetup {
+            factory: ACME_DOCS.to_owned(),
+            repo: String::new(),
+            tickets: settings::Tickets::Managed,
+            markers: BTreeSet::new(),
+            machine: Machine::default(),
+        },
+        instance,
+    }]);
 
     let setup = milestone_setup();
     let view = milestone_view(&setup);
