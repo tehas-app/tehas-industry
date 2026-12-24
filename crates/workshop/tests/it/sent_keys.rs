@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender};
-use workshop_sessions::{Kind, Sink};
+use workshop_sessions::{Keep, Kind, Sink};
 use workshop_sync::{SENT_KEPT, Store};
 
 use crate::support::{Double, FACTORY};
@@ -65,15 +65,26 @@ async fn server(dir: &Path) -> Server {
 
 impl Server {
     async fn post(&self, sender: &str, body: &Value) -> (u16, Value) {
+        let body = Bytes::from(body.to_string());
+        self.ask("POST", "messages", sender, body).await
+    }
+
+    async fn get(&self, sender: &str, path: &str) -> (u16, Value) {
+        self.ask("GET", path, sender, Bytes::new()).await
+    }
+
+    async fn ask(&self, method: &str, path: &str, sender: &str, body: Bytes) -> (u16, Value) {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
         tokio::spawn(conn);
-        let req = Request::post(format!("/api/{FACTORY}/messages"))
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("/api/{FACTORY}/{path}"))
             .header("host", "chat.example.org")
             .header("authorization", format!("Bearer {sender}"))
-            .body(Full::new(Bytes::from(body.to_string())))
+            .body(Full::new(body))
             .unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let status = resp.status().as_u16();
@@ -116,10 +127,11 @@ async fn the_open_pages_hear_of_a_message_with_a_key_once() {
     let mut s = server(d.path()).await;
     let (_, first) = s.message(ONE, "k-1", "hold #12").await;
     let id = first["id"].as_i64().unwrap();
-    assert_eq!(s.message(ONE, "k-1", "hold #12").await, taken(id, true));
-    assert_eq!(s.message(ONE, "k-1", "hold #13").await.0, 409);
     assert_eq!(s.pages.try_recv(), Ok((FACTORY.to_owned(), id)));
-    assert!(s.pages.try_recv().is_err(), "nothing more is told");
+    assert_eq!(s.message(ONE, "k-1", "hold #12").await, taken(id, true));
+    assert!(s.pages.try_recv().is_err(), "a repeat is told to nobody");
+    assert_eq!(s.message(ONE, "k-1", "hold #13").await.0, 409);
+    assert!(s.pages.try_recv().is_err(), "a refusal is told to nobody");
 }
 
 #[tokio::test]
@@ -345,4 +357,73 @@ async fn a_message_that_is_not_kept_leaves_its_key_free() {
     let (_, v) = s.message(ONE, "k-1", "hold #12").await;
     assert_eq!(v["repeated"], json!(false));
     assert_eq!((s.chat().len(), s.heard()), (1, 1));
+}
+
+/// A message that a restart left says so to its sender alone, and at its
+/// line in the chat; the same post again is a repeat and hands nothing to
+/// the session.
+#[tokio::test]
+async fn a_message_that_a_restart_left_says_so() {
+    let d = dir();
+    let s = server(d.path()).await;
+    let done = s.message(ONE, "k-1", "done").await.1["id"]
+        .as_i64()
+        .unwrap();
+    s.store.set_answer(FACTORY, done, "it is").unwrap();
+    let left = s.message(ONE, "k-2", "left").await.1["id"]
+        .as_i64()
+        .unwrap();
+    s.store
+        .leave_unanswered(FACTORY, 1_800_000_000, &|_| None)
+        .unwrap();
+    let s = server(d.path()).await;
+    let answered = json!({"state": "answered", "answer": "it is"});
+    let path = |id: i64| format!("messages/{id}");
+    assert_eq!(s.get(ONE, &path(done)).await, (200, answered));
+    let why = "the workshop started again before this message was answered";
+    let gone = (200, json!({"state": "not-answered", "why": why}));
+    assert_eq!(s.get(ONE, &path(left)).await, gone);
+    assert_eq!(s.get(TWO, &path(left)).await.0, 404);
+    // Posted again it is a repeat, for its sender to read the same of.
+    assert_eq!(s.message(ONE, "k-2", "left").await, taken(left, true));
+    assert_eq!(s.heard(), 0);
+    assert_eq!(s.get(ONE, &path(left)).await, gone);
+    // One posted now waits, as before.
+    let new = s.message(ONE, "k-3", "new").await.1["id"].as_i64().unwrap();
+    let waiting = (200, json!({"state": "waiting"}));
+    assert_eq!(s.get(ONE, &path(new)).await, waiting);
+
+    let states = |lines: &Value| -> Vec<(i64, Value)> {
+        let lines = lines.as_array().unwrap().iter();
+        lines
+            .map(|l| (l["seq"].as_i64().unwrap(), l["state"].clone()))
+            .collect()
+    };
+    let want = [
+        (done, Value::Null),
+        (left, json!("not-answered")),
+        (new, Value::Null),
+    ];
+    assert_eq!(states(&s.get(ONE, "lines").await.1), want);
+
+    // And the page that is open has the same.
+    let mut page = TcpStream::connect(s.addr).await.unwrap();
+    let ask = format!(
+        "GET /api/{FACTORY}/events?viewer=w1&after=0 HTTP/1.1\r\nhost: chat.example.org\r\n\r\n"
+    );
+    page.write_all(ask.as_bytes()).await.unwrap();
+    let mut read = Vec::new();
+    let last = format!("\"seq\":{new}");
+    while !String::from_utf8_lossy(&read).contains(&last) {
+        assert_ne!(page.read_buf(&mut read).await.unwrap(), 0);
+        assert!(read.starts_with(b"HTTP/1.1 200"), "no stream");
+    }
+    let read = String::from_utf8_lossy(&read).into_owned();
+    let of = |id: i64| {
+        let of = format!("\"seq\":{id}");
+        read.lines().find(|l| l.contains(&of)).unwrap().to_owned()
+    };
+    let state = "\"state\":\"not-answered\"";
+    assert!(of(left).contains(state), "{read}");
+    assert!(!of(done).contains(state), "{read}");
 }

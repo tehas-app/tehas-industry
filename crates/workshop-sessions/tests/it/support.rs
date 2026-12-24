@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use testing::TestDir;
-use workshop_sessions::{Keep, Kind, Line, Shift, ShiftEnd, Waits};
+use workshop_sessions::{Keep, Kind, Left, Line, Shift, ShiftEnd, Waits};
 
 pub const FACTORY: &str = "acme-web";
 pub const REPLY: &str = "It printed `hello-from-shell`.";
@@ -68,6 +68,8 @@ pub struct Kept {
     reads: Mutex<BTreeMap<(i64, String), i64>>,
     holds: Mutex<BTreeMap<(String, String), u32>>,
     answers: Mutex<BTreeMap<(String, i64), String>>,
+    /// The messages a restart left without an answer, and when that was.
+    marked: Mutex<BTreeMap<(String, i64), i64>>,
     waits: Mutex<BTreeMap<String, Waits>>,
     refused: Mutex<Vec<String>>,
     /// `waits` refuses to read, as a row corrupted on disk would.
@@ -91,6 +93,7 @@ impl Kept {
             reads: Mutex::default(),
             holds: Mutex::default(),
             answers: Mutex::default(),
+            marked: Mutex::default(),
             waits: Mutex::default(),
             refused: Mutex::default(),
             poisoned: Mutex::default(),
@@ -251,6 +254,55 @@ impl Keep for Kept {
         Ok(())
     }
 
+    fn leave_unanswered(
+        &self,
+        factory: &str,
+        at: i64,
+        note: &dyn Fn(&[Left]) -> Option<Line>,
+    ) -> Result<(), String> {
+        self.check("leave_unanswered")?;
+        let mut lines = lock(&self.lines);
+        let (answers, mut marked) = (lock(&self.answers), lock(&self.marked));
+        let left: Vec<Left> = lines
+            .iter()
+            .zip(1..)
+            .filter(|((f, l), id)| {
+                let of = (f.clone(), *id);
+                f == factory
+                    && l.kind == Kind::Sender
+                    && !answers.contains_key(&of)
+                    && !marked.contains_key(&of)
+            })
+            .map(|((_, l), id)| Left {
+                id,
+                sender: l.from.clone().unwrap_or_else(|| "unnamed".to_owned()),
+                at: l.at,
+            })
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        marked.extend(left.iter().map(|l| ((factory.to_owned(), l.id), at)));
+        lines.extend(note(&left).map(|l| (factory.to_owned(), l)));
+        Ok(())
+    }
+
+    fn unanswered(&self, factory: &str, limit: u32) -> Result<Vec<(Line, i64)>, String> {
+        self.check("unanswered")?;
+        let lines = self.since(factory, 0, u32::MAX)?;
+        let (answers, marked) = (lock(&self.answers), lock(&self.marked));
+        let skip = lines.len().saturating_sub(limit as usize);
+        Ok(lines
+            .into_iter()
+            .skip(skip)
+            .filter_map(|(id, l)| {
+                let of = (factory.to_owned(), id);
+                let at = marked.get(&of).filter(|_| !answers.contains_key(&of))?;
+                Some((l, *at))
+            })
+            .collect())
+    }
+
     fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {
         self.check("recent")?;
         if *lock(&self.mode) == Mode::Forgets {
@@ -295,6 +347,28 @@ impl testing::Keeper for Kept {
     }
     fn set_answer(&self, factory: &str, id: i64, answer: &str) {
         Keep::set_answer(self, factory, id, answer).unwrap();
+    }
+    fn ask(&self, factory: &str, text: &str, at: i64) -> i64 {
+        let l = Line {
+            from: Some("one".to_owned()),
+            at,
+            ..line(Kind::Sender, text)
+        };
+        Keep::append(self, factory, &l).unwrap()
+    }
+    fn leave(&self, factory: &str, at: i64, say: Option<&str>) -> Vec<(i64, String, i64)> {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = |left: &[Left]| {
+            let words = left.iter().map(|l| (l.id, l.sender.clone(), l.at));
+            seen.borrow_mut().extend(words);
+            say.map(|text| line(Kind::Note, text))
+        };
+        Keep::leave_unanswered(self, factory, at, &note).unwrap();
+        seen.into_inner()
+    }
+    fn left(&self, factory: &str, limit: u32) -> Vec<(String, i64)> {
+        let left = Keep::unanswered(self, factory, limit).unwrap();
+        left.into_iter().map(|(l, at)| (l.text, at)).collect()
     }
     fn answer(&self, factory: &str, id: i64) -> Option<String> {
         Kept::answer(self, factory, id).unwrap()

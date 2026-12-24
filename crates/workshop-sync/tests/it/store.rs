@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
-use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
+use workshop_sessions::{Keep, Kind, Left, Line, ShiftEnd, Waits, Why, waits_of};
 use workshop_sync::ticket_chat::{PENDING_STALE, thread};
 use workshop_sync::{
     ChangeRow, ChatKind, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, SENT_KEPT, Sent,
@@ -663,6 +663,28 @@ impl testing::Keeper for Rules {
     }
     fn set_answer(&self, factory: &str, id: i64, answer: &str) {
         Keep::set_answer(&self.0, factory, id, answer).unwrap();
+    }
+    fn ask(&self, factory: &str, text: &str, at: i64) -> i64 {
+        let l = Line {
+            from: Some("one".to_owned()),
+            at,
+            ..line(Kind::Sender, text, at)
+        };
+        Keep::append(&self.0, factory, &l).unwrap()
+    }
+    fn leave(&self, factory: &str, at: i64, say: Option<&str>) -> Vec<(i64, String, i64)> {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = |left: &[Left]| {
+            let words = left.iter().map(|l| (l.id, l.sender.clone(), l.at));
+            seen.borrow_mut().extend(words);
+            say.map(|text| line(Kind::Note, text, at))
+        };
+        Keep::leave_unanswered(&self.0, factory, at, &note).unwrap();
+        seen.into_inner()
+    }
+    fn left(&self, factory: &str, limit: u32) -> Vec<(String, i64)> {
+        let left = Keep::unanswered(&self.0, factory, limit).unwrap();
+        left.into_iter().map(|(l, at)| (l.text, at)).collect()
     }
     fn answer(&self, factory: &str, id: i64) -> Option<String> {
         self.0.answer(factory, id).unwrap()
@@ -1810,4 +1832,27 @@ fn of_501_presses_the_first_is_missing() {
     let shown = store.presses("alpha", 7).unwrap();
     let shown: Vec<i64> = shown.iter().map(|r| r.at).collect();
     assert_eq!(shown, (2..=501).collect::<Vec<i64>>());
+}
+
+/// A stored line that does not read keeps no other message from its mark.
+#[test]
+fn a_line_that_is_no_json_stops_no_mark() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let ask = |text: &str| testing::Keeper::ask(&Rules(open(&d.join("chat.db"))), "alpha", text, 5);
+    let before = ask("before");
+    rusqlite::Connection::open(d.join("chat.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO lines (factory, line) VALUES ('alpha', '{\"kind\":\"sender\"')",
+            [],
+        )
+        .unwrap();
+    let after = ask("after");
+    store.leave_unanswered("alpha", 9, &|_| None).unwrap();
+    let marked = store.not_answered("alpha", before, after).unwrap();
+    assert_eq!(
+        marked.into_iter().collect::<Vec<_>>(),
+        [(before, 9), (after, 9)]
+    );
 }

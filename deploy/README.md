@@ -2412,8 +2412,11 @@ curl -sS -H @sender-header https://chat.<domain>/api/tehas/messages/412
 ```
 
 It is `{"state": "waiting"}` until the turn that took the message ends, then
-`{"state": "answered", "answer": "..."}` with the millwright's reply. A sender
-reads only its own messages: another's id is 404.
+`{"state": "answered", "answer": "..."}` with the millwright's reply. When the
+workshop started again before the answer it is `{"state": "not-answered", "why":
+"..."}`: the session does not take the message up again by itself, so look in the
+chat before you send it again. A sender reads only its own messages: another's id
+is 404.
 
 A program that may have to post a message again, after a connection that broke
 or an answer that did not come, gives it a key: `{"key": "<key>", "message":

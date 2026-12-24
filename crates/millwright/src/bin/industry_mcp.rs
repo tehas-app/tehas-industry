@@ -18,7 +18,7 @@
 //! sender, with the address from `MW_CHAT_URL` and the sender's key from the
 //! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -43,6 +43,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-inbox [--repo <project>]
        industry-mcp chat-send <factory> [--wait <seconds>]
                                           [--retry <seconds>] < text
+       industry-mcp [<command>] --help
   call          the tool's structured content, one line of JSON
   status        factory_status as short lines: health, the health text,
                 pause, limit, queue, one line a cycle and a planning
@@ -82,6 +83,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 message's own key, so the message is in the chat once. To a
                 chat of an older release, which reads no keys, it sends the
                 message once
+  --help, -h    this text, and nothing else is done; the word help alone
+                does the same
   MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
   MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
@@ -95,8 +98,9 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
 exit: 0 done, 1 failed (for chat-send, the words say whether the message was
       not delivered or that is not known, and then look in the chat before
       you send it again), 64 bad argument, 69 the factory has no such tool,
-      75 chat-send delivered the message but no answer came in time: do
-      not send it again, 77 the MCP server refused the request (401, 403,
+      75 chat-send delivered the message but no answer came in time, 4 the
+      same but it gets no answer any more (after both, look in the chat
+      before you send it again), 77 the MCP server refused the request (401, 403,
       405, or 502 from the proxy in front of it) and, for status and
       status-sweep, the health page did not answer either; for chat-send,
       the chat refused the key (401, 403), 78 a setting missing or wrong";
@@ -235,6 +239,27 @@ fn flags(verb: &str, rest: &[String], issue: bool) -> Result<Filter, String> {
         }
     }
     Ok(got)
+}
+
+/// Whether `args` ask for the usage: by the first word, which may be `help`
+/// too, or by `--help` or `-h` after a command. After a word that is no
+/// command they do not.
+fn wants_help(args: &[String]) -> bool {
+    let help = |w: &String| w == "--help" || w == "-h";
+    match args {
+        [first, ..] if help(first) || first == "help" => true,
+        [verb, rest @ ..] => is_command(verb) && rest.iter().any(help),
+        [] => false,
+    }
+}
+
+/// Whether `word` is a command, as the usage's first lines name them.
+fn is_command(word: &str) -> bool {
+    let named = |line: &str| {
+        let (_, rest) = line.split_once("industry-mcp ")?;
+        rest.split(' ').next().map(str::to_owned)
+    };
+    USAGE.lines().filter_map(named).any(|verb| verb == word)
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
@@ -477,6 +502,11 @@ impl Millwright {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if wants_help(&args) {
+        // Whoever reads it may have read enough: that is no failure.
+        let _ = writeln!(std::io::stdout(), "{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let command = match parse(&args) {
         Ok(c) => c,
         Err(why) => {
@@ -669,6 +699,16 @@ async fn chat_send(factory: &str, wait: Duration, retry: Duration) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             Ok(Answer::Waiting) => None,
+            Ok(Answer::NotAnswered(why)) => {
+                return fail(
+                    4,
+                    &format!(
+                        "{delivered}, but it was not answered: {why}. \
+                         Look in the chat before you send it again: \
+                         a part of it may be done"
+                    ),
+                );
+            }
             Err(e @ ChatError::Refused(_)) => {
                 return fail(77, &format!("{delivered}, but {e} ({pair})"));
             }
@@ -684,8 +724,8 @@ async fn chat_send(factory: &str, wait: Duration, retry: Duration) -> ExitCode {
             return fail(
                 75,
                 &format!(
-                    "{delivered}; no answer in {} seconds{}. Do not send it again: \
-                     the session answers it in the chat",
+                    "{delivered}; no answer in {} seconds{}. \
+                     Look in the chat before you send it again",
                     wait.as_secs(),
                     why.unwrap_or_default()
                 ),

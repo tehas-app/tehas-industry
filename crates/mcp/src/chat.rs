@@ -62,6 +62,8 @@ impl std::error::Error for ChatError {}
 pub enum Answer {
     Waiting,
     Answered(String),
+    /// No answer comes any more, and why, as the chat said it.
+    NotAnswered(String),
 }
 
 pub struct Chat {
@@ -241,8 +243,18 @@ pub fn id_of(answer: &Value) -> Option<u64> {
     answer["id"].as_u64()
 }
 
-/// The state of a message, `{"state": "waiting"}` or
-/// `{"state": "answered", "answer": "..."}`. An answered state with no text
+/// The most characters read of why a message was not answered.
+const WHY_MAX: usize = 200;
+
+/// `why` as one short line for a terminal.
+fn short(why: &str) -> String {
+    let shown = why.chars().filter(|c| !c.is_control());
+    shown.take(WHY_MAX).collect()
+}
+
+/// The state of a message, `{"state": "waiting"}`,
+/// `{"state": "answered", "answer": "..."}` or `{"state": "not-answered",
+/// "why": "..."}`. Any other state is one with no answer too. An answered state with no text
 /// is not taken as an empty answer: `NOTHING_NEW` is `""`, said so.
 pub fn answer_of(answer: &Value) -> Result<Answer, String> {
     match answer["state"].as_str() {
@@ -251,7 +263,11 @@ pub fn answer_of(answer: &Value) -> Result<Answer, String> {
             .as_str()
             .map(|a| Answer::Answered(a.to_owned()))
             .ok_or_else(|| "answered, but with no answer".to_owned()),
-        Some(other) => Err(format!("not a state: {other}")),
+        Some("not-answered") => answer["why"]
+            .as_str()
+            .map(|why| Answer::NotAnswered(short(why)))
+            .ok_or_else(|| "not answered, but with no word why".to_owned()),
+        Some(other) => Ok(Answer::NotAnswered(short(other))),
         None => Err("the answer has no state".into()),
     }
 }
@@ -268,7 +284,16 @@ mod tests {
             Ok(Answer::Answered(String::new()))
         );
         assert!(answer_of(&json!({"state": "answered"})).is_err());
-        assert!(answer_of(&json!({"state": "lost"})).is_err());
+        assert_eq!(
+            answer_of(&json!({"state": "not-answered", "why": "it stopped\u{1b}[2J"})),
+            Ok(Answer::NotAnswered("it stopped[2J".into()))
+        );
+        assert!(answer_of(&json!({"state": "not-answered"})).is_err());
+        // A state of a later release is no answer, and is not waited on.
+        assert_eq!(
+            answer_of(&json!({"state": "lost"})),
+            Ok(Answer::NotAnswered("lost".into()))
+        );
         assert!(answer_of(&Value::Null).is_err());
     }
 
