@@ -17,6 +17,8 @@ struct Git {
     said: Result<String, String>,
     /// The one repository that is down, whatever the others say.
     down: Option<&'static str>,
+    /// Whether strangers are not shown a repository; None: nobody can say.
+    hidden: Option<bool>,
     records: PathBuf,
     asked: std::cell::RefCell<Vec<String>>,
 }
@@ -55,6 +57,11 @@ impl Runner for Git {
     fn plugin_records(&self) -> PathBuf {
         self.records.clone()
     }
+
+    fn is_hidden(&self, repo: &str, _: Duration) -> Result<bool, crate::releases::Unanswered> {
+        assert_eq!(repo, "acme/notes");
+        self.hidden.ok_or_else(|| "nobody says".to_owned().into())
+    }
 }
 
 /// `v1.2.0` at `commit`, as git tells it.
@@ -89,6 +96,13 @@ fn settings_of(p: &settings::Plugin) -> (testing::TestDir, crate::layout::Loaded
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = testing::TestDir::new("plugin-pins");
     testing::copy_example(&example, &dir, settings::adapter_cert_set);
+    let file = dir.join("factories/acme-web/instance.env");
+    let env = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        file,
+        format!("{env}\nTEHAS_PLUGIN=on\nTEHAS_DOMAIN=web.example.org\nTEHAS_PLUGIN_ACCESS=read\n"),
+    )
+    .unwrap();
     let mut s = crate::layout::load_settings(&crate::layout::Layout::system(), &dir).unwrap();
     s.settings.plugins = vec![p.clone()];
     (dir, s)
@@ -98,6 +112,7 @@ fn git(records: &Path, said: Result<String, String>) -> Git {
     Git {
         said,
         down: None,
+        hidden: None,
         records: records.to_owned(),
         asked: Default::default(),
     }
@@ -134,6 +149,44 @@ const BOTH: [Judge; 2] = [check, push];
 
 /// With the command that confirms it, to run as it stands.
 const NEVER: &str = "never confirmed to this host, and no answer now; run `sudo industry settings check --repo /var/lib/industry/settings/ours` once its repository answers: ";
+
+/// A repository that is not public answers no stranger, so its version waits
+/// for the fetch, which has a token. Where nobody can say that it is hidden,
+/// and for an address the token is not for, the refusal stands.
+#[test]
+fn the_version_of_a_hidden_repository_is_left_to_the_fetch() {
+    let root = crate::releases::vetted_entry().unwrap().git_root.unwrap();
+    let ask = |repo: String, hidden| {
+        let dir = testing::TestDir::new("hidden");
+        let p = settings::Plugin { repo, ..entry(C1) };
+        let (_settings, s) = settings_of(&p);
+        let git = Git {
+            hidden,
+            ..git(&dir, down())
+        };
+        let mut told = Vec::new();
+        let why = refused(&git, &s.settings, Path::new(AT), &mut |l| {
+            told.push(l.to_owned())
+        });
+        (why.join("\n"), told.join("\n"))
+    };
+    let of_app = || format!("{root}acme/notes");
+    let (why, told) = ask(of_app(), Some(true));
+    assert_eq!(why, "");
+    for part in [
+        "not public, or not there",
+        "look at its name",
+        "held to its commit when its code",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    for hidden in [Some(false), None] {
+        let (why, _) = ask(of_app(), hidden);
+        assert!(why.contains("never confirmed to this host"), "{why}");
+    }
+    let (why, _) = ask(REPO.to_owned(), Some(true));
+    assert!(why.contains("never confirmed to this host"), "{why}");
+}
 
 /// An annotated tag is read at its commit.
 #[test]

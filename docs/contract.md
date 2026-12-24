@@ -781,9 +781,10 @@ generator's `NOT_PUBLIC` as building.
   is out of the factory's settings with its next push, which writes only
   the plugins that are on for the factory (#3224): a create, with the
   factory drained, or an upgrade to another tag without `--no-drain`. An
-  upgrade of a factory that is at its tag pushes nothing, unless one before it failed after its
-  drain: then it makes that push. While this release gives no factory a
-  plugin, both commands say that it gives none.
+  upgrade of a factory that is at its tag pushes nothing, unless one before it
+  failed after its drain, or left plugins switched off: then it makes that
+  push. While this release gives no factory a plugin, both commands say that it
+  gives none.
   `industry plugin enable` turns a plugin on for the factories named, or for
   all there are, and `industry plugin update` moves its version, for the
   factories it is on for. Both ask the plugin's repository for the commit of
@@ -851,11 +852,53 @@ generator's `NOT_PUBLIC` as building.
   out: the check to run as root once the repository answers, and if the
   factory is right as it is, `industry factory undrain`. That takes the
   upgrade's mark off as well, so a later upgrade to the same tag does not
-  finish the one that failed. A record that does not parse confirms nothing
-  and is left as it is, which is said: move it away to start anew. An entry
+  finish the one that failed, unless a plugin is switched off. A record that
+  does not parse confirms nothing and is left as it is, which is said: move it
+  away to start anew. An entry
   without a `version` is held by its `commit` alone, which the check says. A
-  private repository tells a stranger nothing, so an entry of one is written
-  without a `version`.
+  private repository tells a stranger nothing. Where industry's host can ask
+  the code host and hears that the repository is not public, or not there, the
+  check passes its entry with a note to look at the name, as the code host
+  answers the same for both. The version is held to its tag when the code is
+  fetched for a factory. Any other machine refuses it, so write the entry
+  without a `version` where a machine without the adapter checks the settings.
+  A create, and an upgrade to another tag without `--no-drain`, of a factory
+  from a release put its plugins in last (#3309, #3315). Until then the
+  factory has those it runs, as far as `grants` still gives each right they
+  have; an upgrade switches them off for its move with `TEHAS_PLUGINS_OFF`,
+  which keeps their code. Then industry writes the lines of the settings and
+  runs the factory's `tehas update` at the tag it has, which puts plugins in
+  and takes off those that are off. A plugin whose code strangers are not
+  shown is fetched by industry, when its repository is on the code host of the
+  adapter's app: with a token of that app for that one repository, contents
+  read, held only while git runs, at the commit of the entry. It goes to
+  `tehas plugin take` of the one factory the entry is on for, and needs a
+  factory whose `tehas api` lists `plugin-take`. A factory that is busy (75)
+  is asked three times, a minute apart.
+  Where industry can't get that code or hand it over, the version in force
+  stays, if `grants` still gives every right it has; else the plugin goes off,
+  and with none in force it is left out. A plugin that the factory itself
+  can't fetch, or refuses, such as one that needs a later release, is not in
+  force either, and its older version is gone. None of this stops the create
+  or the upgrade, which then exits 1 and names each such plugin with the
+  reason. An upgrade that fails before its end may leave plugins switched
+  off, and says so. A drain, a create and an undrain put them in again. A
+  push to a factory that does not answer which plugins it runs stops, as a
+  plugin taken for not running could lose its code. So does one to a factory
+  whose own settings on its machine do not load, `instance.env` or
+  `~/.config/tehas/env`: put that file right there. A factory that has no
+  `instance.env` was never set up, and runs none, as does one whose release has
+  no `tehas plugin`. A factory with no plugin on for it in the settings is
+  stopped by none of this. One on a release before 2.1 is moved to 2.1 or later
+  before a plugin is turned on for it: 2.0 refuses the line below. A factory
+  runs plugins only where its own `instance.env` sets `TEHAS_PLUGIN=on`: with a
+  plugin on for it and that line missing, a create or an upgrade is refused
+  (78) before its drain. So it is where a plugin has a view or an action and
+  the factory lacks `TEHAS_DOMAIN` or `TEHAS_PLUGIN_ACCESS`, without which it
+  serves neither and may refuse every command. A `--no-drain` upgrade writes no settings and switches
+  nothing off, so a plugin the new release refuses ends it with exit 1. A
+  factory from a checkout gets the lines alone, and its own `tehas update` does
+  the rest.
   Only `enable` and `update` compare `grants` with what the plugin asks for:
   in an entry written by hand, write only what it asks. An empty `ceiling` is
   that of a plugin that asks for nothing, which can be granted nothing. The

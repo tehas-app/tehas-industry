@@ -41,6 +41,7 @@ use crate::machines::{
     MachineSpec, MachineState, Machines, MemoryLimit, Mode, Nic, Note, OwnNic, Owner, Presence,
     ProgramName, PutFile, Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
+use crate::plugin_pack::{finish, floor};
 use crate::releases::{FirstReads, Unanswered};
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
@@ -477,6 +478,16 @@ pub trait Runner {
         repo: &str,
     ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), Unanswered> {
         crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
+    }
+    /// Whether a stranger is not shown `repo`, asked with no token and for
+    /// no longer than `within`.
+    fn is_hidden(&self, repo: &str, within: Duration) -> Result<bool, Unanswered> {
+        crate::releases::hidden(&crate::layout::Layout::system(), repo, within)
+    }
+    /// The token that reads the files of `repo` alone, None where a stranger
+    /// is shown them ([`Runner::release_site`] asks the same way).
+    fn hidden_files(&self, repo: &str) -> Result<Option<tehas_ports::Token>, Unanswered> {
+        crate::releases::hidden_files(self, &crate::layout::Layout::system(), repo)
     }
 
     /// The App's own calls for `repo` where no row of the host answers
@@ -4433,7 +4444,7 @@ pub fn create<R: Runner>(
     if let Some(f) = settings.factories.get(name) {
         crate::lifecycle::check_supported(&f.tag).map_err(|e| format!("{name}: {e}"))?;
     }
-    install(
+    let missed = install(
         runner,
         settings,
         repo,
@@ -4464,8 +4475,25 @@ pub fn create<R: Runner>(
             off.join(", ")
         ));
     }
-    Ok(())
+    whole(name, missed)
 }
+
+/// The end of a command that brought factory `name` up, for what its install
+/// says of the plugins that are `missed`.
+pub(crate) fn whole(name: &str, missed: Option<String>) -> Result<(), String> {
+    missed.map_or(Ok(()), |why| {
+        Err(format!(
+            "{name} is up, but the end of the push did not go well:\n{why}\n\
+             once that is cured, sudo industry factory drain {name}, \
+             sudo industry factory create {name} and sudo industry factory undrain {name} \
+             do that end again"
+        ))
+    })
+}
+
+/// The setting that names a factory's plugins that are switched off: their
+/// code and their lines stay, and nothing of them runs.
+pub(crate) const PLUGINS_OFF: &str = "TEHAS_PLUGINS_OFF";
 
 /// The plugin lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::Settings::plugin_lines`]), held to the feature words
@@ -5542,6 +5570,8 @@ exit 0
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
 /// usage ([`bootstrap_direct_probe`]), and removes the client files after
 /// that step.
+/// An install that went well may still answer with words: the plugins of the
+/// settings that the factory does not run now, each with the reason.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
@@ -5580,7 +5610,7 @@ pub fn install<R: Runner>(
     // one is asked then whose key it holds.
     apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let f = settings
         .factories
         .get(name)
@@ -5707,23 +5737,26 @@ pub fn install<R: Runner>(
     };
     // The copy pushed as instance.env, made before anything is asked or
     // touched: a line of the factory's own it refuses stops the create.
-    let pushed_env = settings::view::instance_env(
-        &repo_text,
-        &settings::view::Pushed {
-            models: &model_lines,
-            app_id: app.id,
-            // The release this install puts in place, and the one that
-            // reads the copy from then on.
-            adapter_app_id: takes_adapter_app_id(&f.tag),
-            millwright: apps.millwright.as_deref(),
-            concurrency: size.concurrency,
-            slice_containers: f.cycles,
-            plugins: &plugin_lines,
-            upstream: upstream.as_ref().map(|u| &u.lines),
-            bot_login,
-        },
-    )
-    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let env_with = |plugins: &[(String, String)]| {
+        settings::view::instance_env(
+            &repo_text,
+            &settings::view::Pushed {
+                models: &model_lines,
+                app_id: app.id,
+                // The release this install puts in place, and the one that
+                // reads the copy from then on.
+                adapter_app_id: takes_adapter_app_id(&f.tag),
+                millwright: apps.millwright.as_deref(),
+                concurrency: size.concurrency,
+                slice_containers: f.cycles,
+                plugins,
+                upstream: upstream.as_ref().map(|u| &u.lines),
+                bot_login,
+            },
+        )
+        .map_err(|e| format!("{}: {e}", repo_env.display()))
+    };
+    let pushed_env = env_with(&plugin_lines)?;
     let tokens = env_tokens(
         settings,
         name,
@@ -5808,8 +5841,8 @@ pub fn install<R: Runner>(
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
-    let write_instance_env = || {
-        std::fs::write(&instance_env_file, &pushed_env)
+    let write_instance_env = |text: &str| {
+        std::fs::write(&instance_env_file, text)
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
@@ -5838,7 +5871,7 @@ pub fn install<R: Runner>(
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
-            write_instance_env()?;
+            write_instance_env(&pushed_env)?;
             if !upgrade {
                 not_an_annexs(runner, name)?;
             }
@@ -5878,7 +5911,13 @@ pub fn install<R: Runner>(
                 // made above are pinned only by the factory's own command.
                 pin_labels(runner, &m, ids, "create", say)?;
             }
-            Ok(())
+            if words.contains(&factory_api::PLUGIN_FLEET) && !plugin_lines.is_empty() {
+                say(&format!(
+                    "{name} runs from a checkout: its settings name its plugins now, and only \
+                     `tehas update` as its own user puts them in or takes one off"
+                ));
+            }
+            Ok(None)
         }
         settings::Source::Release { repo: release_repo } => {
             // What tehas setup is given. The release's console checks each
@@ -5982,7 +6021,7 @@ pub fn install<R: Runner>(
                 fetch_release(runner, release_repo, &f.tag, &work_dir, &mut reads, say)?;
                 &work_dir
             };
-            write_instance_env()?;
+            write_instance_env(&pushed_env)?;
             if !upgrade {
                 not_an_annexs(runner, name)?;
             }
@@ -6064,12 +6103,30 @@ pub fn install<R: Runner>(
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 let ids = ids(runner, &m)?;
+                // Until the end of this push the factory keeps the plugins it
+                // runs: its own update alone puts one in or takes one off.
+                // Asked here, where the machine runs and has its release, and
+                // before its settings change.
+                let running = if words.contains(&factory_api::PLUGIN_FLEET) {
+                    let running =
+                        crate::incus::factory::read_before_push(runner, (settings, f), &m, ids)?;
+                    let lines = finish::as_it_runs(settings, f, &running)?;
+                    write_instance_env(&env_with(&lines)?)?;
+                    Some(running)
+                } else {
+                    None
+                };
                 let pushed = std::fs::read_to_string(&instance_env_file)
                     .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
                 factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
                     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                if pushed != pushed_env {
+                    // The lines the end of this push writes.
+                    factory_settings_check(runner, &m, ids, &f.tag, &pushed_env, say)
+                        .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                }
                 run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
-                Ok(ids)
+                Ok((ids, running))
             })();
             let after_root = |e: String| {
                 if rendered.get() {
@@ -6091,8 +6148,8 @@ pub fn install<R: Runner>(
                     e
                 }
             };
-            let ids = match ready {
-                Ok(ids) => ids,
+            let (ids, running) = match ready {
+                Ok(ready) => ready,
                 Err(e) if first => {
                     return Err(after_root(client_put_back(runner, &m, client, e, say)));
                 }
@@ -6150,9 +6207,56 @@ pub fn install<R: Runner>(
                 say(&line);
                 return Err(after_root(line));
             }
-            Ok(())
+            if let Some(running) = &running {
+                let entry = crate::releases::vetted_entry()?;
+                let mut host = floor::Host {
+                    r: runner,
+                    m: &m,
+                    ids,
+                    root: entry.git_root.as_deref(),
+                    tag: &f.tag,
+                    env: &env_with,
+                    file: &instance_env_file,
+                    say,
+                };
+                return Ok(finish::finish(&mut host, settings, f, running, upgrade).err());
+            }
+            Ok(None)
         }
     }
+}
+
+/// Puts `file` on the machine as the factory's `instance.env`.
+pub(crate) fn push_env<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    file: &Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let to = format!("{}/instance.env", instance_on_machine(m.user));
+    run_steps(
+        runner,
+        &[push_private(m, "push instance.env", file, &to)?],
+        say,
+    )
+}
+
+/// Runs the factory's own update to `tag`, the release it has: its plugins
+/// are fetched, put in and taken away as its settings say.
+pub(crate) fn update_at<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let home = m.home();
+    let update = factory_api::factory::update_args(tag).join(" ");
+    let script = crate::incus::factory::tehas_script(&home, &update);
+    let what = format!("put the plugins in place (tehas {update})");
+    let step = as_user(m, ids, &home, &what, &["bash", "-c", &script])?
+        .within(crate::bounds::INSTALL_BOUND)?;
+    run_steps(runner, &[step], say)
 }
 
 /// How long `tehas labels` may take: a read of the repository's labels, a

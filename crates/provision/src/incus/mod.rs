@@ -130,7 +130,7 @@ fn named(f: Fault, b: WriteBound) -> Fault {
 }
 
 /// How a run is carried, from what it keeps, its input and its bound.
-fn how(run: &Run) -> Result<How, Fault> {
+fn how(run: &Run, fed: bool) -> Result<How, Fault> {
     let ask = |d: Duration, within: How, plain: How| {
         if d == crate::create::ASK_BOUND {
             plain
@@ -139,7 +139,7 @@ fn how(run: &Run) -> Result<How, Fault> {
         }
     };
     let Bound::Within(d) = run.within;
-    match (run.stdin.is_some(), run.keep) {
+    match (fed, run.keep) {
         (true, Keep::FirstLine) => Ok(ask(d, How::InputWithin(d), How::Input)),
         (false, Keep::FirstLine) => Ok(ask(d, How::AskWithin(d), How::Ask)),
         (false, Keep::Stream) => Ok(How::RunWithin(d)),
@@ -195,11 +195,11 @@ impl<T: Transport> IncusMachines<T> {
         op: Op,
         what: &What,
         line: &Line,
-        stdin: Option<&Secret>,
+        stdin: Option<&[u8]>,
         how: How,
     ) -> Got<Output> {
         self.t
-            .call(line, stdin.map(|s| s.expose().as_bytes()), how)
+            .call(line, stdin, how)
             .map_err(|e| classify::io(op, &e, how.bound(), what.io.as_deref()))
     }
 
@@ -216,7 +216,7 @@ impl<T: Transport> IncusMachines<T> {
         stdin: Option<&Secret>,
         how: How,
     ) -> Got<Output> {
-        let out = self.answer(op, what, line, stdin, how)?;
+        let out = self.answer(op, what, line, stdin.map(|s| s.expose().as_bytes()), how)?;
         if out.ok() {
             Ok(out)
         } else {
@@ -237,11 +237,11 @@ impl<T: Transport> IncusMachines<T> {
 
     /// A run in a machine: a guest that exits non-zero is an answer, Incus
     /// refusing the exec is not.
-    fn ran(&self, op: Op, line: Option<Line>, run: &Run) -> Got<Ran> {
+    fn ran(&self, op: Op, line: Option<Line>, run: &Run, input: Option<&[u8]>) -> Got<Ran> {
         let line = line.ok_or_else(|| invalid("a limit in the machine is at least one second"))?;
-        let how = how(run)?;
+        let how = how(run, input.is_some())?;
         let what = What::none();
-        let out = self.answer(op, &what, &line, run.stdin.as_ref(), how)?;
+        let out = self.answer(op, &what, &line, input, how)?;
         if let Some(fault) = classify::exec_refused(&out, None) {
             return Err(fault);
         }
@@ -611,7 +611,25 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
-        self.ran(Op::Exec, argv::exec(&self.project, t.name(), run), run)
+        let input = run.stdin.as_ref().map(|s| s.expose().as_bytes());
+        self.ran(
+            Op::Exec,
+            argv::exec(&self.project, t.name(), run),
+            run,
+            input,
+        )
+    }
+
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        if run.stdin.is_some() {
+            return Err(invalid("a run is given one input"));
+        }
+        self.ran(
+            Op::Exec,
+            argv::exec(&self.project, t.name(), run),
+            run,
+            Some(input),
+        )
     }
 
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
@@ -622,6 +640,7 @@ impl<T: Transport> Machines for IncusMachines<T> {
             Op::RunFed,
             argv::run_fed(&self.project, feed, t.name(), run),
             run,
+            None,
         )
     }
 

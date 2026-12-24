@@ -5,6 +5,7 @@
 //! cycle runs.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound, Utc};
@@ -425,20 +426,37 @@ pub async fn undrain_asked<R: Runner, B: Backend>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    match upgrade_marked(runner, name) {
-        Ok(false) => {}
-        Ok(true) => set_upgrade_mark(runner, name, false).map_err(|e| {
-            format!(
-                "the upgrade's mark on {name} was not cleared: {e}; the drain is kept, as a factory undrained under the mark would get no limit again"
-            )
-        })?,
+    let marked = match upgrade_marked(runner, name) {
+        Ok(false) => false,
+        Ok(true) => set_upgrade_mark(runner, name, false)
+            .map(|()| true)
+            .map_err(|e| {
+                format!(
+                    "the upgrade's mark on {name} was not cleared: {e}; the drain is kept, as a factory undrained under the mark would get no limit again"
+                )
+            })?,
         Err(e) => {
             return Err(format!(
                 "the upgrade's mark on {name} did not read: {e}; the drain is kept, as a factory undrained under the mark would get no limit again"
             ));
         }
+    };
+    undrain_held(runner, backend, name, say).await?;
+    // An upgrade that was killed could not say it itself.
+    if marked && runner.kit_words().contains(&factory_api::PLUGIN_FLEET) {
+        say(&plugins_wait(name));
     }
-    undrain_held(runner, backend, name, say).await
+    Ok(())
+}
+
+/// What is said where an upgrade may have left the plugins of factory `name`
+/// switched off. Their lines and their code are still there.
+fn plugins_wait(name: &str) -> String {
+    format!(
+        "the plugins of {name} may be switched off, and an undrain does not switch them on: \
+         sudo industry factory drain {name}, sudo industry factory create {name} and \
+         sudo industry factory undrain {name} do"
+    )
 }
 
 /// Whole minutes, as `12m`.
@@ -1398,6 +1416,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if let Some(job) = &job
         && !at_already(
             runner,
+            settings,
             name,
             running.as_ref().and_then(Option::as_deref),
             tag.unwrap_or(&f.tag),
@@ -1596,6 +1615,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             .map(|()| now)
             .map_err(ways_out),
     };
+    let plugins_off = AtomicBool::new(false);
     let done = match held {
         Err(e) => Err(e),
         Ok(now) => move_at(
@@ -1604,11 +1624,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
             current,
             target,
             (running, tag.unwrap_or(&now.tag), pre.as_ref(), own.as_ref()),
-            job.as_ref().map(|job| (job, clock)),
+            (job.as_ref().map(|job| (job, clock)), &plugins_off),
             say,
         )
         .await
-        .map_err(Stop::Failed),
+        .map_err(|e| {
+            Stop::Failed(if plugins_off.load(Ordering::Relaxed) {
+                format!("{e}; {}", plugins_wait(name))
+            } else {
+                e
+            })
+        }),
     };
     if let Some(tag) = tag {
         // Nothing here commits a settings change (AGENTS.md rule 6), and the
@@ -1664,15 +1690,46 @@ fn no_drain_keeps_path(
 }
 
 /// Whether `name`, which runs `from`, is at the tag `to` with nothing left to
-/// do. A factory at it under an upgrade's drain did not finish its upgrade.
+/// do. A factory at it under an upgrade's drain did not finish its upgrade,
+/// and nor did one whose plugins are switched off, though a person undrained it.
 fn at_already<R: Runner>(
     runner: &R,
+    settings: &settings::Settings,
     name: &str,
     from: Option<&str>,
     to: &str,
     no_drain: bool,
 ) -> bool {
-    from == Some(to) && (no_drain || !upgrade_drained(runner, name))
+    from == Some(to)
+        && (no_drain
+            || !(upgrade_drained(runner, name) || plugins_left_off(runner, settings, name)))
+}
+
+/// Whether factory `name` says that a plugin of its settings is switched off,
+/// as only the move of an upgrade leaves one. One that does not say is taken
+/// for one that has none.
+fn plugins_left_off<R: Runner>(runner: &R, settings: &settings::Settings, name: &str) -> bool {
+    let Some(f) = settings.factories.get(name) else {
+        return false;
+    };
+    let named = settings
+        .plugins
+        .iter()
+        .any(|p| p.factories.contains(&f.name));
+    if !named || !runner.kit_words().contains(&factory_api::PLUGIN_FLEET) {
+        return false;
+    }
+    let settings::Backend::Incus { user, image, .. } = &settings.backend;
+    let m = create::Machine {
+        name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    };
+    create::ids(runner, &m)
+        .and_then(|ids| crate::incus::factory::read_running(runner, &m, ids))
+        .is_ok_and(|runs| runs.iter().any(|r| r.off))
 }
 
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
@@ -1703,7 +1760,9 @@ async fn move_at<R: Runner, B: Backend>(
         Option<&PreBump>,
         Option<&create::FactoryApp>,
     ),
-    archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
+    // Whether the plugins are switched off on the machine now: set by the
+    // push before the update, and taken back once the install is through.
+    (archive, plugins_off): (Option<(&archive::Job, impl FnOnce() -> i64)>, &AtomicBool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let Upgrade {
@@ -1736,7 +1795,7 @@ async fn move_at<R: Runner, B: Backend>(
     // says that one did not finish, and the retry runs the install again
     // instead of undraining.
     let resume = from.as_deref() == Some(to);
-    if at_already(runner, name, from.as_deref(), to, no_drain) {
+    if at_already(runner, settings, name, from.as_deref(), to, no_drain) {
         say(&format!("already at {to}"));
         return Ok(());
     }
@@ -1980,8 +2039,20 @@ async fn move_at<R: Runner, B: Backend>(
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // Held to the vendored kit's words, not the live factory's
             // `tehas api`, as the install is (`create::plugin_push`).
-            let plugins = create::plugin_push(settings, f, &runner.kit_words())
+            // Only what the factory runs goes along, as far as the settings
+            // still allow it, and switched off: the install puts in what is
+            // new and switches all on, once the factory is at its tag.
+            let mut plugins = create::plugin_push(settings, f, &runner.kit_words())
                 .map_err(|e| format!("{e}{stays}"))?;
+            if runner.kit_words().contains(&factory_api::PLUGIN_FLEET) {
+                plugins = crate::incus::factory::read_before_push(runner, (settings, f), &m, ids)
+                    .and_then(|runs| crate::plugin_pack::finish::as_it_moves(settings, f, runs))
+                    .map_err(|e| format!("{e}{stays}"))?;
+            }
+            // From this push on, though it may fail halfway.
+            if plugins.iter().any(|(line, _)| line == create::PLUGINS_OFF) {
+                plugins_off.store(true, Ordering::Relaxed);
+            }
             // The four lines the factory runs on, unchanged: the units
             // `tehas update` leaves agree with them. One not on the path,
             // or on a release that does not take it, gets none.
@@ -2091,8 +2162,10 @@ async fn move_at<R: Runner, B: Backend>(
         Ok(()) => e,
         Err(t) => format!("{e}; its timers and paths did not start either: {t}"),
     };
-    if !no_drain
-        && let Err(e) = install(
+    let missed = if no_drain {
+        None
+    } else {
+        match install(
             runner,
             settings,
             repo,
@@ -2123,12 +2196,16 @@ async fn move_at<R: Runner, B: Backend>(
             // from the run and asks GitHub nothing.
             pre.map(|p| &p.apps).or(own),
             say,
-        )
-    {
-        // A failed install leaves the factory drained under the mark, and
-        // its timers and paths are started all the same, once.
-        return Err(drained(format!("{e}{stays}"), &mut *say));
-    }
+        ) {
+            Ok(missed) => {
+                plugins_off.store(false, Ordering::Relaxed);
+                missed
+            }
+            // A failed install leaves the factory drained under the mark, and
+            // its timers and paths are started all the same, once.
+            Err(e) => return Err(drained(format!("{e}{stays}"), &mut *say)),
+        }
+    };
     // After the install the factory's timers and paths are this run's to
     // start: on the way to the undrain only after it, and on every other
     // way out, where the factory stays drained, before the run ends.
@@ -2203,7 +2280,7 @@ async fn move_at<R: Runner, B: Backend>(
         say(&format!(
             "at {to}; it was drained before, so it stays drained"
         ));
-        return Ok(());
+        return create::whole(name, missed);
     }
     say(&format!("at {to}"));
     // The mark goes before the undrain: a factory undrained under the mark
@@ -2239,7 +2316,7 @@ async fn move_at<R: Runner, B: Backend>(
     })?;
     settle(backend, name, cleared.at(), say).await?;
     say(&cleared.said());
-    Ok(())
+    create::whole(name, missed)
 }
 
 /// Take the staged checkout out of `home`, the factory user's in `name`'s

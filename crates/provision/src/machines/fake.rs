@@ -620,7 +620,7 @@ impl FakeMachines {
         Target::Factory(m.clone())
     }
 
-    fn ran(&self, t: &Target, run: &Run) -> Got<Ran> {
+    fn ran(&self, t: &Target, run: &Run, input: Option<&[u8]>) -> Got<Ran> {
         self.running(t, |_| Ok(()))?;
         let mut w = self.world();
         let key = (t.clone(), run.who.clone(), run.cmd.clone());
@@ -634,10 +634,8 @@ impl FakeMachines {
         } = &mut *w;
         let ran = ran.or_else(|| {
             let files = &mut machines.get_mut(t)?.files;
-            let stdin = run
-                .stdin
-                .as_ref()
-                .map_or(&[][..], |s| s.expose().as_bytes());
+            let own = run.stdin.as_ref().map(|s| s.expose().as_bytes());
+            let stdin = input.or(own).unwrap_or_default();
             guests.iter().rev().find_map(|g| g(t, run, stdin, files))
         });
         Ok(ran.unwrap_or(Ran {
@@ -908,7 +906,15 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<Ran> {
             let (kept, len) = without_stdin(run);
             self.call(Call::Exec(t.clone(), kept, len))?;
-            self.ran(t, run)
+            self.ran(t, run, None)
+        })
+        .map_err(|f| at_its_bound(f, run))
+    }
+
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        self.apply(|| -> Got<Ran> {
+            self.call(Call::Exec(t.clone(), run.clone(), Some(input.len())))?;
+            self.ran(t, run, Some(input))
         })
         .map_err(|f| at_its_bound(f, run))
     }
@@ -917,7 +923,7 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<Ran> {
             let (kept, len) = without_stdin(run);
             self.call(Call::RunFed(feed.clone(), t.clone(), kept, len))?;
-            self.ran(t, run)
+            self.ran(t, run, None)
         })
         .map_err(|f| at_its_bound(f, run))
     }

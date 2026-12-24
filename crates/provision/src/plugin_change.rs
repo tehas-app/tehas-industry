@@ -356,7 +356,7 @@ A private repository is not read by this command, as it has no account for one. 
 1. Clone it with your own account and take the version's tag: git clone {repo} {name} && git -C {name} checkout --detach refs/tags/v{version}
 2. Read what it asks for: `asks` in {name}/tehas-plugin.json. With tehas at hand, `tehas plugin check {name}` says whether the plugin keeps the rules.
 3. Get the commit: git -C {name} rev-parse HEAD
-4. {write}, with no `version` line, since industry can't ask a private repository for its tag yet; the version comes in a later release:
+4. {write}, with no `version` line, since a settings check on another machine than industry's can't ask a private repository for its tag:
 [[plugin]]
 name = "{name}"
 repo = "{repo}"
@@ -365,7 +365,7 @@ ceiling = "{ceiling}"
 grants = "<what it asks for, or a lower number of model tokens>"
 factories = [{factories}]
 5. Run `industry settings check`, and have the change reviewed. A factory runs plugins only where its own instance.env sets TEHAS_PLUGIN=on.
-The factory fetches the plugin itself, so it needs a way to that repository: its adapter's app installed on it, where the factory holds the app's key, or, without it, a git credential helper in the ~/.gitconfig of the factory's user. This tries the helper, on its machine and as that user: env -u GIT_CONFIG_COUNT GIT_TERMINAL_PROMPT=0 git ls-remote {repo}"#
+Industry fetches the plugin's code for the factory, so the adapter's app that industry acts as needs to be installed on that repository. On another code host than that app's, the factory fetches it itself, with a git credential helper in the ~/.gitconfig of its user. This tries the helper, on the factory's machine and as that user: env -u GIT_CONFIG_COUNT GIT_TERMINAL_PROMPT=0 git ls-remote {repo}"#
     )
 }
 

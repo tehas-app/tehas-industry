@@ -68,6 +68,9 @@ pub trait Machines: MachineState {
     /// standard error, so there a refusal reads as the command's exit 1, as
     /// a step of today reads it.
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran>;
+    /// `run`, which names no input of its own, with `input` on its standard
+    /// input. One that ends before it read all of it has ended as it says.
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran>;
     /// `run` with the output of `feed`, run on the host, on its standard
     /// input. Either side failing fails it.
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran>;
@@ -167,6 +170,9 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn exec(&self, t: &Target, run: &Run) -> Got<Ran> {
         (**self).exec(t, run)
+    }
+    fn exec_with(&self, t: &Target, run: &Run, input: &[u8]) -> Got<Ran> {
+        (**self).exec_with(t, run, input)
     }
     fn run_fed(&self, feed: &HostCommand, t: &Target, run: &Run) -> Got<Ran> {
         (**self).run_fed(feed, t, run)
