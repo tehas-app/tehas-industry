@@ -5,9 +5,10 @@
 use std::net::Ipv4Addr;
 
 use crate::common::Fake;
-use provision::layout::Layout;
+use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
 use service_containers::names::{Annex, caddyfile_of, caddyfile_with, write};
+use service_containers::workshop::Stop;
 use settings::Settings;
 use settings::bridge::{PREFIX, bridge, obeya_address};
 use settings::view::{ObeyaNames, Sites};
@@ -257,11 +258,18 @@ pub(crate) fn has(f: &Fake, a: &Annex, addresses: &str) {
     f.answer(&[ask.as_str()], 0, addresses);
 }
 
+/// The settings of [`settings_with`]'s `d`, loaded as a run loads them.
+fn loaded(l: &Layout, d: &std::path::Path) -> Loaded {
+    provision::layout::load_settings(l, &d.join("repo")).unwrap_or_else(|p| panic!("{p}"))
+}
+
 /// Runs [`write`] on `f`, and gives the workshop's site and what was said.
-fn written(f: &Fake, l: &Layout, s: &Settings) -> (String, String) {
+fn written(f: &Fake, l: &Layout, d: &std::path::Path) -> (String, String) {
     let mut said = Vec::new();
-    write(f, l, "tehas", s, &mut |line| said.push(line.to_owned()))
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    write(f, l, "tehas", &loaded(l, d), &mut |line| {
+        said.push(line.to_owned())
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
     let c = std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap();
     (site(&c, WORKSHOP).to_owned(), said.join("\n"))
 }
@@ -270,12 +278,12 @@ fn written(f: &Fake, l: &Layout, s: &Settings) -> (String, String) {
 /// to Caddy's start, and let go at the end.
 #[test]
 fn a_write_holds_the_lock_from_the_question_to_the_start() {
-    let (d, s) = settings_with(&[("sample", 1)]);
+    let (d, _) = settings_with(&[("sample", 1)]);
     let l = Layout::under(&d.join("root"));
     let f = Fake::default();
     let free = || files::Lock::new().take(&l.names_lock()).is_ok();
     let mut said = Vec::new();
-    write(&f, &l, "tehas", &s, &mut |line| {
+    write(&f, &l, "tehas", &loaded(&l, &d), &mut |line| {
         assert!(!free(), "free at {line}");
         said.push(line.to_owned());
     })
@@ -298,11 +306,11 @@ const CHILD: &str = "INDUSTRY_TEST_NAMES_CHILD";
 #[test]
 fn a_killed_write_lets_go_of_the_lock() {
     let child_of = std::env::var_os(CHILD);
-    let (d, s) = settings_with(&[("sample", 1)]);
+    let (d, _) = settings_with(&[("sample", 1)]);
     let f = Fake::default();
     if let Some(root) = child_of {
         let l = Layout::under(std::path::Path::new(&root));
-        let _ = write(&f, &l, "tehas", &s, &mut |_| {
+        let _ = write(&f, &l, "tehas", &loaded(&l, &d), &mut |_| {
             std::fs::write(l.root.join("said"), "").unwrap();
             loop {
                 std::thread::park();
@@ -333,7 +341,7 @@ fn a_killed_write_lets_go_of_the_lock() {
     child.wait().unwrap();
     assert!(was_held, "the child never held the lock");
     assert!(lock.is_file(), "its file stays");
-    let (_, said) = written(&f, &l, &s);
+    let (_, said) = written(&f, &l, &d);
     assert!(!said.contains("another run"), "{said}");
 }
 
@@ -350,7 +358,7 @@ fn a_write_waits_for_the_one_before_it() {
     let held = files::Lock::new().take(&l.names_lock()).unwrap();
     let mut said = Vec::new();
     let mut held = Some(held);
-    write(&f, &l, "tehas", &s, &mut |line| {
+    write(&f, &l, "tehas", &loaded(&l, &d), &mut |line| {
         if let Some(held) = held.take() {
             assert!(f.ran().is_empty(), "asked while another run writes");
             // The other run goes on for a moment after this one began to wait.
@@ -366,8 +374,114 @@ fn a_write_waits_for_the_one_before_it() {
         said[0].contains("another run writes the proxy's names"),
         "{said:?}"
     );
-    let (_, again) = written(&f, &l, &s);
+    let (_, again) = written(&f, &l, &d);
     assert!(!again.contains("another run"), "{again}");
+}
+
+/// Two runs, and the one that loaded the older settings gets the lock last:
+/// it writes nothing, so the guard of the annex the newer ones added stays.
+#[test]
+fn a_run_with_older_settings_that_comes_last_writes_nothing() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let toml = d.join("repo/industry.toml");
+    let both = std::fs::read_to_string(&toml).unwrap();
+    let alone = both.split("\n[annex.sample]").next().unwrap();
+    std::fs::write(&toml, alone).unwrap();
+    let older = loaded(&l, &d);
+    std::fs::write(&toml, &both).unwrap();
+
+    let caddyfile = l.root.join("etc/caddy/Caddyfile");
+    std::fs::create_dir_all(l.names_lock().parent().unwrap()).unwrap();
+    let mut held = Some(files::Lock::new().take(&l.names_lock()).unwrap());
+    let mut newer = String::new();
+    let f = Fake::default();
+    let why = write(&f, &l, "tehas", &older, &mut |_| {
+        // The older run waits here while the newer one writes.
+        if let Some(held) = held.take() {
+            drop(held);
+            written(&Fake::default(), &l, &d);
+            newer = std::fs::read_to_string(&caddyfile).unwrap();
+        }
+    })
+    .unwrap_err();
+    let Stop::Failed(why) = why else {
+        panic!("{why:?}");
+    };
+    assert!(why.contains("changed since this run read them"), "{why}");
+    assert!(why.contains("run this again"), "{why}");
+    assert!(newer.contains("sample"), "{newer}");
+    assert_eq!(std::fs::read_to_string(&caddyfile).unwrap(), newer);
+    assert_eq!(f.ran(), Vec::<String>::new());
+}
+
+/// An annex moved to another slot is a change of its address alone.
+#[test]
+fn a_slot_that_moved_refuses_a_run_with_the_old_one() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let older = loaded(&l, &d);
+    let toml = d.join("repo/industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("slot = 1", "slot = 2")).unwrap();
+    let f = Fake::default();
+    let Err(Stop::Failed(why)) = write(&f, &l, "tehas", &older, &mut |_| ()) else {
+        panic!("written");
+    };
+    assert!(why.starts_with("the settings changed"), "{why}");
+    assert_eq!(f.ran(), Vec::<String>::new());
+}
+
+/// The suffix of the names is init's answer: a run that read another one
+/// before is refused, and one that read this one is not.
+#[test]
+fn a_suffix_that_changed_refuses_a_run_with_the_old_one() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let answers = provision::layout::Answers {
+        settings_url: "https://git.example.org/acme/settings".to_owned(),
+        settings_dir: None,
+        names: Some("newer".to_owned()),
+    };
+    provision::layout::save(&l, &answers).unwrap();
+    let f = Fake::default();
+    let Err(Stop::Failed(why)) = write(&f, &l, "tehas", &loaded(&l, &d), &mut |_| ()) else {
+        panic!("written");
+    };
+    assert!(why.starts_with("init's answers changed"), "{why}");
+    assert_eq!(f.ran(), Vec::<String>::new());
+    write(&f, &l, "newer", &loaded(&l, &d), &mut |_| ()).unwrap();
+    let none = provision::layout::Answers {
+        names: None,
+        ..answers
+    };
+    provision::layout::save(&l, &none).unwrap();
+    let gone = write(&f, &l, "newer", &loaded(&l, &d), &mut |_| ());
+    assert!(matches!(gone, Err(Stop::Failed(_))), "{gone:?}");
+}
+
+/// A change of the settings that gives the same names refuses nobody.
+/// Settings that no longer load are refused in their own words.
+#[test]
+fn only_a_change_of_the_names_refuses_a_run() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let older = loaded(&l, &d);
+    let toml = d.join("repo/industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let other = text.replace("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
+    assert_ne!(other, text);
+    std::fs::write(&toml, other).unwrap();
+    write(&Fake::default(), &l, "tehas", &older, &mut |_| ()).unwrap();
+
+    std::fs::write(&toml, text.replace("slot = 1", "slot = 17")).unwrap();
+    let f = Fake::default();
+    let Err(Stop::Settings(why)) = write(&f, &l, "tehas", &older, &mut |_| ()) else {
+        panic!("written");
+    };
+    assert!(why.contains("slot"), "{why}");
+    assert!(why.contains("no longer load"), "{why}");
+    assert_eq!(f.ran(), Vec::<String>::new());
 }
 
 /// Pinned, filtered, isolated and found at its address: each of them is
@@ -383,12 +497,12 @@ fn the_way_in_opens_only_to_a_container_found_at_its_address() {
 
     let f = Fake::default();
     stands(&f, sample);
-    let (site, said) = written(&f, &l, &s);
+    let (site, said) = written(&f, &l, &d);
     assert!(site.contains(&way_in("sample", at)), "{site}");
     assert!(!said.contains("annex sample"), "{said}");
 
     let shut = |what: &str, f: &Fake| {
-        let (site, said) = written(f, &l, &s);
+        let (site, said) = written(f, &l, &d);
         assert!(!site.contains("path_regexp"), "{what}: {site}");
         assert!(
             said.contains(&format!(
@@ -463,7 +577,7 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
     let l = Layout::under(&d.join("root"));
     let f = Fake::default();
     stands(&f, sample);
-    assert!(written(&f, &l, &s).0.contains("path_regexp"));
+    assert!(written(&f, &l, &d).0.contains("path_regexp"));
 
     let f = Fake::default();
     stands(&f, sample);
@@ -474,7 +588,7 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
             ..pinned(sample.address)
         },
     );
-    let (site, said) = written(&f, &l, &s);
+    let (site, said) = written(&f, &l, &d);
     assert!(!site.contains("path_regexp"), "{site}");
     assert!(said.contains("annex sample"), "{said}");
     assert!(

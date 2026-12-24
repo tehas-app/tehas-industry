@@ -1323,7 +1323,7 @@ pub fn create<R: Runner>(
                 &rec,
                 r,
                 l,
-                s,
+                loaded,
                 &plant.image,
                 plant.address,
                 plant.listen.port(),

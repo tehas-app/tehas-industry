@@ -300,7 +300,7 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        names::write(r, l, domain, s, say).map_err(|e| match e {
+        names::write(r, l, domain, &loaded, say).map_err(|e| match e {
             service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
             service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
         })?;

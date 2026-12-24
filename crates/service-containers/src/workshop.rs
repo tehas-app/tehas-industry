@@ -2420,7 +2420,7 @@ pub fn create<R: Runner>(
         mode: "0644",
         text,
     }));
-    names_again(r, l, s, say)?;
+    names_again(r, l, loaded, say)?;
     run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     let industry = c.start_settings.first().ok_or_else(|| {
         Stop::Settings(format!(
@@ -2492,7 +2492,7 @@ pub fn create<R: Runner>(
 pub(crate) fn names_again<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &settings::Settings,
+    loaded: &provision::layout::Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let Some(domain) = provision::layout::load(l)
@@ -2502,7 +2502,7 @@ pub(crate) fn names_again<R: Runner>(
     else {
         return Ok(());
     };
-    crate::names::write(r, l, &domain, s, say).map(|_| ())
+    crate::names::write(r, l, &domain, loaded, say).map(|_| ())
 }
 
 const WORKSHOP: [(&str, &str); 7] = [
