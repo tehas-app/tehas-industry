@@ -1,8 +1,35 @@
 //! The crossings the `code-host-writes` resource reaches: the write's own
-//! types, `to` and `from`, beside the ones `code-host` and the ticket
+//! types, `to` and `from`, and the merge ways the code host's read
+//! answers for its merges, beside the ones `code-host` and the ticket
 //! writes already cross. What the ports check when a value is made,
 //! `from` checks again. The files a write sends are not among them: the
 //! adapter reads them through `blobs`, by the sums the call names.
+
+/// What a site named in a done merge's answer that is not the branch it
+/// was to delete. The merge may be done all the same, so the caller hears
+/// `Unread` ([`Misnamed::outcome`]) and the host's log says which it was
+/// ([`crate::blobs::Given::misnamed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Misnamed {
+    /// Text git refuses as a branch's name. The text is not kept: it is
+    /// whatever the component wrote.
+    NoBranch,
+    /// A branch, and not the change's own.
+    Another(tehas_ports::Branch),
+    /// A branch, where none was to be deleted.
+    NotAsked(tehas_ports::Branch),
+}
+
+impl Misnamed {
+    /// What the caller hears: the answer could not be read. It settles the
+    /// write by a read of the change and sends no merge on this answer.
+    pub fn outcome(&self) -> tehas_ports::Outcome {
+        tehas_ports::Outcome::Unread(match self {
+            Misnamed::NoBranch => tehas_ports::Unread::Malformed,
+            Misnamed::Another(_) | Misnamed::NotAsked(_) => tehas_ports::Unread::Inconsistent,
+        })
+    }
+}
 
 /// The write's types as the world writes them.
 pub mod to {
@@ -27,6 +54,14 @@ pub mod to {
             p::MergeHow::Rebase => w::MergeHow::Rebase,
             p::MergeHow::Site => w::MergeHow::Site,
             _ => w::MergeHow::Unknown,
+        }
+    }
+
+    pub fn merge_ways(v: p::MergeWays) -> w::MergeWays {
+        w::MergeWays {
+            merge: v.merge,
+            squash: v.squash,
+            rebase: v.rebase,
         }
     }
 
@@ -93,6 +128,7 @@ pub mod to {
 /// The write's types read back, each checked against what the ports' own
 /// constructors demand.
 pub mod from {
+    use super::Misnamed;
     use crate::bindings::tehas::adapter::outcome as w;
     use crate::cross::from::{
         blueprint_no, body, list, nonzero, outcome, sum, web_link, MALFORMED,
@@ -114,6 +150,26 @@ pub mod from {
         Ok(out)
     }
 
+    /// The answer of a merge that was asked to delete the change's branch
+    /// `dropped`, or, with none, to delete nothing: that branch, where it
+    /// still stands, or none. The site says the merge is done, so any
+    /// other name is no refusal and no plain none either: it is
+    /// [`Misnamed`], unread to the caller, who reads the change to know.
+    pub fn left_branch(
+        named: Option<String>,
+        dropped: Option<&p::Branch>,
+    ) -> Result<Option<p::Branch>, Misnamed> {
+        let Some(named) = named else {
+            return Ok(None);
+        };
+        let named = branch(named).map_err(|_| Misnamed::NoBranch)?;
+        match dropped {
+            Some(own) if *own == named => Ok(Some(named)),
+            Some(_) => Err(Misnamed::Another(named)),
+            None => Err(Misnamed::NotAsked(named)),
+        }
+    }
+
     pub fn merge_how(v: w::MergeHow) -> p::MergeHow {
         match v {
             w::MergeHow::Merge => p::MergeHow::Merge,
@@ -122,6 +178,12 @@ pub mod from {
             w::MergeHow::Site => p::MergeHow::Site,
             w::MergeHow::Unknown => p::MergeHow::Unknown,
         }
+    }
+
+    pub fn merge_ways(v: w::MergeWays) -> p::Got<p::MergeWays> {
+        let mut out = p::MergeWays::new();
+        (out.merge, out.squash, out.rebase) = (v.merge, v.squash, v.rebase);
+        Ok(out)
     }
 
     pub fn new_change(v: w::NewChange) -> p::Got<p::NewChange> {
@@ -183,7 +245,7 @@ pub mod from {
 /// Each write type crosses to the world's and back as itself.
 #[cfg(test)]
 mod tests {
-    use super::{from, to};
+    use super::{from, to, Misnamed};
     use tehas_ports as p;
 
     fn sum() -> p::Sum {
@@ -251,6 +313,48 @@ mod tests {
             from::posted_change_no(to::posted_change_no(&posted)).unwrap(),
             posted
         );
+    }
+
+    /// The merge is done wherever the site answers so: the change's own
+    /// branch is the answer, and any other name is unread, never a refusal
+    /// and never a none.
+    #[test]
+    fn only_the_changes_own_branch_is_an_answer_and_any_other_name_is_unread() {
+        let work = p::Branch::new("work").unwrap();
+        let named = |s: &str| Some(s.to_string());
+        let branch = |s: &str| p::Branch::new(s).unwrap();
+        assert_eq!(from::left_branch(None, None), Ok(None));
+        assert_eq!(from::left_branch(None, Some(&work)), Ok(None));
+        assert_eq!(
+            from::left_branch(named("work"), Some(&work)),
+            Ok(Some(work.clone()))
+        );
+        for bad in ["", "a branch", "../work", "-work"] {
+            for dropped in [Some(&work), None] {
+                assert_eq!(
+                    from::left_branch(named(bad), dropped),
+                    Err(Misnamed::NoBranch),
+                    "{bad:?}"
+                );
+            }
+        }
+        for other in ["main", "Work"] {
+            assert_eq!(
+                from::left_branch(named(other), Some(&work)),
+                Err(Misnamed::Another(branch(other)))
+            );
+        }
+        assert_eq!(
+            from::left_branch(named("work"), None),
+            Err(Misnamed::NotAsked(work.clone()))
+        );
+        for (why, unread) in [
+            (Misnamed::NoBranch, p::Unread::Malformed),
+            (Misnamed::Another(work.clone()), p::Unread::Inconsistent),
+            (Misnamed::NotAsked(work), p::Unread::Inconsistent),
+        ] {
+            assert_eq!(why.outcome(), p::Outcome::Unread(unread));
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@
     }
   },
   "title": "tehas-plugin.json",
-  "description": "A plugin's manifest, version 2: tehas-plugin.json at the root of the plugin's repository, at the pinned commit (operator spec 2.2, 2026-11-25-plugins-2.0.0-operator.md, revision 8.1, :402-437). The field table at :415-433 is the source; this schema is its draft until the console/xtask fixture task exists (spec :408-411), after which the table, the fixtures in api/fixtures/manifest/ and this schema are held to one verdict by the gate. Every object is closed: an unknown field is refused (spec :406), at every level, so a manifest made for a later tehas never runs half read. There is no license field yet: the licence is undecided and joins when it is decided (spec :435-437). skills are bare paths only (issue #3371, build-seat placement): a skill's about is its SKILL.md frontmatter description and its chats are that file's chats frontmatter, so the manifest carries neither; a manifest-level about or chats would sit outside the dist/ hash that parts 3 and 4 tie approval to (spec :445-520, :523 onward), which is a further reason the manifest stays paths-only until the roadmap manager decides #3371. The reader is console/core/src/plugin/manifest.rs; rules the reader holds that this schema leaves open are named in the field descriptions.",
+  "description": "A plugin's manifest, version 2: tehas-plugin.json at the root of the plugin's repository, at the pinned commit (operator spec 2.2, 2026-11-25-plugins-2.0.0-operator.md, revision 8.1, :402-437). The field table at :415-433 is the source; this schema is its draft until the console/xtask fixture task exists (spec :408-411), after which the table, the fixtures in api/fixtures/manifest/ and this schema are held to one verdict by the gate. Every object is closed: an unknown field is refused (spec :406), at every level, so a manifest made for a later tehas never runs half read. There is no license field yet: the licence is undecided and joins when it is decided (spec :435-437). skills are bare paths only (issue #3371, build-seat placement): a skill's about is its SKILL.md frontmatter description and its chats are that file's chats frontmatter, so the manifest carries neither; a manifest-level about or chats would sit outside the dist/ hash that parts 3 and 4 tie approval to (spec :445-520, :523 onward), which is a further reason the manifest stays paths-only until the roadmap manager decides #3371. The reader is console/plugin-manifest/src/manifest.rs; rules the reader holds that this schema leaves open are named in the field descriptions.",
   "type": "object",
   "required": [
     "plugin",
@@ -136,7 +136,7 @@
                 "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$",
                 "description": "That annex's release version, <major>.<minor>, such as \"1.1\"."
               },
-              "description": "The annex claim of an embedded annex plugin (plugin standard std4 \u00a74, \u00a711; #4479): exactly one key, the annex's own name by the grammar, such as \"obeya\", to that annex's release version, such as \"1.1\". The annex's release workflow writes it into the plugin's manifest inside the annex package. The plain shape refuses this key, and the read of a manifest outside an annex package refuses the whole manifest that names it (std4 \u00a74). The read under an annex wants the key to name that annex and the value to equal that annex's release version, and refuses every other shape (console/core/src/plugin/manifest.rs). It is a claim: the host derives no standing from it, and the vouching party's vouched set decides standing (std4 \u00a711)."
+              "description": "The annex claim of an embedded annex plugin (plugin standard std4 \u00a74, \u00a711; #4479): exactly one key, the annex's own name by the grammar, such as \"obeya\", to that annex's release version, such as \"1.1\". The annex's release workflow writes it into the plugin's manifest inside the annex package. The plain shape refuses this key, and the read of a manifest outside an annex package refuses the whole manifest that names it (std4 \u00a74). The read under an annex wants the key to name that annex and the value to equal that annex's release version, and refuses every other shape (console/plugin-manifest/src/manifest.rs). It is a claim: the host derives no standing from it, and the vouching party's vouched set decides standing (std4 \u00a711)."
             }
           },
           "additionalProperties": {
@@ -224,7 +224,7 @@
             "description": "What a confirm names; a draft's confirm shows the exact title and body (spec 2.2 table :424; 6.3, floating spec :660-675, draws the confirm outside the frame naming this label). Required because a press of a person's action cannot confirm without it. It keeps the manifest label's bound: one line of 1 to 24 characters, control characters refused, since the confirm names it in the same space."
           },
           "args": {
-            "description": "A JSON schema for the press's arguments (spec 2.2 table :424; 6.3: a press 'carries arguments under that action's schema', floating spec :633). Left open here: like 1.x's tool params, the reader (console/core/src/plugin/params.rs) keeps it to the closed part of JSON schema. SPEC GAP: the table lists {label, args} without saying whether args is needed; required here means the reader decides \u2014 see questions_for_tehas_d6."
+            "description": "A JSON schema for the press's arguments (spec 2.2 table :424; 6.3: a press 'carries arguments under that action's schema', floating spec :633). Left open here: like 1.x's tool params, the reader (console/plugin-manifest/src/params.rs) keeps it to the closed part of JSON schema. SPEC GAP: the table lists {label, args} without saying whether args is needed; required here means the reader decides \u2014 see questions_for_tehas_d6."
           }
         }
       },
@@ -358,7 +358,7 @@
           }
         ]
       },
-      "description": "Skill files, paths under skills/; no (spec 2.2 table :426; floating spec 2 lists skills/ at the repository root, :192). Bare paths only: issue #3371 is open at the spec level, but the build seat has placed a skill's about in its SKILL.md frontmatter description and its chats in that file's chats frontmatter, so the manifest holds neither field. The count keeps 1.x's cap of 8 (kept: a chat's 8192-byte skill budget reads as eight at most). Each path is a folder of its own, skills/<id>/<file>, and is asked as skill:<id> with the folder's name; the .md ending and the per-path shape are the reader's."
+      "description": "The plugin's skills, each named by its folder, skills/<name>, whose SKILL.md is read (std5 plugins 3c), or by a .md file under skills/; no (spec 2.2 table :426; floating spec 2 lists skills/ at the repository root, :192). Bare paths only: issue #3371 is open at the spec level, but the build seat has placed a skill's about in its SKILL.md frontmatter description and its chats in that file's chats frontmatter, so the manifest holds neither field. The count keeps 1.x's cap of 8 (kept: a chat's 8192-byte skill budget reads as eight at most). Each skill has a folder of its own, skills/<id>, and is asked as skill:<id> with the folder's name, 1 to 64 characters of a-z, 0-9 and single hyphens; the folder and its SKILL.md are one skill, named once. The .md ending and the per-path shape are the reader's."
     },
     "hooks": {
       "type": "array",
@@ -916,12 +916,13 @@
                   "grants": {
                     "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
                     "type": "object",
-                    "maxProperties": 7,
+                    "maxProperties": 8,
                     "propertyNames": {
                       "enum": [
                         "full",
                         "cycle",
                         "cycle-merge",
+                        "cycle-lend",
                         "session",
                         "read",
                         "files",

@@ -165,6 +165,12 @@ number!(
     ChangeNo
 );
 
+number!(
+    /// A run of the code host's automation: the site's own number for it,
+    /// in a number space of its own.
+    RunId
+);
+
 /// What a number names where tickets, blueprints and changes share one
 /// number space (a code host's own tracker). A caller asks; it never guesses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

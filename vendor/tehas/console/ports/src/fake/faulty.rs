@@ -19,13 +19,13 @@ use crate::{
     Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind,
     HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint,
-    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, Proposal,
-    ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports, Rev,
-    ReviewComment, Revision, Sent, Site, SiteId, Standing, Step, StepPart, Tag, TagName, Target,
-    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
-    Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem,
-    Write,
+    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
+    NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted,
+    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
+    Rev, ReviewComment, Revision, Run, RunFilter, RunId, Runs, Sent, Site, SiteId, Standing, Step,
+    StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose,
+    Window, WithCloser, Within, WorkItem, Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -197,6 +197,10 @@ pub enum CodeHostOp {
     Delta,
     /// `CodeHost::remote`.
     Remote,
+    /// `CodeHost::diff`.
+    Diff,
+    /// `CodeHost::merge_ways`.
+    MergeWays,
     /// `CodeHostWrites::open_change`.
     OpenChange,
     /// `CodeHostWrites::edit_change`.
@@ -215,6 +219,10 @@ pub enum CodeHostOp {
     Propose,
     /// `CodeHostWrites::tag`.
     Tag,
+    /// `CodeHostWrites::set_draft`.
+    SetDraft,
+    /// `CodeHostWrites::merge_as`.
+    MergeAs,
 }
 
 /// A method of identity.
@@ -249,6 +257,15 @@ pub enum BoardOp {
     AsBlockers,
 }
 
+/// A method of the runs port, which reads alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RunsOp {
+    /// `Runs::runs`.
+    Runs,
+    /// `Runs::run`.
+    Run,
+}
+
 /// Every method of every port that answers an outcome. A method that
 /// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
 /// inject and no `Op`; `attachments_in` and `take_reports` answer results
@@ -266,6 +283,8 @@ pub enum Op {
     Identity(IdentityOp),
     /// A method of the joined reads.
     Board(BoardOp),
+    /// A method of the runs port.
+    Runs(RunsOp),
 }
 
 impl Op {
@@ -277,6 +296,7 @@ impl Op {
             Op::CodeHost(_) => PortName::CodeHost,
             Op::Identity(_) => PortName::Identity,
             Op::Board(_) => PortName::Board,
+            Op::Runs(_) => PortName::Runs,
         }
     }
 
@@ -313,7 +333,9 @@ impl Op {
                         | C::CloseChange
                         | C::Merge
                         | C::Propose
-                        | C::Tag,
+                        | C::Tag
+                        | C::SetDraft
+                        | C::MergeAs,
                 )
         )
     }
@@ -1039,6 +1061,11 @@ impl<S: Site> Site for Faulty<S> {
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         let h = self.site.board(by, caller)?;
         Ok(Box::new(self.wrap(h, by, caller, PortName::Board)))
+    }
+
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.site.runs(by, caller)?;
+        Ok(Box::new(self.wrap(h, by, caller, PortName::Runs)))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
@@ -1920,6 +1947,14 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
     fn remote(&mut self, access: Access) -> Got<Remote> {
         self.call(Op::CodeHost(C::Remote), Err, |h| h.remote(access))
     }
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.call_about(Op::CodeHost(C::Diff), About::change(no), Err, |h| {
+            h.diff(no, limit, into)
+        })
+    }
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.call(Op::CodeHost(C::MergeWays), Err, |h| h.merge_ways())
+    }
 }
 
 impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
@@ -2027,6 +2062,36 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         });
         self.call_about(Op::CodeHost(C::Tag), about, Err, |h| h.tag(name, at))
     }
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        let about = About::change(no).with_write(Write::SetDraft { no, draft });
+        self.call_about(Op::CodeHost(C::SetDraft), about, Err, |h| {
+            h.set_draft(no, draft)
+        })
+    }
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let about = About::change(no).with_write(Write::MergeAs {
+            no,
+            head: head.clone(),
+            base: base.clone(),
+            how,
+            subject: subject.map(str::to_string),
+            drop_head,
+        });
+        self.call_about(Op::CodeHost(C::MergeAs), about, Err, |h| {
+            h.merge_as(no, head, base, how, subject, drop_head)
+        })
+    }
+    fn merges_as(&mut self) -> Did {
+        self.inner.merges_as()
+    }
 }
 
 impl<H: Identity + ?Sized> Identity for Wrap<H> {
@@ -2048,6 +2113,15 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
     }
     fn public(&mut self) -> Got<bool> {
         self.call(Op::Identity(IdentityOp::Public), Err, |h| h.public())
+    }
+}
+
+impl<H: Runs + ?Sized> Runs for Wrap<H> {
+    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
+        self.call(Op::Runs(RunsOp::Runs), Err, |h| h.runs(filter, first))
+    }
+    fn run(&mut self, id: RunId) -> Got<Run> {
+        self.call(Op::Runs(RunsOp::Run), Err, |h| h.run(id))
     }
 }
 

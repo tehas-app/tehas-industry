@@ -8576,7 +8576,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "judge.rs",
-        "372069c3d8e7fe5c814c2678fa0b85d0a6348296ba2ac19b6cae57c98a76b99a",
+        "1f63219e906cd2579d3735da9f1d5ff1d82b2fca3f168b567c5f686f27fa6558",
     ),
     (
         "kit.rs",
@@ -8588,11 +8588,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "lock.rs",
-        "ef8aaba474dc72512b26cac7edab6ec3c7b117049912add8a827e0587a9170f5",
+        "abfaa1326f493c8c9823516b612d4b77d6cdd7e3def67f8dafc3bed797c119b0",
     ),
     (
         "mod.rs",
-        "d9fbde4126fe711d510b9310c3b1466f640ae81e841a088f01db9df5248608ed",
+        "254803f2bf2860e5f06f074ab5e9aa6d370fe007bba78068419420083ae4b478",
     ),
     (
         "pages.rs",
@@ -8640,7 +8640,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sources.rs",
-        "2bf4a40ea062f550e1fadda5d44f0e57107c308856a07c729e465998c67c4ff1",
+        "ee637a0e1da4969de03425ec5f0217c951eab07850449a3bb5ff028d25b88cee",
     ),
     (
         "steps.rs",

@@ -191,18 +191,46 @@ fn an_adapter_row_with_an_unknown_state_does_not_read() {
     assert!(why.to_string().contains("booting"), "{why}");
 }
 
+/// A later tehas may add a field to the row, as v2.3 adds `external`: the row
+/// says the same with it and without it.
 #[test]
-fn an_adapter_row_with_an_extra_field_does_not_read() {
-    let mut extra: Value = serde_json::from_str(&row()).unwrap();
-    extra["enabled"] = json!(true);
-    let why =
-        AdapterRow::parse(&answer(Some(&extra.to_string()))).expect_err("an extra field read");
-    assert!(why.to_string().contains("enabled"), "{why}");
+fn an_adapter_row_reads_the_same_with_a_field_it_does_not_know() {
+    let plain = AdapterRow::parse(&answer(Some(&row()))).unwrap();
+    assert!(plain.is_some());
+    for (name, value) in [
+        ("external", json!(false)),
+        ("external", json!(true)),
+        ("a_later_field", json!({"any": ["form"]})),
+    ] {
+        let mut extra: Value = serde_json::from_str(&row()).unwrap();
+        extra[name] = value;
+        assert_eq!(
+            AdapterRow::parse(&answer(Some(&extra.to_string()))).unwrap(),
+            plain,
+            "{name}"
+        );
+    }
 }
 
-/// The row type is closed as tehas's own schema is: its pin and its
-/// digests must be hex of their length, and a field the closed type knows
-/// but that comes as no string stops the row too. A plugin that is not of
+/// Each field the read keeps has to be there: a row without one is refused.
+#[test]
+fn an_adapter_row_without_a_field_it_keeps_does_not_read() {
+    for (gone, said) in [
+        ("tag", "tag"),
+        ("commit", "commit"),
+        ("asset_sha256", "asset"),
+        ("component_sha256", "component"),
+        ("state", "state"),
+    ] {
+        let mut less: Value = serde_json::from_str(&row()).unwrap();
+        less.as_object_mut().unwrap().remove(gone);
+        let why = AdapterRow::parse(&answer(Some(&less.to_string()))).expect_err(gone);
+        assert!(why.to_string().contains(said), "{gone}: {why}");
+    }
+}
+
+/// The row's pin and its digests must be hex of their length, and a field the
+/// read keeps that comes as no string stops the row too. A plugin that is not of
 /// the adapter kind is one of the plugins, not the row: such an answer
 /// says no row.
 #[test]
@@ -217,7 +245,7 @@ fn a_row_that_is_no_hex_does_not_read_and_a_plugin_is_not_the_row() {
     assert!(refused(|v| v["commit"] = json!("01234567")).contains("commit"));
     assert!(refused(|v| v["asset_sha256"] = json!(COMMIT)).contains("asset"));
     assert!(refused(|v| v["component_sha256"] = json!(ASSET.to_uppercase())).contains("component"));
-    // A field the closed type knows that comes as no string stops the
+    // A field the read keeps that comes as no string stops the
     // row too: the reason names what tehas printed, which is enough to
     // tell a person the row did not read.
     assert!(refused(|v| v["tag"] = json!(7)).contains("integer"));

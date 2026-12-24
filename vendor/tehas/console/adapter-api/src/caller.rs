@@ -132,7 +132,7 @@ pub fn stopped() -> bool {
 /// nothing is closed by the read timeout, so silence never holds a host
 /// thread for ever (10.5). The site gives up a connection idle past
 /// three of the limit, so a live call never meets this close mid-frame.
-pub(crate) const CALL_WAIT: Duration = Duration::from_secs(20);
+pub const CALL_WAIT: Duration = Duration::from_secs(20);
 
 /// The seconds a served connection waits for its caller mid-exchange, an
 /// `ack` or a callback answer: one quiet limit. A caller that stops
@@ -159,6 +159,23 @@ pub struct Down {
     /// that holds all its places does: a later connection may be served
     /// (tehas-app/tehas-factory#5719).
     pub turned_away: bool,
+}
+
+/// The words a [`Down`] carries where the host took the connection and
+/// closed it before it answered a byte of the site's first question. The
+/// adapter host closes a connection so, unread, for either of two
+/// refusals the caller cannot tell apart: past one of its bounds (10.9),
+/// or a caller it does not admit, whose peer check failed (such as a user
+/// missing the instance's group). The host's own log names which. Nothing
+/// of the caller's own work was sent on it.
+pub const CLOSED_UNREAD: &str =
+    "the host closed the connection unread: past a bound, or a caller it does not admit";
+
+/// Whether `why`, the words of a [`Down`] as a caller passed them on,
+/// says the host closed the connection unread ([`CLOSED_UNREAD`]): a
+/// refusal that sent nothing, which a run may ask once more after a wait.
+pub fn closed_unread(why: &str) -> bool {
+    why.contains(CLOSED_UNREAD)
 }
 
 /// What answers the host's `callback` question for the token handle `id`:
@@ -188,7 +205,7 @@ pub(crate) struct Lend<'a, 'b> {
 /// and where they go as they come. The caller enforces it beside the
 /// host (10.5), so a stream that runs past the bound ends there and
 /// never fills the caller with what it cannot hold.
-pub(crate) struct StreamBound<'a> {
+pub struct StreamBound<'a> {
     /// The most bytes the call can take.
     pub max_bytes: u64,
     /// Where the bytes go as they are read; the call's own file. None
@@ -221,6 +238,9 @@ pub struct Connection {
     /// Whether the last end read carried [`TAKEN`]: a host that serves
     /// the credential port took that call.
     taken: bool,
+    /// Whether the host has sent a byte on this connection: one it
+    /// closed before any is a connection it closed unread.
+    heard: bool,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -330,7 +350,13 @@ impl Connection {
             broken: false,
             dropped: BTreeSet::new(),
             taken: false,
+            heard: false,
         }
+    }
+
+    /// Whether the host has sent a byte on this connection yet.
+    pub(crate) fn heard(&self) -> bool {
+        self.heard
     }
 
     /// Whether the last call's end said a host that serves the credential
@@ -443,7 +469,13 @@ impl Connection {
         .map(|(end, _)| end)
     }
 
-    pub(crate) fn stream(
+    /// One call with its stream held to `bound`: the bytes of each
+    /// `chunk` go through the bound's writer as the frame is read, or are
+    /// gathered where it names none, and never past its `max_bytes`. A
+    /// caller that passes a stream on as it comes (the forge supervisor)
+    /// calls this, never [`Connection::streamed`], which holds no bound,
+    /// and never [`Connection::call`], which drops the stream's bytes.
+    pub fn stream(
         &mut self,
         port: Port,
         method: &str,
@@ -539,7 +571,7 @@ impl Connection {
     /// and an older host's answer of it as unknown is read past by the
     /// next call (#4447). A frame the socket would not take whole leaves
     /// the connection out of step, and its owner connects anew.
-    pub(crate) fn let_go(&mut self, port: Port, handle: u64) {
+    pub fn let_go(&mut self, port: Port, handle: u64) {
         if self.broken {
             return;
         }
@@ -761,7 +793,10 @@ impl Connection {
             let look = self.stream.set_read_timeout(Some(left.min(LOOK)));
             match look.and_then(|()| self.stream.read(&mut buffer[n..])) {
                 Ok(0) => return Err(gone()),
-                Ok(k) => n += k,
+                Ok(k) => {
+                    n += k;
+                    self.heard = true;
+                }
                 Err(why)
                     if matches!(
                         why.kind(),

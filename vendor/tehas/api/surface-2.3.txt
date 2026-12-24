@@ -1,0 +1,43 @@
+# The public names tehas 2.3 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files.
+# api/surface-2.0.txt and api/surface-2.1.txt are closed, and
+# api/surface-2.2.txt is the 2.2 line's: a name the 2.3 line brings goes at
+# the end of this file. A feature still being built is not here, nor is
+# what console/tests/surface.rs lists as open of a shipped feature, nor are
+# the flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+# Lines are only added, at the end, in the release that brings the name.
+# From v2.3.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
+# console/tests/surface.rs fails when the surface loses a name of any of
+# these files, when a name is in more than one, and when the surface has
+# one none of them lists yet.
+
+# The names the 2.3 line brought before this file existed: the component
+# size limit of the one wasm runtime and the external vetting of
+# third-party plugins. They were appended to api/surface-2.1.txt on v2.3
+# and moved to the end of api/surface-2.2.txt when the 2.2 line was merged
+# into v2.3; the 2.2 line never had them and no tag promised them. Their
+# order is the one they had there: none lost, none twice.
+setting TEHAS_PLUGIN_COMPONENT_MAX
+field vetted-list.plugins[].vetted.external
+field vetted-list.plugins[].vetted.external.source
+field vetted-list.plugins[].vetted.external.wasm
+field plugin.plugins[].external
+field plugin-review.version
+field plugin.plugins[].version
+field plugin.plugins[].version_note
+command plugin take
+command plugin disable
+flag plugin disable --yes
+command plugin remove
+flag plugin remove --yes
+command plugin update
+flag plugin update --yes
+flag plugin update --tokens
+command plugin enable
+flag plugin enable --tokens
+flag plugin enable --yes
+command version

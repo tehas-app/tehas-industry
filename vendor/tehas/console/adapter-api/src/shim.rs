@@ -81,16 +81,18 @@ use tehas_ports::{
     CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
     Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
     Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
-    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
-    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId, ProjectName,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
-    TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
-    Within, WorkItem,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow, Named, NewBlueprint,
+    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId,
+    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath,
+    Report, Reports, Rev, ReviewComment, Revision, Runs, Sent, Site, SitePage, Standing, Step,
+    StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole,
+    Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
-use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
+use wasmtime::component::{
+    Component, ComponentNamedList, Func, Instance, Lift, Linker, Lower, ResourceAny, Val,
+};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
@@ -101,6 +103,7 @@ use crate::blobs::Given;
 use crate::cross::{from, to};
 use crate::http::grant;
 
+mod runs;
 mod words;
 
 pub use words::spelled_kind_words;
@@ -1455,6 +1458,17 @@ fn en_remote() -> Entry {
     Entry::of("code-host.remote", vec![])
 }
 
+fn en_diff(no: ChangeNo, limit: u64) -> Entry {
+    Entry::of(
+        "code-host.diff",
+        vec![("no", as_number(no.get())), ("limit", as_number(limit))],
+    )
+}
+
+fn en_merge_ways() -> Entry {
+    Entry::of("code-host.merge_ways", vec![])
+}
+
 fn en_open_change() -> Entry {
     Entry::of("code-host-writes.open_change", vec![])
 }
@@ -1521,6 +1535,40 @@ fn en_propose(branch: &Branch, files: &[(RepoPath, Sum)]) -> Entry {
             ("files-bytes", as_number(proposal_files_bytes(files))),
         ],
     )
+}
+
+fn en_set_draft(no: ChangeNo, draft: bool) -> Entry {
+    Entry::of(
+        "code-host-writes.set_draft",
+        vec![
+            ("no", as_number(no.get())),
+            ("draft", vec![draft.to_string()]),
+        ],
+    )
+}
+
+/// The merge of `merge`'s head pin, with its subject where one is given,
+/// and, where it drops the head, the change's own branch `dropped` as the
+/// word the route table binds the deleted ref by, in the form the write
+/// sends (heads/<branch>), as the proposal's: the branch the shim read
+/// off the change, never one the adapter names.
+fn en_merge_as(
+    no: ChangeNo,
+    head: &CommitId,
+    subject: Option<&str>,
+    dropped: Option<&Branch>,
+) -> Entry {
+    let mut values = vec![
+        ("no", as_number(no.get())),
+        ("head", as_text(head.as_str())),
+    ];
+    if let Some(subject) = subject {
+        values.push(("subject", as_text(subject)));
+    }
+    if let Some(branch) = dropped {
+        values.push(("ref", as_text(&format!("heads/{}", branch.as_str()))));
+    }
+    Entry::of("code-host-writes.merge_as", values)
 }
 
 fn en_tag(name: &TagName, at: &CommitId) -> Entry {
@@ -1634,6 +1682,34 @@ pub struct Adapter<T: 'static> {
     project: Arc<Mutex<Option<InstanceWords>>>,
     /// The downloads this pass sent itself (`Handle::sink`).
     sunk: Sunk,
+    /// The callers that opened a handle of a port the world's `port-name`
+    /// does not hold (`unnamed`), with that port.
+    unnamed: Unnamed,
+}
+
+/// Each caller that opened a handle of a port the world cannot name, and
+/// the port: the meter's rows the component could only call the unknown
+/// port's are read back as that port's (`Site::meter`).
+type Unnamed = Arc<Mutex<Vec<(Caller, PortName)>>>;
+
+/// Whether the world's `port-name` holds no word of `port`, as it holds
+/// none of the runs before its next major: a component reports and meters
+/// a call of such a port as the unknown port's.
+fn unnamed(port: PortName) -> bool {
+    port != PortName::Unknown && to::port_name(port) == w::PortName::Unknown
+}
+
+/// `row`, where the component could name no port of it, as the one port
+/// the world cannot name that its caller opened; as it came where its
+/// caller opened none of them, or more than one.
+fn named_row(mut row: MeterRow, opened: &[(Caller, PortName)]) -> MeterRow {
+    if row.port == PortName::Unknown {
+        let mut ports = opened.iter().filter(|(c, _)| *c == row.caller);
+        if let (Some((_, port)), None) = (ports.next(), ports.next()) {
+            row.port = *port;
+        }
+    }
+    row
 }
 
 /// The meter's lines of the requests the shim sends in the component's
@@ -1667,6 +1743,63 @@ type CiteCall<T, A> = fn(&Guest, &mut Store<T>, ResourceAny, &w::Cite) -> wasmti
 type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
+
+/// A call of the site's exports with the raw instance beside the
+/// bindings: an export the host's typed view leaves out (`minor`) is
+/// called off the instance itself (`site_func`).
+type Reach<'a, T, W> = Box<
+    dyn FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            ResourceAny,
+        ) -> wasmtime::Result<Result<W, w::Outcome>>
+        + 'a,
+>;
+
+/// `call` as a `Reach` that leaves the raw instance alone.
+fn typed<'a, T: 'static, W: 'a>(call: Call<'a, T, W>) -> Reach<'a, T, W> {
+    Box::new(move |g, _, s, h| call(g, s, h))
+}
+
+/// The function `name` of the site's interface in `instance`, looked up
+/// by its name off the instance itself: `[method]code-host.diff`,
+/// `[static]runs.open`. None where the component exports no such
+/// function, as one built for an older minor of the world does not.
+fn site_func<T>(store: &mut Store<T>, instance: &Instance, name: &str) -> Option<Func> {
+    let site = instance.get_export_index(&mut *store, None, SITE)?;
+    let func = instance.get_export_index(&mut *store, Some(&site), name)?;
+    instance.get_func(&mut *store, func)
+}
+
+/// The functions the world's minor 3.1.0 added to the code host's
+/// resources (`minor::METHODS`), as the site exports them: a component
+/// of the older minor has none, and each port method of them answers
+/// `LATER` with nothing sent (`Handle::ask_export`).
+const DIFF: &str = "[method]code-host.diff";
+const MERGE_WAYS: &str = "[method]code-host.merge-ways";
+const SET_DRAFT: &str = "[method]code-host-writes.set-draft";
+const MERGE_AS: &str = "[method]code-host-writes.merge-as";
+
+/// A call of the site's function `name` off `instance`, typed by its
+/// parameters and its one result as the world writes them: an export the
+/// host's typed view leaves out. A function of another type, or none,
+/// is the call's fault, as a trap is.
+fn reached<T, P, R>(
+    store: &mut Store<T>,
+    instance: &Instance,
+    name: &str,
+    params: P,
+) -> wasmtime::Result<R>
+where
+    P: ComponentNamedList + Lower,
+    (R,): ComponentNamedList + Lift,
+{
+    let func = site_func(store, instance, name)
+        .ok_or_else(|| wasmtime::format_err!("the site exports no {name}"))?;
+    let (answer,) = func.typed::<P, (R,)>(&*store)?.call(&mut *store, params)?;
+    Ok(answer)
+}
 
 impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// The adapter of a pass: `component` instantiated in `store` through
@@ -1732,6 +1865,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             bot,
             project: Arc::new(Mutex::new(None)),
             sunk: Sunk::default(),
+            unnamed: Unnamed::default(),
         })
     }
 
@@ -1757,13 +1891,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         let Pass {
             store, instance, ..
         } = &mut *pass;
-        let Some(site) = instance.get_export_index(&mut *store, None, SITE) else {
-            return false;
-        };
-        let Some(word) = instance.get_export_index(&mut *store, Some(&site), NAMING) else {
-            return false;
-        };
-        let Some(func) = instance.get_func(&mut *store, word) else {
+        let Some(func) = site_func(store, instance, NAMING) else {
             return false;
         };
         // The call is at the component's own level, where the world's
@@ -1870,19 +1998,61 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             &String,
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
+        self.open_export(port, by, caller, None, |g, _, s, by, caller| {
+            open(g, s, by, caller)
+        })
+    }
+
+    /// `open` of a resource the host's typed view may leave out: `export`
+    /// names its `[static]` open in the site's interface, and `open` is
+    /// handed the raw instance to call it off. Where the instance exports
+    /// no such function, as a component of an older minor of the world
+    /// does not, the open answers `LATER` before anything enters the
+    /// component. None names no export: a resource of the typed view.
+    fn open_export(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        export: Option<&str>,
+        open: impl FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
         // The lock is let go before the fault is read: `failed_at` takes
         // it again to ask the store what the call made.
         let opened = {
             let mut pass = lock(&self.pass);
+            let Pass {
+                store, instance, ..
+            } = &mut *pass;
+            if export.is_some_and(|name| site_func(store, instance, name).is_none()) {
+                return Err(LATER);
+            }
             bound_pass(&mut pass, self.until, None, false);
-            let Pass { store, world, .. } = &mut *pass;
+            let Pass {
+                store,
+                world,
+                instance,
+            } = &mut *pass;
             open(
                 world.tehas_adapter_site(),
+                instance,
                 &mut *store,
                 &to::actor(by),
                 &caller.as_str().to_string(),
             )
         };
+        if matches!(opened, Ok(Ok(_))) && unnamed(port) {
+            let mut seen = self.unnamed.lock().unwrap_or_else(|p| p.into_inner());
+            if !seen.contains(&(caller, port)) {
+                seen.push((caller, port));
+            }
+        }
         match opened {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
@@ -2281,13 +2451,36 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
         }
     }
 
+    /// The runs resource, which the host's typed view leaves out: opened
+    /// off the instance by its name, and refused as unsupported before
+    /// anything enters a component that exports none of it.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.open_export(
+            PortName::Runs,
+            by,
+            caller,
+            Some(runs::OPEN),
+            |_, i, s, by, caller| runs::open(s, i, by, caller),
+        )?;
+        Ok(Box::new(runs::RunsHandle(h)))
+    }
+
     /// The adapter's meter, each row read back, none where the call gave
     /// no answer, with the downloads the shim sent itself on their lines.
     /// A view shares its site's meter.
     fn meter(&self) -> Vec<MeterRow> {
+        let opened = self
+            .unnamed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let mut rows: Vec<MeterRow> = self
             .site_call(|g, s| g.call_meter(s))
-            .map(|rows| rows.into_iter().map(from::meter_row).collect())
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|r| named_row(from::meter_row(r), &opened))
+                    .collect()
+            })
             .unwrap_or_default();
         for row in self.sunk.lock().unwrap_or_else(|p| p.into_inner()).iter() {
             metered(&mut rows, row);
@@ -2376,6 +2569,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             bot: Arc::clone(&self.bot),
             project: Arc::clone(&self.project),
             sunk: Arc::clone(&self.sunk),
+            unnamed: Arc::clone(&self.unnamed),
         })
     }
 }
@@ -2466,9 +2660,32 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
         read: impl FnOnce(W) -> Got<R>,
     ) -> Got<R> {
+        self.ask_export(until, None, entry, typed(call), read)
+    }
+
+    /// `ask_by` of an export the host's typed view may leave out: `export`
+    /// names it in the site's interface, and `call` is handed the raw
+    /// instance to call it off. Where the instance exports no such
+    /// function, as a component of an older minor of the world does not,
+    /// the call answers `LATER` first: before its deadline is read, before
+    /// the pin's question (`confirm`) and before any entry, so nothing is
+    /// sent. Past that it is `ask_by`'s call, its bound, deadline, trap
+    /// count and `ANSWER` cap all the same. None names no export: a call
+    /// of the typed view.
+    fn ask_export<W, R>(
+        &mut self,
+        until: Option<At>,
+        export: Option<&str>,
+        entry: &Entry,
+        call: Reach<'_, T, W>,
+        read: impl FnOnce(W) -> Got<R>,
+    ) -> Got<R> {
+        if let Some(name) = export {
+            self.exports(name)?;
+        }
         past(until)?;
         let until = self.confirm(until)?;
-        match self.raw_by(until, Some(entry), call) {
+        match self.raw_export(until, Some(entry), call) {
             Ok(Ok(value)) => {
                 let _bot = from::bot(self.bot);
                 read(value)
@@ -2593,13 +2810,38 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        self.raw_export(until, entry, typed(call))
+    }
+
+    /// `raw_by` with the raw instance handed to the call beside the
+    /// bindings.
+    fn raw_export<W>(
+        &self,
+        until: Option<At>,
+        entry: Option<&Entry>,
+        call: Reach<'_, T, W>,
+    ) -> Result<Result<W, w::Outcome>, Fault> {
         // The handle's actor decides the entry as it enters: the mark of
         // a stranger's handle rides the call from `bound_end`, whatever
         // the port method named.
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, until, entry, self.bare);
-        let Pass { store, world, .. } = &mut *pass;
-        call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
+        let Pass {
+            store,
+            world,
+            instance,
+        } = &mut *pass;
+        call(world.tehas_adapter_site(), instance, store, self.handle).map_err(|e| Fault::of(&e))
+    }
+
+    /// `LATER` where the handle's instance exports no function `name` in
+    /// the site's interface. The look up enters nothing.
+    fn exports(&self, name: &str) -> Got<()> {
+        let mut pass = lock(&self.pass);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        site_func(store, instance, name).map(|_| ()).ok_or(LATER)
     }
 
     /// A call that answers a value of each key it was asked of. Each key
@@ -2681,11 +2923,24 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// handle's own counted rows alone: its instance is gone with its
     /// counts, and this take keeps no row of its own.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
-        let mut reports: Vec<Report> = match self.raw(None, take) {
+        self.reports_by(typed(take))
+    }
+
+    /// `reports` of a resource the host's typed view may leave out, its
+    /// take handed the raw instance. A report the component could name
+    /// no port of, as one of a port the world's `port-name` does not
+    /// hold, is the handle's own port's (`unnamed`).
+    fn reports_by(&mut self, take: Reach<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
+        let mut reports: Vec<Report> = match self.raw_export(self.until, None, take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             Ok(Err(o)) => return Err(from::outcome(o)),
             Err(_) => Vec::new(),
         };
+        if unnamed(self.port) {
+            for r in reports.iter_mut().filter(|r| r.port == PortName::Unknown) {
+                r.port = self.port;
+            }
+        }
         for (fault, calls) in [
             (Fault::Trapped, self.trapped.take()),
             (Fault::Past, self.past.take()),
@@ -4799,6 +5054,34 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         }
         Ok(remote)
     }
+
+    /// A sink, as `download`: the request that fetches the change's diff.
+    /// The export is the minor's: a component of the older minor is asked
+    /// nothing.
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let entry = en_diff(no, limit);
+        let no = no.get().to_string();
+        let most = limit.to_string();
+        let req: wh::Outbound = self.0.ask_export(
+            self.0.until,
+            Some(DIFF),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, DIFF, (h, no.as_str(), most.as_str()))),
+            Ok,
+        )?;
+        self.0.sink(&entry, req, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        let entry = en_merge_ways();
+        self.0.ask_export(
+            self.0.until,
+            Some(MERGE_WAYS),
+            &entry,
+            Box::new(|_, i, s, h| reached(s, i, MERGE_WAYS, (h,))),
+            from::merge_ways,
+        )
+    }
 }
 
 /// The words the host says when it refuses a remote on a port.
@@ -4960,6 +5243,14 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle
         }
         self.reads.remote(access)
     }
+
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.diff(no, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.reads.merge_ways()
+    }
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
@@ -5115,6 +5406,90 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
             Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
             Ok,
         )
+    }
+
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        let entry = en_set_draft(no, draft);
+        let no = no.get().to_string();
+        self.writes.ask_export(
+            self.writes.until,
+            Some(SET_DRAFT),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, SET_DRAFT, (h, no.as_str(), draft))),
+            Ok,
+        )
+    }
+
+    /// `LATER` where the component exports no merge-as: the look up
+    /// enters nothing.
+    fn merges_as(&mut self) -> Did {
+        self.writes.exports(MERGE_AS)
+    }
+
+    /// `merge`'s head pin, with the base, the subject and the drop of the
+    /// head. The export is looked for first: a component of the older minor
+    /// is asked nothing, not even the change. The base is the adapter's to
+    /// compare. A merge that drops the head
+    /// reads the change before it writes: the branch the write deletes is
+    /// the change's own head, never one the adapter names, and a head in
+    /// another project, or the project's default branch, refuses the merge
+    /// `Refused(Invalid)` with nothing written. A branch the answer names
+    /// is held to that one (`from::left_branch`): any other is `Unread`,
+    /// and the host's log says which it was (`Given::misnamed`).
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        self.merges_as()?;
+        let dropped = if drop_head {
+            let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
+            let default = self.reads.facts()?.default_branch;
+            if change.from_fork || change.head == default {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            Some(change.head)
+        } else {
+            None
+        };
+        let entry = en_merge_as(no, head, subject, dropped.as_ref());
+        let change = no;
+        let no = no.get().to_string();
+        let head = head.as_str().to_string();
+        let base = base.as_str().to_string();
+        let how = to::merge_how(how);
+        let subject = subject.map(str::to_string);
+        let left = self.writes.ask_export(
+            self.writes.until,
+            Some(MERGE_AS),
+            &entry,
+            Box::new(move |_, i, s, h| {
+                reached(
+                    s,
+                    i,
+                    MERGE_AS,
+                    (
+                        h,
+                        no.as_str(),
+                        head.as_str(),
+                        base.as_str(),
+                        how,
+                        subject.as_deref(),
+                        drop_head,
+                    ),
+                )
+            }),
+            |left| Ok(from::left_branch(left, dropped.as_ref())),
+        )?;
+        left.map_err(|why| {
+            let mut pass = lock(&self.writes.pass);
+            pass.store.data_mut().misnamed(change, &why);
+            why.outcome()
+        })
     }
 }
 
@@ -5372,13 +5747,44 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, en_propose, own_comment, project_holds, proposal_files_bytes,
-        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, REMOTE_PORT,
-        SERVED_CALL_CAP,
+        bound_data, cap, en_merge_as, en_propose, own_comment, project_holds, proposal_files_bytes,
+        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, DIFF,
+        MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
     };
     use crate::caller::{MARGIN, POLL_BOUND};
     use std::num::NonZeroU64;
     use tehas_ports as p;
+
+    /// The four functions the shim calls off the instance are what the
+    /// minor added to the code host's resources, each once.
+    #[test]
+    fn the_exports_called_off_the_instance_are_the_minors() {
+        let named: Vec<String> = crate::minor::METHODS
+            .iter()
+            .map(|(resource, method)| format!("[method]{resource}.{method}"))
+            .collect();
+        assert_eq!(named, [DIFF, MERGE_WAYS, SET_DRAFT, MERGE_AS]);
+    }
+
+    /// The merge that drops the head carries the change's own branch as
+    /// the ref the route binds the delete by, in the form the write sends;
+    /// one that keeps the head carries no ref, and a subject rides only
+    /// where one is given.
+    #[test]
+    fn the_merge_as_entry_binds_the_ref_to_the_branch_it_is_given() {
+        let no = p::ChangeNo::new(7).unwrap();
+        let head = p::CommitId::new("a".repeat(40)).unwrap();
+        let branch = p::Branch::new("work").unwrap();
+        let dropping = en_merge_as(no, &head, Some("Land"), Some(&branch));
+        assert_eq!(dropping.method, "code-host-writes.merge_as");
+        assert_eq!(dropping.value("ref"), Some(vec!["heads/work".to_string()]));
+        assert_eq!(dropping.value("subject"), Some(vec!["Land".to_string()]));
+        assert_eq!(dropping.value("head"), Some(vec!["a".repeat(40)]));
+        let keeping = en_merge_as(no, &head, None, None);
+        assert_eq!(keeping.value("ref"), None);
+        assert_eq!(keeping.value("subject"), None);
+        assert_eq!(keeping.value("no"), Some(vec!["7".to_string()]));
+    }
 
     fn comment_by(author: Option<(p::AccountKind, &str)>) -> p::Got<p::Comment> {
         let mut c = p::Comment::new(

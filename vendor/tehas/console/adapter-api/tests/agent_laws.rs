@@ -3,6 +3,10 @@
 //! it; and, on the sockets of the other callers, what each actor's scope
 //! gives it. The methods are walked from `api/adapter/adapter.wit`, not listed
 //! here, so one added to a port meets these laws with no line changed.
+//! What the world exports and the host does not serve yet is left out of
+//! the walk, by one list (`NOT_SERVED_YET`): until the host serves a
+//! method the ports answer it `refused` of `unsupported` before any socket
+//! is asked.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,7 +20,7 @@ use tehas_adapter_api::serve::{self, Served};
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{self, Port, Serve, Socket};
 use tehas_adapter_api::typed::encode;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, World, OPERATOR};
 use tehas_ports::{laws, *};
 use wit_parser::Resolve;
 
@@ -24,13 +28,14 @@ const C: Caller = Caller::new("test.agent");
 
 /// The writes of the code host that this socket may serve, written here a
 /// second time: a word more in the program's list breaks the law.
-const MAY: [&str; 6] = [
+const MAY: [&str; 7] = [
     "open-change",
     "edit-change",
     "mark-change",
     "unmark-change",
     "comment-change",
     "close-change",
+    "set-draft",
 ];
 
 /// A fake site served on an agent's socket in a folder of its own.
@@ -82,8 +87,16 @@ fn site(host: &Host, w: &World, scope: Scope) -> AdapterSite {
         .expect("the site connects")
 }
 
-/// Every method the world exports, by the port that answers it.
-fn methods() -> Vec<(Port, String)> {
+/// What the world exports and the host does not serve yet, each method
+/// of a port as the WIT names it: all of it is what the minor 3.1.0
+/// added. A method leaves the list in the change that serves it. The host
+/// serves all of it now, so the list is empty, and the walk reads every
+/// method the world exports as a port of the table.
+const NOT_SERVED_YET: [(&str, &str); 0] = [];
+
+/// The name of every function the site of the world exports, as the WIT
+/// names it: `realms`, `[method]code-host.facts`, `[static]runs.open`.
+fn exported() -> Vec<String> {
     let mut resolve = Resolve::new();
     resolve
         .push_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/adapter"))
@@ -93,8 +106,21 @@ fn methods() -> Vec<(Port, String)> {
         .iter()
         .find(|(_, i)| i.name.as_deref() == Some("site"))
         .expect("the interface of the site");
-    site.functions
-        .keys()
+    site.functions.keys().cloned().collect()
+}
+
+/// Every method the world exports, by the port that answers it, save what
+/// the host does not serve yet.
+fn methods() -> Vec<(Port, String)> {
+    exported()
+        .iter()
+        .filter(|name| {
+            let Some((_, name)) = name.split_once(']') else {
+                return true;
+            };
+            let (port, method) = name.split_once('.').expect("a method of a port");
+            !NOT_SERVED_YET.contains(&(port, method))
+        })
         .map(|name| match name.split_once(']') {
             None => (Port::Site, name.clone()),
             Some((_, name)) => {
@@ -106,8 +132,30 @@ fn methods() -> Vec<(Port, String)> {
         .collect()
 }
 
+/// The list of what the host does not serve yet holds what the minor
+/// 3.1.0 added alone, each a method the world exports: it hides no method
+/// of 3.0.0 from these laws and names none the world does not hold.
+#[test]
+fn what_the_host_does_not_serve_yet_is_what_the_minor_added() {
+    use tehas_adapter_api::minor;
+    let exported = exported();
+    for (port, method) in NOT_SERVED_YET {
+        assert!(
+            minor::RESOURCES.contains(&port) || minor::METHODS.contains(&(port, method)),
+            "{port}.{method} is not what 3.1.0 added"
+        );
+        let want = format!("{port}.{method}");
+        assert!(
+            exported
+                .iter()
+                .any(|name| name.split_once(']').is_some_and(|(_, n)| n == want)),
+            "{want} is no method the world exports"
+        );
+    }
+}
+
 /// The ports that open a handle.
-const HANDLES: [Port; 8] = [
+const HANDLES: [Port; 9] = [
     Port::Tickets,
     Port::TicketWrites,
     Port::Blueprints,
@@ -116,6 +164,7 @@ const HANDLES: [Port; 8] = [
     Port::CodeHostWrites,
     Port::Identity,
     Port::Board,
+    Port::Runs,
 ];
 
 /// One call with no arguments: what the host's frame answers.
@@ -161,7 +210,7 @@ fn handle_of(open: &[(Port, i64)], port: Port) -> Option<i64> {
 }
 
 /// Each method of each port is answered or ends `Forbidden` as the closed
-/// list says: of the code host's writes the six alone, beside the reads
+/// list says: of the code host's writes the seven alone, beside the reads
 /// of the same handle, and every other word is refused, one that no port
 /// has yet among them.
 #[test]
@@ -194,7 +243,7 @@ fn the_agents_socket_answers_the_listed_writes_of_the_code_host_and_no_other() {
         .map(|(port, m)| (*port, m.as_str()))
         .collect();
     assert_eq!(refused, closed);
-    for word in ["merge", "propose", "tag"] {
+    for word in ["merge", "merge-as", "propose", "tag"] {
         assert!(closed.contains(&(Port::CodeHostWrites, word)), "{word}");
     }
     let writes = handle_of(&handles, Port::CodeHostWrites);
@@ -251,6 +300,7 @@ fn no_scope_word_widens_the_agents_socket() {
         Port::CodeHost,
         Port::Identity,
         Port::Board,
+        Port::Runs,
     ];
     assert_eq!(read, reads, "the reading word opens no writes");
 }
@@ -308,7 +358,7 @@ fn the_five_sockets_serve_every_method_of_their_ports() {
 }
 
 /// A caller's site over the agent's socket: the site's own questions are
-/// answered, the six writes are made, and a merge, a tag and the cycle's
+/// answered, the seven writes are made, and a merge, a tag and the cycle's
 /// token are refused.
 #[test]
 fn a_callers_site_works_over_the_agents_socket() {
@@ -333,9 +383,15 @@ fn a_callers_site_works_over_the_agents_socket() {
         .expect("the title is edited");
     h.comment_change(no, "a note", &[])
         .expect("a comment is made");
+    ok(laws::scopes::a_cycle_sets_a_draft(h.as_mut(), no));
     let tag = TagName::new("v2.0.0").expect("a tag's name");
     laws::scopes::an_agent_merges_and_tags_nothing(h.as_mut(), no, &head, &tag)
         .unwrap_or_else(|e| panic!("{}: {}", e.law, e.what));
+    ok(laws::scopes::merge_as_needs_the_merge_grant(
+        h.as_mut(),
+        no,
+        &head,
+    ));
     h.close_change(no).expect("the change is closed");
     let new = NewChange {
         head: Branch::new("work").expect("a branch"),
@@ -396,6 +452,9 @@ impl Site for Wide {
     }
     fn board(&self, _: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
         self.0.board(&FULL, c)
+    }
+    fn runs(&self, _: &Actor, c: Caller) -> Got<Box<dyn Runs + Send>> {
+        self.0.runs(&FULL, c)
     }
     fn meter(&self) -> Vec<MeterRow> {
         self.0.meter()
@@ -468,9 +527,9 @@ fn a_scope_gets_its_own_writes_on_every_socket() {
     ];
     let of_cycle = |more: &[&'static str]| [changes(more), talk.to_vec()].concat();
     let table: [(&str, Vec<(Port, &str)>); 5] = [
-        ("cycle", of_cycle(&[])),
-        ("cycle-merge", of_cycle(&["merge"])),
-        ("session", changes(&[])),
+        ("cycle", of_cycle(&["set-draft"])),
+        ("cycle-merge", of_cycle(&["set-draft", "merge", "merge-as"])),
+        ("session", changes(&["set-draft"])),
         ("read", Vec::new()),
         ("files", Vec::new()),
     ];
@@ -538,6 +597,7 @@ fn an_actor_opens_what_the_ports_say() {
             s.code_host_writes(by, C).map(drop),
             s.identity(by, C).map(drop),
             s.board(by, C).map(drop),
+            s.runs(by, C).map(drop),
         ]
     };
     for by in actors {
@@ -633,6 +693,145 @@ fn the_laws_of_the_scopes_hold_on_every_socket() {
             (no(51), &other),
             &v2,
         ));
+    }
+}
+
+/// A merge held to another base is a conflict with its kind over each
+/// socket that serves writes, before a merge and after one, and nothing is
+/// merged or deleted for it.
+#[test]
+fn a_merge_as_is_held_to_its_base_on_every_socket() {
+    use laws::code_host as l;
+    let next = Branch::new("next").expect("a branch");
+    for socket in WRITERS {
+        for ended in [false, true] {
+            let w = scope_world();
+            w.push("next", "the next minor", OPERATOR);
+            let served = wide(&w);
+            let mut h = served
+                .site(socket)
+                .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+                .expect("the handle opens");
+            ok(if ended {
+                l::merge_as_of_one_merged_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            } else {
+                l::merge_as_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            });
+        }
+    }
+}
+
+/// The laws of the scopes of what the minor 3.1.0 added to the code
+/// host's writes, over each socket that serves writes, with a site behind
+/// it that refuses nothing: `merge-as` needs the merge grant and merges
+/// the cycle's own change alone, keeps the head pin, and a draft is made
+/// and undone under every scope that writes changes.
+#[test]
+fn the_laws_of_the_scopes_of_merge_as_and_set_draft_hold_on_every_socket() {
+    use laws::scopes as s;
+    for socket in WRITERS {
+        let w = scope_world();
+        let served = wide(&w);
+        let site = served.site(socket);
+        let writes = |scope| {
+            site.code_host_writes(&Actor::Ours(scope), C)
+                .expect("the handle opens")
+        };
+        let (own, other) = (
+            w.head("work").expect("a head"),
+            w.head("theirs").expect("a head"),
+        );
+        for scope in [Scope::Agent, Scope::Cycle, Scope::Session] {
+            ok(s::merge_as_needs_the_merge_grant(
+                writes(scope).as_mut(),
+                no(50),
+                &own,
+            ));
+        }
+        for scope in [
+            Scope::Cycle,
+            Scope::CycleMerge,
+            Scope::Session,
+            Scope::Agent,
+        ] {
+            ok(s::a_cycle_sets_a_draft(writes(scope).as_mut(), no(50)));
+        }
+        let wrote = w.wrote().len();
+        ok(s::a_cycle_with_the_merge_grant_merges_as_its_own_change(
+            writes(Scope::CycleMerge).as_mut(),
+            (no(50), &own),
+            (no(51), &other),
+        ));
+        assert_eq!(
+            w.wrote().len(),
+            wrote + 1,
+            "{socket:?}: the merge of its own change alone was written"
+        );
+    }
+}
+
+/// `merge-as` under the merge grant keeps the head pin on every socket
+/// that serves writes: at a head that moved it is `Conflict(HeadMoved)`,
+/// merges nothing and drops no branch.
+#[test]
+fn a_merge_as_at_a_moved_head_is_a_conflict_on_every_socket() {
+    for socket in WRITERS {
+        let w = scope_world();
+        let served = wide(&w);
+        let site = served.site(socket);
+        let mut h = site
+            .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+            .expect("the handle opens");
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_at_a_moved_head_is_a_conflict(
+            h.as_mut(),
+            no(50),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", tehas_ports::fake::OPERATOR);
+            },
+        ));
+    }
+}
+
+/// `merge-as` names a branch that moved past the merged head on every
+/// socket that serves writes, and asked again it is done again.
+#[test]
+fn a_merge_as_names_the_branch_that_stands_on_every_socket() {
+    for socket in WRITERS {
+        let w = scope_world().change(52, "more", |c| c.title("more"));
+        let w = w.change(53, "last", |c| c.title("last"));
+        let served = wide(&w);
+        let site = served.site(socket);
+        let mut h = site
+            .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+            .expect("the handle opens");
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            h.as_mut(),
+            no(50),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", tehas_ports::fake::OPERATOR);
+            },
+        ));
+        ok(laws::code_host::merge_as_again_is_done_again(
+            h.as_mut(),
+            no(52),
+            no(53),
+        ));
+    }
+}
+
+/// The reading word opens no code host writes on any socket that serves
+/// writes: a draft or a merge cannot be asked under it.
+#[test]
+fn the_reading_word_opens_no_code_host_writes() {
+    let served = wide(&scope_world());
+    for socket in WRITERS {
+        let site = served.site(socket);
+        let opened = site
+            .code_host_writes(&Actor::Ours(Scope::Read), C)
+            .map(drop);
+        assert_eq!(opened, Err(Outcome::Forbidden), "{socket:?}");
     }
 }
 

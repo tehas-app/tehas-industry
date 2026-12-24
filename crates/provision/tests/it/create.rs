@@ -10443,7 +10443,7 @@ const BOOTSTRAP_PLUGIN_APPLY: &str = r##"plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service")
+  units=("tehas-op-$id.socket" "tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # The fetch-only timer of 10.8 fetches the signed list from the upstream:
   # with none named there is nothing for it to fetch, so it stands out and
@@ -10615,7 +10615,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "481f5fa8cbb97d158cd25ddbec4d47f64aaa129ffd86b52a3bb40e24a7e01ff0",
+        "8ba9ed954e26de7086f6de5eb3b29cd110a9c26b1fc8ae3e92335f9e936c2620",
     ),
     (
         "host/versions.env",

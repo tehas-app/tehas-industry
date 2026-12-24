@@ -346,7 +346,14 @@ fn scope_word(scope: Scope) -> Option<&'static str> {
     match scope {
         Scope::Full => Some("full"),
         Scope::Cycle => Some("cycle"),
-        Scope::CycleMerge => Some("cycle-merge"),
+        // The mint of this scope is the lend of the host's supervisor:
+        // the cycle's permissions with the reads of actions, checks and
+        // statuses, for the calls the host makes for a container. No
+        // product lets a cycle merge, so the port's word stands free for
+        // it, and the row it takes is named for the lend. The merge stays
+        // refused where it is asked, by who asks. A merge that is ever
+        // served takes the row `cycle-merge` and a word of its own.
+        Scope::CycleMerge => Some("cycle-lend"),
         Scope::Session => Some("session"),
         Scope::Read => Some("read"),
         Scope::Files => Some("files"),
@@ -3589,6 +3596,31 @@ mod tests {
                 "the {scope:?} scope sent other words than its table holds: {sent:?}"
             );
         }
+    }
+
+    /// The scope the host's lend is asked by takes the row named for the
+    /// lend. A row `cycle-merge` never answers it, beside the lend's row
+    /// or alone: a merge that is ever served takes no part of it.
+    #[test]
+    fn the_lends_scope_takes_the_lends_row_and_never_a_merges() {
+        let r = reach();
+        let mut v = values();
+        v.scope = Some(Scope::CycleMerge);
+        let mut t = Taken::default();
+        read_grant(&v, &mut t);
+        let lend = text(&[("contents", "write"), ("checks", "read")]);
+        let merge = text(&[("contents", "write"), ("administration", "write")]);
+        let mut both = token_row();
+        let grants = both.grants.as_mut().expect("the mint row's grants");
+        grants.insert("cycle-lend".to_string(), lend.clone());
+        grants.insert("cycle-merge".to_string(), merge.clone());
+        let sent = both.render(&r, &v, &t).expect("the lend mints").perms;
+        assert_eq!(sent.into_iter().collect::<BTreeMap<_, _>>(), lend);
+        let mut alone = token_row();
+        let grants = alone.grants.as_mut().expect("the mint row's grants");
+        grants.insert("cycle-merge".to_string(), merge);
+        let err = alone.render(&r, &v, &t).unwrap_err();
+        assert!(err.contains("no row here"), "{err}");
     }
 
     #[test]

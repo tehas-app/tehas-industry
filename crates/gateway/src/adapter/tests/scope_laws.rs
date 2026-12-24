@@ -566,9 +566,9 @@ async fn a_token_wider_than_the_word_is_not_used() {
 /// The lists of the factory's own entry, as this repository carries it, are
 /// the gateway's for every word the two share, so a pull that brings another
 /// list turns this red. The agent's differs on purpose: the factory's writes
-/// pull requests and the gateway's reads them. The entry names neither
-/// `cycle-lend` nor `cycle-issues` now, so neither is compared here until it
-/// does: their lists are held by the literal tests of the two repositories.
+/// pull requests and the gateway's reads them. The entry does not
+/// name `cycle-issues` now, so it is not compared here until it does: its list
+/// is held by the literal tests of the two repositories.
 #[test]
 fn the_factorys_entry_spells_the_same_lists() {
     let entry = shipped();
@@ -583,7 +583,7 @@ fn the_factorys_entry_spells_the_same_lists() {
         assert_eq!(&ours, theirs, "{word}");
         shared.insert(word.as_str());
     }
-    for word in ["files", "full", "read", "session"] {
+    for word in ["cycle-lend", "files", "full", "read", "session"] {
         assert!(shared.contains(word), "the entry no longer spells {word}");
     }
 }

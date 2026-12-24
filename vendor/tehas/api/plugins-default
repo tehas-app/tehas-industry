@@ -254,6 +254,14 @@
                   "issues": "write",
                   "pull_requests": "write"
                 },
+                "cycle-lend": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
+                },
                 "files": {
                   "contents": "read"
                 },
@@ -397,6 +405,14 @@
                   "contents": "read",
                   "issues": "write",
                   "pull_requests": "write"
+                },
+                "cycle-lend": {
+                  "actions": "read",
+                  "checks": "read",
+                  "contents": "write",
+                  "issues": "read",
+                  "pull_requests": "write",
+                  "statuses": "read"
                 },
                 "files": {
                   "contents": "read"

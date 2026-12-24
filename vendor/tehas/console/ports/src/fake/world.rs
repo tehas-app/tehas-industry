@@ -21,7 +21,7 @@ use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeHappened,
     ChangeNo, ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind,
     Links, Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath,
-    Scope, Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey,
+    Run, Scope, Secret, SetupCode, SignInCode, Standing, Tag, TagName, Target, TargetId, TicketKey,
     Token, Write,
 };
 
@@ -486,6 +486,13 @@ impl World {
         self
     }
 
+    /// The ways the project lets a change merge, as `merge-ways` reads
+    /// them; every way by default.
+    pub fn merge_ways(self, ways: crate::MergeWays) -> Self {
+        self.lock().merge_ways = ways;
+        self
+    }
+
     /// The projects the factory's grant covers, this world's among them.
     pub fn grant(self, projects: &[&str]) -> Self {
         {
@@ -742,6 +749,25 @@ impl World {
         });
     }
 
+    /// Give change `no` another base as a person does on the site, between
+    /// two reads: its head stays, and it merges into `base` from now on. It
+    /// writes nothing to the record of writes. No such change, or one not
+    /// open: nothing changes.
+    pub fn move_base(&self, no: u64, base: &str) {
+        let no = ChangeNo::from(nz(no));
+        let base = Branch::new(base).expect("a branch");
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if s.changes[at].state != ChangeState::Open {
+            return;
+        }
+        let seq = s.bump();
+        s.changes[at].base = base;
+        s.changes[at].seq = seq;
+    }
+
     /// Merge change `no` as a person does on the site, between two reads:
     /// its base branch gains a merge commit of its head made by `by`, and
     /// the change becomes merged. It closes nothing it closes and writes
@@ -923,6 +949,19 @@ impl World {
         self.lock()
             .checks
             .push((at.clone(), format!("{app}\u{0}{suite}"), check));
+        self
+    }
+
+    /// A run of the code host's automation, newer than every run given
+    /// before. A run of a number held already takes its place, where it
+    /// stood: the run moved on.
+    pub fn workflow_run(self, run: Run) -> Self {
+        let mut s = self.lock();
+        match s.runs.iter_mut().find(|r| r.id == run.id) {
+            Some(held) => *held = run,
+            None => s.runs.push(run),
+        }
+        drop(s);
         self
     }
 

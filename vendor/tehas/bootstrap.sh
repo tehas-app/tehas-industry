@@ -526,11 +526,14 @@ do_clock() {
 #     the login user writes, the fetch-only run reads), staged (the adapter
 #     host's, group tehas-<id>, 0750), mcp (the adapter host's, group
 #     tehas-<id>, 2711: it holds the one socket the MCP server's
-#     container is given, read only, and no other) and op (the
-#     operator's own, 0700)
+#     container is given, read only, and no other), op (the operator's
+#     own, 0700) and door (root's, group tehas-<id>, 0751: the operator's
+#     socket, which systemd makes; root's, so no plugin user can put
+#     another in its place, and open to pass through, since the operator
+#     reads its socket file's group)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
-#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system,
-#     and beside the adapter host's unit the drop in
+#     and tehas-op-<id>.service and its socket, from host/plugins, in
+#     /etc/systemd/system, and beside the adapter host's unit the drop in
 #     tehas-ad-<id>.service.d/zzzz-tehas.conf. Images built with distrobuilder
 #     write a drop in of their own for every service at each start of a
 #     system container: an empty LoadCredential=, which clears the unit's
@@ -564,7 +567,7 @@ plugin_templates=$root/host/plugins
 # Where a process's status is read for the proof of the adapter host; a test
 # names its own tree.
 plugin_proc=${BOOTSTRAP_PROC:-/proc}
-plugin_unit_names=(ad.service af.service af.timer op.service)
+plugin_unit_names=(ad.service af.service af.timer op.service op.socket)
 # Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
 plugin_roles=(ad op)
@@ -575,6 +578,12 @@ plug_id=""
 # The instance's repository, as --repo gives it: what the adapter host's unit
 # carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
 plug_repo="" plug_repo_why=""
+# The instance's cap on a component ask, as --component-max gives it: what
+# the door's unit carries as TEHAS_PLUGIN_COMPONENT_MAX, so the door reads
+# asks at the bound the poll writes them with. Without the option, the one
+# the installed unit carries; with no unit line either, the default of the
+# setting, 33554432.
+plug_cap="" plug_cap_given=0
 # Whether the run is the installer's root part. It may meet a host that has
 # an instance and no adapter host unit to read a repository from, and its own
 # --repo names the place of the releases, not the instance's: with no
@@ -724,6 +733,46 @@ plugin_unit_upstream() { # <id>
     upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
     die "$f and $d do not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
   fi
+}
+
+# The cap on a component ask, in bytes: a whole number of mebibytes from
+# 1 MiB to 64 MiB. The form is the settings rule ComponentMax
+# (console/core/src/settings/rules.rs): digits alone, no sign and no
+# leading zero, so a rendered unit line holds the number and nothing else.
+plug_cap_shaped() { # <bytes>
+  [[ $1 =~ ^[1-9][0-9]*$ ]] && (($1 >= 1048576 && $1 <= 67108864 && $1 % 1048576 == 0))
+}
+
+# Takes the cap --component-max gives, refused before anything is read or
+# written when it names no cap.
+plugin_cap() { # <bytes>
+  plug_cap_shaped "$1" ||
+    die "--component-max takes $(printf %q "$1"): expected a whole number of bytes that is a whole number of mebibytes, from 1 MiB to 64 MiB; nothing was changed"
+  plug_cap=$1
+  plug_cap_given=1
+}
+
+# The cap the installed door unit of <id> carries, for a run that names
+# none, as the upstream and the repository are kept. A unit of no line yet
+# is one of before the cap: the default of the setting stands.
+plugin_unit_cap() { # <id>
+  local f line n=0
+  f=$(plugin_unit_path op.service "$1")
+  [ -e "$f" ] || [ -L "$f" ] || return 0
+  if [ ! -f "$f" ] || ! root_only "$f"; then
+    die "$f is not a regular file of root's that no one else writes, so its cap is not kept: run sudo ./bootstrap.sh plugins <user> with --component-max; nothing was changed"
+  fi
+  while IFS= read -r line; do
+    case $line in
+      Environment=TEHAS_PLUGIN_COMPONENT_MAX=*)
+        line=${line##*=}
+        n=$((n + 1))
+        plug_cap_shaped "$line" ||
+          die "$f does not carry a component cap of the form bootstrap.sh writes: run sudo ./bootstrap.sh plugins <user> with --component-max; nothing was changed"
+        plug_cap=$line ;;
+    esac
+  done <"$f"
+  [ "$n" -le 1 ] || die "$f names the component cap twice, so its cap is not kept: nothing was changed"
 }
 
 # Takes the repository --repo gives, refused before anything is read or
@@ -925,7 +974,8 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
     up="s|^@UPSTREAM@\$|IPAddressDeny=$deny_ranges|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
-    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" -e "$up" "$1"
+    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" \
+    -e "s|@COMPONENT_MAX@|${plug_cap:-33554432}|g" -e "$tmpfs" -e "$up" "$1"
 }
 
 # The adapter host's own drop in, written beside its unit wherever the unit
@@ -1121,7 +1171,8 @@ plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
   printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
     "$d/mcp tehas-ad-$1 tehas-$1 2711" \
-    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
+    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700" \
+    "$d/door root tehas-$1 751"
 }
 
 # Writes the record of <id>: one line, the path, world-readable, put in
@@ -1208,7 +1259,7 @@ plugin_plan() { # <user>
       die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
     fi
     [ -n "$o" ] ||
-      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer, tehas-op-$plug_id.socket and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
   fi
 
   # No two entries of the whole set share a name, the login user's included.
@@ -1292,6 +1343,9 @@ plugin_plan() { # <user>
   # kept, as the repository is. A run that left the adapter host out reads
   # no upstream: it writes no unit and no drop ins either way.
   [ -n "$up_opts" ] || [ "$plug_no_ad" = 1 ] || plugin_unit_upstream "$plug_id"
+  # Without a cap option, the cap the installed door unit carries is kept,
+  # as the upstream is: the door and the poll must read the one number.
+  [ "$plug_cap_given" = 1 ] || plugin_unit_cap "$plug_id"
   upstream_sources
 }
 
@@ -1457,7 +1511,7 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.service")
+  units=("tehas-op-$id.socket" "tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
   # The fetch-only timer of 10.8 fetches the signed list from the upstream:
   # with none named there is nothing for it to fetch, so it stands out and
@@ -1512,12 +1566,13 @@ plugin_apply() { # <user>
 
 do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream options>]
   local user=${1:-} move=() repo=()
-  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>] $up_usage"
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--component-max <bytes>] [--move <id> <path>] $up_usage"
   [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --repo) [ "$#" -ge 2 ] && [ "${#repo[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --component-max) [ "$#" -ge 2 ] && [ "$plug_cap_given" = 0 ] || { echo "$usage" >&2; exit 64; }; plugin_cap "$2"; shift 2 ;;
       --move) [ "$#" -ge 3 ] && [ "${#move[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
       --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key)
         if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi

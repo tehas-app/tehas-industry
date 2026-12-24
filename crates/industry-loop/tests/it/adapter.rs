@@ -276,9 +276,8 @@ async fn a_reason_of_a_megabyte_is_cut() {
 
 #[tokio::test]
 async fn a_reason_cannot_forge_a_status_line() {
-    let mut r = row_json();
-    r["x\n  fake line: everything fine"] = json!(1);
-    let (why, text) = kept_reason(plugin_answer(Some(r))).await;
+    let forged = "x\n  fake line: everything fine";
+    let (why, text) = kept_reason(changed_row(|r| r["state"] = forged.into())).await;
     one_clean_line(&why);
     assert!(
         why.contains("x\\n  fake line"),
@@ -305,12 +304,11 @@ async fn a_reason_carries_no_escape_sequence() {
 }
 
 #[tokio::test]
-async fn a_key_with_control_bytes_is_shown_not_kept() {
-    let mut r = row_json();
-    r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
-    let (why, _) = kept_reason(plugin_answer(Some(r))).await;
+async fn a_word_with_control_bytes_is_shown_not_kept() {
+    let spoof = "\n\u{1b}[31mspoof\u{202e}";
+    let (why, _) = kept_reason(changed_row(|r| r["state"] = spoof.into())).await;
     one_clean_line(&why);
-    assert!(why.contains("unknown field"), "{why}");
+    assert!(why.contains("unknown variant"), "{why}");
     assert!(why.contains("spoof"), "{why}");
 }
 
@@ -386,6 +384,37 @@ async fn a_tag_of_whitespace_does_not_read() {
         let a = &snap.pools[0].factories[0].adapter;
         assert_eq!(a.read, AdapterRead::Unreadable, "{tag:?}: {a:?}");
         assert_eq!(a.tag, None, "{tag:?}");
+    }
+}
+
+/// A field the read does not know is passed over, its name and its value: the
+/// row stands as it would without it, and what the loop keeps and prints of the
+/// factory holds nothing of either.
+#[tokio::test]
+async fn nothing_of_a_field_the_read_does_not_know_is_kept_or_printed() {
+    let seen = async |out: Output| {
+        let (fake, s, mut m) = one();
+        fake.adapter("a", out);
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        let snap = industry_loop::status::snapshot(&s, &m, T);
+        assert_eq!(snap.pools[0].factories[0].adapter.read, AdapterRead::Row);
+        let kept = serde_json::to_string(&snap).unwrap();
+        let view = industry_loop::status::View::new(snap, vec![]);
+        let text = industry_loop::status::render(&view, view.at, None);
+        (kept, text)
+    };
+    let hostile = "x\n  fake line: \u{1b}[31mspoof\u{202e}";
+    let with = seen(changed_row(|r| {
+        r[hostile] = json!({"why": hostile, "list": [hostile]});
+    }))
+    .await;
+    let without = seen(changed_row(|_| {})).await;
+    assert_eq!(with, without);
+    for out in [&with.0, &with.1] {
+        assert!(
+            !out.contains("spoof") && !out.contains("fake line"),
+            "{out}"
+        );
     }
 }
 

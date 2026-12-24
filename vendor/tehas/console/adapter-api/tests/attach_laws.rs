@@ -104,8 +104,8 @@ fn issue(at: &Path, pictures: &[(&str, Vec<u8>)]) -> (Result<(), String>, PathBu
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
         .create(&sockets)
         .expect("the folder of the sockets");
-    // The probe compiles once per process: here, not inside a connection's
-    // make, where the realm question waits only the quiet limit.
+    // The probe compiles once per process: here, not inside the connection's
+    // make, where the first question waits only the quiet limit.
     let _ = probe::probe(probe::Kind::Forward);
     let served = Served::start_with(&sockets, move |_| {
         Arc::new(probe::adapter(FakeSite::new(&w), Lie::Unmeasured)) as Arc<dyn Site>
