@@ -153,6 +153,26 @@ pub(crate) fn read_api<R: Runner>(
     factory_api::Api::parse(text.trim()).map_err(|e| heard(&format!("{what}: {e}")))
 }
 
+/// The tag of the release in use on the factory's machine, by the link to it
+/// ([`Machine::current`]). None: no release is in use, or the link names none.
+/// The factory's user can write the link, so nothing but a release's tag is
+/// taken from it.
+pub(crate) fn release_in_use<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Option<String>, String> {
+    let link = m.current();
+    let what = format!("ask which release {link} is");
+    let ran = m
+        .ask_root(r, "readlink", &["--", &link])
+        .map_err(|e| format!("{what}: {e}"))?;
+    match ran.ended {
+        Ended::Exit(0) => {}
+        Ended::Exit(1) => return Ok(None),
+        _ => return Err(format!("{what}: {}", heard(&ran.failure()))),
+    }
+    let to = String::from_utf8_lossy(&ran.stdout);
+    let tag = to.trim_end().rsplit('/').next().unwrap_or_default();
+    Ok(queue::milestone::Tag::parse(tag).map(|_| tag.to_owned()))
+}
+
 /// A shell line for a host step that runs `tehas <args>` as the factory's
 /// user in `home`: its `env.sh` read first, since `runuser` is no login,
 /// then the binary of the release in use, `~/tehas/current` (a link to

@@ -1384,7 +1384,15 @@ generator's `NOT_PUBLIC` as building.
   factory, drain it, run `industry factory create`, then undrain it:
   `industry factory drain <project>`, `industry factory create
   <project>`, `industry factory undrain <project>`. Create runs on a
-  factory that is already there and at its tag. It always installs the
+  factory that is already there and at its tag. Where the tag is older than the
+  release that a factory with its settings in place runs, create is refused
+  with 78 before it touches the machine, and names `industry factory upgrade
+  --tag`, which goes back; the older release may still refuse there, where it
+  can't read what the newer one stored. Where the machine is stopped, create
+  starts it to ask, and where the tag is older it then stops with 1 and
+  nothing installed. Where a raise stopped before it reached the factory,
+  which still answers with the older release, create at that release's tag
+  goes on. Create always installs the
   release again, its installer from a fresh folder root makes, an
   install the release's own script is built to run over, writes
   `instance.env` with the pins for the factory's tag, and

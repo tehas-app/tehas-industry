@@ -7330,8 +7330,11 @@ async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
     assert_eq!(factory.asked(), Vec::<String>::new());
     assert!(at_work.pushed().is_empty(), "{:?}", at_work.pushed());
     let calls = at_work.calls();
+    // But for which release the machine has, which is told first (#3396).
     assert!(
-        calls[before..].iter().all(|c| c.starts_with(ASKS_GIT)),
+        calls[before..]
+            .iter()
+            .all(|c| c.starts_with(ASKS_GIT) || c == CURRENT || c.starts_with("port State(")),
         "{calls:#?}"
     );
     // At the commit it goes on, to the question of the drain.
@@ -8129,6 +8132,152 @@ async fn a_create_with_a_cap_of_its_own_is_refused() {
     assert!(e.contains("Take the line out"), "{e}");
     assert!(factory.asked().is_empty(), "{:?}", factory.asked());
     assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+}
+
+/// The question which release the machine has.
+const CURRENT: &str = "port exec acme-web: readlink -- /home/tehas/tehas/current";
+
+/// A create at a tag older than the release that the factory runs stops before
+/// anything is fetched, pushed or installed, and names the way back (#3396).
+/// The factory is asked its own release alone, and may answer nothing.
+#[tokio::test]
+async fn a_create_never_puts_an_older_release_over_a_newer_one() {
+    let link = CURRENT.strip_prefix("port exec acme-web: ").unwrap();
+    for runs in ["v2.3.0", "v2.3.0-alpha.3", "v2.2.1"] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        let to = format!("versions/{runs}\n");
+        fake.answers_with(link, ran(0, to.as_bytes(), ""));
+        let factory = Answers::drained(&[]);
+        let got = command_create(&fake, &factory, &d, &s).await;
+        let Err(provision::lifecycle::Stop::Settings(e)) = got else {
+            panic!("{runs}: {got:?}");
+        };
+        for part in [
+            "acme-web: its settings have the tag v2.2.0",
+            &format!("runs tehas {runs}, which is newer"),
+            "nothing was changed",
+            "commit that tag and run sudo industry factory upgrade acme-web --tag v2.2.0;",
+        ] {
+            assert!(e.contains(part), "{part} in {e}");
+        }
+        assert_eq!(factory.asked(), ["api --json"]);
+        assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+        assert_eq!(read_as_stranger(&fake), 0, "no release was fetched");
+        let calls = fake.calls();
+        for part in ["port push", "SetNote", "/install --version", "bootstrap.sh"] {
+            assert!(
+                !calls.iter().any(|c| c.contains(part)),
+                "{part}: {calls:#?}"
+            );
+        }
+    }
+
+    // A stopped machine can't be asked before the create starts it. Then
+    // nothing is installed either, and it is said that the machine runs.
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    fake.answers_with(link, ran(0, b"versions/v2.3.0\n", ""));
+    fake.port.machine(&target(), Presence::Stopped);
+    let got = command_create(&fake, &Answers::drained(&[]), &d, &s).await;
+    let Err(provision::lifecycle::Stop::Failed(e)) = got else {
+        panic!("{got:?}");
+    };
+    assert!(
+        e.contains("nothing was installed, and the machine, which was stopped, runs now"),
+        "{e}"
+    );
+    assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|c| c == "port start acme-web"),
+        "{calls:#?}"
+    );
+    for part in [
+        "port push",
+        "port SetNote",
+        "/install --version",
+        "bootstrap.sh",
+    ] {
+        assert!(
+            !calls.iter().any(|c| c.contains(part)),
+            "{part}: {calls:#?}"
+        );
+    }
+
+    // The question fails there: that the machine runs now is said too.
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    fake.exits(link, 2, "readlink: Input/output error");
+    fake.port.machine(&target(), Presence::Stopped);
+    let got = command_create(&fake, &Answers::drained(&[]), &d, &s).await;
+    let Err(provision::lifecycle::Stop::Failed(e)) = got else {
+        panic!("{got:?}");
+    };
+    for part in ["which was stopped, runs now", "Input/output error"] {
+        assert!(e.contains(part), "{part} in {e}");
+    }
+
+    // A first create that stopped after the install left no lines to misread,
+    // and an upgrade would not run there: another create puts it right.
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    fake.answers_with(link, ran(0, b"versions/v2.3.0\n", ""));
+    fake.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, "");
+    command_create(&fake, &Answers::drained(&[]), &d, &s)
+        .await
+        .unwrap();
+
+    // The same release, an older one, none yet, and a link that names no
+    // release, whose words are the factory's own.
+    for (exit, runs) in [
+        (0, "versions/v2.2.0"),
+        (0, "versions/v2.2.0-rc.1"),
+        (1, ""),
+        (0, "versions/v9 or anything else"),
+        (0, "/home/tehas/platform"),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.answers_with(link, ran(exit, runs.as_bytes(), ""));
+        command_create(&fake, &Answers::drained(&[]), &d, &s)
+            .await
+            .unwrap_or_else(|e| panic!("{runs}: {e:?}"));
+        assert!(!fake.pushed().is_empty(), "{runs}");
+    }
+}
+
+/// A create at a newer tag that stopped after it moved the machine's link and
+/// before its installer: the factory still runs the older release and says so,
+/// and a create at that one puts the link right, on a machine that runs and on
+/// one that was stopped. A factory that says another release is refused.
+#[tokio::test]
+async fn a_create_goes_back_from_a_raise_that_never_reached_the_factory() {
+    let link = CURRENT.strip_prefix("port exec acme-web: ").unwrap();
+    let own = LIMIT_ASKED.replace("limit --json", "api --json");
+    let api = |tag: &str| {
+        serde_json::json!({"api": 1, "tehas": tag, "repo": "acme/acme-web", "features": []})
+            .to_string()
+    };
+    for (stopped, says, goes) in [
+        (false, "v2.2.0", true),
+        (true, "v2.2.0", true),
+        (false, "v2.3.0", false),
+        (true, "v2.3.0", false),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.answers_with(link, ran(0, b"versions/v2.3.0\n", ""));
+        fake.answers_with(&own, ran(0, api(says).as_bytes(), ""));
+        fake.answers_with(LIMIT_ASKED, ran(0, DRAINED, ""));
+        if stopped {
+            fake.port.machine(&target(), Presence::Stopped);
+        }
+        let factory = Answers::drained(&[]).says("api --json", 0, &api(says));
+        let got = command_create(&fake, &factory, &d, &s).await;
+        assert_eq!(got.is_ok(), goes, "{stopped} {says}: {got:?}");
+        assert_eq!(!fake.pushed().is_empty(), goes, "{stopped} {says}");
+    }
 }
 
 /// The restart of the manager the create of a factory at work would make,

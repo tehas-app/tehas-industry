@@ -3888,6 +3888,48 @@ async fn a_stopped_upgrade_is_remembered_over_a_persons_drain_and_undrain() {
     }
 }
 
+/// The way back that a refused create names: an upgrade to the older tag that
+/// stops at its `tehas update` is finished by the same command. The older
+/// release's lines are on the machine then and the newer release is still in
+/// use, and no upgrade asks which one that is, as a create does.
+#[tokio::test]
+async fn an_upgrade_back_that_stopped_at_the_update_is_finished_by_the_same_command() {
+    let (newer, older) = ("v2.31.0", "v2.30.0");
+    let d = Dirs::release(older);
+    let f = upgradable(newer, older);
+    user_exits(&f, &["bash", "-c", &update_script(older)], &[1, 0]);
+    let (r, _) = run_tag(&f, &d, older).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("stays drained"), "{e}");
+    assert!(
+        f.ran("port set note a Install begun v2.30.0"),
+        "{:#?}",
+        f.calls()
+    );
+    let first = f.calls().len();
+
+    f.answer("tehas@a api --json", &[api(newer), api(older)]);
+    f.answer("tehas@a limit --json", &[a_drain()]);
+    f.drain_note("upgrade");
+    let (r, said) = run_tag(&f, &d, older).await;
+    assert_eq!(outcome(r), (0, String::new()), "{said:?}");
+    let calls = f.calls();
+    in_order(
+        &calls[first..],
+        &[
+            "tehas@a drain --wait",
+            "instance.env",
+            &update_cmd(older),
+            "/home/tehas/tehas/current/bin/tehas setup",
+            "port clear note a Drain",
+            "tehas@a limit clear",
+        ],
+    );
+    assert!(f.ran("port set note a Install done v2.30.0"), "{calls:#?}");
+    assert!(!calls.iter().any(|c| c.contains("readlink")), "{calls:#?}");
+}
+
 /// The retry's setup fails again: the factory stays drained and marked.
 #[tokio::test]
 async fn a_retry_whose_setup_fails_again_keeps_the_drain() {
