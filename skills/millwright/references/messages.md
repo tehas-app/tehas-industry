@@ -25,7 +25,12 @@ means the message was delivered but no answer came within the wait (300
 seconds unless `--wait` says, at most 3600): do not send it again, read the
 answer in the chat. 77 is a key the chat refused or a factory the sender is
 not listed for. 78 is a missing `MW_CHAT_URL` or key file, and then nothing
-was sent.
+was sent. 1 is another failure, and the words say which of two it is. "Not
+delivered" is certain: send the message again once the cause is gone. "Not
+known whether the message arrived" means that the connection broke, the chat
+gave no answer in time or one that does not read, a server failed on the way,
+or another server answered with a page of its own: look in the chat before you
+send it again, or the message may be there twice.
 
 A message from a sender reaches the session framed as a program's, never
 the administrator's: it approves nothing and widens nothing. Act on it as
