@@ -67,6 +67,14 @@ impl World {
         self.settings.join(settings::INDUSTRY_FILE)
     }
 
+    /// The network where the plugin's repository doesn't answer.
+    fn nowhere(&self) -> Moved {
+        Moved {
+            to: self.settings.join("nowhere"),
+            ..self.plugin.runner()
+        }
+    }
+
     fn text(&self) -> String {
         std::fs::read_to_string(self.file()).unwrap()
     }
@@ -155,6 +163,7 @@ fn enable(factories: &[&str]) -> Order {
             factories: (!factories.is_empty())
                 .then(|| factories.iter().map(|f| (*f).to_owned()).collect()),
         },
+        clone: None,
         yes: None,
     }
 }
@@ -178,6 +187,7 @@ fn update(version: &str) -> Order {
         what: What::Update {
             version: version.to_owned(),
         },
+        clone: None,
         yes: None,
     }
 }
@@ -462,7 +472,7 @@ fn an_order_the_settings_answer_is_refused() {
 }
 
 #[test]
-fn a_repository_that_does_not_answer_is_refused_with_the_way_by_hand() {
+fn a_repository_that_does_not_answer_is_refused_with_the_way_by_a_clone() {
     let w = World::new("change-silent", "menu").listed("product");
     // One that answers is not private.
     let (got, _) = w.go(&update("2.0.0"), Some(true));
@@ -476,11 +486,7 @@ fn a_repository_that_does_not_answer_is_refused_with_the_way_by_hand() {
         why.contains("tehas-plugin.json") && !why.contains("private"),
         "{why}"
     );
-    let nowhere = Moved {
-        to: w.settings.join("nowhere"),
-        ..w.plugin.runner()
-    };
-    let (got, said) = w.by(&nowhere, &update("1.1.0"), Some(true));
+    let (got, said) = w.by(&w.nowhere(), &update("1.1.0"), Some(true));
     let why = got.unwrap_err();
     assert!(
         why.contains("A private repository is not read by this command"),
@@ -489,78 +495,165 @@ fn a_repository_that_does_not_answer_is_refused_with_the_way_by_hand() {
     assert_eq!(said, "");
 }
 
-/// The steps of the refusal, taken as they stand: the clone, the commit and
-/// the entry, which then loads and reaches the factory's lines.
+/// The steps of the refusal, taken as they stand: the clone, and the command
+/// again with it, which writes an entry that has the version and the commit.
 #[test]
-fn the_way_by_hand_leads_to_an_entry_that_loads() {
+fn the_way_for_a_private_repository_leads_to_an_entry_that_loads() {
     for listed in [false, true] {
-        let mut w = World::new(&format!("change-by-hand-{listed}"), "menu");
+        let mut w = World::new(&format!("change-private-{listed}"), "menu");
+        let mut order = new("1.1.0", &["acme-web"]);
         if listed {
-            w = w.listed("product");
+            w = w.listed("product menu");
+            order = update("1.1.0");
         }
-        let nowhere = Moved {
-            to: w.settings.join("nowhere"),
-            ..w.plugin.runner()
-        };
-        let order = if listed {
-            update("1.1.0")
-        } else {
-            new("1.1.0", &["acme-web"])
-        };
+        let nowhere = w.nowhere();
         let why = w.by(&nowhere, &order, Some(true)).0.unwrap_err();
         let step = |starts: &str| {
             let line = why.lines().find_map(|l| l.split_once(starts));
             line.unwrap_or_else(|| panic!("no {starts:?} in {why}")).1
         };
-        let own = Repo::new(&format!("change-clone-{listed}"));
-        let from = w.plugin.runner().to;
-        let git = |words: &str| {
-            let words = words.replace(REPO, from.to_str().unwrap());
-            own.git(&words.split(' ').collect::<Vec<_>>())
-        };
+        assert_eq!(why.contains("find out why first"), listed, "{why}");
+        assert!(why.contains("needs to be installed on that repository"));
+        assert!(why.ends_with(&format!("git ls-remote {REPO}")), "{why}");
         // A branch of the version's name is not taken for its tag.
         w.plugin.git(&["branch", "v1.1.0", &w.c1]);
-        let (clone, tag) = step("the version's tag: git ")
-            .split_once(" && git ")
-            .unwrap();
-        git(clone);
-        git(tag);
-        let commit = git(step("Get the commit: git "));
-        assert_eq!(commit, w.c2);
-        let read =
-            std::fs::read_to_string(own.runner().to.join("notes/tehas-plugin.json")).unwrap();
-        assert!(read.contains(r#""asks": ["product", "menu"]"#), "{read}");
+        let own = Repo::new(&format!("change-clone-{listed}"));
+        let from = w.plugin.runner().to;
+        let clone = step("the settings' own folder: git ").replace(REPO, from.to_str().unwrap());
+        own.git(&clone.split(' ').collect::<Vec<_>>());
+        let named = step("such as `--clone ").split('`').next().unwrap();
+        order.clone = Some(own.runner().to.join(named));
 
-        let from = why.find("[[plugin]]").unwrap();
-        let entry = &why[from..why.find("\n5. ").unwrap()];
-        // An entry that is there keeps its ceiling, and a person who would
-        // raise it is told what that is.
-        let given = if listed { "product" } else { "product menu" };
-        assert_eq!(entry.contains("ceiling = \"product\"\n"), listed, "{entry}");
-        assert_eq!(why.contains("a decision of its own"), listed, "{why}");
-        assert_eq!(why.contains("find out why first"), listed, "{why}");
-        let entry = entry
-            .replace("<the commit>", &commit)
-            .replace("<what it asks for, with spaces between>", given)
-            .replace(
-                "<what it asks for, or a lower number of model tokens>",
-                given,
-            );
-        let text = w.text();
-        let before = text.split("\n[[plugin]]\nname = \"notes\"").next().unwrap();
-        std::fs::write(w.file(), format!("{before}\n{entry}\n")).unwrap();
-        let s = settings::look(&w.settings).unwrap().0;
-        let lines = s
-            .plugin_lines(&s.factories["acme-web"], &s.plugin_state("acme-web"))
-            .unwrap();
-        let line = |key: &str| lines.iter().find(|(k, _)| k == key).unwrap().1.clone();
-        assert_eq!(line("TEHAS_PLUGINS"), format!("notes={REPO}@{commit}"));
-        assert_eq!(
-            line("TEHAS_PLUGIN_GRANTS_NOTES"),
-            format!("{commit} {given}")
+        let (got, said) = w.by(&nowhere, &order, Some(true));
+        assert_eq!(got.unwrap(), Some(on(&["acme-web"])), "{said}");
+        let shown = said.split(" ? ").next().unwrap();
+        assert!(
+            shown.contains("that v1.1.0 is this commit is the clone's own word"),
+            "{said}"
         );
-        assert_eq!(w.entry().version, None);
+        assert!(
+            shown.contains(&format!("the entry has: {}\n", from.display())),
+            "{said}"
+        );
+        let entry = w.entry();
+        assert_eq!((entry.repo.as_str(), entry.commit), (REPO, w.c2.clone()));
+        assert_eq!(entry.version.as_deref(), Some("1.1.0"));
+        assert_eq!(entry.grants.as_deref(), Some("product menu"));
     }
+}
+
+/// The address of a new plugin is `--from`, or the clone's `origin` as it
+/// stands. One of another form is shown and refused, but for one that can
+/// hold a password, which is not shown.
+#[test]
+fn a_new_plugin_from_a_clone_has_its_origin_for_an_address() {
+    let w = World::new("change-origin", "menu");
+    let nowhere = w.nowhere();
+    let mut order = new("1.1.0", &["acme-web"]);
+    order.clone = Some(w.plugin.runner().to);
+    let with_from = order.clone();
+    let What::Enable { from, .. } = &mut order.what else {
+        unreachable!()
+    };
+    *from = None;
+    let go = |order: &Order| {
+        let (got, said) = w.by(&nowhere, order, Some(true));
+        (got, said)
+    };
+    let why = go(&order).0.unwrap_err();
+    assert!(why.contains("it has none; --from https://"), "{why}");
+    w.plugin.git(&["remote", "add", "origin", "x"]);
+    for (origin, told) in [
+        (
+            "git@example.org:acme/notes.git",
+            "origin is git@example.org:acme/notes.git; --from",
+        ),
+        (
+            "ssh://example.org/acme/notes",
+            "origin is ssh://example.org/acme/notes; --from",
+        ),
+        (
+            "https://me:hunter2@example.org/acme/notes",
+            "which is not shown; --from",
+        ),
+        (
+            "https://example.org/acme/notes?key=hunter2",
+            "which is not shown; --from",
+        ),
+        (
+            "ssh://me:hunter2@example.org/acme/notes",
+            "which is not shown; --from",
+        ),
+        (
+            "a\u{1b}[2J\u{202e}b",
+            "origin is a\\u{1b}[2J\\u{202e}b; --from",
+        ),
+    ] {
+        w.plugin.git(&["config", "remote.origin.url", origin]);
+        let was = w.text();
+        let why = go(&order).0.unwrap_err();
+        assert!(why.contains(told) && !why.contains("hunter2"), "{why}");
+        assert_eq!(w.text(), was);
+        // Given with it, the address stands beside the origin in the question.
+        let (_, said) = w.by(&nowhere, &with_from, Some(false));
+        assert!(
+            said.contains(&format!("plugin notes from {REPO}\n")),
+            "{said}"
+        );
+        assert!(
+            said.contains("came from another address than the entry has: "),
+            "{said}"
+        );
+        assert!(
+            !said.contains("hunter2") && !said.contains('\u{1b}'),
+            "{said}"
+        );
+    }
+    w.plugin
+        .git(&["config", "--add", "remote.origin.url", REPO]);
+    let why = go(&order).0.unwrap_err();
+    assert!(
+        why.contains("it has more than one address; --from"),
+        "{why}"
+    );
+    w.plugin
+        .git(&["config", "--unset-all", "remote.origin.url"]);
+    w.plugin.git(&["config", "remote.origin.url", REPO]);
+    let (got, said) = go(&order);
+    assert_eq!(got.unwrap(), Some(on(&["acme-web"])));
+    assert!(!said.contains("another address"), "{said}");
+    assert_eq!(w.entry().repo, REPO);
+}
+
+/// A clone changes where the tag is read and nothing of what a yes covers.
+#[test]
+fn a_clone_is_held_to_the_same_rules() {
+    let w = World::new("change-clone-rules", "menu").listed("product");
+    let nowhere = w.nowhere();
+    let from_clone = |mut order: Order| {
+        order.clone = Some(w.plugin.runner().to);
+        order
+    };
+    let refused = |order: Order, why: &str| {
+        let was = w.text();
+        let got = w
+            .by(&nowhere, &from_clone(order), Some(true))
+            .0
+            .unwrap_err();
+        assert!(got.contains(why), "{got}");
+        assert_eq!(w.text(), was);
+    };
+    refused(
+        update("1.1.0"),
+        "nothing is written, as this cannot be given",
+    );
+    refused(
+        update("3.0.0"),
+        "has no tag v3.0.0; fetch it there with your own account: git fetch --tags",
+    );
+    refused(with_yes(update("1.1.0"), &w.c1), "--yes names the commit");
+    w.plugin.git(&["tag", "-f", "v1.0.0", &w.c2]);
+    refused(enable(&["acme-api"]), "the tag v1.0.0 was moved");
 }
 
 #[test]
