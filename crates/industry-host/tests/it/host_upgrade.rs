@@ -5212,6 +5212,39 @@ fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
     }
 }
 
+/// To a release that has the program and takes it away by itself, forward and
+/// back: where its create fails, the words say that the workshop is stopped.
+#[test]
+fn a_failed_create_of_a_release_with_the_program_says_the_workshop_is_stopped() {
+    for (tag, active, says) in [
+        ("v1.0.0", 3, true),
+        ("v1.0.0", 0, false),
+        ("v9.0.0", 3, true),
+        ("v9.0.0", 0, false),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        h.answer_containing(" workshop create --repo", 5, "");
+        let ask = ["is-active", "--quiet", "industry-workshop.service"];
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("systemctl", &ask).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(active),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let e = run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap_err();
+        let end = "then sudo industry workshop create brings it up to date again";
+        assert!(e.contains(end), "{tag}: {e}");
+        let said = e.contains(&format!("{end}; the workshop is stopped until then"));
+        assert_eq!(said, says, "{tag} {active}: {e}");
+    }
+}
+
 /// An upgrade past the old tar whose check fails for another reason puts
 /// the first release back, and the tar, which answers that release's pin
 /// and not the next one's, is still there for it.

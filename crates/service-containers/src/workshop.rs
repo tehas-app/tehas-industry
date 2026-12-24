@@ -49,7 +49,7 @@ use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
 pub use program::{
     PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, USERS_APART_SH, program_down_command,
-    program_down_sh, program_out, program_units, workshop_is_down,
+    program_down_sh, program_is_out_sh, program_out, program_units, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -1379,9 +1379,6 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             )?);
         }
     }
-    if c.program.is_none() {
-        steps.push(program::program_down()?);
-    }
     for p in units {
         steps.push(put(p)?);
     }
@@ -2352,11 +2349,35 @@ pub struct FromHost<'a> {
     pub skills: Skills<'a>,
 }
 
-/// [`create`], where `served_by` has the people's address.
+/// [`create`], where `served_by` has the people's address. Where the run took
+/// the program away and ends with the workshop stopped, its error says that.
 pub fn create_served_by<R: Runner>(
     served_by: ServedBy,
     r: &R,
     host: &FromHost<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let mut taken = false;
+    create_all(served_by, r, host, &mut taken, say).map_err(|stop| {
+        if !(taken && workshop_is_down(r)) {
+            return stop;
+        }
+        let stopped =
+            "the workshop is stopped until a run of industry workshop create goes through";
+        match stop {
+            Stop::Settings(e) => Stop::Settings(format!("{e}\n{stopped}")),
+            Stop::Failed(e) => Stop::Failed(format!("{e}\n{stopped}")),
+        }
+    })
+}
+
+/// The run of [`create_served_by`]. `taken` is set where it takes the program
+/// away, which stops the workshop.
+fn create_all<R: Runner>(
+    served_by: ServedBy,
+    r: &R,
+    host: &FromHost<'_>,
+    taken: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let FromHost {
@@ -2498,6 +2519,9 @@ pub fn create_served_by<R: Runner>(
     }));
     if on {
         c.puts.extend(program::puts());
+    }
+    if !on {
+        program::clear(r, taken, say)?;
     }
     names_again(r, l, loaded, say)?;
     c.user_missing = on && !program::users_there(r);

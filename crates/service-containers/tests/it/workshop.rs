@@ -3456,10 +3456,10 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 }
 
 /// A host whose machines cannot be reached: the run stops at the first
-/// step on the container, in its words, and nothing is written there or
+/// question about the container, in its words, and nothing is written there or
 /// on the host's gate.
 #[test]
-fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
+fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
     let f = fake();
     fresh(&f);
@@ -3468,7 +3468,10 @@ fn a_workshop_that_cannot_be_reached_stops_at_its_first_step() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(
+        e.starts_with("cannot tell whether the workshop's container is there: "),
+        "{e}"
+    );
     assert!(f.port().bodies().is_empty());
     assert!(
         !f.ran().iter().any(|l| l.contains("sudoers")),
