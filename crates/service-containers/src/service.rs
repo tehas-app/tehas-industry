@@ -118,16 +118,20 @@ pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Bui
         },
     };
     let mut steps = machine::isolated_steps(on, spec)?;
+    // Both, on every run: a filter turned off by hand would let the
+    // container take another address, and Caddy trusts this one.
+    let fix = |act| {
+        Step::machine("fix its address on the bridge", on.name(), act)
+            .unless_nic(on.name(), Some(pinned))
+    };
+    match on {
+        // Launched, and not started yet: one that was stopped for good has no
+        // card, or another slot's address, and never runs on the profile's.
+        Service::Annex(_) => steps.insert(1, fix(MachineAct::PlugIn(pinned))),
+        Service::Workshop | Service::Obeya => steps.push(fix(MachineAct::SetNic(pinned))),
+    }
     let has = root(&["sh", "-c", r.has_packages])?;
     steps.extend([
-        // Both, on every run: a filter turned off by hand would let the
-        // container take another address, and Caddy trusts this one.
-        Step::machine(
-            "fix its address on the bridge",
-            on.name(),
-            MachineAct::SetNic(pinned),
-        )
-        .unless_nic(on.name(), Some(pinned)),
         in_root(
             "wait for the boot to end",
             on,

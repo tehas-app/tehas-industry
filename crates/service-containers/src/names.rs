@@ -510,9 +510,9 @@ fn whole(domain: &str, s: &Settings) -> Result<String, Stop> {
 /// another would not. Whether an annex's container [`stands`] is asked here
 /// each time: one that lost its filter or its address since loses its way to
 /// the workshop, and that is said. The container of an annex the settings no
-/// longer run is stopped first, as its guard goes with this write. One run at
-/// a time, from that question to
-/// Caddy's start ([`alone`]).
+/// longer run, or no longer at its address, is stopped first, as its guard
+/// goes with this write. One run at a time, from that question to Caddy's
+/// start ([`alone`]).
 pub fn write<R: Runner>(
     r: &R,
     l: &Layout,
@@ -524,8 +524,9 @@ pub fn write<R: Runner>(
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = Sites::of(s, bridge.0);
     let _alone = settled(l, Some(domain), loaded, say)?;
-    let stopped = gone::stop(r, l, &gone::kept(s), say).map_err(Stop::Failed)?;
-    let annexes: Vec<(Annex, bool)> = Annex::of(s, bridge.0)
+    let annexes = Annex::of(s, bridge.0);
+    let stopped = gone::stop(r, l, &annexes, say).map_err(Stop::Failed)?;
+    let annexes: Vec<(Annex, bool)> = annexes
         .into_iter()
         .map(|a| {
             let stands = stands(r, &a);

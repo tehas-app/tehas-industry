@@ -562,6 +562,16 @@ impl<T: Transport> Machines for IncusMachines<T> {
         Ok(true)
     }
 
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        let n = t.name();
+        if self.device(n, argv::DEVICE_KIND)?.as_deref() != Some(argv::NO_DEVICE) {
+            return Ok(false);
+        }
+        let line = argv::device_remove(&self.project, n);
+        self.write(Op::SetNic, &line, NIC_BOUND)?;
+        Ok(true)
+    }
+
     fn annexes(&self) -> Got<Vec<Service>> {
         let out = self.ask(Op::State, &What::none(), &argv::annexes(&self.project))?;
         if !out.ok() {

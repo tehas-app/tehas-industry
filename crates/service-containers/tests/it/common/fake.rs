@@ -339,6 +339,7 @@ impl Fake {
                 Call::Stop(t) => adapter.stop(t),
                 Call::StopHard(t) => adapter.stop_hard(t),
                 Call::Unplug(t) => adapter.unplug(t).map(|_| ()),
+                Call::PlugIn(t) => adapter.plug_in(t).map(|_| ()),
                 Call::Annexes => adapter.annexes().map(|_| ()),
                 Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
                 Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
@@ -569,6 +570,7 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::SetNic(t, _)
         | Call::StopHard(t)
         | Call::Unplug(t)
+        | Call::PlugIn(t)
         | Call::Exec(t, ..)
         | Call::RunFed(_, t, ..)
         | Call::Push(t, ..)
@@ -645,6 +647,7 @@ pub fn told(c: &Call) -> String {
         Call::Stop(t) => format!("stop {}", t.name()),
         Call::StopHard(t) => format!("stop {} in any case", t.name()),
         Call::Unplug(t) => format!("unplug {}", t.name()),
+        Call::PlugIn(t) => format!("plug {} in", t.name()),
         Call::Annexes => "annexes".to_owned(),
         Call::State(t) => format!("state {}", t.name()),
         Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
