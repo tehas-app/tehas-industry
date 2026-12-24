@@ -525,6 +525,19 @@ that is ahead of its industry is refused what is new in its release until
 adapter's app may do names that release. On the way back the order is the
 other one: the factories first, then industry.
 
+A dev session on a person's own login in a factory behind the gateway works on
+that person's token, on the factory's own project alone. It can read the
+project's facts, a commit's checks and a pull request's reviews, open an issue
+and comment on one, put labels on and take them off (a label with a slash in
+its name can be put on, but is taken off in the browser), open a pull request,
+change its title and text, and comment on it. Changing a pull request's title
+and text needs a token that may write pull requests: one that may write issues
+alone is not enough here. A session behind industry merges in the browser: the
+gateway does not serve the merge. The methods that read an issue or a pull
+request whole, that search, and that change an issue's text are not served
+either; open these in the browser. A session's branch reaches the code host by
+`git push`.
+
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
 holds, a person's or a drain, is left alone. It runs only the archive job
