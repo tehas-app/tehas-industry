@@ -73,7 +73,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   then each factory with an adapter's app of its own, on its
                   own repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
-                  printed once on stdout; the old one stops working
+                  printed once on stdout; the old one stops working. Its
+                  base address, and how to list its models, on stderr
   settings check  load the settings as the loop would, and say what is wrong;
                   each plugin's version is asked of its repository, and
                   run as root the check keeps what one confirmed;
@@ -110,9 +111,17 @@ pub const EX_CONFIG: u8 = 78;
 fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
-    // The App setup's link is pasted into a browser whole: no prefix.
-    let whole = line.starts_with("data:text/html;base64,");
-    eprintln!("{}{line}", if whole { "" } else { "industry: " });
+    eprintln!("{}{line}", prefix(line));
+}
+
+/// What stands before `line`: nothing where a person copies it whole, the
+/// App setup's link into a browser or a command into a shell.
+fn prefix(line: &str) -> &'static str {
+    let whole = ["data:text/html;base64,", creds::TO_COPY];
+    match whole.iter().any(|start| line.starts_with(start)) {
+        true => "",
+        false => "industry: ",
+    }
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -714,14 +723,38 @@ fn developer(args: &[String]) -> Option<ExitCode> {
             return code(78);
         }
     };
-    match creds::developer_key(&r, &l, &loaded.settings.developers, name, &mut say) {
-        Ok(key) => {
-            println!("{key}");
-            code(0)
-        }
+    let people = &loaded.settings.developers;
+    Some(developer_key_on(
+        &r,
+        &l,
+        people,
+        name,
+        &mut std::io::stdout(),
+        &mut say,
+    ))
+}
+
+/// `industry developer key` once the settings are read: init's answers say
+/// the gateway's name. The runner, the host and both outputs are given,
+/// public for the wiring test.
+pub fn developer_key_on<R: provision::create::Runner>(
+    r: &R,
+    l: &Layout,
+    people: &std::collections::BTreeMap<String, settings::Developer>,
+    name: &str,
+    out: &mut impl std::io::Write,
+    say: &mut impl FnMut(&str),
+) -> ExitCode {
+    let answers = provision::layout::load(l).map(|a| a.and_then(|a| a.names));
+    let suffix = answers
+        .as_ref()
+        .map(Option::as_deref)
+        .map_err(|e| e.as_str());
+    match creds::developer_key(r, l, people, name, suffix, out, say) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             say(&e);
-            code(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -1522,6 +1555,18 @@ mod tests {
     fn github_setup_loads_the_settings_as_root() {
         let (code, said) = on_linked_host(|_| github(&args(&["setup"])));
         stopped_on_the_link(code, &said);
+    }
+
+    /// A line to copy whole has nothing before it; every other has the name.
+    #[test]
+    fn a_line_to_copy_has_no_prefix() {
+        let copied = format!("{}curl)", creds::TO_COPY);
+        for line in [&*copied, "data:text/html;base64,PGh0"] {
+            assert_eq!(prefix(line), "");
+        }
+        for line in ["the key", " (read -rs KEY && x)", ""] {
+            assert_eq!(prefix(line), "industry: ");
+        }
     }
 
     #[test]

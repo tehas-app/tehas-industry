@@ -26,7 +26,7 @@ const KINDS: [AccountKind; 4] = [
 /// none, the shapes a path, a shell or an App's account would take among it,
 /// and logins that only look like one: a Cyrillic 'о', a full-width 'ｏ' and
 /// the Kelvin sign, which Unicode folds to 'k'.
-const LOGINS: [&str; 15] = [
+const LOGINS: [&str; 18] = [
     "octo-person",
     "Octo-Person",
     "o",
@@ -35,6 +35,9 @@ const LOGINS: [&str; 15] = [
     "-octo",
     "octo-",
     "octo--person",
+    "person-1_acme",
+    "_octo",
+    "octo;id",
     "octo[bot]",
     "../octo",
     "octo person",
@@ -78,10 +81,9 @@ fn answers(asked: &str) -> Vec<Answer> {
 
 fn is_github_login(s: &str) -> bool {
     (1..=39).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !s.starts_with('-')
-        && !s.ends_with('-')
-        && !s.contains("--")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !s.starts_with(['-', '_'])
 }
 
 /// Every input of the small world, with what it decides.

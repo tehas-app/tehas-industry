@@ -48,6 +48,19 @@ const GITHUB_WEB: &str = "http://github.test";
 /// these laws is only that a name is said and scrubbed, never its shape.
 const TOKEN: &str = "ghs_faketoken";
 const LOGIN: &str = "signed-in-person";
+/// The logins the code host gives for the codes `code-0`, `code-1` and on:
+/// a managed user's, and some that no page, path or command should carry.
+const ACCOUNTS: [&str; 9] = [
+    "person-1_acme",
+    "",
+    "person 1",
+    "person/1",
+    "..",
+    "-person",
+    "person\n1",
+    "person\u{1b}[2J",
+    "aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd",
+];
 /// The session token the row's credential host answers for the good
 /// code. It rides once, on the press call to the adapter host, and is in
 /// no file, page, log, URL or error.
@@ -1329,6 +1342,30 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     assert_eq!(cookie, None);
 }
 
+/// A managed user of an enterprise signs in, on the chat's site and on the
+/// landing site, and the pages name them by their whole login.
+#[tokio::test]
+async fn a_managed_user_signs_in_and_is_shown() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    for host in ["chat.tehas", "industry.tehas"] {
+        let (status, cookie) = s.sign_in_on(host, "code-0").await;
+        assert_eq!(status, 303, "{host}");
+        let cookie = cookie.expect("a session");
+        let (status, _, page) = s.request("GET", host, "/", Some(&cookie), None).await;
+        assert_eq!(status, 200, "{host}");
+        assert!(page.contains(ACCOUNTS[0]), "{host}: {page}");
+    }
+    for (n, login) in ACCOUNTS.iter().enumerate().skip(1) {
+        let (status, cookie) = s.sign_in(&format!("code-{n}")).await;
+        assert_eq!((status, cookie), (400, None), "{login:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
@@ -1628,14 +1665,17 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
                     .lock()
                     .unwrap()
                     .push((code.clone(), args.back.clone().unwrap_or_default()));
-                if code != "good" {
+                let whose = code.strip_prefix("code-").and_then(|n| n.parse().ok());
+                let login = match whose.map(|n: usize| ACCOUNTS[n]) {
+                    Some(login) => login,
+                    None if code == "good" => LOGIN,
                     // A code this host never took: refused, as the real
                     // host refuses it before anything is answered.
-                    return Err(tehas_ports::Outcome::Forbidden);
-                }
+                    None => return Err(tehas_ports::Outcome::Forbidden),
+                };
                 let mut account = tehas_ports::Account::new(
                     tehas_ports::Realm::CodeHost,
-                    tehas_ports::Login::new(LOGIN),
+                    tehas_ports::Login::new(login),
                     tehas_ports::AccountKind::Person,
                 );
                 account.id = Some(tehas_ports::AccountId::new("7"));

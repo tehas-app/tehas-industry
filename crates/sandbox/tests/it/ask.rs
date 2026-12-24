@@ -279,3 +279,19 @@ fn an_account_gone_before_its_standing_is_read_has_no_account() {
         Entry::Out(Why::NoAccount)
     );
 }
+
+/// A managed user is asked for by their whole login, underscore and all.
+#[test]
+fn a_managed_user_is_asked_for_by_their_whole_login() {
+    let world = World::new().with_account("person-1_acme", AccountKind::Person, Standing::Write);
+    let site = FakeSite::new(&world);
+    let answer = ask(app(&site).as_mut(), "Person-1_acme");
+    assert_eq!(
+        answer,
+        Answer::Read {
+            login: "person-1_acme".to_owned(),
+            kind: AccountKind::Person,
+            standing: Standing::Write,
+        }
+    );
+}

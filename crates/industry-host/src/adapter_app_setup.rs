@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use queue::login::{is_login, is_repo, login_slug};
+use queue::login::{is_app_slug, is_login, is_repo, login_slug};
 use settings::{AppSecret, Backend, Settings, Source};
 use tehas_ports::reach::pages;
 use tehas_ports::{
@@ -138,6 +138,9 @@ pub fn form_url(owner: &str, is_org: bool) -> Result<String, String> {
 
 /// Where the owner installs the app.
 pub fn install_link(slug: &str) -> Result<String, String> {
+    if !is_app_slug(slug) {
+        return Err(format!("{slug:?} is not an app's slug"));
+    }
     address(slug, pages::install)
 }
 
@@ -147,10 +150,10 @@ fn owner_page(owner: &str) -> Result<String, String> {
 }
 
 /// An app's name that the site takes, at most 34 characters, and whose slug
-/// [`keep`] takes: the site makes the slug of the name, and a slug that is no
-/// login would be found only once the key is given.
+/// [`keep`] takes: the site makes the slug of the name, and one that is no
+/// slug would be found only once the key is given.
 fn is_app_name(s: &str) -> bool {
-    s.len() <= 34 && is_login(&s.replace(' ', "-"))
+    s.len() <= 34 && is_app_slug(&s.replace(' ', "-"))
 }
 
 /// The manifest of a new app named `name` owned by `owner`: the permissions
@@ -499,7 +502,7 @@ const NOT_THE_GATEWAY: &str = "this asked the site directly with the app's key: 
 /// The app's slug in its own facts, held to the shape of one.
 fn slug_of(facts: &AppFacts) -> Result<String, Stop> {
     let slug = login_slug(facts.account.login.as_str());
-    if !is_login(slug) {
+    if !is_app_slug(slug) {
         return Err(failed("the site's answer has no app slug"));
     }
     Ok(slug.to_owned())
@@ -884,7 +887,10 @@ fn make<R: Runner, P: Prompt>(
     let name = match (&o.name, factory) {
         (Some(name), _) => name.trim().to_owned(),
         (None, Some(of)) => ask(p, "The app's name", Some(of))?,
-        (None, None) => ask(p, "The app's name", Some(&format!("{owner}-industry")))?,
+        (None, None) => {
+            let usual = format!("{}-industry", owner.replace('_', "-"));
+            ask(p, "The app's name", Some(&usual))?
+        }
     };
     if !is_app_name(&name) {
         return Err(failed(format!(
@@ -1021,7 +1027,7 @@ fn keep<R: Runner>(
             take_it(factory)
         ))
     };
-    if !is_login(&login) {
+    if !is_app_slug(&login) {
         return Err(lost("the site's answer has no app slug"));
     }
     let id = app

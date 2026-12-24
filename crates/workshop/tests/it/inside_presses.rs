@@ -113,6 +113,15 @@ async fn rig() -> Rig {
 /// A workshop with something for each press to change, whose sites `on` makes
 /// of the world's, and whose factory `releases` or not.
 async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> Rig {
+    rig_of(PERSON, releases, on).await
+}
+
+/// The same with `who` in [`PERSON`]'s place.
+async fn rig_of(
+    who: &'static str,
+    releases: bool,
+    on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
+) -> Rig {
     let w = Workshop::bare_of(own_uid(), &[FACTORY]).await;
     let mut view = queue::View::default();
     for issue in [9, 10] {
@@ -130,7 +139,7 @@ async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> R
     }));
     w.app.sign_in_with(Arc::clone(&auth));
     let person = |login: &str| Person::new(login.to_owned(), "made-up".into());
-    let first = person(PERSON);
+    let first = person(who);
     let key = first.key().to_owned();
     let mut site = None;
     let (world, sites) = milestones_world(&first, |world| {
@@ -140,10 +149,10 @@ async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> R
     });
     let world = world.private();
     let world = world.with_account(READER, AccountKind::Person, Standing::Read);
-    let world = world.ticket(9, |t| t.title("Issue 9").author(PERSON));
+    let world = world.ticket(9, |t| t.title("Issue 9").author(who));
     let mut people = BTreeMap::new();
     for p in [first, person(READER)] {
-        let login = [PERSON, READER];
+        let login = [who, READER];
         let login = login.into_iter().find(|l| *l == p.login).unwrap();
         let web = person(login);
         for key in [p.key(), web.key()] {
@@ -163,7 +172,7 @@ async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> R
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
-            markers: [PERSON.to_owned()].into(),
+            markers: [who.to_owned()].into(),
             machine: Default::default(),
         }],
         BTreeMap::from([(FACTORY.to_owned(), site.unwrap())]),
@@ -179,7 +188,7 @@ async fn rig_on(releases: bool, on: impl FnOnce(FakeSite) -> Arc<dyn Site>) -> R
     };
     let mut first = press(24);
     first.window = Some(WINDOW);
-    assert_eq!(r.on_the_web(PERSON, &first).await.0, 200);
+    assert_eq!(r.on_the_web(who, &first).await.0, 200);
     r
 }
 
@@ -294,6 +303,31 @@ fn still(v: &mut Value) {
             *s = words.filter(|w| !moment(w)).collect();
         }
         _ => {}
+    }
+}
+
+/// A managed user of an enterprise, on the factory's list, presses and holds a
+/// ticket, on a page of the program and at the people's address, and is named
+/// by their whole login.
+#[tokio::test]
+async fn a_managed_user_presses_and_holds_by_both_ways() {
+    const MANAGED: &str = "person-1_acme";
+    let hold = || press(20).with(json!({"kind": "hold", "reason": "not yet"}));
+    for web in [false, true] {
+        let r = rig_of(MANAGED, false, |site| Arc::new(site)).await;
+        let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
+        r.world.label(&nine, "tehas:ready");
+        for p in presses().into_iter().chain([hold()]) {
+            let (status, v) = match web {
+                true => r.on_the_web(MANAGED, &p).await,
+                false => r.pressed(MANAGED, &p).await,
+            };
+            assert_eq!(status, 200, "{web} {}: {v}", p.n);
+        }
+        let wrote = format!("{:?}", r.world.wrote());
+        assert!(wrote.contains("Held by person-1_acme: not yet"), "{wrote}");
+        let said = (Kind::Admin, WORD.to_owned(), Some(MANAGED.to_owned()));
+        assert!(r.lines().contains(&said), "{:?}", r.lines());
     }
 }
 

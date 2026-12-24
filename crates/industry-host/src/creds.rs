@@ -428,11 +428,25 @@ pub fn set<R: Runner>(
         project_layer(f)?;
     }
     let layer = layer(factory);
-    let before = load(r, l, &layer)?;
-    let text = set_value(before.as_deref().unwrap_or_default(), name, value)?;
-    let kept = replace(r, l, &layer, before.is_some(), &text, say)?;
-    say(&format!("{name} set in {layer}"));
+    let kept = store(r, l, &layer, name, value, say)?;
     restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))
+}
+
+/// Write `name` as `value` in `layer`, and restart nothing. Where the copy of
+/// the previous layer is, when there was one.
+fn store<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    name: &str,
+    value: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<String>, String> {
+    let before = load(r, l, layer)?;
+    let text = set_value(before.as_deref().unwrap_or_default(), name, value)?;
+    let kept = replace(r, l, layer, before.is_some(), &text, say)?;
+    say(&format!("{name} set in {layer}"));
+    Ok(kept)
 }
 
 /// Remove `names` from one layer, then restart the units that read it, as
@@ -632,24 +646,80 @@ fn start_limit_hit(out: &provision::Output) -> bool {
 
 /// A new key for person `name` of `developers` (spec
 /// `2026-11-02-developer-callers.md`, "Keys"), stored in the shared layer,
-/// which restarts the gateway. The key is returned for the person to put in
-/// their tool; it is never on a command line. A name the settings do not
-/// have gets nothing, so no key is made that no caller uses.
+/// which restarts the gateway. The key alone goes to `out`, for the person
+/// to put in their tool; it is never on a command line. What it opens goes
+/// to `say` after it, with `suffix` the answer `names` the host was set up
+/// with. A name the settings do not have gets nothing, so no key is made
+/// that no caller uses. Once the key is stored, what goes wrong says that
+/// nobody saw it.
 pub fn developer_key<R: Runner>(
     r: &R,
     l: &Layout,
     developers: &std::collections::BTreeMap<String, settings::Developer>,
     name: &str,
+    suffix: Result<Option<&str>, &str>,
+    out: &mut impl std::io::Write,
     say: &mut impl FnMut(&str),
-) -> Result<String, String> {
-    if !developers.contains_key(name) {
+) -> Result<(), String> {
+    let Some(person) = developers.get(name) else {
         return Err(format!(
             "{name:?} is not a developer of industry.toml; add it in a pull request first"
         ));
-    }
+    };
     let key = super::settings_phase::new_key()?;
-    set(r, l, None, &settings::developer_key_env(name), &key, say)?;
-    Ok(key)
+    let layer = layer(None);
+    let kept = store(r, l, &layer, &settings::developer_key_env(name), &key, say)?;
+    let unseen = |why: String| {
+        format!(
+            "{why}. A new key for {name} was made, is stored and was not shown; running this \
+             again makes another"
+        )
+    };
+    restart_readers(r, &layer, say).map_err(|e| unseen(kept_at(e, &layer, kept.as_deref())))?;
+    writeln!(out, "{key}")
+        .and_then(|()| out.flush())
+        .map_err(|e| unseen(format!("the key could not be printed: {e}")))?;
+    key_opens(person, suffix, say);
+    Ok(())
+}
+
+/// How the line to copy in [`developer_key`]'s words begins: it is shown
+/// whole, with nothing before it.
+pub const TO_COPY: &str = "(read -rs KEY && ";
+
+/// What the key of `person` opens: their pool's base address, as a tool
+/// wants it, and how to list its models: one line to copy whole, for bash or
+/// zsh. The key is read there without an echo, into a variable of a subshell
+/// that ends with the line, and goes to `curl` on standard input, so it is in
+/// no line here, on no command line and not in the shell afterwards.
+fn key_opens(
+    person: &settings::Developer,
+    suffix: Result<Option<&str>, &str>,
+    say: &mut impl FnMut(&str),
+) {
+    let pool = &person.pool;
+    match suffix {
+        Ok(Some(suffix)) => {
+            let base = format!("http://{}.{suffix}/{pool}/v1", settings::GATEWAY_NAME);
+            say(&format!("base address for the pool {pool}: {base}"));
+            say(
+                "to list its models, run the next line by itself in bash or zsh. It waits and \
+                 shows nothing: paste the key then, and press Enter",
+            );
+            say(&format!(
+                "{TO_COPY}printf 'Authorization: Bearer %s' \"$KEY\" | curl -sS -H @- {base}/models)"
+            ));
+        }
+        Ok(None) => say(&format!(
+            "the key is for the pool {pool}. The gateway has no name on the network, so there \
+             is no address for it. To give it one, set `names` in /etc/industry/init.toml, or \
+             in the file of --preseed, and run sudo industry init"
+        )),
+        Err(e) => say(&format!(
+            "the key is for the pool {pool}. Its address is not known, as init's answers do \
+             not read: {e}"
+        )),
+    }
 }
 
 /// `systemd-run`'s arguments for a factory command as the industry user,

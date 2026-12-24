@@ -429,6 +429,10 @@ pub const ANSWER_SAID: &str = "Your answer is sent to the factory. It acts on it
 pub const ANSWER_NOT_YOURS: &str = "An answer is given as the account signed in, not as another.";
 /// What the answer press says when it names another ticket than its route.
 pub const ANSWER_OTHER_TICKET: &str = "The answer names another ticket than this one.";
+/// What the answer press says when tehas takes no answer under the person's
+/// login (`AnswerAsk::new`).
+pub const ANSWER_LOGIN: &str = "The factory's release takes no answer under this login. \
+                                Another person of the factory's list can answer.";
 /// What the answer press says when no question of that kind waits, or the
 /// question does not offer the option (tehas answer's exit 3).
 pub const NOTHING_WAITS: &str =
@@ -487,18 +491,22 @@ pub fn answer_press(
         return Err(ANSWER_OTHER_TICKET);
     }
     use factory_api::factory::{AnswerAsk, Choice};
+    let no_ask = || match queue::login::is_login(&body.by) {
+        true => ANSWER_LOGIN,
+        false => NOT_A_PRESS,
+    };
     // Words are an answer of their own, never beside another choice.
     match (body.choice.as_str(), &body.text) {
         (TEXT, Some(words)) => {
             if words.is_empty() || words.len() > factory_api::factory::TEXT_MAX {
                 return Err(WORDS_BOUND);
             }
-            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or_else(no_ask)
         }
         (TEXT, None) | (_, Some(_)) => Err(NOT_A_PRESS),
         (word, None) => {
             let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
-            AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, choice, &body.by).ok_or_else(no_ask)
         }
     }
 }

@@ -230,6 +230,7 @@ factory-api field mcp::Decision::reason
 factory-api field mcp::Event::kind
 factory-api field mcp::Event::text
 factory-api field mcp::Events::events
+factory-api field mcp::LogChunk::next
 factory-api field mcp::LogChunk::offset
 factory-api field mcp::LogChunk::size
 factory-api field mcp::LogChunk::text

@@ -3,7 +3,7 @@
 //! the work order, the releases, one ticket, its presses and comments, a
 //! filing and the live stream, with GitHub stood in for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,6 +53,8 @@ mod named;
 mod socket_headers;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+/// A managed user of an enterprise, on the factory's list.
+const MANAGED: &str = "person-1_acme";
 const TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
 /// What the millwright's session heard.
@@ -1014,11 +1016,17 @@ const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-sk
 
 /// The factory's runs and consoles, as its MCP server gives them: 406 being
 /// built in `work-406-2` after `work-406-1`, and no run of any other ticket.
-/// A log read answers as tehas's `factory_log`: `bytes` from `offset`, with
-/// the whole size.
+/// A log read answers as tehas's `factory_log`, which its recorded answers
+/// hold (`a_log_is_read_here_as_the_factories_answer_it`).
 struct Runs {
     sessions: Mutex<BTreeMap<u64, Vec<Value>>>,
     logs: Mutex<BTreeMap<String, String>>,
+    /// Whether every read of a log gives its size, as a factory may.
+    sized: AtomicBool,
+    /// Where each read of a log began; none is one that asked its size.
+    reads: Mutex<Vec<Option<u64>>>,
+    /// What `work-406-2`'s console becomes after each read, first to last.
+    later: Mutex<VecDeque<String>>,
     /// What `factory_status` answers.
     status: Mutex<Value>,
 }
@@ -1048,6 +1056,9 @@ impl Default for Runs {
                 ("work-406-2".to_owned(), CONSOLE.to_owned()),
                 ("work-406-1".to_owned(), "the first run\n".to_owned()),
             ])),
+            sized: AtomicBool::new(false),
+            reads: Mutex::default(),
+            later: Mutex::default(),
             status: Mutex::new(
                 json!({"api": 1, "status": "pass", "time": "2026-11-21T09:30:00Z",
                 "cycles": [{"issue": 406, "running": true, "step": "implement",
@@ -1072,6 +1083,58 @@ impl Runs {
             .cloned()
             .unwrap_or_default();
         json!({"api": 1, "sessions": s})
+    }
+
+    /// `factory_log`'s answer: `bytes` from `offset`, or the whole log
+    /// gzipped, which here is its size alone.
+    fn read_log(&self, id: &str, plain: Option<(u64, usize)>) -> Result<Value, String> {
+        self.reads.lock().unwrap().push(plain.map(|(o, _)| o));
+        let mut logs = self.logs.lock().unwrap();
+        let text = logs.get(id).ok_or("no such log")?.clone();
+        if let Some(next) = self.later.lock().unwrap().pop_front() {
+            logs.insert("work-406-2".to_owned(), next);
+        }
+        let size = text.len();
+        let mut out = json!({"api": 1, "id": id, "file": "console"});
+        let Some((offset, bytes)) = plain else {
+            out["size"] = json!(size);
+            return Ok(out);
+        };
+        let offset = offset as usize;
+        if offset > size {
+            return Err(format!("offset is past the end; the size is {size}"));
+        }
+        let start = (offset..).find(|i| text.is_char_boundary(*i)).unwrap();
+        let cut = (start + bytes).min(size);
+        let mut end = (0..=cut).rfind(|i| text.is_char_boundary(*i)).unwrap();
+        if end == start && start < size {
+            end = (start + 1..).find(|i| text.is_char_boundary(*i)).unwrap();
+        }
+        // The factory knows the size where the line that ends its read, a
+        // few bytes after the text, is the log's last.
+        let seen = offset + bytes + 8;
+        let last = text.trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1);
+        if last <= seen || self.sized.load(Ordering::SeqCst) {
+            out["size"] = json!(size);
+        }
+        if end < size {
+            out["next"] = json!(end);
+        }
+        out["offset"] = json!(start);
+        out["text"] = json!(&text[start..end]);
+        Ok(out)
+    }
+
+    /// 406's console is `text` from now on, and its reads are counted anew.
+    fn console(&self, text: &str) {
+        let mut logs = self.logs.lock().unwrap();
+        logs.insert("work-406-2".to_owned(), text.to_owned());
+        self.reads.lock().unwrap().clear();
+    }
+
+    /// The reads made since the last look.
+    fn reads(&self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.reads.lock().unwrap())
     }
 }
 
@@ -1098,21 +1161,15 @@ impl workshop::Consoles for Runs {
     fn log<'a>(
         &'a self,
         id: &'a str,
-        file: &'a str,
+        _: &'a str,
         offset: u64,
         bytes: usize,
     ) -> Fut<'a, factory_api::mcp::LogChunk> {
-        Box::pin(async move {
-            let logs = self.logs.lock().unwrap();
-            let text = logs
-                .get(id)
-                .filter(|_| file == "console")
-                .ok_or("no such log")?;
-            let from = (offset as usize).min(text.len());
-            let to = (from + bytes).min(text.len());
-            typed(json!({"api": 1, "id": id, "file": file, "size": text.len(),
-                      "offset": from, "text": &text[from..to]}))
-        })
+        Box::pin(async move { typed(self.read_log(id, Some((offset, bytes)))?) })
+    }
+
+    fn log_size<'a>(&'a self, id: &'a str, _: &'a str) -> Fut<'a, u64> {
+        Box::pin(async move { typed(self.read_log(id, None)?["size"].take()) })
     }
 
     fn status(&self) -> Fut<'_, factory_api::mcp::StatusAnswer> {
@@ -1282,7 +1339,7 @@ async fn rig_reporting(
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
-            markers: ["jules".to_owned()].into(),
+            markers: ["jules".to_owned(), MANAGED.to_owned()].into(),
             machine: workshop_sync::obeya::Machine {
                 millwright: "acme-bot[bot]".into(),
                 factory: "acme-bot".into(),
@@ -3186,6 +3243,42 @@ async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
         3,
         "each login asked once, then kept"
     );
+}
+
+/// A managed user of an enterprise who may write is taken as one: their
+/// comment answers the ask, and they press and hold as themselves.
+#[tokio::test]
+async fn a_managed_user_who_may_write_answers_presses_and_holds() {
+    let r = rig().await;
+    r.tracker.writer(MANAGED);
+    let session = r.signed_in(MANAGED, TOKEN).await;
+    let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
+    for press in [
+        json!({"kind": "start"}),
+        json!({"kind": "hold", "reason": "not yet"}),
+    ] {
+        let (status, v) = r
+            .obeya(&session, "POST", "ticket/432/act", Some(press))
+            .await;
+        assert_eq!(status, 200, "{v}");
+    }
+    let writes = r.tracker.writes();
+    assert!(writes.iter().all(|w| w.2 == MANAGED), "{writes:?}");
+    let held = "Held by person-1_acme: not yet";
+    assert!(
+        writes.iter().any(|w| w.1.comment.starts_with(held)),
+        "{writes:?}"
+    );
+    // The factory takes no answer under this login, and the press says so.
+    r.plan_434();
+    let answer = json!({"issue": 434, "choice": "retry", "by": MANAGED});
+    let (status, v) = r
+        .obeya(&session, "POST", "ticket/434/act", Some(answer))
+        .await;
+    let says = Some(workshop_sync::ticket_chat::ANSWER_LOGIN);
+    assert_eq!((status, v["title"].as_str()), (400, says), "{v}");
 }
 
 #[tokio::test]
@@ -6772,6 +6865,173 @@ async fn the_release_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("release.json", answer(status, body));
+}
+
+/// The answers of real factories, a 2.2 and a 2.3, to reads of one made-up
+/// log, against what the rig answers for the same.
+#[test]
+fn a_log_is_read_here_as_the_factories_answer_it() {
+    let recorded: Value = serde_json::from_str(testing::fake_mcp::RECORDED_LOG).unwrap();
+    let runs = Runs::default();
+    runs.console(recorded["log"].as_str().unwrap());
+    let mut plain = 0;
+    for read in recorded["reads"].as_array().unwrap() {
+        let args = &read["args"];
+        let asked = match (args["offset"].as_u64(), args["bytes"].as_u64()) {
+            (Some(offset), Some(bytes)) => Some((offset, bytes as usize)),
+            (None, None) => None,
+            _ => continue,
+        };
+        plain += usize::from(asked.is_some());
+        let here = runs.read_log("work-406-2", asked);
+        if let Some(why) = read["refused"].as_str() {
+            assert_eq!(here, Err(why.to_owned()), "{read}");
+            continue;
+        }
+        let here = here.unwrap();
+        for key in ["offset", "next", "size", "text"] {
+            assert_eq!(here.get(key), read["answer"].get(key), "{key}: {read}");
+        }
+    }
+    assert_eq!(plain, 28);
+}
+
+/// `n` lines of a console, each 24 bytes, from line `from` on.
+fn lines(from: usize, n: usize) -> String {
+    (from..from + n)
+        .map(|i| format!("line {i:05} of the build\n"))
+        .collect()
+}
+
+/// The size is asked once, as a long console is first shown, and only of a
+/// factory that leaves it out; a short console takes one read, and so does
+/// each look at what follows.
+#[tokio::test]
+async fn a_console_is_read_as_seldom_as_the_factory_lets() {
+    let r = rig().await;
+    let session = r.session().await;
+    let long = lines(0, 9000);
+    let size = long.len() as u64;
+    let tail = size - workshop::CHUNK as u64;
+    for sized in [false, true] {
+        r.runs.sized.store(sized, Ordering::SeqCst);
+        r.runs.console(&long);
+        let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!((&body["size"], &body["next"]), (&json!(size), &json!(size)));
+        assert!(long.ends_with(body["text"].as_str().unwrap()));
+        let asked = if sized {
+            vec![Some(0), Some(tail)]
+        } else {
+            vec![Some(0), None, Some(tail)]
+        };
+        assert_eq!(r.runs.reads(), asked);
+        // The page asks for what follows, and then from the middle.
+        for from in [size, 24] {
+            let path = format!("ticket/406/session?offset={from}");
+            let (status, body) = r.obeya(&session, "GET", &path, None).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["offset"], from);
+            assert!(body["size"].as_u64() >= body["next"].as_u64(), "{body}");
+            assert_eq!(r.runs.reads(), [Some(from)]);
+        }
+        r.runs.console("short\n");
+        let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            (&body["text"], &body["size"]),
+            (&json!("short\n"), &json!(6))
+        );
+        assert_eq!(r.runs.reads(), [Some(0)]);
+    }
+}
+
+/// The whole of a long console is shown, chunk after chunk, whether or not
+/// the factory gives its size.
+#[tokio::test]
+async fn a_long_console_is_read_from_its_start_to_its_end() {
+    let r = rig().await;
+    let session = r.session().await;
+    let long = lines(0, 9000) + "the last line has no end";
+    for s in r.runs.sessions.lock().unwrap().get_mut(&406).unwrap() {
+        s["ended"] = json!("2026-11-21T10:00:00Z");
+    }
+    for sized in [false, true] {
+        r.runs.sized.store(sized, Ordering::SeqCst);
+        r.runs.console(&long);
+        let (mut all, mut from) = (String::new(), 0);
+        while from < long.len() as u64 {
+            let path = format!("ticket/406/session?offset={from}");
+            let (status, body) = r.obeya(&session, "GET", &path, None).await;
+            assert_eq!(status, 200, "{body}");
+            all.push_str(body["text"].as_str().unwrap());
+            let next = body["next"].as_u64().unwrap();
+            assert!(next > from, "{body}");
+            from = next;
+        }
+        assert!(all == long, "{} of {}", all.len(), long.len());
+    }
+}
+
+/// The run writes on between the read that finds the size and the one that
+/// takes the end: what came since is given by the next look.
+#[tokio::test]
+async fn a_console_that_grows_as_it_is_opened_loses_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (long, longer) = (lines(0, 9000), lines(0, 12000));
+    r.runs.console(&long);
+    r.runs.later.lock().unwrap().extend([long, longer.clone()]);
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    let next = body["next"].as_u64().unwrap();
+    assert!(body["size"].as_u64().unwrap() >= next, "{body}");
+    let path = format!("ticket/406/session?offset={next}");
+    let (status, on) = r.obeya(&session, "GET", &path, None).await;
+    assert_eq!(status, 200, "{on}");
+    let from = body["offset"].as_u64().unwrap() as usize;
+    let both = format!(
+        "{}{}",
+        body["text"].as_str().unwrap(),
+        on["text"].as_str().unwrap()
+    );
+    assert!(longer[from..].starts_with(&both));
+    assert!(both.len() > workshop::CHUNK);
+}
+
+/// The factory masks more of the console once more of it is written, and
+/// it is shorter than it was: the factory refuses a start past its end.
+#[tokio::test]
+async fn a_console_that_becomes_shorter_is_still_shown() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (long, shorter) = (lines(0, 9000), lines(0, 5000));
+    r.runs.console(&long);
+    r.runs
+        .later
+        .lock()
+        .unwrap()
+        .extend([long.clone(), shorter.clone()]);
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["size"], shorter.len());
+    assert_eq!(body["next"], shorter.len());
+    assert!(shorter.ends_with(body["text"].as_str().unwrap()));
+
+    // A page that follows the console and is past its end by now goes on
+    // from the new end, at the start of the line being written.
+    r.runs.console(&(shorter.clone() + "half a li"));
+    let path = format!("ticket/406/session?offset={}", long.len());
+    let (status, body) = r.obeya(&session, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["text"], "");
+    assert_eq!(body["next"], shorter.len());
+    r.runs.console(&(shorter.clone() + "half a line\nand on\n"));
+    let path = format!("ticket/406/session?offset={}", shorter.len());
+    let (status, body) = r.obeya(&session, "GET", &path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["text"], "half a line\nand on\n");
+    assert_eq!(r.runs.reads(), [Some(shorter.len() as u64)]);
 }
 
 #[tokio::test]

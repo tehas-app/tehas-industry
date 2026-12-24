@@ -112,9 +112,33 @@ sudo industry developer key jules
 
 makes a new random key, stores it with `secrets set`, restarts the gateway, and
 prints the key once on standard output for the person to put in their tool. It
-is never on a command line. Running it again replaces the key, and the old one
-stops working when the gateway restarts. A person whose key is not set is left
-out, as the concierge is: the gateway starts, `industry doctor` names the
+is never on a command line. Nothing else is on standard output. What the key is
+for stands after it on standard error, and the key is in none of these lines:
+
+```
+industry: base address for the pool main: http://gateway.tehas/main/v1
+industry: to list its models, run the next line by itself in bash or zsh. It waits and shows nothing: paste the key then, and press Enter
+(read -rs KEY && printf 'Authorization: Bearer %s' "$KEY" | curl -sS -H @- http://gateway.tehas/main/v1/models)
+```
+
+The last line has no `industry: ` before it, so it can be copied whole. The key
+is read without an echo, on standard input and into a subshell, so it is not in
+the history, on a command line or in the shell afterwards.
+
+A person has one pool, the `pool` of their `[[developer]]`, so it is the one
+named. On a host with no answer `names` the gateway has no name, and the
+command says so in place of the address:
+
+```
+industry: the key is for the pool main. The gateway has no name on the network, so there is no address for it. To give it one, set `names` in /etc/industry/init.toml, or in the file of --preseed, and run sudo industry init
+```
+
+Where the gateway does not restart after the key is stored, or the key cannot be
+printed, the command ends with 1 and says that a new key was made, is stored and
+was not shown.
+
+Running it again replaces the key, and the old one stops working when the
+gateway restarts. A person whose key is not set is left out, as the concierge is: the gateway starts, `industry doctor` names the
 person, and their calls get 401.
 
 Removing a person from the settings and restarting the gateway ends their key.
