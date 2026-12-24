@@ -69,3 +69,13 @@ fn the_upgrade_is_given_this_programs_version() {
         &cli[at..end]
     );
 }
+
+/// `industry bootstrap` takes a release without the programs that came later
+/// only when it is older than this program, so it is told this program's tag
+/// beside the release's own.
+#[test]
+fn bootstrap_is_given_this_programs_tag() {
+    let cli = include_str!("../../src/host/cli.rs");
+    assert_eq!(cli.matches("bootstrap_programs(").count(), 1);
+    assert!(cli.contains("bootstrap_programs(tag, arch, &dir, &crate::tag())"));
+}

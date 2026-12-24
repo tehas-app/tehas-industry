@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Method;
 use interface_inside::{Call, Inside, PersonHandle, PublicRequest};
@@ -25,7 +26,7 @@ use crate::support::FACTORY;
 /// The Interface's tag that [`every_call`] was written from. When the pin
 /// moves, look which calls its client has gained or lost, and bring
 /// `every_call` and [`NOT_SERVED`] up to it with this.
-const CLIENT: &str = "v2.3.0-alpha.8";
+const CLIENT: &str = "v2.3.0-alpha.9";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
@@ -38,15 +39,7 @@ const NOT_SERVED: &[(&str, &str)] = &[
 /// The lines of the router that the pinned client does not ask yet, each with
 /// the ticket it was made for. The pin that brings the client's functions
 /// takes them off, and puts the functions into [`every_call`].
-const AHEAD: &[(&str, &str, &str)] = &[
-    ("POST", "/v1/f/{f}/milestones", TICKET),
-    ("POST", "/v1/f/{f}/ticket/{n}/act", TICKET),
-    ("POST", "/v1/f/{f}/say", TICKET),
-    ("POST", "/v1/f/{f}/waits", TICKET),
-    ("POST", "/v1/f/{f}/queue", TICKET),
-    ("POST", "/v1/f/{f}/control", TICKET),
-];
-const TICKET: &str = "tehas-app/tehas-interface#115";
+const AHEAD: &[(&str, &str, &str)] = &[];
 
 const HANDLE: &str = "handle-made-up";
 const WINDOW: &str = "w0123456789abcdef01234567";
@@ -73,6 +66,7 @@ async fn every_call() -> Vec<Asked> {
     let (f, c) = (FACTORY, &call);
     let site = "https://industry.example.org";
     let (word, sum) = (Secret::new("made-up"), Secret::new("s".repeat(43)));
+    let json = || Bytes::from_static(b"{}");
     let mut all = Vec::new();
     // The answer is a 404 of nothing and does not matter here.
     macro_rules! asks {
@@ -98,6 +92,12 @@ async fn every_call() -> Vec<Asked> {
         "15 events" => i.events(f, None, None, c);
         "16 queue" => i.queue(f, c);
         "17 waits" => i.waits(f, c);
+        "18 milestone press" => i.press_milestone(f, json(), c);
+        "20 ticket act" => i.act_on_ticket(f, 9, json(), c);
+        "21 say" => i.say(f, json(), c);
+        "22 wait press" => i.press_wait(f, json(), c);
+        "23 queue move" => i.move_queue(f, json(), c);
+        "24 control" => i.take_control(f, c);
         "25 people link" => i.sign_in_link("github.com", site, &word, c);
         "26 people exchange" => i.exchange(site, &word, c);
         "27 people reads" => i.reads(f, c);

@@ -227,7 +227,7 @@ says so in its pull request.
 The pages, their scripts and their styles are the Interface's
 (tehas-app/tehas-interface), pinned by one tag in `Cargo.toml`. Change and
 test them there, try them here, then move the pin: `docs/pages.md` has the
-steps. In what industry ships, only `crates/workshop/src/ui.rs` and
-`crates/site` name its crates; xtask's tests read A2UI with a fourth, which
-nothing ships. The server sends the files gzip, compressed
-once, through `site::gzip`.
+steps. In what industry ships, only `crates/workshop/src/ui.rs`,
+`crates/site` and `crates/interface`, the Interface's program, name its
+crates; xtask's tests read A2UI with one more, which nothing ships. The
+server sends the files gzip, compressed once, through `site::gzip`.

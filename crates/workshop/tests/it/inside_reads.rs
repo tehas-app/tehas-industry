@@ -18,7 +18,7 @@ use workshop_auth::Person;
 use workshop_sessions::Keep;
 use workshop_sync::ticket_chat::Setup;
 
-use crate::inside::{PERSON, Program, Workshop, menu_links};
+use crate::inside::{PERSON, Program, Workshop, cut_run, menu_links};
 use crate::ports_fake::{self, Counted, PersonSite};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
@@ -106,7 +106,7 @@ fn said<T>(got: Result<T, Error>) -> String {
     match got {
         Ok(_) => "answered".to_owned(),
         Err(Error::SignedOut { .. }) => "signed-out".to_owned(),
-        // The client says so of every 5xx.
+        // The client says so of a 5xx that says nothing of itself.
         Err(Error::Quiet(_)) => "quiet".to_owned(),
         Err(Error::Problem { status, kind, .. }) => {
             format!("{} {}", status.as_u16(), kind.unwrap_or_default())
@@ -422,7 +422,7 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         r.persons.facts_fail(Some(away(why)));
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{why:?}");
-        let want = all_but("quiet", &[(9, "answered")]);
+        let want = all_but("502 bad-gateway", &[(9, "answered")]);
         assert_eq!(every(&r, FACTORY, &of(READER)).await, want, "{why:?}");
         // The person is known then, and what they may do is not.
         r.persons.facts_fail(None);
@@ -740,11 +740,13 @@ async fn the_room_is_the_same_from_both() {
     };
     let (status, mut ours) = ask(w.addr, &cookie).await;
     assert_eq!(status, 200);
-    // The landing page's list of differences has this one, with why.
+    // The landing page's list of differences has this one and the run's, with why.
     for link in menu_links() {
         assert!(ours.contains(&link), "{link}");
         ours = ours.replace(&link, "");
     }
-    assert_eq!(ask(program.addr, &theirs).await, (200, ours));
+    let (status, mut page) = ask(program.addr, &theirs).await;
+    assert!(cut_run(&mut page), "{page}");
+    assert_eq!((status, page), (200, ours));
     program.stop().await;
 }

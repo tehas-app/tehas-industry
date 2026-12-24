@@ -1185,9 +1185,10 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         industry_host::verify(&data, &signature, tag, &tarball)?;
         say(&format!("{tarball}: the signature holds"));
+        let programs = industry_host::bootstrap_programs(tag, arch, &dir, &crate::tag())?;
         run_steps(
             &r,
-            &industry_host::bootstrap_install_steps(target, tag, arch, &dir, preseed)?,
+            &industry_host::bootstrap_install_steps(target, tag, arch, &dir, &programs, preseed),
             &mut say,
         )
     })();

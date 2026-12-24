@@ -143,7 +143,7 @@ fn release_package_bytes(h: &Host, tag: &str, tarball: &[u8]) {
 /// The members [`release_package`] carries for `tag`: the host's programs
 /// and the release's millwright skill, of the flat shape or the one-top-
 /// folder shape the tag's shape is.
-fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
+pub(crate) fn release_members(tag: &str) -> Vec<(String, Vec<u8>, u32)> {
     let top = provision::layout::release_is_new(tag).then(|| provision::layout::top_folder(tag));
     let at = |n: &str| match &top {
         Some(t) => format!("{t}/bin/{n}"),
@@ -5067,6 +5067,19 @@ fn an_upgrade_to_a_release_that_lacks_a_program_stops() {
     assert_eq!(moved.program.as_deref(), Some("v2.2.0-alpha.11"));
 }
 
+/// Offers `tag`'s release without the Interface's program.
+fn release_without_the_program(h: &Host, tag: &str) {
+    let mut members = release_members(tag);
+    let whole = members.len();
+    members.retain(|(n, _, _)| !n.ends_with(service_containers::workshop::PROGRAM));
+    assert_eq!(members.len(), whole - 1);
+    let members: Vec<(&str, &[u8], u32)> = members
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    release_package_bytes(h, tag, &common::release_tar(&members));
+}
+
 /// How often the workshop's container was told to take the Interface's
 /// program away.
 fn program_taken_down(h: &Host) -> usize {
@@ -5091,6 +5104,9 @@ fn the_way_back_takes_the_program_out_of_the_container() {
         let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, there);
+        if tag == "v1.0.0" {
+            release_without_the_program(&h, tag);
+        }
         run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap();
         assert_eq!(program_taken_down(&h), times, "{tag} {there:?}");
         let made = workshop_create_line(&h).is_some();
@@ -5104,13 +5120,6 @@ fn the_way_back_to_a_release_with_the_program_leaves_it_to_that_release() {
     let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
-    let mut members = release_members("v1.0.0");
-    members.push(("industry-interface".to_owned(), b"new".to_vec(), 0o755));
-    let members: Vec<(&str, &[u8], u32)> = members
-        .iter()
-        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
-        .collect();
-    release_package_bytes(&h, "v1.0.0", &common::release_tar(&members));
     run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
     assert_eq!(program_taken_down(&h), 0);
     assert!(workshop_create_line(&h).is_some());
@@ -5123,6 +5132,7 @@ fn a_program_that_stays_in_the_container_stops_before_the_create() {
     let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
+    release_without_the_program(&h, "v1.0.0");
     h.port().fail(
         MachineOp::Exec,
         Times::Always,
@@ -5152,6 +5162,7 @@ fn a_stopped_container_is_brought_up_on_the_way_back() {
     let (_r, l, h) = host();
     with_workshop_settings(&l);
     h.port().machine(&workshop(), Presence::Stopped);
+    release_without_the_program(&h, "v1.0.0");
     run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
     assert_eq!(program_taken_down(&h), 1);
     assert!(workshop_create_line(&h).is_some());
@@ -5179,6 +5190,7 @@ fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
         let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, &["workshop"]);
+        release_without_the_program(&h, "v1.0.0");
         h.answer_containing(" workshop create --repo", 5, "");
         let ask = ["is-active", "--quiet", "industry-workshop.service"];
         h.port().answer(
