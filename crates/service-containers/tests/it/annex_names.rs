@@ -266,6 +266,110 @@ fn written(f: &Fake, l: &Layout, s: &Settings) -> (String, String) {
     (site(&c, WORKSHOP).to_owned(), said.join("\n"))
 }
 
+/// The lock is held at every line a run says, from what the host answered
+/// to Caddy's start, and let go at the end.
+#[test]
+fn a_write_holds_the_lock_from_the_question_to_the_start() {
+    let (d, s) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let f = Fake::default();
+    let free = || files::Lock::new().take(&l.names_lock()).is_ok();
+    let mut said = Vec::new();
+    write(&f, &l, "tehas", &s, &mut |line| {
+        assert!(!free(), "free at {line}");
+        said.push(line.to_owned());
+    })
+    .unwrap();
+    let said = said.join("\n");
+    assert!(
+        said.contains("annex sample: its container is not found"),
+        "{said}"
+    );
+    assert!(said.contains("Caddy: the factories' names"), "{said}");
+    assert!(free(), "not let go");
+}
+
+/// Where [`a_killed_write_lets_go_of_the_lock`]'s child writes the names.
+const CHILD: &str = "INDUSTRY_TEST_NAMES_CHILD";
+
+/// A run killed with SIGKILL while it holds the lock leaves the lock's file
+/// and nothing that holds it: the next run waits for nobody. The child is
+/// this test again, which stops for good at the first line it says.
+#[test]
+fn a_killed_write_lets_go_of_the_lock() {
+    let child_of = std::env::var_os(CHILD);
+    let (d, s) = settings_with(&[("sample", 1)]);
+    let f = Fake::default();
+    if let Some(root) = child_of {
+        let l = Layout::under(std::path::Path::new(&root));
+        let _ = write(&f, &l, "tehas", &s, &mut |_| {
+            std::fs::write(l.root.join("said"), "").unwrap();
+            loop {
+                std::thread::park();
+            }
+        });
+        return;
+    }
+    let l = Layout::under(&d.join("root"));
+    let lock = l.names_lock();
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "annex_names::a_killed_write_lets_go_of_the_lock"])
+        .env(CHILD, &l.root)
+        .env("TMPDIR", &*d)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // The lock is not touched until the child has said its first line: a
+    // look at it is a hold of it, which the child would wait for.
+    let said = l.root.join("said");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !said.exists() && child.try_wait().unwrap().is_none() && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let was_held = matches!(files::Lock::new().take(&lock), Err(files::Locked::Held(_)));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(was_held, "the child never held the lock");
+    assert!(lock.is_file(), "its file stays");
+    let (_, said) = written(&f, &l, &s);
+    assert!(!said.contains("another run"), "{said}");
+}
+
+/// A run that finds the lock held waits for it, says so, and only then asks
+/// the host.
+#[test]
+fn a_write_waits_for_the_one_before_it() {
+    let (d, s) = settings_with(&[("sample", 1)]);
+    let sample = &names(&s)[0];
+    let l = Layout::under(&d.join("root"));
+    let f = Fake::default();
+    stands(&f, sample);
+    std::fs::create_dir_all(l.names_lock().parent().unwrap()).unwrap();
+    let held = files::Lock::new().take(&l.names_lock()).unwrap();
+    let mut said = Vec::new();
+    let mut held = Some(held);
+    write(&f, &l, "tehas", &s, &mut |line| {
+        if let Some(held) = held.take() {
+            assert!(f.ran().is_empty(), "asked while another run writes");
+            // The other run goes on for a moment after this one began to wait.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                drop(held);
+            });
+        }
+        said.push(line.to_owned());
+    })
+    .unwrap();
+    assert!(
+        said[0].contains("another run writes the proxy's names"),
+        "{said:?}"
+    );
+    let (_, again) = written(&f, &l, &s);
+    assert!(!again.contains("another run"), "{again}");
+}
+
 /// Pinned, filtered, isolated and found at its address: each of them is
 /// needed, and the one that fails is not made up for by the others.
 #[test]

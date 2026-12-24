@@ -17,6 +17,8 @@ base64.workspace = true
 # The fence of a process that can gain nothing, as Obeya's check and the
 # agent's verb both read it from the process's status.
 bounded = { path = "../bounded" }
+# The lock the proxy's names are written under.
+files = { path = "../files" }
 # Obeya's release tarball, with tar: read in-process, so each entry is
 # checked before its one file is written.
 flate2.workspace = true

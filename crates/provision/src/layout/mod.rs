@@ -188,6 +188,12 @@ impl Layout {
     pub fn loop_stale(&self) -> PathBuf {
         self.at("etc/industry/loop-stale")
     }
+
+    /// The lock of the run that writes the proxy's names. The file stays;
+    /// only the lock on it counts.
+    pub fn names_lock(&self) -> PathBuf {
+        self.at("run/industry-names.lock")
+    }
 }
 
 /// Whether only root can change `path` on the host `l`, right before root
