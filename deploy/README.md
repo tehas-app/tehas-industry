@@ -517,6 +517,14 @@ prerelease, which a plain `tehas update` passes over, so only a factory whose
 file names one runs it. Moving on to the next candidate or to the release is
 another `upgrade --tag`.
 
+Update industry first, then the factories behind its gateway. The gateway
+passes on the stored queries of the release its own adapter is of, and
+answers one it does not know with `403` and `unknown-query`, so a factory
+that is ahead of its industry is refused what is new in its release until
+`sudo industry upgrade` has run. The answer that tells a factory what the
+adapter's app may do names that release. On the way back the order is the
+other one: the factories first, then industry.
+
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
 holds, a person's or a drain, is left alone. It runs only the archive job
@@ -1473,7 +1481,8 @@ as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
 to 2.0, with the order to run it in. A host on an older release moves to the
-newest 1.0.x first.
+newest 1.0.x first. Industry is upgraded before the factories behind it, as
+"Factories" above says.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
