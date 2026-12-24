@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # Git's words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
+# The time limit of each git command of `pins`.
+bounded = { path = "../bounded" }
 # The hop runs the signed release's `tehas status`; its arguments are
 # factory-api's to build.
 factory-api = { path = "../factory-api" }

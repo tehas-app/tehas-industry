@@ -2746,6 +2746,7 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
+ "bounded",
  "bytes",
  "factory-api",
  "flate2",

@@ -4,8 +4,10 @@
 # alone, a pack holds the programs, the workshop's skills and no other,
 # in both the flat package and the one of the repository's name with its
 # single top folder, the two packages hold what they must and their
-# hashes hold, and the pair check refuses a pair the pack would never
-# write.
+# hashes hold, the pair check refuses a pair the pack would never write,
+# and whatever the tree pins holds the newest published patch of the line
+# before it. The last one reads the pinned repositories' tags, so this
+# script needs the network.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 key=$(sed -n 2p "$root/deploy/minisign.pub")
@@ -766,5 +768,10 @@ if check "$atop" "$tmp/frontflat-old.tar.gz" \
 fi
 grep -q 'the flat package carries' "$tmp/check-err" ||
   fail "the front in the flat package was refused for another reason: $(tr '\n' ' ' <"$tmp/check-err")"
+
+# The pins, asked before the tag was made (AGENTS.md, "Releasing industry")
+# and again here, since a patch can come out in between.
+(cd "$root" && cargo run -q -p xtask --locked -- pins) ||
+  fail "the check of the pins did not pass, for the reason above"
 
 echo "pack-release: ok"

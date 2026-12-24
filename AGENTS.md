@@ -43,7 +43,10 @@ steps, in order:
    'v*'` and `gh run list --workflow release.yml --limit 3`. Other sessions
    release too: if a tag or a release run appeared since the bump pull
    request was opened, stop and ask the owner. Tag only the bump's merge
-   commit, once main is green on it, with an annotated tag. A release run
+   commit, once main is green on it, with an annotated tag. On that commit
+   run `cargo xtask pins` first: it fails when something industry pins lacks
+   the newest published patch of the line before it, or when it cannot find
+   that out. Then no tag is made. A release run
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
