@@ -645,7 +645,7 @@ pub(crate) struct Minter {
     holder: Arc<Holder>,
     api: String,
     /// The settings repository, `owner/name`, as the settings' own checkout
-    /// names it. With none named nobody is minted the files reads.
+    /// names it. With none named its row is like any other.
     settings_repo: Option<String>,
     /// The projects a row of the workshop may be of beside it, and the
     /// repositories whose files a row of the host may read beside it.
@@ -722,22 +722,20 @@ impl Minter {
     /// A row of the host is held to the files reads where its repository is
     /// only a plugin's, or nobody's any more: the row stands until the next
     /// `init`, and its key is worth no more than that until then. The settings
-    /// repository's is never held so.
+    /// repository's is never held so, where its checkout names it.
     ///
     /// The settings are read once ([`Shown::kind`]), so a pull that lands
     /// while the request is judged never leaves the row between the two.
     pub(crate) fn held(&self, bound: &Bound) -> RowScope {
         if !bound.workshop {
-            let open = !bound.row
-                || self.is_settings_or_nameless(bound)
-                || self.shown.host_works(&bound.repo);
+            let open = !bound.row || self.is_settings(bound) || self.shown.host_works(&bound.repo);
             return if open {
                 RowScope::Open
             } else {
                 RowScope::Files
             };
         }
-        if self.is_settings_or_nameless(bound) {
+        if self.settings_repo.is_none() || self.is_settings(bound) {
             return RowScope::Files;
         }
         match self.shown.kind(&bound.repo) {
@@ -747,10 +745,11 @@ impl Minter {
         }
     }
 
-    /// Whether the settings repository has no name, or is `bound`'s.
-    fn is_settings_or_nameless(&self, bound: &Bound) -> bool {
+    /// Whether the settings repository is `bound`'s. One without a name is
+    /// nobody's.
+    fn is_settings(&self, bound: &Bound) -> bool {
         let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
-        self.settings_repo.as_ref().is_none_or(is)
+        self.settings_repo.as_ref().is_some_and(is)
     }
 
     /// Whether the certificate of `bound` may ask a raw mint of `scope`: a
@@ -762,9 +761,8 @@ impl Minter {
     /// They are of the row's own repository alone, as every mint is.
     pub(crate) fn may_raw(&self, bound: &Bound, scope: &str) -> bool {
         if scope == FILES_SCOPE {
-            let is = |repo: &String| repo.eq_ignore_ascii_case(&bound.repo);
             return bound.row
-                && (self.settings_repo.as_ref().is_some_and(is)
+                && (self.is_settings(bound)
                     || (!bound.workshop && self.shown.on_host(&bound.repo)));
         }
         RAW_SCOPES.contains(&scope) && (!bound.row || (scope == "read" && !bound.workshop))
@@ -1818,13 +1816,6 @@ mod tests {
     /// neither.
     #[test]
     fn a_row_of_what_the_millwright_names_is_held_to_the_verbs_words() {
-        let shown = Shown::fixed(&["acme/web"], &[]).with_named(&[
-            "acme/backlog",
-            "acme/settings",
-            "acme/web",
-        ]);
-        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
-            .with_settings(Some("Acme/Settings".to_owned()), shown);
         for (repo, agent, files) in [
             ("acme/backlog", true, false),
             ("Acme/Backlog", true, false),
@@ -1832,6 +1823,12 @@ mod tests {
             ("acme/settings", false, true),
             ("acme/other", false, true),
         ] {
+            // The host works on each, so only the workshop's rows are held.
+            let shown = Shown::fixed(&["acme/web"], &[])
+                .with_named(&["acme/backlog", "acme/settings", "acme/web"])
+                .with_works(Some(repo));
+            let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+                .with_settings(Some("Acme/Settings".to_owned()), shown);
             for workshop in [true, false] {
                 let bound = Bound {
                     factory: "law".to_owned(),
@@ -1853,8 +1850,8 @@ mod tests {
 
     /// The host's row of a repository that is a plugin's alone, or nobody's
     /// any more, is held to the files reads. The settings repository's is not,
-    /// nor is one the host works on, nor a factory's certificate, nor any row
-    /// where no settings loaded since the start.
+    /// nor is one the host works on, nor a factory's certificate. Where
+    /// nothing says what the host works on, each other row is held.
     #[test]
     fn a_row_of_the_host_is_held_to_the_files_where_nothing_works_there() {
         for (works, repo, row, files) in [
@@ -1862,7 +1859,10 @@ mod tests {
             (Some("acme/web"), "Acme/Web", true, false),
             (Some("acme/web"), "acme/settings", true, false),
             (Some("acme/web"), "acme/notes", false, false),
-            (None, "acme/notes", true, false),
+            (None, "acme/notes", true, true),
+            (None, "Acme/Web", true, true),
+            (None, "acme/settings", true, false),
+            (None, "acme/notes", false, false),
         ] {
             let shown = Shown::fixed(&[], &["acme/notes"]).with_works(works);
             let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
@@ -1889,7 +1889,7 @@ mod tests {
     #[test]
     fn a_row_of_the_workshop_is_held_unless_it_is_known_to_be_a_projects() {
         let held = |named: Option<&str>, workshop: bool, repo: &str| {
-            let shown = Shown::fixed(&["acme/web", "acme/settings"], &[]);
+            let shown = Shown::fixed(&["acme/web", "acme/settings"], &[]).with_works(Some(repo));
             let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
                 .with_settings(named.map(str::to_owned), shown);
             let bound = Bound {

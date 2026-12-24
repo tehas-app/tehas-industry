@@ -458,7 +458,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));

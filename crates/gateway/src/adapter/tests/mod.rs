@@ -131,7 +131,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -501,7 +501,7 @@ async fn early_data_is_never_taken() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -557,7 +557,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -1136,7 +1136,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1523,7 +1523,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -3428,7 +3428,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -3467,7 +3467,7 @@ fn a_pin_in_two_places_is_refused_at_start() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     // The row claims the pin the settings gave to acme-web.
     let mut pins = Pins::new();
