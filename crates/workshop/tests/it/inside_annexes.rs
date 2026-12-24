@@ -2,12 +2,14 @@
 //! workshop started on settings that register four annexes beside the
 //! example's: what the program is told of each, and what it is not.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use interface_model::annexes::{Annex, Annexes};
+use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -99,13 +101,18 @@ impl Rig {
     }
 
     /// The answer as it came, and as the Interface's model reads it, which
-    /// says all that is in it: no field goes over that the model has not.
+    /// says all that is in it but each annex's `menu`: no other field goes over
+    /// that the model has not.
     async fn ask(&self) -> (String, Annexes) {
         let (status, body) = self.w.call("GET", "/v1/annexes").await;
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert_eq!(status, 200, "{body}");
         let read: Annexes = serde_json::from_str(&body).unwrap();
-        let told: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut told: serde_json::Value = serde_json::from_str(&body).unwrap();
+        for annex in told["annexes"].as_array_mut().unwrap() {
+            let menu = annex.as_object_mut().unwrap().remove("menu");
+            assert!(menu.is_some_and(|m| m.is_array()), "{body}");
+        }
         assert_eq!(serde_json::to_value(&read).unwrap(), told);
         (body, read)
     }
@@ -209,23 +216,34 @@ async fn the_pin_is_read_at_each_ask() {
     assert_eq!(r.annex("memo").await, annex("memo", true, None, &[FACTORY]));
 }
 
-/// A view list that does not read is the menu's matter. The annex is told as
-/// before: its views come from the copy industry vouched for.
-#[tokio::test]
-async fn an_annex_whose_list_does_not_read_is_told_all_the_same() {
+/// The annexes' door, where each has the list `lists` names by its host, and
+/// 404 with none.
+async fn door(lists: BTreeMap<&'static str, String>) -> std::net::SocketAddr {
     let plant = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let r = rig(Some(plant.local_addr().unwrap())).await;
-    sign_in(&r.w.app);
-    let (_, before) = r.ask().await;
+    let at = plant.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = plant.accept().await {
             let mut asked = [0; 1024];
-            let _ = stream.read(&mut asked).await;
-            let said = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
-                        content-length: 7\r\nconnection: close\r\n\r\nno list";
+            let read = stream.read(&mut asked).await.unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..read]).to_lowercase();
+            let of = |(host, _): &(&&str, &String)| asked.contains(&format!("host: {host}\r\n"));
+            let (status, body) = match lists.iter().find(of) {
+                Some((_, list)) => ("200 OK", list.as_str()),
+                None => ("404 Not Found", ""),
+            };
+            let said = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
             let _ = stream.write_all(said.as_bytes()).await;
         }
     });
+    at
+}
+
+/// Starts the poll of the lists, and gives back what it wrote after one round.
+async fn polled(r: &Rig) -> String {
     let state = r.dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     r.w.app.view_lists_dir(state.clone());
@@ -238,9 +256,60 @@ async fn an_annex_whose_list_does_not_read_is_told_all_the_same() {
     };
     let ended = tokio::time::timeout(Duration::from_secs(20), round).await;
     ended.expect("a round of the poll");
-    let lists = std::fs::read_to_string(&written).unwrap();
+    std::fs::read_to_string(&written).unwrap()
+}
+
+/// A view list that does not read is the menu's matter. The annex is told as
+/// before: its views come from the copy industry vouched for.
+#[tokio::test]
+async fn an_annex_whose_list_does_not_read_is_told_all_the_same() {
+    let lists = BTreeMap::from([("obeya.tehas", "no list".to_owned())]);
+    let r = rig(Some(door(lists).await)).await;
+    sign_in(&r.w.app);
+    let before = r.ask().await;
+    let lists = polled(&r).await;
     assert!(lists.contains("\"malformed\""), "{lists}");
-    assert_eq!(r.ask().await.1, before);
+    assert_eq!(r.ask().await, before);
+}
+
+/// Each annex is told with the surfaces its own list puts in the menu, as the
+/// list has them, and with nothing else of it. A list with text that hides is
+/// none, and so is one that is not kept yet.
+#[tokio::test]
+async fn an_annex_is_told_with_what_its_list_puts_in_the_menu() {
+    let view = |id: &str, title: &str, place: &str, source: &str| {
+        json!({"id": id, "title": title, "place": {"kind": place, "order": 350},
+            "source": {"kind": source, "path": "/memo/{factory}"}, "for": "admins"})
+    };
+    let list = |part: &str, views: &[Value]| {
+        json!({"list": 1, "part": part, "version": "1.0.0", "views": views}).to_string()
+    };
+    let memo = [
+        view("b", "<b>Memos</b>", "menu", "surface"),
+        view("tab", "Tab", "factory-tab", "surface"),
+        view("plugin", "Plugin", "menu", "plugin"),
+        view("a", "More", "menu", "surface"),
+    ];
+    let hides = [view("a", "Pl\u{202e}ans", "menu", "surface")];
+    let lists = BTreeMap::from([
+        ("memo.tehas", list("another name", &memo)),
+        ("plans.tehas", list("plans", &hides)),
+    ]);
+    let r = rig(Some(door(lists).await)).await;
+    sign_in(&r.w.app);
+    let menus = async || {
+        let told: Value = serde_json::from_str(&r.ask().await.0).unwrap();
+        let annexes = told["annexes"].as_array().unwrap().iter();
+        let menus = annexes.filter(|a| a["menu"] != json!([]));
+        menus
+            .map(|a| (a["name"].clone(), a["menu"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(menus().await, []);
+    polled(&r).await;
+    let drawn = |id: &str, title: &str| json!({"id": id, "title": title, "order": 350, "path": "/memo/{factory}"});
+    let want = json!([drawn("b", "<b>Memos</b>"), drawn("a", "More")]);
+    assert_eq!(menus().await, [(json!("memo"), want)]);
 }
 
 /// A workshop whose settings register none says so, and not that it could
