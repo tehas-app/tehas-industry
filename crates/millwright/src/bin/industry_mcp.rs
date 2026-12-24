@@ -86,7 +86,9 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                    when MW_SETTINGS_DIR does not say where it is
   MW_CHAT_URL      the chat's address, https or local http, for chat-send
   MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
-exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
+exit: 0 done, 1 failed (for chat-send, the words say whether the message was
+      not delivered or that is not known, and then look in the chat before
+      you send it again), 64 bad argument, 69 the factory has no such tool,
       75 chat-send delivered the message but no answer came in time: do
       not send it again, 77 the MCP server refused the request (401, 403,
       405, or 502 from the proxy in front of it) and, for status and
@@ -541,9 +543,10 @@ fn chat_text() -> Result<String, String> {
 }
 
 /// `chat-send`: post the message, then read its answer until the turn that
-/// took it ends or `wait` runs out. Once posted, the message is delivered
-/// whatever comes after, and every failure says so, so a caller does not
-/// send it twice.
+/// took it ends or `wait` runs out. Once the chat gave its id, the message is
+/// delivered whatever comes after, and every failure says so, so a caller does
+/// not send it twice. A post that fails says "not delivered" only where that
+/// is certain.
 async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
     let fail = |code: u8, why: &str| {
         eprintln!("industry-mcp: chat-send: {why}");
@@ -560,7 +563,18 @@ async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
     let id = match chat.send(factory, &text).await {
         Ok(id) => id,
         Err(e @ ChatError::Refused(_)) => return fail(77, &format!("{e} ({pair})")),
-        Err(e) => return fail(1, &format!("{factory}: {e}; the message was not delivered")),
+        Err(e @ ChatError::Failed(_)) => {
+            return fail(
+                1,
+                &format!(
+                    "{factory}: {e}; it is not known whether the message arrived: \
+                     look in the chat before you send it again"
+                ),
+            );
+        }
+        Err(e @ (ChatError::NotTaken(_) | ChatError::NotFound)) => {
+            return fail(1, &format!("{factory}: {e}; the message was not delivered"));
+        }
     };
     let delivered = format!("message {id} was delivered to {factory}");
     let deadline = tokio::time::Instant::now() + wait;
@@ -584,7 +598,7 @@ async fn chat_send(factory: &str, wait: Duration) -> ExitCode {
                 return fail(1, &format!("{delivered}, but the chat no longer knows it"));
             }
             // The chat may be restarting; the bound below still holds.
-            Err(ChatError::Failed(why)) => Some(why),
+            Err(ChatError::NotTaken(why) | ChatError::Failed(why)) => Some(why),
         };
         let now = tokio::time::Instant::now();
         if now >= deadline {

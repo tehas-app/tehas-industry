@@ -919,7 +919,8 @@ fn chat_send_without_its_settings_exits_78_and_sends_nothing() {
         let out = chat_send(url, key, &["tehas"], "hold #12");
         assert_eq!(out.status.code(), Some(78), "{url:?} {key:?}: {out:?}");
     }
-    assert!(chat.seen.lock().unwrap().is_empty());
+    let seen = chat.seen.lock().unwrap();
+    assert!(seen.is_empty(), "{seen:?}");
 }
 
 #[test]
@@ -942,6 +943,141 @@ fn chat_send_with_a_key_the_chat_refuses_exits_77_without_the_key() {
     );
     assert!(!err.contains("wrong-key"), "{err}");
     assert!(!err.contains(&dir.display().to_string()), "{err}");
+}
+
+/// A chat that reads one whole post, writes `answer` as it stands and closes
+/// the connection. Without an answer it holds the connection open.
+fn chat_that_writes(answer: Option<String>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut seen = Vec::new();
+        let mut some = [0; 4096];
+        while !seen.ends_with(b"\"}") {
+            match stream.read(&mut some).unwrap() {
+                0 => return,
+                n => seen.extend_from_slice(&some[..n]),
+            }
+        }
+        match answer {
+            Some(answer) => stream.write_all(answer.as_bytes()).unwrap(),
+            // Until the sender gives up.
+            None => drop(stream.read(&mut some)),
+        }
+    });
+    url
+}
+
+fn http_answer(status: &str, body: &str) -> Option<String> {
+    let length = body.len();
+    Some(format!(
+        "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+    ))
+}
+
+/// A post that failed says "not delivered" where that is certain, and
+/// otherwise that nobody knows. The exit code is 1 in both.
+#[test]
+fn chat_send_says_not_delivered_only_where_that_is_certain() {
+    let dir = key_dir("chat-post-fails");
+    // A port of the system's range, where nothing listens.
+    let nobody = "http://127.0.0.1:1".to_owned();
+    let titled = |status: u16| json!({"title": "Wait.", "status": status}).to_string();
+    let page = "<html>no such page</html>";
+    let cut = "HTTP/1.1 202 Accepted\r\ncontent-length: 11\r\n\r\n{\"id\"";
+    for (what, url, certain) in [
+        ("nobody listens", nobody, true),
+        (
+            "refused for now",
+            chat_that_writes(http_answer("429 Too Many Requests", &titled(429))),
+            true,
+        ),
+        (
+            "no such factory",
+            chat_that_writes(http_answer("404 Not Found", &titled(404))),
+            true,
+        ),
+        (
+            "a page of another server",
+            chat_that_writes(http_answer("404 Not Found", page)),
+            false,
+        ),
+        (
+            "closed without an answer",
+            chat_that_writes(Some(String::new())),
+            false,
+        ),
+        (
+            "an answer that broke off",
+            chat_that_writes(Some(cut.into())),
+            false,
+        ),
+        ("no answer in time", chat_that_writes(None), false),
+        (
+            "a proxy's 502",
+            chat_that_writes(http_answer("502 Bad Gateway", "")),
+            false,
+        ),
+        (
+            "the chat's own 500",
+            chat_that_writes(http_answer("500 Internal Server Error", &titled(500))),
+            false,
+        ),
+        (
+            "sent elsewhere, with a title",
+            chat_that_writes(http_answer("307 Temporary Redirect", &titled(307))),
+            false,
+        ),
+        (
+            "a 503 with a title",
+            chat_that_writes(http_answer("503 Service Unavailable", &titled(503))),
+            false,
+        ),
+        (
+            "taken, with no id",
+            chat_that_writes(http_answer("202 Accepted", "{}")),
+            false,
+        ),
+        (
+            "taken, not JSON",
+            chat_that_writes(http_answer("202 Accepted", page)),
+            false,
+        ),
+    ] {
+        let out = chat_send(Some(&url), Some(&dir.join("key")), &["tehas"], "hold #12");
+        assert_eq!(out.status.code(), Some(1), "{what}: {out:?}");
+        assert!(out.stdout.is_empty(), "{what}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        let not = err.contains("the message was not delivered");
+        let unknown = err.contains(
+            "it is not known whether the message arrived: look in the chat before you send it again",
+        );
+        assert_eq!((not, unknown), (certain, !certain), "{what}: {err}");
+    }
+}
+
+/// Once the chat took the message, it is delivered: no connection while the
+/// answer is waited for does not make it "not delivered".
+#[test]
+fn chat_send_says_delivered_though_the_chat_is_gone_after_the_post() {
+    let dir = key_dir("chat-gone-after");
+    let url = chat_that_writes(http_answer("202 Accepted", "{\"id\": 412}"));
+    let out = chat_send(
+        Some(&url),
+        Some(&dir.join("key")),
+        &["tehas", "--wait", "1"],
+        "hold #12",
+    );
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("message 412 was delivered to tehas"), "{err}");
+    assert!(err.contains("the last read failed"), "{err}");
+    assert!(
+        !err.contains("not delivered") && !err.contains("not known"),
+        "{err}"
+    );
 }
 
 #[test]
