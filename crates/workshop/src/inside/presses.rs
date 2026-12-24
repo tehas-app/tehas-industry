@@ -5,7 +5,8 @@
 //!
 //! A 4xx, or a 503 with a title, says that nothing was done: the program
 //! tells the person so. Once a press may have written something it is
-//! answered 502 or 504, whatever stopped it, and one that takes too long 504.
+//! answered 502 or 504, whatever stopped it, and one that takes too long 504,
+//! unless it was still waiting for its turn on its ticket, which is a 503.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use tokio::time::Instant;
 
 use super::who::VIEWER;
 use super::{Inside, refuse, said, signed_out};
-use crate::web::{LOOK_FIRST, Pressed, is_viewer};
+use crate::web::{Call, LOOK_FIRST, Pressed, is_viewer};
 
 /// How long the body may take. The program has it whole when it calls.
 const BODY_WAIT: Duration = Duration::from_secs(10);
@@ -61,7 +62,8 @@ async fn pressed(s: Arc<Inside>, f: String, what: Pressed, req: Request) -> Resp
 /// The person is asked for before the body is read, and again once it is
 /// here: a sign-in that ended meanwhile presses nothing. From there the press
 /// runs to its end, whatever becomes of the call and however long it takes, so
-/// what it wrote is kept with it.
+/// what it wrote is kept with it. Only one that waits for its turn behind
+/// another on its ticket goes with its call ([`Call`]).
 async fn press(
     s: Arc<Inside>,
     f: String,
@@ -77,13 +79,19 @@ async fn press(
         false => String::new(),
     };
     let body = whole(body, what.body_max(), until).await?;
-    let done = tokio::spawn(async move {
+    let call = Caller(Arc::default());
+    let its = Arc::clone(&call.0);
+    let mut done = tokio::spawn(async move {
         s.app.may_be_shown(&f, &what, &person, &body).await?;
         let person = s.person(&parts.headers)?;
         let app = Arc::clone(&s.app);
-        app.press(&f, &what, person, &viewer, &body).await
+        app.press(&f, &what, person, &viewer, &body, &its).await
     });
-    let done = match tokio::time::timeout_at(until, done).await {
+    let in_time = match tokio::time::timeout_at(until, &mut done).await {
+        Err(_) if call.0.ends() => Ok(done.await),
+        ended => ended,
+    };
+    let done = match in_time {
         Ok(Ok(done)) => done.unwrap_or_else(|refused| *refused),
         Ok(Err(_)) => {
             // A panic's own words may hold the person's text.
@@ -98,6 +106,15 @@ async fn press(
         return Err(Box::new(signed_out()));
     }
     Ok(done)
+}
+
+/// Who called. Dropped with the call, which ends it for its press too.
+struct Caller(Arc<Call>);
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.ends();
+    }
 }
 
 /// The one window a call names.

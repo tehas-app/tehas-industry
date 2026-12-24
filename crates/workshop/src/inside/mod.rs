@@ -60,7 +60,7 @@ use workshop_sync::Failure;
 
 use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
-use crate::web::{App, as_problem, host_name, lock};
+use crate::web::{App, Readable, as_problem, host_name, lock};
 
 /// The version of these calls. The program stops on another than its own.
 const API: u32 = 1;
@@ -286,7 +286,7 @@ async fn h_status(State(s): State<Arc<Inside>>) -> Response {
 /// line of seconds, while it is new enough to draw, so that a page has its
 /// graph before its stream begins.
 async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
-    s.app.usage_view(|panel, kept| {
+    s.app.usage_view(&Readable::all(), |panel, kept| {
         let last = match panel {
             Panel::Read {
                 usage, age, live, ..

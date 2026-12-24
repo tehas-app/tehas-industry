@@ -1,7 +1,7 @@
 [package]
 name = "net"
 version = "0.1.0"
-description = "The network's rules every client shares: the connector that sends plain http only to a local address, where a key may travel, and the clock"
+description = "The network's rules every client shares: the connector that sends plain http only to a local address, where a key may travel, the limits a listener serves within, and the clock"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -17,6 +17,10 @@ tower-service.workspace = true
 [dev-dependencies]
 bytes.workspace = true
 http-body-util.workspace = true
+# What stops the paused clock while a real socket is at work.
+testing = { path = "../testing", features = ["fakes"] }
+# A paused clock for the listeners' times.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

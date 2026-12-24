@@ -10,9 +10,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::HandshakeSignatureValid;
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms, ring};
@@ -201,35 +200,126 @@ impl ClientCertVerifier for PinVerifier {
     }
 }
 
+/// What the settings give of the factories: each `adapter_spki` pin to its
+/// factory, and every factory's binding by its name, for the rows file's
+/// made pins: a made pin binds as its factory, never as a row.
+#[derive(Clone, Debug)]
+struct Given {
+    pins: Pins,
+    by_factory: BTreeMap<String, Bound>,
+}
+
+/// The factories' pins and bindings that the settings `s` give.
+pub(crate) fn given_by(s: &settings::Settings) -> (Pins, BTreeMap<String, Bound>) {
+    let mut pins = Pins::new();
+    let mut by_factory = BTreeMap::new();
+    for f in s.factories.values() {
+        let bound = Bound {
+            factory: f.name.clone(),
+            repo: f.repo.clone(),
+            origins: f.adapter_origins.clone(),
+            own_app: f.app.is_some(),
+            row: false,
+            workshop: false,
+        };
+        by_factory.insert(f.name.clone(), bound.clone());
+        for pin in &f.adapter_spki {
+            pins.insert(*pin, bound.clone());
+        }
+    }
+    (pins, by_factory)
+}
+
+/// The settings at `root` as they stand, or why they cannot be read now:
+/// they do not load, or their files change. A lock of git's that a run left
+/// behind stops no read: no run is under way, root reads the same files
+/// beside it, and it may stay for good.
+fn settings_now(root: &Path) -> Result<Given, String> {
+    let (before, git) = settings::files_now(root);
+    let read = settings::load(root);
+    #[cfg(test)]
+    pause_after_read(root);
+    let (after, git_after) = settings::files_now(root);
+    if git == Ok(true) || git_after == Ok(true) || before != after {
+        return Err("a git run changes them now".to_owned());
+    }
+    let s =
+        read.map_err(|why| format!("they do not load: {}", why.to_string().replace('\n', "; ")))?;
+    let (pins, by_factory) = given_by(&s);
+    Ok(Given { pins, by_factory })
+}
+
+/// The least between two reads of the settings while the rows file stays
+/// the same: a read that did not go well is tried again after it, however
+/// many connections come meanwhile.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// The log's word when a refusal is over.
+const GOOD_AGAIN: &str = "the settings and the rows were read, and the pins are as they name them";
+
+/// How often the rows file is looked at with no connection to ask for it.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// Look at the rows file for ever, every [`LOOK`]: a pull counts also where
+/// nothing connects before the next one.
+pub(crate) async fn look(live: Arc<LivePins>) {
+    let mut every = tokio::time::interval(LOOK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let live = Arc::clone(&live);
+        let _ = tokio::task::spawn_blocking(move || live.refresh()).await;
+    }
+}
+
 /// The pins the listener serves: the settings' own, with the rows file
-/// read again beneath them. Each request looks at the file's time again
-/// rather than trusting an earlier read; a client that shows a key the
-/// last read did not see reads it again before it is refused. A file that
-/// does not read keeps the old rows and says so, in a word a test can
-/// read back.
+/// read again beneath them. Root writes that file anew at the end of every
+/// pull of the settings, also where its text stays the same, so a new
+/// stamp of it is the word to read the settings again too. Each request
+/// looks at the file's time again rather than trusting an earlier read, and
+/// so does [`look`] with no request; a client that shows a key the last read
+/// did not see reads it again before it is refused. A file that does not
+/// read keeps the old rows and says so, in a word a test can read back.
+/// Until the settings and the file have both read well, both are read again
+/// after [`AGAIN`]. A file that cannot be looked at is one that does not
+/// read: the rows stay, a pin that was refused is refused still, and one that
+/// leaves the settings goes.
 #[derive(Debug)]
 pub(crate) struct LivePins {
-    /// The pins the settings make: factories, each by its `adapter_spki`.
-    base: Pins,
-    /// The same bindings by factory name, for the file's made pins: a
-    /// made pin binds as its factory, never as a row.
-    by_factory: BTreeMap<String, Bound>,
+    /// The settings folder. None keeps what the settings gave at the start.
+    settings: Option<PathBuf>,
     /// The rows file, when one stands where root writes it.
     file: Option<PathBuf>,
     state: Mutex<State>,
+    /// How many times the settings were read.
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 /// What the last read of the rows saw, and the last refusal said.
 #[derive(Debug)]
 struct State {
+    /// What the last good read of the settings gave.
+    given: Given,
     /// The settings' pins with the file's added to them.
     pins: Pins,
     /// The file's stamp at the last read: its time, inode and length
-    /// together. The same stamp means the same file.
-    stamp: Option<Stamp>,
+    /// together, None where no file stood, or why it could not be looked at.
+    /// The same stamp means the same file. None before the first read.
+    seen: Option<Look>,
+    /// Why that read did not get the settings, where it did not.
+    unread: Option<String>,
+    /// When to read again although the stamp is the same: the settings did
+    /// not read, or the rows were refused.
+    again: Option<Instant>,
+    /// Counts the reads committed: a read that another one passed is not.
+    commits: u64,
     /// The last refusal said, so the same one is not said on every
     /// request.
     said: Option<String>,
+    /// The lines the log was given.
+    #[cfg(test)]
+    log: Vec<String>,
 }
 
 impl LivePins {
@@ -263,29 +353,45 @@ impl LivePins {
             }
         }
         Ok(LivePins {
-            base,
-            by_factory,
+            settings: None,
             file,
             state: Mutex::new(State {
+                given: Given {
+                    pins: base,
+                    by_factory,
+                },
                 pins,
-                stamp: None,
+                seen: None,
+                unread: None,
+                again: None,
+                commits: 0,
                 said: None,
+                #[cfg(test)]
+                log: Vec::new(),
             }),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
-    /// Whether the file's stamp moved since the last read, reading again
-    /// when it did: a request looks at the rows again rather than
-    /// trusting what an earlier read saw.
+    /// The same pins, with the settings folder to read them again from.
+    pub(crate) fn with_settings(self, settings: Option<PathBuf>) -> LivePins {
+        LivePins { settings, ..self }
+    }
+
+    /// Read again where the file's stamp moved since the last read, or
+    /// where that read did not go well and its pause is over: a request
+    /// looks at the rows again rather than trusting what an earlier read
+    /// saw.
     pub(crate) fn refresh(&self) {
         let Some(path) = &self.file else {
             return;
         };
         let stamp = file_stamp(path);
-        if self.state.lock().unwrap().stamp == stamp {
+        if self.state.lock().unwrap().settled(&stamp) {
             return;
         }
-        self.reload();
+        self.reload(false);
     }
 
     /// Whether `pin` stands in the rows, reading them again first when it
@@ -294,7 +400,7 @@ impl LivePins {
         if self.stands(pin) {
             return true;
         }
-        self.reload();
+        self.reload(true);
         self.stands(pin)
     }
 
@@ -316,85 +422,186 @@ impl LivePins {
         self.state.lock().unwrap().said.clone()
     }
 
+    /// Test only: end the pause before the next read.
+    #[cfg(test)]
+    pub(crate) fn wait(&self) {
+        let again = &mut self.state.lock().unwrap().again;
+        if again.is_some() {
+            *again = Some(Instant::now());
+        }
+    }
+
+    /// Test only: the lines the log was given.
+    #[cfg(test)]
+    pub(crate) fn log(&self) -> Vec<String> {
+        self.state.lock().unwrap().log.clone()
+    }
+
+    /// Test only: how many times the settings were read.
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Read the file whole: the settings' pins with its additions, or,
     /// when it does not read or lies about its shape, the old rows kept
-    /// and the refusal said. The file's stamp is read before the read
-    /// and again under the lock, and the file is read again when it
-    /// moved in between: the pins that stand and the stamp they stand
-    /// at describe one and the same image, so a read that crossed a
-    /// write cannot stamp old rows as new and hold a revoked pin past
-    /// the next look.
-    fn reload(&self) {
+    /// and the refusal said. The settings are read with it where its stamp
+    /// is a new one or the pause of a read that did not go well is over; a
+    /// key nobody pinned (`asked`) has the file alone read again, since that
+    /// is no word of a pull. Settings that cannot be read keep the pins they
+    /// gave last, and the reason is said.
+    ///
+    /// Nothing is read under the state's lock. The file's stamp is taken
+    /// before the read and again at the commit, with the count of the
+    /// commits that read the settings: where the file moved or such a read
+    /// was committed meanwhile, this one is dropped and looked at anew. So the pins that stand and the
+    /// stamp they stand at describe one and the same image, and a slow read
+    /// brings no revoked pin back.
+    fn reload(&self, mut asked: bool) {
         let Some(path) = &self.file else {
             return;
         };
-        let mut stamp = file_stamp(path);
-        let mut fresh = match self.gather(path) {
-            Ok(fresh) => fresh,
-            Err(why) => return self.say(&why),
-        };
-        let mut state = self.state.lock().unwrap();
         loop {
-            let now = file_stamp(path);
-            if now == stamp {
-                break;
-            }
-            // The file moved while it was being read: the newer image
-            // is the one that may stand, with its own stamp beside it.
-            // The newer read joins the commit under this same lock.
-            stamp = now;
-            fresh = match self.gather(path) {
-                Ok(fresh) => fresh,
-                Err(why) => {
-                    drop(state);
-                    return self.say(&why);
+            let stamp = file_stamp(path);
+            let (mut given, mut unread, commits, whole) = {
+                let mut state = self.state.lock().unwrap();
+                let whole = !state.settled(&stamp);
+                if !whole && !asked {
+                    return;
                 }
+                if whole && state.seen.as_ref() == Some(&stamp) {
+                    // The pause is over for one reader, not for each that
+                    // comes while it reads.
+                    state.again = Some(Instant::now() + AGAIN);
+                }
+                (
+                    state.given.clone(),
+                    state.unread.clone(),
+                    state.commits,
+                    whole,
+                )
             };
-        }
-        state.pins = fresh;
-        state.stamp = stamp;
-        state.said = None;
-    }
-
-    /// One read of the rows: the settings' pins with the file's added to
-    /// them, or the words of the refusal when the file does not read or
-    /// gives a pin the settings give too. It takes no lock of its own:
-    /// the first read of a reload runs free of the state lock, the
-    /// repeated one runs while the caller holds it and is short.
-    fn gather(&self, path: &Path) -> Result<Pins, String> {
-        if !path.exists() {
-            return Ok(self.base.clone());
-        }
-        let (added, said) = read_rows(path, &self.by_factory)
-            .map_err(|e| format!("the rows keep the last read: {e}"))?;
-        #[cfg(test)]
-        pause_after_read(path);
-        let mut merged = self.base.clone();
-        for (pin, bound) in added {
-            if self.base.contains_key(&pin) {
-                return Err(format!(
-                    "rows: {} gives the pin {} of {} while the settings give it too; the rows keep the last read",
-                    path.display(),
-                    hex_of(&pin),
-                    bound.factory
-                ));
+            if whole && let Some(root) = &self.settings {
+                #[cfg(test)]
+                self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                unread = match settings_now(root) {
+                    Ok(now) => {
+                        given = now;
+                        None
+                    }
+                    Err(why) => Some(format!(
+                        "the factories' pins stay as the settings gave them last: {why}"
+                    )),
+                };
             }
-            merged.insert(pin, bound);
+            let rows = gather(path, &given);
+            let mut state = self.state.lock().unwrap();
+            if state.commits != commits || file_stamp(path) != stamp {
+                // What was asked is answered by the read that came between,
+                // or by the next one of the file that moved.
+                asked = false;
+                continue;
+            }
+            let new = state.seen.as_ref() != Some(&stamp);
+            let refused = state.commit(given, rows, new).map(|why| {
+                format!("{why}, and a new pin of the settings waits until they are read")
+            });
+            let why: Vec<String> = refused.into_iter().chain(unread.clone()).collect();
+            if why.is_empty() {
+                state.again = None;
+            } else if whole || state.again.is_none() {
+                state.again = Some(Instant::now() + AGAIN);
+            }
+            state.seen = Some(stamp);
+            state.unread = unread;
+            // A read of the rows alone says nothing new of the settings, so it
+            // stops no read of them that is under way.
+            state.commits += u64::from(whole);
+            state.say((!why.is_empty()).then(|| why.join("; ")));
+            return;
         }
-        for why in said {
-            eprintln!("adapter listener: {why}");
-        }
-        Ok(merged)
+    }
+}
+
+impl State {
+    /// Whether the last read was of the file with `stamp` and nothing is to
+    /// be read again yet.
+    fn settled(&self, stamp: &Look) -> bool {
+        self.seen.as_ref() == Some(stamp) && self.again.is_none_or(|at| at > Instant::now())
     }
 
-    /// Say `why` once: the same refusal is not said on every request.
-    fn say(&self, why: &str) {
-        let mut state = self.state.lock().unwrap();
-        if state.said.as_deref() != Some(why) {
-            eprintln!("adapter listener: {why}");
-            state.said = Some(why.to_owned());
+    /// Take what one read gave: the settings' pins, and with them the rows.
+    /// Refused rows stay as they were, and the refusal is the answer; a pin
+    /// that the settings gave before then goes with them or binds as they
+    /// have it now, and one that is new waits for the rows. The words of
+    /// what the file skips are logged where it is a `new` one.
+    fn commit(&mut self, given: Given, rows: Gathered, new: bool) -> Option<String> {
+        let before = std::mem::replace(&mut self.given, given);
+        match rows {
+            Ok((pins, skipped)) => {
+                self.pins = pins;
+                for why in skipped.iter().filter(|_| new) {
+                    eprintln!("adapter listener: {why}");
+                }
+                None
+            }
+            Err(why) => {
+                for pin in before.pins.keys() {
+                    if self.pins.get(pin).is_none_or(|bound| bound.row) {
+                        continue;
+                    }
+                    match self.given.pins.get(pin) {
+                        Some(now) => self.pins.insert(*pin, now.clone()),
+                        None => self.pins.remove(pin),
+                    };
+                }
+                Some(why)
+            }
         }
     }
+
+    /// Log `why` once: the same refusal is not said at every look, and the
+    /// first look after it that finds nothing to refuse is said too.
+    fn say(&mut self, why: Option<String>) {
+        if self.said != why {
+            let line = why.as_deref().unwrap_or(GOOD_AGAIN);
+            eprintln!("adapter listener: {line}");
+            #[cfg(test)]
+            self.log.push(line.to_owned());
+            self.said = why;
+        }
+    }
+}
+
+/// What [`gather`] answers: the pins and the words of what the file skipped,
+/// or why the rows are refused.
+type Gathered = Result<(Pins, Vec<String>), String>;
+
+/// One read of the rows: the settings' pins with the file's added to
+/// them, or the words of the refusal when the file does not read or
+/// gives a pin the settings give too.
+fn gather(path: &Path, given: &Given) -> Gathered {
+    let stands = file_stamp(path).map_err(|e| format!("{e}; the rows keep the last read"))?;
+    if stands.is_none() {
+        return Ok((given.pins.clone(), Vec::new()));
+    }
+    let (added, said) = read_rows(path, &given.by_factory)
+        .map_err(|e| format!("{e}; the rows keep the last read"))?;
+    #[cfg(test)]
+    pause_after_read(path);
+    let mut merged = given.pins.clone();
+    for (pin, bound) in added {
+        if given.pins.contains_key(&pin) {
+            return Err(format!(
+                "rows: {} gives the pin {} of {} while the settings give it too; the rows keep the last read",
+                path.display(),
+                hex_of(&pin),
+                bound.factory
+            ));
+        }
+        merged.insert(pin, bound);
+    }
+    Ok((merged, said))
 }
 
 /// The rows file's stamp: its time, inode and length, taken from one
@@ -403,85 +610,64 @@ impl LivePins {
 /// nowhere has no stamp, so its coming back is a change too.
 type Stamp = (std::time::SystemTime, u64, u64);
 
-fn file_stamp(path: &Path) -> Option<Stamp> {
+/// One look at the rows file: its stamp, None where no file stands, or why
+/// nobody can tell. A folder this user may not enter hides the file, and
+/// hidden is not gone.
+type Look = Result<Option<Stamp>, String>;
+
+fn file_stamp(path: &Path) -> Look {
     use std::os::unix::fs::MetadataExt;
-    let meta = path.metadata().ok()?;
-    Some((meta.modified().ok()?, meta.ino(), meta.len()))
+    let hidden = |e| format!("the rows file {} cannot be looked at: {e}", path.display());
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(hidden(e)),
+    };
+    let modified = meta.modified().map_err(hidden)?;
+    Ok(Some((modified, meta.ino(), meta.len())))
 }
 
-/// Test only: the pause between a slow first read of the rows and its
-/// commit. A law names the file, takes the two words it drives, and the
-/// first read of that file waits there, so two reads can be crossed on
-/// purpose, without any wait by time. Nothing outside a test reads it.
+/// Test only: the pauses that stand, each by the path it is for, with the
+/// word that a read reached it and the word that lets the read go. A law
+/// crosses two reads by one on purpose, without any wait by time. Nothing
+/// outside a test reads it.
 #[cfg(test)]
-struct ReadPause {
-    on: Mutex<Option<PathBuf>>,
-    fired: AtomicBool,
-    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
-    resume: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
+type ReadPause = (
+    PathBuf,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
 
 #[cfg(test)]
-impl ReadPause {
-    const fn new() -> ReadPause {
-        ReadPause {
-            on: Mutex::new(None),
-            fired: AtomicBool::new(false),
-            entered: Mutex::new(None),
-            resume: Mutex::new(None),
-        }
-    }
-}
+static PAUSES: Mutex<Vec<ReadPause>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
-static PAUSE: ReadPause = ReadPause::new();
-
-/// Test only: plant the pause on the first read of `path`. It gives back
-/// the word that the read has been done and the word that lets it go.
+/// Test only: plant the pause on the first read of `path`, the rows file or
+/// the settings folder. It gives back the word that the read has been done
+/// and the word that lets it go.
 #[cfg(test)]
 pub(crate) fn plant_read_pause(
     path: &Path,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    *PAUSE.on.lock().unwrap() = Some(path.to_path_buf());
-    PAUSE
-        .fired
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    *PAUSE.entered.lock().unwrap() = Some(entered_tx);
-    *PAUSE.resume.lock().unwrap() = Some(resume_rx);
+    let pause = (path.to_path_buf(), entered_tx, resume_rx);
+    PAUSES.lock().unwrap().push(pause);
     (entered_rx, resume_tx)
 }
 
-/// Test only: lift the pause. A pause left standing would hold the next
-/// reader of that file.
-#[cfg(test)]
-pub(crate) fn lift_read_pause() {
-    *PAUSE.on.lock().unwrap() = None;
-    *PAUSE.entered.lock().unwrap() = None;
-    *PAUSE.resume.lock().unwrap() = None;
-}
-
-/// Wait, when a law planted it, between the read of `path` and its
-/// commit. The fired word keeps the pause one read deep: the reload's
-/// own newer read must not wait behind it.
+/// Wait, when a law planted it, between the read of `path` and its commit.
+/// A pause is one read deep: the reload's own newer read must not wait
+/// behind it.
 #[cfg(test)]
 fn pause_after_read(path: &Path) {
-    {
-        let on = PAUSE.on.lock().unwrap();
-        if on.as_deref() != Some(path) {
-            return;
-        }
-    }
-    if PAUSE.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    let mut pauses = PAUSES.lock().unwrap();
+    let Some(at) = pauses.iter().position(|(on, ..)| on == path) else {
         return;
-    }
-    if let Some(tx) = PAUSE.entered.lock().unwrap().take() {
-        let _ = tx.send(());
-    }
-    if let Some(rx) = PAUSE.resume.lock().unwrap().as_ref() {
-        let _ = rx.recv();
-    }
+    };
+    let (_, entered, resume) = pauses.remove(at);
+    drop(pauses);
+    let _ = entered.send(());
+    let _ = resume.recv();
 }
 
 /// The rows file read: the pins it adds, each to its binding, and the

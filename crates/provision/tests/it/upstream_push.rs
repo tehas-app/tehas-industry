@@ -197,7 +197,8 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
         "/etc/tehas/upstream/tehas/client.pem",
         "/etc/tehas/upstream/tehas/client.key",
     ];
-    let why = settings::view::adapter_upstream(&named, Some((f, paths))).unwrap_err();
+    let here = (std::path::Path::new("/"), [Some(1000), None], [0, 0]);
+    let why = settings::view::adapter_upstream(&named, Some((f, paths, here))).unwrap_err();
     assert!(why.contains("adapter_client_key is not set"), "{why}");
     assert_eq!(push(&named, &open()), Err(format!("{name}: {why}")));
     assert_eq!(push_for(&named, &open(), "v2.0.0"), Ok(None));

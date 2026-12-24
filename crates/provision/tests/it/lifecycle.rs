@@ -16,7 +16,8 @@ use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
-    machine, start, stop, undrain, undrain_asked, undrain_held, upgrade, upgrade_marked,
+    forget_upgrade_drain, machine, start, stop, undrain, undrain_asked, undrain_held, upgrade,
+    upgrade_marked,
 };
 use provision::{Backend, Factory, Output, RUN_TIMEOUT};
 use provision::{
@@ -225,6 +226,17 @@ impl Fake {
     fn drain_note(&self, text: &str) -> &Self {
         self.port.0.set_note(&name(), Note::Drain, text).unwrap();
         self
+    }
+
+    /// Factory `a`'s record of its install says `text`.
+    fn install_note(&self, text: &str) -> &Self {
+        self.port.0.set_note(&name(), Note::Install, text).unwrap();
+        self
+    }
+
+    /// Whether a call holds `part`.
+    fn ran_part(&self, part: &str) -> bool {
+        self.calls().iter().any(|c| c.contains(part))
     }
 
     /// Whether the port was asked `call`.
@@ -2115,6 +2127,7 @@ fn no_program() -> Output {
 #[tokio::test]
 async fn a_machine_whose_create_stopped_in_the_install_is_stopped_and_destroyed() {
     let f = Fake::default();
+    instance_there(&f, 1);
     f.answer("tehas@a status --json", &[no_program()]);
     let mut said = Vec::new();
     stop(&f, &f, "a", asked(None), &mut |l: &str| {
@@ -2130,6 +2143,7 @@ async fn a_machine_whose_create_stopped_in_the_install_is_stopped_and_destroyed(
     );
 
     let f = Fake::default();
+    instance_there(&f, 1);
     f.answer("tehas@a status --json", &[no_program()]);
     f.answer("tehas@a limit --json", &[no_program()]);
     let mut said = Vec::new();
@@ -2143,6 +2157,172 @@ async fn a_machine_whose_create_stopped_in_the_install_is_stopped_and_destroyed(
     assert_eq!(f.port().presence(&a()), Presence::Missing);
     assert!(said.iter().any(|l| l.starts_with("destroyed")), "{said:?}");
     assert!(!f.ran("tehas@a drain"));
+}
+
+/// Whether the factory's instance is on `f`'s machine, as root's `test`
+/// answers it.
+fn instance_there(f: &Fake, code: i32) {
+    let path = provision::create::instance_on_machine("tehas");
+    let c = GuestCommand::new("test", &["-e", &path]).unwrap();
+    f.port().answer(&a(), &Who::Root, &c, &[ran(code, b"")]);
+}
+
+/// A machine that holds the factory's instance and no tehas program.
+fn no_program_but_an_instance() -> Fake {
+    let f = Fake::default();
+    f.answer("tehas@a status --json", &[no_program()]);
+    f.answer("tehas@a limit --json", &[no_program()]);
+    instance_there(&f, 0);
+    f
+}
+
+/// The machine answers the two questions of its cycles so: root's of the
+/// main pid of the user's manager, and the user's of the cycles' units.
+fn cycles_answer(f: &Fake, pid: Ran, units: Ran) {
+    f.port().guest(move |_, run, _, _| {
+        let has = |word: &str| run.cmd.args().iter().any(|a| a == word);
+        match run.who {
+            Who::Root if has("MainPID") => Some(pid.clone()),
+            Who::User { .. } if has("list-units") => Some(units.clone()),
+            _ => None,
+        }
+    });
+}
+
+/// The machines a first create leaves when it is cut after it pushed the
+/// instance and before `tehas setup`: an instance and no tehas program, as
+/// the release's installer writes no `~/tehas/bin`. No cycle ever ran
+/// there: the user's manager runs none, or does not run, and one that does
+/// not run answers its user nothing.
+fn cut_before_setup() -> [Fake; 2] {
+    ["4242\n", "0\n"].map(|pid| {
+        let f = no_program_but_an_instance();
+        let units = ran(i32::from(pid != "4242\n"), b"");
+        cycles_answer(&f, ran(0, pid.as_bytes()), units);
+        f
+    })
+}
+
+/// A machine whose first create was cut before setup is stopped
+/// (tehas-app/tehas-industry#3219).
+#[tokio::test]
+async fn a_machine_whose_create_was_cut_before_setup_is_stopped() {
+    for f in cut_before_setup() {
+        let mut said = Vec::new();
+        stop(&f, &f, "a", asked(None), &mut |l: &str| {
+            said.push(l.to_owned())
+        })
+        .await
+        .unwrap();
+        assert!(f.did(&Call::Stop(a())), "{:#?}", f.calls());
+        assert!(said[0].starts_with("stopped; "), "{said:?}");
+        assert!(said[0].contains("no tehas program"), "{said:?}");
+    }
+}
+
+/// And it is destroyed, while it runs.
+#[tokio::test]
+async fn a_machine_whose_create_was_cut_before_setup_is_destroyed() {
+    for f in cut_before_setup() {
+        let mut said = Vec::new();
+        destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(f.port().presence(&a()), Presence::Missing);
+        assert!(said[0].starts_with("destroyed"), "{said:?}");
+        assert!(said[0].contains("no tehas program"), "{said:?}");
+    }
+}
+
+/// A drain of it says what the machine lacks, and that the stop and the
+/// destroy take it.
+#[tokio::test]
+async fn a_drain_of_a_machine_whose_create_was_cut_before_setup_says_so() {
+    for f in cut_before_setup() {
+        let mut said = Vec::new();
+        let note = asked(None);
+        drain_held(&f, &f, "a", &note, DRAIN_FOR, &mut |l: &str| {
+            said.push(l.to_owned())
+        })
+        .await
+        .unwrap();
+        assert!(said[0].contains("no tehas program"), "{said:?}");
+        assert!(said[0].contains("stop and destroy it"), "{said:?}");
+    }
+}
+
+/// A factory that lost its tehas program while a cycle runs is not one that
+/// never came up: the drain, the stop and the destroy refuse it, name the
+/// cycle, and leave the machine running. So they do where the look for the
+/// instance, the manager's pid or its cycles get no answer, an empty pid
+/// and one that is no number among them: systemd says `0` of a manager that
+/// does not run and of one it does not know. Where nothing answers, the
+/// words name the way out, and it holds: a machine stopped by hand is
+/// destroyed without a question (tehas-app/tehas-industry#3219).
+#[tokio::test]
+async fn a_factory_without_its_program_is_kept_while_a_cycle_may_run() {
+    const CYCLE: &[u8] = b"tehas-cycle@12.service loaded active running a cycle\n";
+    let pid = || ran(0, b"4242\n");
+    let at_work = "a cycle is still at work (tehas-cycle@12.service)";
+    for (instance, pid, units, says) in [
+        (0, ran(0, b"\n"), ran(0, b""), "it answered nothing"),
+        (0, ran(0, b""), ran(0, b""), "it answered nothing"),
+        (0, ran(0, b"none\n"), ran(0, b""), "answered \"none\""),
+        (0, pid(), ran(0, CYCLE), at_work),
+        (0, pid(), ran(1, b""), "ask which cycles of a run"),
+        (0, ran(1, b""), ran(0, b""), "ask the main pid"),
+        (2, pid(), ran(0, b""), "ask whether /home/tehas/"),
+    ] {
+        let lost = || {
+            let f = no_program_but_an_instance();
+            instance_there(&f, instance);
+            cycles_answer(&f, pid.clone(), units.clone());
+            f
+        };
+        let f = lost();
+        let note = asked(None);
+        let e = drain_held(&f, &f, "a", &note, DRAIN_FOR, &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains(says), "{e}");
+
+        let f = lost();
+        let e = stop(&f, &f, "a", asked(None), &mut quiet())
+            .await
+            .unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert!(f.port().never(|c| matches!(c, Call::Stop(_))));
+        assert_eq!(f.held("a"), None, "no note of a stop that was not made");
+
+        let f = lost();
+        let e = destroy(&f, &f, "a", true, &mut quiet()).await.unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert!(f.port().never(|c| matches!(c, Call::Delete(..))));
+        assert_eq!(f.port().presence(&a()), Presence::Running);
+        let way_out = "then destroy it (sudo industry factory destroy a --delete-disk)";
+        assert_eq!(e.contains(way_out), says != at_work, "{e}");
+        f.at(Presence::Stopped);
+        destroy(&f, &f, "a", true, &mut quiet()).await.unwrap();
+        assert_eq!(f.port().presence(&a()), Presence::Missing);
+    }
+}
+
+/// The drain of an upgrade asks too: a factory whose program goes between
+/// the upgrade's reads and its drain is not moved while a cycle runs, and
+/// its mark comes off again, as no drain was placed.
+#[tokio::test]
+async fn an_upgrades_drain_asks_for_the_cycles_of_a_factory_without_its_program() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    f.answer("tehas@a limit --json", &[no_limit(), no_program()]);
+    instance_there(&f, 0);
+    let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
+    cycles_answer(&f, ran(0, b"4242\n"), ran(0, cycle));
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("tehas-cycle@12.service"), "{e}");
+    assert!(!f.ran_part(&update_cmd("v2.31.0")), "{:#?}", f.calls());
+    assert_eq!(upgrade_marked(&f, "a"), Ok(false));
 }
 
 /// Only `runuser`'s own words for the missing program, at its exit 1, are
@@ -2883,14 +3063,223 @@ async fn an_old_checkout_out_of_reach_is_said_not_a_failed_upgrade() {
     );
 }
 
+/// A factory at its tag whose install is on record as done is left alone,
+/// drained or not: only the notes on its machine are read.
 #[tokio::test]
 async fn upgrade_at_the_tag_already_does_nothing() {
-    let d = Dirs::new("v2.30.0");
-    let f = upgradable("v2.30.0", "v2.30.0");
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap();
-    assert_eq!(f.calls(), ["tehas@a api --json", "port note a Drain"]);
-    assert_eq!(said, ["already at v2.30.0"]);
+    for limit in [no_limit(), a_drain()] {
+        let d = Dirs::new("v2.30.0");
+        let f = upgradable("v2.30.0", "v2.30.0");
+        f.answer("tehas@a limit --json", &[limit]);
+        f.install_note("done v2.30.0");
+        let before = f.calls().len();
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        assert_eq!(
+            f.calls()[before..],
+            [
+                "tehas@a api --json",
+                "port note a Drain",
+                "port note a Install"
+            ]
+        );
+        assert_eq!(said, ["already at v2.30.0"]);
+    }
+}
+
+/// A factory at work at its tag that no record of its install tells of, or
+/// one of another release, is left alone too, and the command says how to do
+/// the install where an upgrade had stopped on the way. A person's limit is
+/// no drain, and is left as it is.
+#[tokio::test]
+async fn upgrade_at_the_tag_with_no_record_says_so_and_touches_nothing() {
+    for note in [None, Some("done v2.29.0")] {
+        for limit in [no_limit(), a_persons_limit()] {
+            let d = Dirs::new("v2.30.0");
+            let f = upgradable("v2.30.0", "v2.30.0");
+            f.answer("tehas@a limit --json", &[limit]);
+            if let Some(text) = note {
+                f.install_note(text);
+            }
+            let before = f.calls().len();
+            let (r, said) = run_upgrade(&f, &d).await;
+            r.unwrap();
+            assert_eq!(
+                f.calls()[before..],
+                [
+                    "tehas@a api --json",
+                    "port note a Drain",
+                    "port note a Install",
+                    "tehas@a limit --json"
+                ]
+            );
+            assert_eq!(said.len(), 2, "{said:?}");
+            assert_eq!(said[0], "already at v2.30.0");
+            for part in [
+                "end your development sessions",
+                "sudo industry factory drain a",
+                "sudo industry factory upgrade a --tag v2.30.0",
+            ] {
+                assert!(said[1].contains(part), "{part}: {said:?}");
+            }
+        }
+    }
+}
+
+/// What cannot be read is never "already at": the record of the install,
+/// one that is not in its words, and the limit of a factory without one stop
+/// the command, with nothing changed.
+#[tokio::test]
+async fn upgrade_at_the_tag_that_cannot_tell_whether_it_finished_stops() {
+    for (case, says) in [
+        ("the record is lost", "permission denied"),
+        ("the record is odd", "sudo industry factory create a"),
+        ("the limit is lost", "limit busy"),
+    ] {
+        let d = Dirs::new("v2.30.0");
+        let f = upgradable("v2.30.0", "v2.30.0");
+        match case {
+            "the record is lost" => {
+                f.port().fail(
+                    Op::Note,
+                    Times::Always,
+                    Fault::Unreachable(Said::new("permission denied")),
+                );
+            }
+            "the record is odd" => {
+                f.install_note("half way");
+            }
+            _ => {
+                f.answer("tehas@a limit --json", &[out(1, "", "tehas: limit busy")]);
+            }
+        }
+        let before = f.port().calls().len();
+        let (r, said) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{case}: {e}");
+        assert!(e.contains(says), "{case}: {e}");
+        assert!(e.contains("cannot be told"), "{case}: {e}");
+        assert!(said.is_empty(), "{case}: {said:?}");
+        assert!(
+            f.port().calls()[before..].iter().all(Call::is_read),
+            "{case}: {:#?}",
+            f.calls()
+        );
+    }
+}
+
+/// The record goes on before the first change of the factory and is done
+/// only after its timers have started. One that cannot be kept before stops
+/// the upgrade with the factory where it was; one that cannot be kept after
+/// is said and undoes nothing.
+#[tokio::test]
+async fn an_upgrade_keeps_the_record_of_its_install() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    run_upgrade(&f, &d).await.0.unwrap();
+    in_order(
+        &f.calls(),
+        &[
+            "tehas@a drain --wait",
+            "port set note a Install begun v2.31.0",
+            "port push",
+            &update_cmd("v2.31.0"),
+            "tehas@a limit clear",
+            "list-unit-files",
+            "port set note a Install done v2.31.0",
+        ],
+    );
+
+    for (nth, moved) in [(1, false), (2, true)] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        f.port().fail(
+            Op::SetNote,
+            Times::Nth(nth),
+            Fault::Unreachable(Said::new("permission denied")),
+        );
+        let (r, said) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, u8::from(!moved), "{e}");
+        assert_eq!(f.ran_part(&update_cmd("v2.31.0")), moved);
+        let told = if moved { said.join("\n") } else { e };
+        assert!(told.contains("permission denied"), "{told}");
+        assert_eq!(told.contains("stays drained"), !moved, "{told}");
+    }
+}
+
+/// An upgrade whose timers did not start is not done, after its own undrain
+/// or under a person's drain: the next run sets the factory up again and
+/// starts them.
+#[tokio::test]
+async fn an_upgrade_whose_timers_did_not_start_is_finished_by_the_next() {
+    for persons in [false, true] {
+        let d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        if persons {
+            f.answer("tehas@a limit --json", &[a_drain()]);
+        }
+        f.port().guest(|_, run, _, _| {
+            let units = run.cmd.args().iter().any(|a| a.contains("list-unit-files"));
+            units.then(|| ran(1, b""))
+        });
+        let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+        assert_eq!(code, 1, "{e}");
+        assert_eq!(e.contains("did not all start"), !persons, "{e}");
+        assert_eq!(
+            provision::install_read(&f, "a"),
+            Ok(Some(provision::Install::Begun("v2.31.0".to_owned())))
+        );
+        let before = f.calls().len();
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert!(r.is_err(), "the timers still do not start");
+        assert_eq!(installs(&f.calls()[before..]), 1);
+    }
+}
+
+/// An undrain says that the upgrade it leaves behind did not finish, also
+/// when only its wait for a poll fails; after one that did, it says nothing
+/// of it.
+#[tokio::test(start_paused = true)]
+async fn an_undrain_says_that_the_install_did_not_finish() {
+    for (note, waits, says) in [
+        ("begun v2.31.0", true, true),
+        ("begun v2.31.0", false, true),
+        ("done v2.31.0", true, false),
+    ] {
+        let f = Fake::default();
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        if !waits {
+            f.answer("tehas@a status --json", &[stale(no_status_limit())]);
+        }
+        f.install_note(note);
+        let mut said = Vec::new();
+        let done = undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned())).await;
+        assert_eq!(done.is_ok(), waits, "{done:?}");
+        let told = said.iter().any(|l| {
+            l.contains("install of v2.31.0")
+                && l.contains("sudo industry factory upgrade a --tag v2.31.0 finishes it")
+        });
+        assert_eq!(told, says, "{said:?}");
+    }
+}
+
+/// A stopped run with `--tag` says how to go on with that tag, as a run
+/// without it may take a newer release; one that ends does not.
+#[tokio::test]
+async fn a_stopped_upgrade_to_a_tag_says_to_give_the_tag_again() {
+    for fails in [true, false] {
+        let d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.31.0", "v2.30.0");
+        if fails {
+            user_exits(&f, &["./install.sh", "--check"], &[1]);
+        }
+        let (r, said) = run_tag(&f, &d, "v2.30.0").await;
+        assert_eq!(r.is_err(), fails, "{r:?}");
+        let told = said
+            .iter()
+            .any(|l| l.contains("run sudo industry factory upgrade a --tag v2.30.0"));
+        assert_eq!(told, fails, "{said:?}");
+    }
 }
 
 #[tokio::test]
@@ -3188,7 +3577,8 @@ async fn an_upgrade_whose_mark_cannot_go_back_says_the_drain_stands_unmarked() {
     f.fails.lock().unwrap().push("limit clear".to_owned());
     f.port().fail(
         Op::SetNote,
-        Times::Nth(1),
+        // After the mark before the drain and the record of the install.
+        Times::Nth(2),
         Fault::Unreachable(Said::new("permission denied")),
     );
     let (r, _) = run_upgrade(&f, &d).await;
@@ -3388,6 +3778,114 @@ async fn a_release_at_its_tag_with_an_upgrades_drain_runs_the_update_and_setup_a
             "tehas@a limit clear",
         ],
     );
+}
+
+/// The steps a second run of a stopped upgrade makes again: the install
+/// from a release sets up, one from a checkout installs.
+fn installs(calls: &[String]) -> usize {
+    calls
+        .iter()
+        .filter(|c| {
+            c.contains("/home/tehas/tehas/current/bin/tehas setup")
+                || c.ends_with(": ./install.sh ")
+        })
+        .count()
+}
+
+/// An upgrade of factory `a` that moved it to v2.31.0 and stopped in its
+/// install, on `d`; what stopped it is put right again.
+async fn stopped_in_the_install(f: &Fake, d: &Dirs) {
+    let check = ["./install.sh", "--check"];
+    user_exits(f, &check, &[1]);
+    let (r, _) = run_upgrade(f, d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("install.sh --check"), "{e}");
+    user_exits(f, &check, &[0]);
+}
+
+/// A person drained the factory, and the upgrade then stopped between
+/// `tehas update` and the end of the install. The second run of the same
+/// command does the install, and the person's drain stays theirs: no run
+/// marks it or clears it (tehas-app/tehas-industry#3221).
+#[tokio::test]
+async fn a_second_upgrade_of_a_factory_a_person_drained_finishes_the_install() {
+    for d in [Dirs::release("v2.31.0"), Dirs::new("v2.31.0")] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        stopped_in_the_install(&f, &d).await;
+        let before = f.calls().len();
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        let calls = f.calls()[before..].to_vec();
+        assert_eq!(installs(&calls), 1, "{said:?} {calls:#?}");
+        assert!(
+            !said.iter().any(|l| l.starts_with("already at")),
+            "{said:?}"
+        );
+        assert!(said.iter().any(|l| l.contains("stays drained")), "{said:?}");
+        assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+        assert!(
+            f.port()
+                .never(|c| matches!(c, Call::SetNote(_, Note::Drain, _))),
+            "{:#?}",
+            f.calls()
+        );
+        // Finished, a third run has nothing to do.
+        let before = f.calls().len();
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        assert_eq!(said, ["already at v2.31.0"]);
+        assert_eq!(installs(&f.calls()[before..]), 0);
+    }
+}
+
+/// The same factory made by an industry that left no record of the
+/// upgrade: it runs the tag, holds a drain that is not an upgrade's, and
+/// nothing says that the install was finished. The command does the install
+/// at the same release, and leaves the drain.
+#[tokio::test]
+async fn a_drained_factory_at_its_tag_with_no_record_of_its_install_is_set_up_again() {
+    for d in [Dirs::release("v2.31.0"), Dirs::new("v2.31.0")] {
+        let f = upgradable("v2.31.0", "v2.31.0");
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        assert_eq!(installs(&f.calls()), 1, "{said:?} {:#?}", f.calls());
+        assert!(said.iter().any(|l| l.contains("stays drained")), "{said:?}");
+        assert!(!f.ran("tehas@a limit clear"), "{:#?}", f.calls());
+        assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+    }
+}
+
+/// An upgrade that set its own drain and stopped in the install is
+/// remembered when a person then drains the factory, which makes the drain
+/// theirs, or undrains it: the next run finishes the install in both.
+#[tokio::test]
+async fn a_stopped_upgrade_is_remembered_over_a_persons_drain_and_undrain() {
+    for undrains in [false, true] {
+        let d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        stopped_in_the_install(&f, &d).await;
+        assert_eq!(upgrade_marked(&f, "a"), Ok(true));
+        if undrains {
+            undrain_asked(&f, &f, "a", &mut quiet()).await.unwrap();
+            f.answer("tehas@a limit --json", &[no_limit(), no_limit(), a_drain()]);
+        } else {
+            forget_upgrade_drain(&f, "a", &mut quiet());
+        }
+        assert_eq!(upgrade_marked(&f, "a"), Ok(false));
+        let before = f.calls().len();
+        let (r, said) = run_upgrade(&f, &d).await;
+        r.unwrap();
+        let calls = f.calls()[before..].to_vec();
+        assert_eq!(installs(&calls), 1, "{undrains}: {said:?} {calls:#?}");
+        assert_eq!(
+            calls.iter().any(|c| c == "tehas@a limit clear"),
+            undrains,
+            "{said:?}"
+        );
+    }
 }
 
 /// The retry's setup fails again: the factory stays drained and marked.
@@ -3931,8 +4429,25 @@ async fn upgrade_with_a_tag_bumps_factory_toml_after_reading_the_running_release
     );
     assert!(
         said.iter()
-            .any(|l| l.contains("v2.31.0 and is not committed") && l.contains("pull request")),
+            .any(|l| l.contains("v2.31.0 and is not committed")
+                && l.contains("pull request")
+                && l.contains("nothing left to do here")),
         "the owner commits the settings change: {said:?}"
+    );
+}
+
+/// The tag was merged before the run: nothing is written, so nothing is
+/// said to be left to commit (tehas-app/tehas-industry#3273).
+#[tokio::test]
+async fn upgrade_to_the_tag_the_file_names_already_leaves_nothing_to_commit() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, said) = run_tag(&f, &d, "v2.31.0").await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v2.31.0"));
+    assert!(
+        !said.iter().any(|l| l.contains("not committed")),
+        "{said:?}"
     );
 }
 
@@ -5725,6 +6240,8 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     let file = d.repo.join("industry.toml");
     let was = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, was + &entry("a")).unwrap();
+    let of_a = d.repo.join("factories/a/factory.toml");
+    std::fs::write(of_a, factory_toml("v2.30.0")).unwrap();
     let f = open();
     f.answer("sh -c ulimit ", &[at(&"2".repeat(40))]);
     let (done, said) = run_tag(&f, &d, "v2.31.0").await;
@@ -5854,7 +6371,7 @@ async fn after_a_cut_the_next_run_or_the_way_back_switches_the_plugins_on() {
     undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
         .await
         .unwrap();
-    assert!(said.last().unwrap().contains(WAIT), "{said:#?}");
+    assert!(said.iter().any(|l| l.contains(WAIT)), "{said:#?}");
 
     for (from, to) in [("v2.31.0", "v2.31.0"), ("v2.31.0", "v2.30.0")] {
         let (f, d) = at(from, to, &["off", "off", "ready"]);
@@ -6867,7 +7384,12 @@ fn kit_login_block(pin_hex: &str) -> String {
 /// the command reads first. Returns the directories, and the loaded
 /// factory's pin of the client certificate.
 fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
-    let mut d = Dirs::release("v2.1.0-beta.1");
+    asking_for_the_path_at("v2.1.0-beta.1", with_files)
+}
+
+/// [`tagged_onto_the_path`], its `factory.toml` at `tag`.
+fn asking_for_the_path_at(tag: &str, with_files: bool) -> (Dirs, String) {
+    let mut d = Dirs::release(tag);
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../settings/tests/fixtures/adapter-upstream");
     let cert = d.repo.join("adapter-cert.pem");
@@ -6897,9 +7419,8 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let mut toml = format!(
-        "tag = \"v2.1.0-beta.1\"\npool = \"main\"\nsize = \"small\"\nadapter_spki = [\"{pin}\"]\n"
-    );
+    let mut toml =
+        format!("tag = \"{tag}\"\npool = \"main\"\nsize = \"small\"\nadapter_spki = [\"{pin}\"]\n");
     if with_files {
         toml.push_str(&format!(
             "adapter_client_cert = \"{}\"\nadapter_client_key = \"{}\"\n",
@@ -7042,11 +7563,11 @@ async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_five_l
 #[tokio::test]
 async fn an_upgrade_back_off_the_path_checks_the_client_files_of_the_running_release_before_the_drain()
  {
-    let (d, _pin) = tagged_onto_the_path(false);
+    let (d, _pin) = asking_for_the_path_at("v2.0.1", false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable(kit_tag(), "v2.1.0-beta.1");
-    publish(&f, "v2.1.0-beta.1");
+    let f = upgradable(kit_tag(), "v2.0.1");
+    publish(&f, "v2.0.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     let (r, said) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
@@ -7081,15 +7602,15 @@ async fn an_upgrade_back_off_the_path_checks_the_client_files_of_the_running_rel
 /// machine's four lines back to it.
 #[tokio::test]
 async fn an_upgrade_back_off_the_path_with_the_client_files_proceeds() {
-    let (d, pin) = tagged_onto_the_path(true);
-    let f = upgradable(kit_tag(), "v2.1.0-beta.1");
-    publish(&f, "v2.1.0-beta.1");
+    let (d, pin) = asking_for_the_path_at("v2.0.1", true);
+    let f = upgradable(kit_tag(), "v2.0.1");
+    publish(&f, "v2.0.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     runs_on(&f, &kit_block(&pin));
     let (r, said) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 0, "{e}\nsaid: {said:#?}");
-    let up = update_cmd("v2.1.0-beta.1");
+    let up = update_cmd("v2.0.1");
     in_order(
         &f.calls(),
         &[
@@ -7112,10 +7633,10 @@ async fn a_tagged_upgrade_back_off_the_path_checks_the_client_files_of_the_runni
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable(kit_tag(), "v2.1.0-beta.2");
-    publish(&f, "v2.1.0-beta.2");
+    let f = upgradable(kit_tag(), "v2.0.1");
+    publish(&f, "v2.0.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
+    let (r, said) = run_tag(&f, &d, "v2.0.1").await;
     let (code, e) = outcome(r);
     let calls = f.calls();
     assert_eq!(code, 78, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
@@ -7152,11 +7673,11 @@ async fn a_tagged_upgrade_whose_running_release_cannot_be_read_leaves_factory_to
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable(kit_tag(), "v2.1.0-beta.2");
-    publish(&f, "v2.1.0-beta.2");
+    let f = upgradable(kit_tag(), "v2.0.1");
+    publish(&f, "v2.0.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     f.answer("tehas@a api --json", &[out(1, "", "boom")]);
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
+    let (r, said) = run_tag(&f, &d, "v2.0.1").await;
     let (code, e) = outcome(r);
     let calls = f.calls();
     assert_eq!(code, 1, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
@@ -7219,18 +7740,18 @@ async fn a_plain_upgrade_onto_the_path_checks_the_client_files_before_the_drain(
     );
 }
 
-/// A factory on a release that takes no upstream is asked for no
+/// A factory on a 2.0 release, which takes no upstream, is asked for no
 /// client certificate: with its certificate unnamed it upgrades as it
 /// always did, whatever its key says, and neither push carries the
 /// upstream's lines. "Whatever the tag" holds of the listener alone, not
 /// of the pair.
 #[tokio::test]
-async fn an_upgrade_tagged_onto_a_release_before_the_kit_needs_no_client_pair() {
-    let (d, _pin) = tagged_onto_the_path(false);
-    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.2");
-    publish(&f, "v2.1.0-beta.2");
+async fn an_upgrade_within_2_0_needs_no_client_pair() {
+    let (d, _pin) = asking_for_the_path_at("v2.0.0", false);
+    let f = upgradable("v2.0.0", "v2.0.1");
+    publish(&f, "v2.0.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
+    let (r, said) = run_tag(&f, &d, "v2.0.1").await;
     let (code, e) = outcome(r);
     assert_eq!(code, 0, "{e}\nsaid: {said:#?}");
     assert!(
@@ -7697,19 +8218,18 @@ async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
 #[tokio::test]
 async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_the_files() {
     let to = "v2.1.0-beta.2";
-    let u = upgraded("v2.30.0", to, Some(&upstream_block()), |_| {}).await;
+    let u =
+        upgraded_with_the_pair_taken_out("v2.30.0", to, Some(&upstream_block()), |_| {}, |_| {})
+            .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
     let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
     let update = at(&u.calls, &update_cmd(to));
     assert!(update < plugins && plugins < removed, "{:#?}", u.calls);
-    assert!(u.envs[0].ends_with(&upstream_block()), "{}", u.envs[0]);
-    assert!(
-        !u.envs[1].contains("TEHAS_ADAPTER_UPSTREAM"),
-        "{}",
-        u.envs[1]
-    );
+    for env in &u.envs {
+        assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+    }
     assert!(
         !u.calls.iter().any(|c| c.contains("--upstream")),
         "{:#?}",
@@ -7725,7 +8245,7 @@ async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_t
 #[tokio::test]
 async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open() {
     let to = "v2.1.0-beta.2";
-    let u = upgraded("v2.0.0", to, None, |_| {}).await;
+    let u = upgraded_no_pair("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     // No cat of the machine's instance.env, and no cat of a key file: the
@@ -7764,7 +8284,7 @@ async fn a_resumed_upgrade_leaving_the_path_runs_plain_plugins_before_the_files_
     let f = upgradable(to, to);
     f.drain_note("upgrade");
     publish(&f, to);
-    let u = upgraded_on(f, to, Some(&upstream_block())).await;
+    let u = upgraded_no_pair_on(f, to, Some(&upstream_block())).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
@@ -8157,7 +8677,7 @@ async fn an_upgrade_refuses_a_factory_that_names_no_repository() {
 async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
     let kit = kit_tag();
     let before = "v2.1.0-alpha.1";
-    let u = upgraded(kit, before, Some(&upstream_block()), |_| {}).await;
+    let u = upgraded_no_pair(kit, before, Some(&upstream_block()), |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of(before, "", ""));
     assert!(
@@ -8420,8 +8940,8 @@ async fn the_way_back_from_the_gateway_leaves_the_key_where_two_one_reads_it() {
 /// After the update of a way back whose second push of the key did not go
 /// up: the factory stays drained under the upgrade's mark, and neither the
 /// install nor a unit of the older release starts.
-fn stopped_at_the_key(calls: &[String]) {
-    let update = *at_each(calls, &update_cmd(BACK_TO_TWO_ONE))
+fn stopped_at_the_key(calls: &[String], to: &str) {
+    let update = *at_each(calls, &update_cmd(to))
         .last()
         .expect("the update ran");
     for never in [
@@ -8481,7 +9001,7 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
         "{}",
         u.e
     );
-    stopped_at_the_key(&u.calls);
+    stopped_at_the_key(&u.calls, BACK_TO_TWO_ONE);
     assert!(u.marked);
     assert_eq!(u.key, None);
 }
@@ -8489,23 +9009,25 @@ async fn a_way_back_whose_key_does_not_go_up_after_the_update_stays_drained() {
 /// The client pair leaves the settings between the run's two reads of them:
 /// the first read took the factory as behind the gateway and holds no key,
 /// the second owes one. The way back pushes no empty key after the update:
-/// it stops with its reason and keeps the drain and the mark.
+/// it stops with its reason and keeps the drain and the mark. To a 2.0 tag,
+/// since the first read of a way back to 2.1 refuses the pair.
 #[tokio::test]
 async fn a_way_back_that_holds_no_key_to_put_back_stays_drained() {
-    let f = upgradable(ON_TWO_TWO, BACK_TO_TWO_ONE);
-    publish(&f, BACK_TO_TWO_ONE);
+    let to = "v2.0.1";
+    let f = upgradable(ON_TWO_TWO, to);
+    publish(&f, to);
     let mut d = Dirs::release(ON_TWO_TWO);
     // The pair stands in the settings as first read, and not on disk, where
     // the bump reads them again.
     beside_a_listener(&mut d, Some("gw.example.org"));
     *f.words.lock().unwrap() = Some(upstream_open());
     runs_on(&f, &upstream_block());
-    let (r, _) = run_tag(&f, &d, BACK_TO_TWO_ONE).await;
+    let (r, _) = run_tag(&f, &d, to).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     let calls = f.calls();
-    stopped_at_the_key(&calls);
-    let update = at_each(&calls, &update_cmd(BACK_TO_TWO_ONE))[0];
+    stopped_at_the_key(&calls, to);
+    let update = at_each(&calls, &update_cmd(to))[0];
     assert_eq!(
         at_each(&calls[update..], APP_KEY),
         Vec::<usize>::new(),
@@ -9899,7 +10421,7 @@ async fn off_the_path_an_upgrade_below_2_2_asks_nothing_of_the_manager() {
 #[tokio::test]
 async fn with_no_upstream_named_an_upgrade_asks_nothing_of_the_manager() {
     let to = "v2.1.0-beta.2";
-    let u = upgraded("v2.0.0", to, None, |_| {}).await;
+    let u = upgraded_no_pair("v2.0.0", to, None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of(to, "", ""));
     for part in [
@@ -10375,11 +10897,11 @@ async fn on_the_path_the_push_before_the_update_carries_what_the_running_release
         ("v2.1.0-beta.6", true),
         ("v2.1.0-rc.2", true),
     ] {
-        let f = upgradable(from, "v2.1.0");
-        publish(&f, "v2.1.0");
+        let f = upgradable(from, "v2.2.0");
+        publish(&f, "v2.2.0");
         *f.words.lock().unwrap() = Some(login_open());
         runs_on(&f, &upstream_block());
-        let mut d = Dirs::release("v2.1.0");
+        let mut d = Dirs::release("v2.2.0");
         beside_a_listener(&mut d, Some("gw.example.org"));
         let (r, _) = run_upgrade(&f, &d).await;
         assert_eq!(outcome(r), (0, String::new()), "{from}");
@@ -10588,9 +11110,10 @@ async fn a_plain_factory_that_names_the_pair_is_refused_before_the_bump_and_keep
         u.e
     );
     assert!(
-        u.e.contains("adapter_client_cert")
-            && u.e.contains("adapter_client_key")
-            && u.e.contains("key of the adapter's app"),
+        u.e.contains(
+            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
+             factories/a/factory.toml"
+        ) && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -10746,9 +11269,10 @@ async fn a_plain_factory_that_runs_the_target_tag_and_names_the_pair_is_refused_
         u.e
     );
     assert!(
-        u.e.contains("adapter_client_cert")
-            && u.e.contains("adapter_client_key")
-            && u.e.contains("key of the adapter's app"),
+        u.e.contains(
+            "take adapter_client_cert, adapter_client_key and adapter_spki out of \
+             factories/a/factory.toml"
+        ) && u.e.contains("key of the adapter's app"),
         "(ii) what to do, and what the upgrade then keeps: {}",
         u.e
     );
@@ -10788,6 +11312,154 @@ async fn an_on_the_road_upgrade_at_the_tag_it_runs_is_asked_its_lines_and_goes_t
         "the factory is not drained: {:#?}",
         u.calls
     );
+}
+
+// --- A 2.1 release does not run behind the gateway here (#3264) ----
+
+/// What the `factory.toml` of the laws below names of the client pair.
+const PAIRS: [&[&str]; 3] = [
+    &["adapter_client_cert", "adapter_client_key"],
+    &["adapter_client_cert"],
+    &["adapter_client_key"],
+];
+
+/// What an upgrade of `d`'s factory `a`, given `tag` as its `--tag`, did: the
+/// factory runs `runs`, knows `newest` as the newest release and holds
+/// `env` as its `instance.env`.
+async fn asked_for(
+    d: &Dirs,
+    (runs, newest, env): (&str, &str, &str),
+    tag: Option<&str>,
+) -> Crossing {
+    let toml = d.repo.join("factories/a/factory.toml");
+    let toml_before = std::fs::read(&toml).unwrap();
+    let to = tag.unwrap_or(newest);
+    let f = upgradable(runs, to);
+    f.answer(
+        "tehas@a status --json",
+        &[versions(runs, newest, Some(runs != newest))],
+    );
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, to);
+    runs_on(&f, env);
+    let (r, said) = run_at(&f, d, false, tag).await;
+    let (code, e) = outcome(r);
+    Crossing {
+        code,
+        e,
+        calls: f.calls(),
+        said,
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        cred_calls: f.cred_calls.lock().unwrap().clone(),
+        toml_before,
+        toml_after: std::fs::read(&toml).unwrap(),
+        state: machine(&f, "a"),
+    }
+}
+
+/// The settings of a factory at `tag` that names the settings `pair` and no
+/// other of the two.
+fn naming(tag: &str, pair: &[&str]) -> Dirs {
+    let (mut d, _) = asking_for_the_path_at(tag, true);
+    let a = d.settings.factories.get_mut("a").unwrap();
+    if !pair.contains(&"adapter_client_cert") {
+        a.adapter_client_cert = None;
+    }
+    if !pair.contains(&"adapter_client_key") {
+        a.adapter_client_key = None;
+    }
+    d
+}
+
+/// The refusal of the pair at the 2.1 release `to`: a setting's 78 that says
+/// what cannot run, the three settings to take out and where, and the first
+/// release that can, with nothing touched.
+fn refuses_the_pair(u: &Crossing, to: &str, case: &str) {
+    assert_eq!(u.code, 78, "{case}: {}", u.e);
+    for part in [
+        "a: ",
+        &format!("tehas {to} cannot run behind the gateway"),
+        "adapter_client_cert, adapter_client_key and adapter_spki out of factories/a/factory.toml",
+        "v2.2.0 or later",
+    ] {
+        assert!(u.e.contains(part), "{case}: no {part:?} in {}", u.e);
+    }
+    nothing_was_touched(u);
+}
+
+/// The way back to 2.1 with the pair left in the settings, one half of it
+/// too, and a move within 2.1 or up from 2.0 to it: refused before the bump
+/// and the drain, whether the tag comes from the command, from the file or
+/// from the factory's own newest release.
+#[tokio::test]
+async fn an_upgrade_to_a_2_1_release_refuses_the_client_pair_before_anything_is_touched() {
+    let (on, off) = (upstream_block(), "TEHAS_MAX_CYCLES=3\n");
+    for (runs, file, tag, newest, env) in [
+        ("v2.2.0", "v2.2.0", Some("v2.1.7"), "v2.2.0", on.as_str()),
+        ("v2.2.0", "v2.1.7", None, "v2.2.0", &on),
+        ("v2.1.6", "v2.1.6", Some("v2.1.7"), "v2.1.6", off),
+        ("v2.1.6", "v2.1.6", Some("v2.1.7"), "v2.1.6", &on),
+        ("v2.1.6", "v2.1.6", None, "v2.1.7", off),
+        ("v2.1.7", "v2.1.7", Some("v2.1.7"), "v2.1.7", off),
+        ("v2.0.1", "v2.0.1", Some("v2.1.7"), "v2.0.1", off),
+    ] {
+        for pair in PAIRS {
+            let case = format!("runs {runs}, file {file}, --tag {tag:?}, {pair:?}");
+            let u = asked_for(&naming(file, pair), (runs, newest, env), tag).await;
+            refuses_the_pair(&u, "v2.1.7", &case);
+        }
+    }
+}
+
+/// The client files are gone from the host and the settings still name
+/// them: the way back says to take the settings out, not to bring the files
+/// back.
+#[tokio::test]
+async fn a_way_back_whose_client_files_are_gone_says_to_take_the_settings_out() {
+    for (file, tag) in [("v2.2.0", Some("v2.1.7")), ("v2.1.7", None)] {
+        let d = naming(file, PAIRS[0]);
+        let a = &d.settings.factories["a"];
+        std::fs::remove_file(a.adapter_client_cert.as_ref().unwrap()).unwrap();
+        std::fs::remove_file(a.adapter_client_key.as_ref().unwrap()).unwrap();
+        let on = upstream_block();
+        let u = asked_for(&d, ("v2.2.0", "v2.2.0", &on), tag).await;
+        refuses_the_pair(
+            &u,
+            "v2.1.7",
+            &format!("no files, file {file}, --tag {tag:?}"),
+        );
+    }
+}
+
+/// The way up keeps its own answers: it is the target that is asked, never
+/// the 2.1 release the factory runs or its file still names. A factory on
+/// the App key is told that no upgrade moves it over
+/// (tehas-app/tehas-industry#2907), and one that holds the four lines goes
+/// through.
+#[tokio::test]
+async fn the_way_up_from_2_1_with_the_pair_named_is_judged_by_its_target() {
+    for to in ["v2.2.0-alpha.1", "v2.2.0"] {
+        let d = naming("v2.1.7", PAIRS[0]);
+        let plain = ("v2.1.7", "v2.1.7", "TEHAS_MAX_CYCLES=3\n");
+        let u = asked_for(&d, plain, Some(to)).await;
+        assert_eq!(u.code, 78, "{to}: {}", u.e);
+        assert!(
+            u.e.contains("does not move a running factory to the gateway"),
+            "{to}: {}",
+            u.e
+        );
+        nothing_was_touched(&u);
+
+        let d = naming("v2.1.7", PAIRS[0]);
+        let on = upstream_block();
+        let u = asked_for(&d, ("v2.1.7", "v2.1.7", &on), Some(to)).await;
+        assert_eq!(u.code, 0, "{to}: {}", u.e);
+    }
 }
 
 /// The mirror of [`an_upgrade_from_two_point_zero_with_no_pair_keeps_the_app_key`]

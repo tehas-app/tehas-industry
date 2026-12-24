@@ -121,6 +121,11 @@ impl Shown {
         shown
     }
 
+    /// The settings folder, where there is one.
+    pub(crate) fn root(&self) -> Option<PathBuf> {
+        self.root.clone()
+    }
+
     /// What `repo` is to a row of the workshop, by one reading of the
     /// settings as they stand: one of the projects, a repository the
     /// factories of the workshop name for the chat's verbs, or neither. A

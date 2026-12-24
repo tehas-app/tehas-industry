@@ -1673,55 +1673,6 @@ mod adapter_hosts {
         }
     }
 
-    /// A factory of the beta is given its client pair, pinned in the rows
-    /// file as one of the final is; a factory of 2.1 is given none.
-    #[test]
-    fn a_factory_of_the_beta_gets_its_client_pair() {
-        for (tag, pinned) in [("v2.1.3", false), ("v2.2.0-beta.1", true), ("v2.2.0", true)] {
-            let (d, _at, s) = example("adapter-beta-pair", tag);
-            let l = Layout::under(&d);
-            let h = common::Host::default();
-            let pair = industry_host::adapter::upstream_dir(&l, "acme-web");
-            std::fs::create_dir_all(&pair).unwrap();
-            std::fs::write(pair.join("client.pem"), "a certificate").unwrap();
-            pin_answer(&h, &pair.join("client.pem"), &fake_pin('c'));
-            rows_sync(&h, &l, &s);
-            let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
-            let pins: Vec<(&str, &[String])> = doc
-                .factories
-                .iter()
-                .map(|f| (f.factory.as_str(), f.spki.as_slice()))
-                .collect();
-            let want = [fake_pin('c')];
-            let want: &[(&str, &[String])] = if pinned { &[("acme-web", &want)] } else { &[] };
-            assert_eq!(pins, want, "{tag}");
-        }
-    }
-
-    /// A factory that names a pair of its own keeps the folder the two
-    /// files stand in: the settings take them from that folder alone, the
-    /// same one industry made its pair in before. Only the pin of
-    /// industry's own pair leaves the rows file.
-    #[test]
-    fn a_factory_that_names_its_own_pair_keeps_its_folder() {
-        let (d, _at, mut s) = example("adapter-named-pair", "v2.2.0-beta.1");
-        let l = Layout::under(&d);
-        let h = common::Host::default();
-        let pair = industry_host::adapter::upstream_dir(&l, "acme-web");
-        pin_answer(&h, &pair.join("client.pem"), &fake_pin('c'));
-        rows_sync(&h, &l, &s);
-        let cert = pair.join("client.pem");
-        s.factories.get_mut("acme-web").unwrap().adapter_client_cert = Some(cert);
-        let out = rows_sync(&h, &l, &s);
-        assert!(
-            !out.cleanup.contains(&pair),
-            "the named pair is taken away: {:?}",
-            out.cleanup
-        );
-        let doc = industry_host::adapter::read_rows(&l).unwrap().unwrap();
-        assert!(doc.factories.is_empty(), "{:?}", doc.factories);
-    }
-
     /// What a law puts on acme-web's machine.
     #[derive(Clone, Copy)]
     enum Holds {

@@ -9,9 +9,9 @@ use super::board_laws::{board_body, persisted_target, released_text};
 use super::mint_laws::{
     CLIENT_ID, CLIENT_SECRET, GOOD_SIGNIN_V2, Goes, MINTED, SETTINGS_REPO, USER_TOKEN, adapter_v2,
     add_factory, code_host_root, forwarded, github, have_read, holds_no_secret, industry_toml,
-    mints, of_repo, of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, show,
-    signin_v2, start_shipped_as, start_shipped_reading, start_shipped_saying, start_shipped_shown,
-    start_signing_at, webflow,
+    mints, of_repo, of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted,
+    shipped_settings, show, signin_v2, start_shipped_as, start_shipped_reading,
+    start_shipped_saying, start_shipped_shown, start_signing_at, webflow,
 };
 use super::*;
 use port_site::entry::SHIPPED_LIST;
@@ -39,7 +39,11 @@ pub(super) fn place(run: &Running, rows: &[Placed]) {
     let file = serde_json::json!({"api": 1, "rows": rows, "factories": []});
     std::fs::write(run.dir.join("rows.json"), file.to_string()).unwrap();
     run.live.refresh();
-    assert_eq!(run.live.said(), None, "the rows file reads");
+    // A law may leave the settings broken: that is said, and is no word of
+    // the rows file.
+    let said = run.live.said();
+    let rows = said.filter(|why| !why.starts_with("the factories' pins stay"));
+    assert_eq!(rows, None, "the rows file reads");
 }
 
 /// A fake supplier and a listener of the shipped entry before it, with the
@@ -1056,4 +1060,478 @@ fn what_the_writer_takes_the_gateway_takes() {
         assert!(good.contains(from), "{from}");
         assert!(read(&good.replace(from, to)).is_err(), "{}", case["why"]);
     }
+}
+
+/// A gateway that runs, on a settings folder of its own whose acme-web the
+/// laws give other pins, and the rows file root writes after each pull.
+pub(super) struct Pulled {
+    pub(super) dir: testing::TestDir,
+    live: Arc<LivePins>,
+    /// The listener, for a law that connects to it.
+    ready: Option<Ready>,
+}
+
+impl Pulled {
+    pub(super) fn new(pins: &[[u8; 32]]) -> Pulled {
+        let dir = testing::TestDir::new("gateway-pulled-pins");
+        let at = dir.join("settings");
+        shipped_settings(&at);
+        add_factory(&at, "beta-web", "beta/web");
+        settle(&at, pins, None);
+        std::fs::create_dir(dir.join("adapter")).unwrap();
+        let ready = ready_at(&dir);
+        let live = Arc::clone(&ready.live);
+        live.refresh();
+        Pulled {
+            dir,
+            live,
+            ready: Some(ready),
+        }
+    }
+
+    /// The listener served, at the address it answers.
+    async fn serve(&mut self) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(self.ready.take().unwrap(), listener));
+        addr
+    }
+
+    pub(super) fn settings(&self) -> PathBuf {
+        self.dir.join("settings")
+    }
+
+    fn rows(&self) -> PathBuf {
+        self.dir.join("adapter/rows.json")
+    }
+
+    /// The rows file's folder with `mode`: with none, nobody but root may
+    /// look into it.
+    fn folder(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(self.dir.join("adapter"), mode).unwrap();
+    }
+
+    /// One pull: the settings change, and root writes the rows file anew.
+    fn pull(&self, pins: &[[u8; 32]]) {
+        settle(&self.settings(), pins, None);
+        self.rows_anew();
+    }
+
+    /// The rows file as root's writer leaves it: another file each time,
+    /// also where its text is the same.
+    fn rows_anew(&self) {
+        self.rows_written();
+        self.live.refresh();
+    }
+
+    /// As [`Pulled::rows_anew`], with nobody who looks at it.
+    pub(super) fn rows_written(&self) {
+        let beside = self.dir.join("rows.json.new");
+        write_rows(&beside, &[("c", "0000beef", "acme/other")], &[]);
+        std::fs::rename(&beside, self.rows()).unwrap();
+    }
+
+    /// Git's lock on the checkout, as a run that goes on now holds it.
+    fn lock(&self) -> (PathBuf, std::fs::File) {
+        let git = self.settings().join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let lock = git.join("index.lock");
+        let held = std::fs::File::create(&lock).unwrap();
+        (lock, held)
+    }
+
+    /// Whether `pin` stands once the pause of a read that did not go well is
+    /// over and the next look came.
+    fn after_the_pause(&self, pin: &[u8; 32]) -> bool {
+        self.live.wait();
+        self.live.refresh();
+        self.live.stands(pin)
+    }
+}
+
+/// The listener of the settings and the rows file that a [`Pulled`] has in
+/// `dir`.
+pub(super) fn ready_at(dir: &Path) -> Ready {
+    let at = dir.join("settings");
+    let s = settings::load(&at).unwrap_or_else(|p| panic!("{:?}", p.0));
+    let setup = Setup {
+        cert: fixture("server.pem"),
+        key: fixture("server.key"),
+        rows: Some(dir.join("adapter/rows.json")),
+        ..Setup::of(&s, |_| None).unwrap()
+    };
+    let setup = setup.with_settings(&s, &at, None);
+    setup.ready(&dir.join("records.jsonl")).unwrap()
+}
+
+/// The settings at `at` with `pins` as acme-web's, or with none named, and
+/// with `origins` as its `adapter_origins`, where it has any.
+pub(super) fn settle(at: &Path, pins: &[[u8; 32]], origins: Option<&BTreeMap<String, bool>>) {
+    settle_of(at, "acme-web", pins, origins);
+}
+
+/// As [`settle`], for the factory `name`.
+fn settle_of(at: &Path, name: &str, pins: &[[u8; 32]], origins: Option<&BTreeMap<String, bool>>) {
+    let at = at.join(settings::factory_file(name));
+    let text = std::fs::read_to_string(&at).unwrap();
+    let kept = text
+        .lines()
+        .filter(|l| !l.starts_with("adapter_spki") && !l.starts_with("adapter_origins"));
+    let mut lines: Vec<String> = kept.map(str::to_owned).collect();
+    if !pins.is_empty() {
+        let hex = |p: &[u8; 32]| p.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let pins: Vec<String> = pins.iter().map(hex).collect();
+        lines.insert(0, format!("adapter_spki = {pins:?}"));
+    }
+    if let Some(origins) = origins {
+        let one = |(host, credential): (&String, &bool)| {
+            format!("{{ origin = \"https://{host}\", credential = {credential} }}")
+        };
+        let all: Vec<String> = origins.iter().map(one).collect();
+        lines.insert(0, format!("adapter_origins = [{}]", all.join(", ")));
+    }
+    std::fs::write(&at, lines.join("\n")).unwrap();
+}
+
+const NOW: [u8; 32] = [0x41; 32];
+const NEXT: [u8; 32] = [0x42; 32];
+
+/// The settings give the factories' pins while the gateway runs: after a
+/// pull, one that is out of them is served no more, and one that came in is.
+#[test]
+fn a_pull_changes_the_factories_pins_with_no_restart() {
+    let run = Pulled::new(&[NOW]);
+    assert!(run.live.admits(&NOW) && !run.live.admits(&NEXT));
+    run.pull(&[NOW, NEXT]);
+    assert!(run.live.admits(&NOW) && run.live.admits(&NEXT), "both");
+    run.pull(&[NEXT]);
+    assert!(!run.live.admits(&NOW), "the pin that went is served still");
+    assert!(run.live.admits(&NEXT));
+    run.pull(&[]);
+    assert!(!run.live.admits(&NEXT), "no pin is named any more");
+    assert!(run.live.stands(&pin_of("c")), "the rows stand all along");
+}
+
+/// Settings that do not load, and settings that git's lock says are between
+/// two states, change no pin, and the log says why once: the pins stay as the
+/// last good read gave them, and the rows are taken all the same. They are
+/// read again after a pause with no other word of a pull.
+#[test]
+fn settings_that_cannot_be_read_keep_the_factories_pins_and_are_read_again() {
+    for (broken, says) in [(true, "do not load"), (false, "a git run changes them now")] {
+        let run = Pulled::new(&[NOW]);
+        let toml = industry_toml(&run.settings());
+        let good = std::fs::read_to_string(&toml).unwrap();
+        settle(&run.settings(), &[NEXT], None);
+        let lock = if broken {
+            std::fs::write(&toml, "no settings").unwrap();
+            None
+        } else {
+            Some(run.lock().0)
+        };
+        run.rows_anew();
+        assert!(run.live.admits(&NOW) && !run.live.admits(&NEXT), "{says}");
+        assert!(run.live.stands(&pin_of("c")), "{says}: the rows are taken");
+        let said = run.live.said().expect("the reason is said");
+        assert!(said.contains(says), "{said}");
+        assert!(run.after_the_pause(&NOW), "{says}: still");
+        assert_eq!(run.live.log(), [said], "said once");
+        std::fs::write(&toml, &good).unwrap();
+        lock.iter().for_each(|l| std::fs::remove_file(l).unwrap());
+        run.live.refresh();
+        assert!(run.live.stands(&NOW), "{says}: the pause is not over");
+        assert!(!run.after_the_pause(&NOW), "{says}: read again");
+        assert!(run.live.stands(&NEXT));
+        assert_eq!(run.live.said(), None);
+        let log = run.live.log();
+        assert_eq!(log.len(), 2, "{log:#?}");
+        assert!(log[1].contains("were read"), "{log:#?}");
+    }
+}
+
+/// A lock that a git run left behind holds no pin: once it is older than any
+/// run, the settings beside it are read.
+#[test]
+fn a_lock_left_behind_does_not_keep_the_pins() {
+    let run = Pulled::new(&[NOW]);
+    let (_, held) = run.lock();
+    settle(&run.settings(), &[], None);
+    run.rows_anew();
+    assert!(run.after_the_pause(&NOW), "a run goes on");
+    let old = std::time::SystemTime::now() - Duration::from_secs(120);
+    held.set_modified(old).unwrap();
+    assert!(!run.after_the_pause(&NOW));
+    assert_eq!(run.live.said(), None);
+}
+
+/// A pull counts though nothing connects before the settings break: the
+/// listener looks at the rows file by itself, again and again.
+#[tokio::test]
+async fn a_pull_counts_with_no_connection_before_the_next_one() {
+    let mut run = Pulled::new(&[pin_of("a")]);
+    let addr = run.serve().await;
+    // The first pull may be what the first look sees; the second is not.
+    for pins in [vec![pin_of("a"), NEXT], vec![]] {
+        settle(&run.settings(), &pins, None);
+        run.rows_written();
+        for _ in 0..150 {
+            if run.live.stands(&NEXT) != pins.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(run.live.stands(&pin_of("a")), !pins.is_empty());
+    }
+    std::fs::write(industry_toml(&run.settings()), "no settings").unwrap();
+    let as_a = || client(&[&version::TLS13], Some("a"), ALPN_H1);
+    refused_in_handshake(&send(addr, as_a(), GOOD).await);
+    run.rows_written();
+    refused_in_handshake(&send(addr, as_a(), GOOD).await);
+}
+
+/// Settings that name a pin a row has: the rows stay as they were, and the
+/// pin stays the row's. The factories' other pins go as the settings have
+/// them: one that is out of them is served no more, one that is another
+/// factory's now is served as that one, and one that is new waits.
+#[test]
+fn a_pin_out_of_the_settings_goes_also_where_the_rows_are_refused() {
+    let (row, moved) = (pin_of("c"), [0x43; 32]);
+    let run = Pulled::new(&[NOW, moved]);
+    run.rows_anew();
+    let of_row = run.live.bound(&row).unwrap();
+    assert!(of_row.row);
+    settle(&run.settings(), &[row], None);
+    settle_of(&run.settings(), "beta-web", &[moved, NEXT], None);
+    run.rows_anew();
+    let said = run.live.said().expect("the refusal is said");
+    assert!(said.contains("while the settings give it too"), "{said}");
+    assert!(said.contains("a new pin of the settings waits"), "{said}");
+    assert!(!run.live.stands(&NOW), "the pin is out of the settings");
+    assert_eq!(run.live.bound(&row), Some(of_row.clone()), "the row's");
+    assert_eq!(run.live.bound(&moved).unwrap().factory, "beta-web");
+    assert!(!run.live.stands(&NEXT), "a new pin waits for the rows");
+    // The row's pin leaves the settings again: it is the row's all along,
+    // also while the rows file does not read.
+    settle(&run.settings(), &[], None);
+    std::fs::write(run.rows(), "no rows").unwrap();
+    run.live.refresh();
+    let said = run.live.said().expect("the refusal is said");
+    assert!(said.contains("does not read"), "{said}");
+    assert_eq!(run.live.bound(&row), Some(of_row.clone()));
+    run.rows_written();
+    assert!(run.after_the_pause(&NEXT));
+    assert_eq!(run.live.bound(&row), Some(of_row));
+    assert_eq!(run.live.said(), None);
+}
+
+/// Connections do not have settings read that were just read: where the
+/// settings do not load, and where the rows are refused, one read serves all
+/// that come before the pause is over.
+#[test]
+fn many_looks_in_a_broken_state_read_the_settings_once() {
+    for broken in [true, false] {
+        let run = Pulled::new(&[NOW]);
+        if broken {
+            std::fs::write(industry_toml(&run.settings()), "no settings").unwrap();
+        } else {
+            settle(&run.settings(), &[pin_of("c")], None);
+        }
+        let before = run.live.reads();
+        run.rows_written();
+        for _ in 0..40 {
+            run.live.refresh();
+            assert!(!run.live.admits(&NEXT));
+        }
+        assert_eq!(run.live.reads(), before + 1, "broken: {broken}");
+        run.live.wait();
+        for _ in 0..40 {
+            run.live.refresh();
+        }
+        assert_eq!(run.live.reads(), before + 2, "broken: {broken}");
+    }
+}
+
+/// As above, with looks that come while the read is still under way: the
+/// pause begins before the read, so they read nothing.
+#[test]
+fn looks_at_the_same_time_read_broken_settings_once() {
+    let run = Pulled::new(&[NOW]);
+    std::fs::write(industry_toml(&run.settings()), "no settings").unwrap();
+    run.rows_anew();
+    run.live.wait();
+    let before = run.live.reads();
+    let (resume, slow) = held_read(&run, &run.settings());
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| run.live.refresh());
+        }
+    });
+    let during = run.live.reads();
+    resume.send(()).unwrap();
+    slow.join().unwrap();
+    assert_eq!(during, before + 1);
+    assert_eq!(run.live.reads(), before + 1);
+}
+
+/// Keys that nobody pinned have the rows read, and that stops no read of
+/// the settings that is under way: the pin that went out of them goes.
+#[test]
+fn an_unknown_key_does_not_stop_a_read_of_the_settings() {
+    let run = Pulled::new(&[NOW]);
+    let (lock, _) = run.lock();
+    settle(&run.settings(), &[], None);
+    run.rows_anew();
+    assert!(run.live.stands(&NOW), "git holds the settings");
+    std::fs::remove_file(lock).unwrap();
+    run.live.wait();
+    let (resume, slow) = held_read(&run, &run.settings());
+    assert!(!run.live.admits(&NEXT));
+    resume.send(()).unwrap();
+    slow.join().unwrap();
+    assert!(!run.live.stands(&NOW));
+    assert_eq!(run.live.said(), None);
+}
+
+/// A rows file in a folder that the gateway may not enter is not taken for
+/// one that is gone. The rows stay as they were, a pin that left the
+/// settings goes, and nothing that was refused before is let in. The log
+/// says it once, and once more when it is over.
+#[test]
+fn rows_that_cannot_be_looked_at_stay_and_let_nothing_new_in() {
+    let run = Pulled::new(&[NOW]);
+    run.rows_anew();
+    run.rows_written();
+    run.folder(0o000);
+    settle(&run.settings(), &[NEXT], None);
+    run.live.refresh();
+    for _ in 0..3 {
+        assert!(run.live.stands(&pin_of("c")), "the row stays");
+        assert!(!run.live.admits(&NOW), "the pin is out of the settings");
+        assert!(!run.live.admits(&NEXT), "a new pin waits");
+        assert!(!run.live.admits(&pin_of("d")), "a key nobody pinned");
+        run.live.wait();
+        run.live.refresh();
+    }
+    let log = run.live.log();
+    assert_eq!(log.len(), 1, "{log:#?}");
+    for part in ["cannot be looked at", "ermission denied", "waits until"] {
+        assert!(log[0].contains(part), "{log:#?}");
+    }
+    run.folder(0o755);
+    assert!(run.after_the_pause(&NEXT) && run.live.stands(&pin_of("c")));
+    assert!(!run.live.admits(&NOW) && !run.live.admits(&pin_of("d")));
+    assert_eq!(run.live.log().len(), 2);
+    assert_eq!(run.live.said(), None);
+}
+
+/// The look itself tells the two apart: where no rows file stood and its
+/// folder is closed then, that is a change, and the settings are read.
+#[test]
+fn a_folder_that_closes_is_no_missing_rows_file() {
+    let run = Pulled::new(&[NOW]);
+    assert_eq!(run.live.said(), None, "no file is no fault");
+    settle(&run.settings(), &[NEXT], None);
+    run.live.refresh();
+    assert!(run.live.stands(&NOW), "no word of a pull");
+    run.folder(0o000);
+    run.live.refresh();
+    run.folder(0o755);
+    let said = run.live.said().expect("the reason is said");
+    assert!(said.contains("cannot be looked at"), "{said}");
+    assert!(!run.live.stands(&NOW) && !run.live.stands(&NEXT));
+}
+
+/// A read of `run`'s pins on a thread of its own, held after it read `path`:
+/// the word that lets it go, and the thread.
+fn held_read(
+    run: &Pulled,
+    path: &Path,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (entered, resume) = tls::plant_read_pause(path);
+    let live = Arc::clone(&run.live);
+    let slow = std::thread::spawn(move || live.refresh());
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the read reached its pause");
+    (resume, slow)
+}
+
+/// Settings whose files move while they are loaded are not taken: the read
+/// is made again after the pause, and gives what stands then.
+#[test]
+fn settings_that_move_while_they_are_loaded_are_read_again() {
+    let run = Pulled::new(&[NOW]);
+    run.rows_written();
+    let (resume, slow) = held_read(&run, &run.settings());
+    settle(&run.settings(), &[NEXT], None);
+    resume.send(()).unwrap();
+    slow.join().unwrap();
+    assert!(!run.after_the_pause(&NOW) && run.live.stands(&NEXT));
+}
+
+/// A pull that lands while the rows are read has the settings read again
+/// with them.
+#[test]
+fn a_pull_during_a_read_has_the_settings_read_again() {
+    let run = Pulled::new(&[NOW]);
+    run.rows_written();
+    let (resume, slow) = held_read(&run, &run.rows());
+    settle(&run.settings(), &[NEXT], None);
+    run.rows_written();
+    resume.send(()).unwrap();
+    slow.join().unwrap();
+    assert!(!run.live.stands(&NOW) && run.live.stands(&NEXT));
+}
+
+/// A read that did not get the settings and ends last undoes nothing of a
+/// good one that came between.
+#[test]
+fn a_failed_read_that_ends_last_leaves_the_good_one() {
+    let run = Pulled::new(&[NOW]);
+    let toml = industry_toml(&run.settings());
+    let good = std::fs::read_to_string(&toml).unwrap();
+    settle(&run.settings(), &[NEXT], None);
+    std::fs::write(&toml, "no settings").unwrap();
+    run.rows_written();
+    let (resume, slow) = held_read(&run, &run.settings());
+    std::fs::write(&toml, good).unwrap();
+    run.live.refresh();
+    assert!(!run.live.stands(&NOW) && run.live.stands(&NEXT));
+    resume.send(()).unwrap();
+    slow.join().unwrap();
+    assert!(!run.live.stands(&NOW) && run.live.stands(&NEXT));
+    assert_eq!(run.live.said(), None);
+}
+
+/// A connection whose pin becomes another factory's before its request comes
+/// is ended with no answer: it is neither the one nor the other.
+#[tokio::test]
+async fn a_pin_that_becomes_another_factorys_ends_the_connection() {
+    let mut run = Pulled::new(&[pin_of("a")]);
+    let records = run.ready.as_ref().unwrap().records.clone();
+    let addr = run.serve().await;
+    let mut tls = connect_with(addr, "a").await;
+    settle(&run.settings(), &[], None);
+    settle_of(&run.settings(), "beta-web", &[pin_of("a")], None);
+    run.rows_written();
+    tls.write_all(GOOD.as_bytes()).await.unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(5)).await;
+    assert!(!got.contains("HTTP/"), "an answer came: {got:.200}");
+    assert!(closed, "the connection stayed open");
+    assert_eq!(run.live.bound(&pin_of("a")).unwrap().factory, "beta-web");
+    let text = std::fs::read_to_string(&records).unwrap_or_default();
+    assert_eq!(text, "", "a line was written");
+}
+
+/// A key nobody pinned has the rows read again, never the settings: a
+/// stranger's connection is no pull.
+#[test]
+fn a_strangers_key_has_no_settings_read() {
+    let run = Pulled::new(&[NOW]);
+    run.rows_anew();
+    settle(&run.settings(), &[NEXT], None);
+    assert!(!run.live.admits(&NEXT), "no pull came yet");
+    assert!(run.live.admits(&NOW));
 }

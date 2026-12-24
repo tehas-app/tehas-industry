@@ -161,6 +161,17 @@ pub(crate) fn tehas_script(home: &str, args: &str) -> String {
     script_of(home, "tehas/current", args)
 }
 
+/// What a person runs to stop the machine of the factory `name` by hand,
+/// where industry's own stop cannot tell whether a cycle runs.
+pub(crate) fn stop_by_hand(name: &str) -> String {
+    format!("sudo incus stop {name}")
+}
+
+/// The installed command itself, in the factory user's `home`.
+pub(crate) fn installed_tehas(home: &str) -> String {
+    format!("{home}/tehas/bin/tehas")
+}
+
 /// [`tehas_script`] with the installed command, `~/tehas/bin/tehas`, which a
 /// factory from a checkout has too: only a release has `~/tehas/current`.
 pub(crate) fn installed_tehas_script(home: &str, args: &str) -> String {
@@ -172,17 +183,17 @@ fn script_of(home: &str, tree: &str, args: &str) -> String {
     format!(". {home}/tehas/env.sh; exec {home}/{tree}/bin/tehas {args}")
 }
 
-/// Whether `reason`, the failure of a factory command run through
-/// [`Incus`], is `runuser`'s own refusal of a program that is not in the
-/// factory user's home: the backend runs `<home>/tehas/bin/tehas` through
+/// The factory's user, when `reason`, the failure of a factory command run
+/// through [`Incus`], is `runuser`'s own refusal of a program that is not in
+/// that user's home: the backend runs `<home>/tehas/bin/tehas` through
 /// `runuser`, which says it failed to execute that path, that no such file
 /// is there, and exits 1. Any other exit or words, a program that is there
 /// and fails among them, is not this shape.
-pub(crate) fn no_program(reason: &str) -> bool {
+pub(crate) fn no_program(reason: &str) -> Option<&str> {
     reason
         .strip_prefix("exit 1: runuser: failed to execute /home/")
         .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
-        .is_some_and(|user| !user.is_empty() && !user.contains(['/', ' ']))
+        .filter(|user| !user.is_empty() && !user.contains(['/', ' ']))
 }
 
 /// The system part of the `PATH` a factory command run by industry gets,

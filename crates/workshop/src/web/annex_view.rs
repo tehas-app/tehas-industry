@@ -121,6 +121,25 @@ const NOT_KEPT: &str = "no-store";
 /// reason in the workshop's log, and never read whole.
 const LARGEST: u64 = 16 * 1024 * 1024;
 
+/// The most answers of the view sites under way at once, far under the
+/// workshop's connections ([`net::WORKSHOP_MOST`]), so the pages and the
+/// sign-in always have the rest. A file that fits in the system's buffers is
+/// under way for a moment only, however slowly it is read.
+pub(crate) const UNDER_WAY: usize = 64;
+
+/// A file's bytes with their place among [`UNDER_WAY`], which is free again
+/// when the last of them is written or the connection has ended.
+struct Placed(
+    Vec<u8>,
+    #[expect(dead_code, reason = "held, not read")] Option<OwnedSemaphorePermit>,
+);
+
+impl AsRef<[u8]> for Placed {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// The annexes whose view files this workshop serves: those of the
 /// registry the settings register with a release and turn on for at least
 /// one factory, read when the workshop starts. One off or removed is not
@@ -347,12 +366,14 @@ const SEC_FETCH_MODE: &str = "sec-fetch-mode";
 
 /// The answer to `ask` of the view site of `annex`, whose copy and set
 /// are in `views` when this workshop serves it, with the tag the settings
-/// clone pins it at now.
+/// clone pins it at now. A file's bytes hold `place`,
+/// None where the workshop itself asks.
 pub(crate) fn answer(
     views: Option<(&Path, &str)>,
     annex: &str,
     ask: &Ask,
     ancestors: &[String],
+    place: Option<OwnedSemaphorePermit>,
 ) -> Response<Out> {
     match serve(views, annex, ask) {
         Some(Served::Moved(to)) => {
@@ -375,7 +396,11 @@ pub(crate) fn answer(
             kept,
             modules,
         }) => {
-            let mut r = full(StatusCode::OK, kind, bytes);
+            let mut r = full(
+                StatusCode::OK,
+                kind,
+                Bytes::from_owner(Placed(bytes, place)),
+            );
             if let Ok(p) = HeaderValue::from_str(&policy(ancestors, modules)) {
                 r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, p);
             }
@@ -701,6 +726,7 @@ mod tests {
             ANNEX,
             ask,
             &ancestors(),
+            None,
         )
     }
 
@@ -1308,6 +1334,7 @@ mod tests {
                 ANNEX,
                 &Ask::get("/plugin/room/dist/main.js"),
                 &ancestors(),
+                None,
             )
         };
         refused(serve(&pins), "the bytes read pin v1.2.0").await;
@@ -1808,6 +1835,132 @@ mod tests {
             assert!(r.headers().get(header::SET_COOKIE).is_none());
             assert!(r.headers().get(header::VARY).is_none());
             assert_eq!(body(r).await, SCRIPT);
+        }
+    }
+
+    /// A workshop served on loopback, whose view site has [`BIN`] of `size`
+    /// bytes.
+    async fn workshop(d: &Path, size: usize) -> std::net::SocketAddr {
+        let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.view_lists_dir(d.to_path_buf());
+        app.annex_views_in(d.join("views"));
+        let copy = copy_in(&d.join("views"));
+        std::fs::write(copy.join(&BIN[1..]), vec![b'x'; size]).unwrap();
+        vouch(&copy);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        app.sign_in_via("client".to_owned());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(app.serve(listener));
+        at
+    }
+
+    const BIN: &str = "/plugin/room/dist/view/wasm/main.wasm";
+
+    /// A caller that asked `at` for `path` of `host`, and the start of what
+    /// it read: the answer is under way.
+    async fn asked(
+        at: std::net::SocketAddr,
+        host: &str,
+        path: &str,
+    ) -> (tokio::net::TcpStream, Vec<u8>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(at).await.unwrap();
+        let head = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\n\r\n");
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut start = vec![0; 12];
+        s.read_exact(&mut start).await.unwrap();
+        (s, start)
+    }
+
+    /// All of an answer, read 16 KiB at a time with a pause after each.
+    async fn slowly((mut s, mut got): (tokio::net::TcpStream, Vec<u8>)) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0; 16 << 10];
+        loop {
+            let n = s.read(&mut buf).await.unwrap();
+            if n == 0 {
+                return String::from_utf8(got).unwrap();
+            }
+            got.extend(&buf[..n]);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// With as many large files under way as there may be, the next is a
+    /// 503, and the pages, the sign-in and the health go on. Each that ends
+    /// makes room.
+    #[tokio::test]
+    async fn view_files_under_way_leave_the_rest_of_the_workshop_its_places() {
+        let d = testing::TestDir::new("workshop-annex-view-under-way");
+        let at = workshop(d.path(), 8 << 20).await;
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut held = Vec::new();
+        for n in 0..UNDER_WAY {
+            let (s, start) = asked(at, &host, BIN).await;
+            assert_eq!(start, b"HTTP/1.1 200", "{n}");
+            held.push(s);
+        }
+        let past = slowly(asked(at, &host, BIN).await).await;
+        assert!(past.starts_with("HTTP/1.1 503 "), "{past}");
+        assert!(past.contains("\r\nretry-after: 5\r\n"), "{past}");
+        assert!(!past.contains("access-control-allow-origin"), "{past}");
+        for (path, status) in [("/", "200"), ("/auth/signin", "303"), ("/health", "200")] {
+            let got = slowly(asked(at, "industry.tehas", path).await).await;
+            assert!(
+                got.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{path}: {got}"
+            );
+        }
+        held.pop();
+        for _ in 0..500 {
+            if asked(at, &host, BIN).await.1 == b"HTTP/1.1 200" {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the place of a caller that went is not free");
+    }
+
+    /// Two people open a view of 46 files at the same time, the largest size
+    /// of a view's file today for each, and read slowly.
+    #[tokio::test]
+    async fn ordinary_views_read_slowly_hold_no_place() {
+        let d = testing::TestDir::new("workshop-annex-view-page-loads");
+        let at = workshop(d.path(), 124 << 10).await;
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut all = Vec::new();
+        for _ in 0..2 * 46 {
+            all.push(asked(at, &host, BIN).await);
+        }
+        for one in all {
+            let got = slowly(one).await;
+            assert!(got.starts_with("HTTP/1.1 200 "), "{}", &got[..200]);
+            assert!(got.len() > 124 << 10, "{}", got.len());
+        }
+    }
+
+    /// The files of a view that nobody reads hold no place of the web server:
+    /// more callers than it has places, and the health answers.
+    #[tokio::test]
+    async fn view_files_nobody_reads_hold_no_place() {
+        let d = testing::TestDir::new("workshop-annex-view-unread");
+        let at = workshop(d.path(), 124 << 10).await;
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let mut unread = Vec::new();
+        for n in 0..net::WORKSHOP_MOST + 16 {
+            let (s, start) = asked(at, &host, BIN).await;
+            assert_eq!(start, b"HTTP/1.1 200", "{n}");
+            unread.push(s);
+            if n % 20 == 0 || n >= net::WORKSHOP_MOST {
+                let health = asked(at, "industry.tehas", "/health").await.1;
+                assert_eq!(health, b"HTTP/1.1 200", "{n}");
+            }
         }
     }
 }

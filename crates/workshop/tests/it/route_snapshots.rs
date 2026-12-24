@@ -483,7 +483,7 @@ fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
 
 /// `origin`'s frame session: the code from `/auth/frame`, then its take.
 /// `header` names the program's key header: `x-industry-annex-key`.
-async fn frame_session(
+pub(crate) async fn frame_session(
     addr: SocketAddr,
     cookie: &str,
     origin: &str,

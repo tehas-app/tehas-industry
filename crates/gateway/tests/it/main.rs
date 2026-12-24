@@ -5,6 +5,7 @@
 mod binary;
 mod config;
 mod gaps_lock;
+mod limits;
 mod live;
 mod proxy;
 mod routes;

@@ -18,6 +18,7 @@ mod plugin_command;
 mod refused_command;
 mod root_loads;
 mod secrets_dir;
+mod settings_pull;
 mod status;
 mod status_view_command;
 mod supported;

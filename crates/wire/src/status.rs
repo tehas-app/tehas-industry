@@ -504,6 +504,13 @@ pub struct Pool {
     pub factories: Vec<Factory>,
 }
 
+impl Pool {
+    /// The cycles its factories run, added up.
+    pub fn running(&self) -> u64 {
+        self.factories.iter().map(|f| u64::from(f.running)).sum()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Factory {
     pub name: String,

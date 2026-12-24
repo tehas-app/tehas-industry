@@ -536,6 +536,24 @@ async fn a_press_is_for_who_may_make_it() {
     assert_eq!(r.all(), before);
 }
 
+/// A press on the milestones needs the right to read the repository, though
+/// its answer shows nothing of it.
+#[tokio::test]
+async fn a_press_on_the_milestones_is_for_who_may_read_the_repository() {
+    let mut persons = None;
+    let r = rig_on(false, |site| {
+        let site = PersonSite::new(Arc::new(site));
+        persons.insert(site).site()
+    })
+    .await;
+    persons.unwrap().hide(true);
+    let before = r.all();
+    let (status, v) = r.pressed(PERSON, &press(18)).await;
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(v["title"], workshop_sync::obeya::NOT_A_READER);
+    assert_eq!(r.all(), before);
+}
+
 /// While another window has control the answer names who has it.
 #[tokio::test]
 async fn a_press_from_another_window_names_who_has_control() {
@@ -678,6 +696,280 @@ async fn a_press_is_done_whole_when_its_caller_goes_away() {
     assert_eq!(r.targets(), 3);
 }
 
+/// Two presses on ticket 9: the first is held at the code host while the
+/// second comes.
+struct Behind {
+    r: Arc<Rig>,
+    gate: Opened,
+}
+
+/// Who presses what, and whether the program brings it.
+type By = (&'static str, Value, bool);
+
+impl Behind {
+    async fn new() -> Behind {
+        Behind::and_then(None).await
+    }
+
+    /// The first press is held at a gate of its own where `next` holds those
+    /// after it.
+    async fn and_then(next: Option<Gate>) -> Behind {
+        Behind::with(next, |site| site).await
+    }
+
+    /// The same, with the persons whose rights the test changes.
+    async fn of_persons() -> (Behind, PersonSite) {
+        let mut persons = None;
+        let b = Behind::with(None, |site| persons.insert(PersonSite::new(site)).site()).await;
+        (b, persons.unwrap())
+    }
+
+    async fn with(next: Option<Gate>, on: impl FnOnce(Arc<dyn Site>) -> Arc<dyn Site>) -> Behind {
+        let gate = Opened(Gate::new());
+        let held = gate.0;
+        let apply = Op::Tickets(TicketsOp::Apply);
+        let r = rig_on(false, |site| {
+            let site = Faulty::new(site).on(apply, Fault::Held(held));
+            on(Arc::new(match next {
+                Some(next) => site.times(1).on(apply, Fault::Held(next)),
+                None => site,
+            }))
+        })
+        .await;
+        Behind {
+            r: Arc::new(r),
+            gate,
+        }
+    }
+
+    fn press(&self, (login, body, program): By) -> tokio::task::JoinHandle<Answer> {
+        let r = Arc::clone(&self.r);
+        tokio::spawn(async move {
+            let p = press(20).with(body);
+            match program {
+                true => r.pressed(login, &p).await,
+                false => r.on_the_web(login, &p).await,
+            }
+        })
+    }
+
+    /// `first`, once the code host holds it.
+    async fn held(&self, first: By) -> tokio::task::JoinHandle<Answer> {
+        let first = self.press(first);
+        // A thread of its own: one of the runtime's would hold the test for
+        // ever when nothing arrives.
+        let (tell, there) = tokio::sync::oneshot::channel();
+        let at = self.gate.0;
+        std::thread::spawn(move || {
+            at.arrived();
+            let _ = tell.send(());
+        });
+        tokio::time::timeout(SOON, there).await.unwrap().unwrap();
+        first
+    }
+
+    /// What each is answered when `second` comes behind `first`, which hands
+    /// it the turn as soon as it is done.
+    async fn both(&self, first: By, second: By) -> [Answer; 2] {
+        self.meanwhile(first, second, || {}).await
+    }
+
+    /// The same, when `then` happens while the second waits.
+    async fn meanwhile(&self, first: By, second: By, then: impl FnOnce()) -> [Answer; 2] {
+        let first = self.held(first).await;
+        let second = self.press(second);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!second.is_finished(), "it waits for the first");
+        then();
+        self.gate.0.open();
+        let first = first.await.unwrap();
+        let second = tokio::time::timeout(SOON, second).await;
+        [first, second.expect("the turn is handed on").unwrap()]
+    }
+
+    /// How many notes stand on the ticket, once nothing is on its way.
+    async fn notes(&self) -> usize {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.r.world.wrote().len()
+    }
+}
+
+fn top() -> Value {
+    json!({"kind": "top"})
+}
+
+fn note(text: &str) -> Value {
+    json!({"kind": "log", "text": text, "key": text})
+}
+
+/// The same press of one person right behind the first is done once, by
+/// whichever way each came, and both have its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_sent_twice_is_done_once_by_either_way() {
+    for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
+        let b = Behind::new().await;
+        let [first, second] = b.both((PERSON, top(), one), (PERSON, top(), two)).await;
+        assert_eq!(first.0, 200, "{one} {two}: {first:?}");
+        assert_eq!(first, second, "{one} {two}");
+        assert_eq!(b.notes().await, 1, "{one} {two}");
+    }
+}
+
+/// The same press of another person, or another press of the same, is one of
+/// its own, by whichever way each came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_behind_another_is_its_own_by_either_way() {
+    for (one, two) in [(true, true), (true, false), (false, true)] {
+        for (login, body) in [(READER, note("One.")), (PERSON, note("Two."))] {
+            let b = Behind::new().await;
+            let first = (PERSON, note("One."), one);
+            let got = b.both(first, (login, body, two)).await;
+            assert_eq!(got.each_ref().map(|a| a.0), [200, 200], "{got:?}");
+            assert_eq!(b.notes().await, 2, "{login} {one} {two}");
+            let who: Vec<_> = b.r.world.wrote().into_iter().map(|w| w.by).collect();
+            assert_eq!(who[0] == who[1], login == PERSON, "{who:?}");
+        }
+    }
+}
+
+/// A press of the program whose person signs out while it waits for its turn
+/// is not made, nor is it shown what the same press before it did. The turn
+/// goes on to the next, with that one's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_whose_sign_in_ends_while_it_waits_is_not_made() {
+    for body in [top(), note("One.")] {
+        let b = Behind::new().await;
+        let first = (READER, note("One."), false);
+        let ends = || b.r.w.app.people().end(b.r.handle(PERSON));
+        let got = b.meanwhile(first, (PERSON, body, true), ends).await;
+        assert_eq!((got[0].0, got[1].0), (200, 401), "{got:?}");
+        assert_eq!(kind(&got[1].1), "signed-out");
+        assert_eq!(b.notes().await, 1);
+    }
+    let b = Behind::new().await;
+    let first = b.held((PERSON, top(), false)).await;
+    let mut behind = Vec::new();
+    for program in [true, false] {
+        behind.push(b.press((PERSON, top(), program)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    b.r.w.app.people().end(b.r.handle(PERSON));
+    b.gate.0.open();
+    let first = first.await.unwrap();
+    assert_eq!(first.0, 200, "{first:?}");
+    let third = behind.pop().unwrap().await.unwrap();
+    let (status, v) = behind.pop().unwrap().await.unwrap();
+    assert_eq!((status, kind(&v)), (401, "signed-out"), "{v}");
+    assert_eq!(third, first, "it has the answer");
+    assert_eq!(b.notes().await, 1);
+}
+
+/// Neither is one whose person loses the right to read meanwhile, or whose
+/// token the code host takes no more, or where it does not say: also behind
+/// the same press, which it is shown nothing of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
+    let ends = [
+        (tehas_ports::Outcome::NotFound, 403, "not-a-reader"),
+        (Fault::SignedOut.outcome(), 401, "signed-out"),
+        (Fault::Timeout.outcome(), 503, "unavailable"),
+    ];
+    for (fault, status, says) in ends {
+        for first in [(READER, note("One."), false), (PERSON, top(), false)] {
+            let equal = first.0 == PERSON;
+            let (b, persons) = Behind::of_persons().await;
+            let [_, (got, v)] = b
+                .meanwhile(first, (PERSON, top(), true), || {
+                    persons.facts_fail(Some(fault.clone()));
+                    b.r.w.app.forget_who_may();
+                })
+                .await;
+            // Where the same press was made, it is not said that it was not.
+            let status = if equal && status == 503 { 502 } else { status };
+            assert_eq!(got, status, "{fault:?} {equal}: {v}");
+            if status < 500 {
+                assert_eq!(kind(&v), says, "{fault:?} {equal}: {v}");
+            }
+            assert_eq!(b.notes().await, 1, "{fault:?} {equal}");
+        }
+    }
+}
+
+/// A press that still waits for its turn when its call ends is not made, and
+/// says so. An equal one may be made all the same, so that one is not known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_never_had_its_turn_was_not_done() {
+    for first in [(PERSON, note("One."), false), (PERSON, top(), true)] {
+        let b = Behind::new().await;
+        let equal = first.2;
+        let first = b.held(first).await;
+        b.r.w.app.presses_wait(300);
+        let (status, v) = b.press((PERSON, top(), true)).await.unwrap();
+        let title = v["title"].as_str().unwrap();
+        if equal {
+            assert_eq!(status, 504, "{v}");
+            assert!(title.contains("not known"), "{v}");
+        } else {
+            assert_eq!(status, 503, "{v}");
+            assert!(title.contains("not done"), "{v}");
+        }
+        assert_eq!(b.notes().await, 0);
+        b.gate.0.open();
+        assert_eq!(first.await.unwrap().0, 200);
+        assert_eq!(b.notes().await, 1, "the second is not made later");
+    }
+}
+
+/// A press that waited and has its turn is one under way: when its call ends
+/// then, it is not known, at once, and it is done all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_waited_and_had_its_turn_is_not_known() {
+    let next = Opened(Gate::new());
+    let b = Behind::and_then(Some(next.0)).await;
+    let first = b.held((PERSON, note("One."), false)).await;
+    b.r.w.app.presses_wait(1500);
+    let second = b.press((PERSON, top(), true));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.gate.0.open();
+    assert_eq!(first.await.unwrap().0, 200);
+    let (status, v) = second.await.unwrap();
+    assert_eq!(status, 504, "{v}");
+    assert!(v["title"].as_str().unwrap().contains("not known"), "{v}");
+    assert_eq!(b.notes().await, 1);
+    next.0.open();
+    assert_eq!(b.notes().await, 2);
+}
+
+/// A press whose caller goes away while it waits for its turn is not made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_waits_goes_with_its_caller() {
+    let b = Behind::new().await;
+    let first = b.held((PERSON, note("One."), false)).await;
+    let (mut stream, body) = b.r.begun(&press(20).with(top())).await;
+    stream.write_all(body.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.gate.0.open();
+    assert_eq!(first.await.unwrap().0, 200);
+    assert_eq!(b.notes().await, 1);
+}
+
+/// A press that is too long is told so at once, also behind another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_too_long_does_not_wait_for_its_turn() {
+    let b = Behind::new().await;
+    let first = b.held((PERSON, top(), false)).await;
+    let long = json!({"kind": "hold", "reason": "w".repeat(BODY_MAX)});
+    for program in [true, false] {
+        let told = b.press((PERSON, long.clone(), program));
+        let (status, v) = tokio::time::timeout(SOON, told).await.unwrap().unwrap();
+        assert_eq!(status, 413, "{v}");
+    }
+    b.gate.0.open();
+    assert_eq!(first.await.unwrap().0, 200);
+}
+
 /// `p` as the Interface's own client sends it for the person of `handle`.
 async fn by_the_client(i: &Inside, handle: &str, p: &Press) -> Result<Bytes, PressError> {
     let mut call = Call::none().person(PersonHandle::new(handle));
@@ -754,24 +1046,17 @@ async fn the_pinned_client_keeps_not_done_and_not_known_apart() {
     })
     .await;
     let i = Inside::new(&r.w.socket);
-    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
-    let got = by_the_client(&i, r.handle(PERSON), &hold).await;
-    let Err(PressError::Refused(a)) = got else {
-        panic!("{got:?}");
-    };
-    assert_eq!(a.status(), 503);
-    assert!(a.title().is_some());
-    // The ticket is on top of the queue by now, and its note is not written.
-    let top = press(20).with(json!({"kind": "top"}));
-    let got = by_the_client(&i, r.handle(PERSON), &top).await;
-    let Err(PressError::NotKnown {
-        answer: Some(a), ..
-    }) = got
-    else {
-        panic!("{got:?}");
-    };
-    assert_eq!(a.status(), 502);
-    assert!(a.title().is_some());
+    for body in [
+        json!({"kind": "hold", "reason": "Wait."}),
+        json!({"kind": "top"}),
+    ] {
+        let got = by_the_client(&i, r.handle(PERSON), &press(20).with(body)).await;
+        let Err(PressError::Refused(a)) = got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(a.status(), 503);
+        assert!(a.title().is_some());
+    }
 
     let gate = Opened(Gate::new());
     let held = gate.0;
@@ -834,6 +1119,7 @@ async fn a_failure_before_the_first_write_says_that_nothing_was_done() {
         (press(18), set),
         (hold.clone(), apply),
         (hold, read),
+        (press(20).with(json!({"kind": "top"})), apply),
         (press(20), apply),
         (press(20), read),
     ] {
@@ -847,18 +1133,6 @@ async fn a_failure_before_the_first_write_says_that_nothing_was_done() {
         assert!(!v["title"].as_str().unwrap().is_empty(), "{v}");
         assert_eq!(r.all(), before, "{p:?} {op:?}");
     }
-    // The ticket is on top of the queue, and its note is not written.
-    let r = rig_on(false, |site| {
-        Arc::new(Faulty::new(site).on(apply, Fault::Timeout))
-    })
-    .await;
-    let top = press(20).with(json!({"kind": "top"}));
-    let (status, v) = r.pressed(PERSON, &top).await;
-    assert_eq!(status, 502, "{v}");
-    assert_eq!(
-        r.w.store.order(FACTORY).unwrap().priority,
-        [queue::Pin::Issue(9)]
-    );
     // Who may read the repository cannot be found out.
     let mut persons = None;
     let r = rig_on(false, |site| {

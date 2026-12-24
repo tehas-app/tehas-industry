@@ -431,6 +431,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             annex,
             &super::annex_view::Ask::get(path),
             &[],
+            None,
         )
     };
     let mut said = |line: String| out.refused.push(said_line(annex, &line));
@@ -2983,6 +2984,109 @@ mod vouched_tests {
         assert!(k.say_unvouched(&kept, &[room(450)]).is_empty(), "said once");
         let said = k.say_unvouched(&kept, &[]);
         assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// What the page of a view says of the factory its address names is that
+    /// name, which the bar gives to whoever is signed in: with another name
+    /// it is the same page. A factory that is not known, one with no chat
+    /// and one with no name are the same 404, and with no `factory` the page
+    /// names none.
+    #[tokio::test]
+    async fn the_page_of_a_view_says_the_name_of_its_factory_and_no_more() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct Quiet;
+        impl workshop_sessions::Sink for Quiet {
+            fn input(&self, _: workshop_sessions::Input) {}
+        }
+        let d = testing::TestDir::new("workshop-view-page");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let on = ["acme-open", "acme-shut"].map(str::to_owned);
+        let tabs = on.clone().map(|f| (f, Arc::new(Quiet) as _));
+        let app = App::new(store, broadcast::channel(16).0, tabs.into());
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new("http://obeya.tehas".into(), "key".into())
+                .with_factories(on.clone()),
+        );
+        app.set_known(Known {
+            factories: [&on[..], &["acme-alone".to_owned()]]
+                .concat()
+                .into_iter()
+                .collect(),
+            repos: on
+                .iter()
+                .map(|f| (f.clone(), "acme/kissa".to_owned()))
+                .collect(),
+            endpoints: Vec::new(),
+        });
+        let mut view = queue::View::default();
+        let state = queue::State::CanStart;
+        let title = "kissa".to_owned();
+        view.loose.insert(
+            1,
+            queue::Item {
+                issue: 1,
+                title,
+                state,
+            },
+        );
+        app.synced("acme-shut", view, vec![1]).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(Arc::clone(&app).serve(listener));
+        let stranger = auth::Person::new("mallory".into(), "gho_mallory".into());
+        let id = auth.session_for(stranger, now()).unwrap();
+        let get = async |query: &str, cookie: &str| {
+            let mut c = tokio::net::TcpStream::connect(at).await.unwrap();
+            let head = format!(
+                "GET /v/{ANNEX}/room{query} HTTP/1.1\r\nhost: industry.tehas\r\n\
+                 cookie: {cookie}\r\nconnection: close\r\n\r\n"
+            );
+            c.write_all(head.as_bytes()).await.unwrap();
+            let mut all = String::new();
+            c.read_to_string(&mut all).await.unwrap();
+            assert!(!all.contains("kissa"), "{query}: {all}");
+            let (head, body) = all.split_once("\r\n\r\n").unwrap();
+            (head[9..12].to_owned(), body.to_owned())
+        };
+        let mine = format!("industry_session={id}");
+        let (own, foreign) = (
+            get("?factory=acme-open", &mine).await,
+            get("?factory=acme-shut", &mine).await,
+        );
+        assert_eq!((own.0.as_str(), foreign.0.as_str()), ("200", "200"));
+        let swapped = |s: &str| {
+            let s = s
+                .replace("acme-open", "acme-x")
+                .replace("acme-shut", "acme-open");
+            s.replace("acme-x", "acme-shut")
+        };
+        let after_the_bar = |s: &str| s.split_once("</header>").unwrap().1.to_owned();
+        assert_eq!(after_the_bar(&own.1), after_the_bar(&swapped(&foreign.1)));
+        assert!(
+            after_the_bar(&foreign.1).contains("acme-shut"),
+            "the frame is told"
+        );
+        let none = get("", &mine).await;
+        assert_eq!(none.0, "200");
+        assert!(!after_the_bar(&none.1).contains("acme-"), "{}", none.1);
+        let unknown = get("?factory=acme-none", &mine).await;
+        assert_eq!(unknown.0, "404");
+        for query in ["?factory=acme-alone", "?factory=", "?factory=a%2fb"] {
+            assert_eq!(get(query, &mine).await, unknown, "{query}");
+        }
+        // Somebody not signed in gets the sign-in, whatever the address names.
+        for f in ["acme-shut", "acme-none"] {
+            let (_, body) = get(&format!("?factory={f}"), "").await;
+            assert!(!body.contains("tehas-plugin-view"), "{f}: {body}");
+        }
     }
 
     /// Through the workshop's own bar: an annex it serves has its vouched

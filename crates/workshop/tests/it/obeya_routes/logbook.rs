@@ -191,12 +191,27 @@ async fn two_presses_at_once_post_one_comment() {
     let first = r.act(&r.cookie, 432, boxed(TEXT, KEY));
     let second = async {
         r.arrived().await;
-        let got = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
-        r.hold(false);
-        got
+        let go = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            r.hold(false);
+        };
+        tokio::join!(r.act(&r.cookie, 432, boxed(TEXT, KEY)), go).0
     };
-    let (first, (status, body)) = tokio::join!(first, second);
+    let (first, second) = tokio::join!(first, second);
     whole(&first);
+    assert_eq!(first, second, "it waits, and has the first one's answer");
+    assert_eq!(r.posted(432, TEXT).len(), 1);
+}
+
+/// A press whose key another one holds, as after a workshop that was stopped
+/// on the way, posts nothing and sends the person to the logbook.
+#[tokio::test]
+async fn a_press_whose_key_is_held_posts_nothing() {
+    let r = rig().await;
+    let held = kept(KEY, TEXT);
+    let claim = r.store.claim(FACTORY, 432, "jules", &held, now(), false);
+    claim.unwrap();
+    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
     // The first one's comment may be out by now, so this is no refusal.
     assert_eq!(status, 502, "{body}");
     let said = body["title"].as_str().unwrap();
@@ -204,8 +219,7 @@ async fn two_presses_at_once_post_one_comment() {
         said.contains("still on its way. Look at the logbook"),
         "{said}"
     );
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
-    assert_eq!(r.posted(432, TEXT).len(), 1);
+    assert_eq!(r.posted(432, TEXT).len(), 0);
 }
 
 /// The person's connection ends while GitHub is asked: the press runs to its
@@ -466,8 +480,8 @@ async fn nothing_after_a_posted_comment_reads_as_not_posted() {
     assert_eq!((status, &body["title"]), (502, &unseen), "{body}");
 }
 
-/// Who posted and may no longer read the repository is shown nothing of the
-/// ticket, and is not told that nothing was posted.
+/// Who posted and may no longer read the repository is refused as anybody who
+/// may not, and shown nothing of the ticket.
 #[tokio::test]
 async fn a_posted_key_shows_nothing_to_who_may_no_longer_read() {
     let r = rig().await;
@@ -477,7 +491,7 @@ async fn a_posted_key_shows_nothing_to_who_may_no_longer_read() {
     r.store.record(FACTORY, 432, "jules", &key, "").unwrap();
     r.tracker.person.hide(true);
     let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
-    assert_eq!(status, 502, "{body}");
+    assert_eq!(status, 403, "{body}");
     assert_eq!(body["title"], workshop_sync::obeya::NOT_A_READER);
     assert!(body.get("parts").is_none(), "{body}");
     assert!(r.tracker.writes().is_empty());

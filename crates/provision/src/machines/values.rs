@@ -420,6 +420,8 @@ pub enum Note {
     /// The machine is the container of the annex it names, given at its
     /// launch and by nothing else ([`Kind::Annex`]).
     Annex,
+    /// Which release's install was begun on it, and whether it ended.
+    Install,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

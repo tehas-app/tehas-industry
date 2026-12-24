@@ -3275,7 +3275,6 @@ fn a_revoked_pin_stays_out_when_two_reads_of_the_rows_cross() {
     std::thread::sleep(Duration::from_millis(5));
     let _ = resume.send(());
     slow.join().unwrap();
-    tls::lift_read_pause();
     assert!(!live.stands(&pin), "the pin came back after one slow read");
     live.refresh();
     assert!(!live.stands(&pin), "next look brought the pin back");
@@ -3675,6 +3674,7 @@ async fn a_sinks_stream_that_goes_silent_is_ended() {
 mod app_laws;
 mod bench;
 mod board_laws;
+mod full_laws;
 mod limit_laws;
 mod mint_laws;
 mod open_changes_laws;

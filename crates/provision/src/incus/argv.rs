@@ -19,6 +19,7 @@ pub(crate) const PROGRAM: &str = "incus";
 pub(crate) const HOLD_KEY: &str = "user.industry.hold";
 pub(crate) const DRAIN_KEY: &str = "user.industry.drain";
 pub(crate) const ANNEX_KEY: &str = "user.industry.annex";
+pub(crate) const INSTALL_KEY: &str = "user.industry.install";
 
 /// The bridge the machines are on.
 pub const BRIDGE: &str = "incusbr0";
@@ -318,6 +319,7 @@ pub(crate) fn note_key(note: Note) -> &'static str {
         Note::Hold => HOLD_KEY,
         Note::Drain => DRAIN_KEY,
         Note::Annex => ANNEX_KEY,
+        Note::Install => INSTALL_KEY,
     }
 }
 
@@ -861,6 +863,20 @@ pub(crate) fn probe_delete(p: &Project) -> Line {
 pub(crate) mod tests {
     use super::*;
     use crate::machines::{EnvName, GuestCommand, HostCommand};
+
+    /// Each note has a key of its own on the machine, by which a machine that
+    /// an older industry made is read.
+    #[test]
+    fn each_note_has_a_key_of_its_own() {
+        for (note, key) in [
+            (Note::Hold, "user.industry.hold"),
+            (Note::Drain, "user.industry.drain"),
+            (Note::Annex, "user.industry.annex"),
+            (Note::Install, "user.industry.install"),
+        ] {
+            assert_eq!(note_key(note), key);
+        }
+    }
 
     /// The line names the hosts it reached and no other, also one that
     /// answers only at a later try, and ends at its time.

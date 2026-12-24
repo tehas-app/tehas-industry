@@ -23,7 +23,7 @@ use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 
 use settings::secrets::secret;
@@ -110,30 +110,24 @@ impl Relay {
         self
     }
 
-    /// Serves until the process ends.
+    /// Serves until the process ends, within the limits of [`net::serve`].
     pub async fn serve(self, listener: TcpListener) {
         let relay = Arc::new(self);
-        loop {
-            let stream = match listener.accept().await {
-                Ok((s, _)) => s,
-                Err(e) => {
-                    eprintln!("industry-workshop: relay: {e}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-            };
+        let limits = net::Limits::of(
+            "industry-workshop: relay",
+            net::RELAY_MOST,
+            None,
+            net::RELAY_KEPT,
+            net::refusal(PLAIN, net::TOO_MANY),
+        );
+        net::serve(listener, limits, |_| {
             let relay = Arc::clone(&relay);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| {
-                    let relay = Arc::clone(&relay);
-                    async move { Ok::<_, Infallible>(relay.handle(req).await) }
-                });
-                // A connection pi dropped is not the relay's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
-        }
+            hyper::service::service_fn(move |req| {
+                let relay = Arc::clone(&relay);
+                async move { Ok::<_, Infallible>(relay.handle(req).await) }
+            })
+        })
+        .await;
     }
 
     async fn handle(&self, req: Request<Incoming>) -> Response<Out> {
@@ -185,6 +179,9 @@ fn drop_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// The content type of the relay's own refusals.
+const PLAIN: &str = "text/plain; charset=utf-8";
+
 /// The relay's own refusals, for pi to show a person: plain text, now
 /// with the content type it always meant (#2093). The relay is plumbing
 /// to the gateway, not an industry API, so these do not take the
@@ -195,9 +192,7 @@ fn refuse(status: StatusCode, why: &'static str) -> Response<Out> {
         .boxed();
     let mut r = Response::new(body);
     *r.status_mut() = status;
-    r.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
+    r.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(PLAIN));
     r
 }

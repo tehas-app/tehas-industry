@@ -29,8 +29,9 @@
 //! two of them declare the same name, or one of them and the root, the
 //! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
 //! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
-//! port's `Refusal`, `archive_lock`, `hold_read`, `hold_write` and
-//! `journal_write`); each keeps its declared name in its
+//! port's `Refusal`, `archive_lock`, `hold_read` and `install_read`,
+//! `hold_write`, `install_write` and `journal_write`); each keeps its declared
+//! name in its
 //! own module.
 
 pub mod create;
@@ -47,6 +48,7 @@ mod bounds;
 mod downloads;
 mod hold;
 mod incus;
+mod installed;
 mod journal;
 mod machines;
 mod plugin_at;
@@ -57,9 +59,10 @@ mod plugin_pins;
 mod plugin_yes;
 
 pub use adapter::{
-    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, RowEntry, RowsDoc, cert_make, cert_names,
-    cert_pin, cert_probe, change_rows, check_rows, ensure_cert, is_hex64, is_row_id, parse_pin,
-    parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki, workshop_rows,
+    ADAPTER_PIN, CertSpec, FactoryPin, Listener, Pin, ROWS_FOLDER, RowEntry, RowsDoc, cert_make,
+    cert_names, cert_pin, cert_probe, change_rows, check_rows, ensure_cert, is_hex64, is_row_id,
+    parse_pin, parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki,
+    stand_rows_folder, workshop_rows,
 };
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
@@ -88,6 +91,7 @@ pub use hold::{
 /// callers that run a factory's own commands: industry, industry-host,
 /// service-containers and this crate's own modules.
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
+pub use installed::{Install, read as install_read, write as install_write};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
 pub use plugin_change::{

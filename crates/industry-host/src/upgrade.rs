@@ -365,6 +365,12 @@ fn a_key_is_read(tokens: &str) -> Result<(), String> {
     })
 }
 
+/// The first release that keeps a client pair of its own in the operator's
+/// folder of a factory, and the first that does so no more, as v2.2.2's
+/// candidates still did: one between them takes a key it finds there for its
+/// own (tehas-app/tehas-industry#3271).
+const TAKES_PAIRS: (&str, &str) = ("v2.2.0-alpha.5", "v2.2.2");
+
 /// The first release that reads the adapter's app's secrets under their
 /// new names, `INDUSTRY_ADAPTER_*` ([`settings::APP_SECRET_PAIRS`]), and the
 /// app's table of the settings as `[adapter]`. Every release before it
@@ -572,6 +578,27 @@ pub fn run<R: HostRunner>(
                 dir.display(),
                 held.join(", ")
             ));
+        }
+    }
+    // Said and no more: most hosts that ran such a release have a folder of
+    // this kind, and a stop here would hold the way back up on each.
+    if older && to >= version(TAKES_PAIRS.0)? && to < version(TAKES_PAIRS.1)? {
+        let settings = loaded.as_ref().ok().map(|s| &s.settings);
+        match crate::adapter::unnamed_pairs(l, settings) {
+            Ok(folders) => folders.iter().for_each(|(factory, at)| {
+                say(&format!(
+                    "{at}: no adapter_client_cert of the settings names a certificate for \
+                     {factory}, and {tag} can replace or delete these files. If one of them is \
+                     yours, move the folder away: sudo mv {at} /root/{factory}-client-files. \
+                     While they stay there and adapter_spki is still named, each settings pull \
+                     of {tag} fails",
+                    at = at.display()
+                ));
+            }),
+            Err(e) => say(&format!(
+                "{tag} can replace or delete client files that no setting names, and whether \
+                 any stand here is not known: {e}"
+            )),
         }
     }
     let arch = provision::layout::arch(&output(

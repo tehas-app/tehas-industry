@@ -19,12 +19,12 @@ use net::now;
 use queue::milestone::{self as ms, Version};
 use queue::ticket;
 use queue::ticket::{label_of, mark_of};
-use queue::{Epic, State, View};
+use queue::{Epic, Pin, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Mark, Marker,
-    Outcome, Passing, Realm, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
+    AccountKind, Actor, At, Caller, CloseReason, CodeHost, CodeHostWrites, Got, Lost, Mark, Marker,
+    Outcome, Passing, Pool, Realm, Refusal, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
 };
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
@@ -41,6 +41,7 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
+use workshop_sync::open_work::Speaker;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::ports_forward::PassWrites;
@@ -49,6 +50,7 @@ use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded
 
 mod frames;
 mod logbook;
+pub(crate) mod moves;
 mod named;
 mod socket_headers;
 
@@ -367,12 +369,29 @@ struct Bumps {
     refuse_merge: Mutex<Option<Outcome>>,
     /// While it holds one, a bump is answered with it, nothing made.
     refuse_propose: Mutex<Option<Outcome>>,
+    /// While it holds one, the next bump or merge says that it began and
+    /// waits.
+    hold: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
 }
 
 /// The number the first bump of a test is given.
 const FIRST_BUMP: u64 = 77;
 
 impl Bumps {
+    /// Says that a write began and waits, when the test holds one.
+    fn held(&self) {
+        let held = self.hold.lock().unwrap().take();
+        if let Some((began, go)) = held {
+            let _ = began.send(());
+            let _ = go.recv();
+        }
+    }
+
     /// GitHub's number of the World's change `world`, given now if it has
     /// none.
     fn github(&self, world: u64) -> u64 {
@@ -645,6 +664,7 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
         if let Some(o) = self.bumps.refuse_merge.lock().unwrap().clone() {
             return Err(o);
         }
+        self.bumps.held();
         self.inner.merge(self.bumps.to_world(no), head, how)
     }
     fn propose(
@@ -657,6 +677,7 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
             stopped.stopped = Some((tehas_ports::ProposalPart::Branch, o));
             return Err(stopped);
         }
+        self.bumps.held();
         let mut done = self.inner.propose(p, files)?;
         let n = self.bumps.github(done.change.id.get());
         done.change.id = tehas_ports::ChangeNo::new(n).unwrap();
@@ -1218,7 +1239,7 @@ impl Report {
 }
 
 struct Rig {
-    _dir: TestDir,
+    dir: TestDir,
     /// The person every rig session signs in as, with the key their
     /// sessions are known to the Worlds by.
     jules: Person,
@@ -1396,7 +1417,7 @@ async fn rig_reporting(
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
-        _dir: dir,
+        dir,
         jules,
         bumps,
         milestones: (milestone_setup, milestone_sites),
@@ -4682,6 +4703,53 @@ async fn a_look_with_no_answer_files_nothing_and_says_so() {
     }
 }
 
+/// The factory's app is refused at a read made for a person: the ticket, what
+/// a number names, and the look for a lost press. The person reads a sentence
+/// and stays signed in: the same session's next call is answered.
+#[tokio::test]
+async fn a_read_the_app_is_refused_leaves_the_person_signed_in() {
+    let mut wrong = Vec::new();
+    for (what, does) in [
+        ("the ticket", "read the issue"),
+        ("the number", "read the issue"),
+        ("the look", "look for the issue"),
+    ] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        let state = &r.tracker.shaped.state;
+        let slot = match what {
+            "the ticket" => &state.fail_board,
+            _ => &state.fail_look,
+        };
+        let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+        let look = || r.obeya(&session, "POST", "file", Some(filing.clone()));
+        if what == "the look" {
+            *state.lose_file.lock().unwrap() = Some(Outcome::Unread(Unread::Malformed));
+            assert_eq!(look().await.0, 502);
+        }
+        *slot.lock().unwrap() = Some(Outcome::SignedOut);
+        let (status, body) = match what {
+            "the look" => look().await,
+            _ => {
+                let n = if what == "the ticket" { 398 } else { 9999 };
+                let who = format!("who?factory={FACTORY}&number={n}");
+                r.annex(Some(&session), "GET", &who).await
+            }
+        };
+        assert!(slot.lock().unwrap().is_none(), "{what} is read");
+        let said = body["title"].as_str().unwrap_or_default();
+        let says = "no longer takes the adapter's app's token";
+        if status != 502 || !said.contains(does) || !said.contains(says) {
+            wrong.push(format!("{what}: {status} {body}"));
+        }
+        let (status, _) = r.annex(Some(&session), "GET", "who").await;
+        if status != 200 {
+            wrong.push(format!("{what}: the session is gone, {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The outcomes of a create that may have made the ticket.
 fn maybe_made() -> [Outcome; 2] {
     [
@@ -7643,6 +7711,119 @@ async fn a_person_without_access_cannot_file() {
     assert_eq!(status, 400);
 }
 
+/// What a person reads when their debug report may have been filed.
+const MAYBE_FILED: &str = "The issue may have been filed, but no clear answer came back. \
+     Look for it in tehas-app/tehas-annex-obeya before you file it again.";
+
+/// The outcomes of a report that may have been filed: those of a ticket's
+/// create, and a failure of the site's own.
+fn maybe_lost() -> Vec<Outcome> {
+    let server = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    maybe_made().into_iter().chain([server]).collect()
+}
+
+/// A report whose answer was lost, or did not read, may be filed all the
+/// same: the person is told so and where to look, never that it was not
+/// filed (tehas-app/tehas-industry#3207).
+#[tokio::test]
+async fn a_debug_report_whose_answer_is_lost_is_said_to_be_maybe_filed() {
+    for lost in maybe_lost() {
+        let r = rig().await;
+        obeya_repo(&r, 200, false);
+        let session = r.session().await;
+        *r.report.shaped.state.lose_file.lock().unwrap() = Some(lost.clone());
+        let (status, body) = r
+            .obeya(&session, "POST", "report", Some(filing("E", "out")))
+            .await;
+        assert_eq!(r.report.filed().len(), 1, "{lost:?}: it was filed");
+        assert_eq!(
+            (status, &body["title"]),
+            (502, &json!(MAYBE_FILED)),
+            "{lost:?}"
+        );
+    }
+}
+
+/// The log says that a filing failed and why, and nothing of the report,
+/// which may hold what the person wrote and their chat. The test above is
+/// run in a process of its own, whose standard error is that log whole.
+#[test]
+fn a_debug_report_that_fails_leaves_none_of_its_text_in_the_log() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "--nocapture",
+            "obeya_routes::a_debug_report_whose_answer_is_lost_is_said_to_be_maybe_filed",
+        ])
+        .output()
+        .unwrap();
+    let ran = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && ran.contains("1 passed"), "{ran}");
+    let line = |o: &Outcome| {
+        let why = workshop_sync::open_work::outcome_clause(o, Speaker::Operator);
+        format!("industry-workshop: filing in tehas-app/tehas-annex-obeya: {why}\n")
+    };
+    let lost = maybe_lost();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        lost.iter().map(line).collect::<String>()
+    );
+}
+
+/// An answer that names the issue by no number of this project is of an
+/// issue that was made.
+#[tokio::test]
+async fn a_debug_report_answered_with_no_number_is_said_to_be_maybe_filed() {
+    let r = rig().await;
+    obeya_repo(&r, 200, false);
+    let session = r.session().await;
+    r.report.shaped.state.key_file.store(true, Ordering::SeqCst);
+    let (status, body) = r
+        .obeya(&session, "POST", "report", Some(filing("E", "out")))
+        .await;
+    assert_eq!(r.report.filed().len(), 1, "it was filed");
+    assert_eq!((status, &body["title"]), (502, &json!(MAYBE_FILED)));
+}
+
+/// A report that surely was not filed is said not to be, and pressed again
+/// it files.
+#[tokio::test]
+async fn a_debug_report_that_was_surely_not_filed_says_so_and_files_again() {
+    for not_made in [
+        Outcome::Unavailable {
+            why: Passing::Unreachable,
+            sent: Sent::No,
+        },
+        Outcome::Refused(Refusal::Invalid),
+        Outcome::Conflict(Lost::Elsewhere),
+        Outcome::Spent {
+            pool: Pool::Calls,
+            until: At::new(now() + 60),
+        },
+    ] {
+        let r = rig().await;
+        obeya_repo(&r, 200, false);
+        let session = r.session().await;
+        *r.report.shaped.state.fail_file.lock().unwrap() = Some(not_made.clone());
+        let press = || r.obeya(&session, "POST", "report", Some(filing("E", "out")));
+        let (status, body) = press().await;
+        assert_eq!(
+            (status, &body["title"]),
+            (
+                502,
+                &json!("The issue could not be filed. Try again in a minute.")
+            ),
+            "{not_made:?}"
+        );
+        assert!(r.report.filed().is_empty(), "{not_made:?}");
+        let (status, body) = press().await;
+        assert_eq!((status, &body["number"]), (200, &json!(1)), "{not_made:?}");
+    }
+}
+
 #[tokio::test]
 async fn with_no_obeya_set_up_a_debug_report_is_refused_and_files_nothing() {
     // A workshop whose settings register no Obeya annex has no row for
@@ -8689,4 +8870,237 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 401, "{what}: the sessions ended");
     }
+}
+
+/// Longer than any press of a test takes.
+const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Sends `body` to `path` of the landing site and cuts the connection while
+/// the press writes to the code host, then lets that write go on. Ends when
+/// the press has woken the pass, which a press that is dropped with its
+/// connection never does (#3244).
+async fn cut_off(r: &Rig, session: &str, path: &str, headers: &[(&str, &str)], body: Value) {
+    let woken = r.app.milestones_wanted(FACTORY).unwrap();
+    // The wake of a press before this one is not this one's.
+    let _ = tokio::time::timeout(std::time::Duration::ZERO, woken.notified()).await;
+    let (began, writing) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    *r.bumps.hold.lock().unwrap() = Some((began, wait));
+    hang_up(r, LANDING, session, path, headers, body, writing).await;
+    go.send(()).unwrap();
+    tokio::time::timeout(LONG, woken.notified())
+        .await
+        .expect("the press ends and wakes the pass");
+}
+
+/// Sends `body` to `path` of `host` and closes the connection once
+/// `writing` says that the press writes to the code host.
+async fn hang_up(
+    r: &Rig,
+    host: &str,
+    session: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+    writing: tokio::sync::oneshot::Receiver<()>,
+) {
+    use tokio::io::AsyncWriteExt;
+    let body = body.to_string();
+    let mut ask = format!(
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {}\r\n\
+         x-industry-session: {session}\r\ncontent-length: {}\r\n",
+        r.cookie,
+        body.len()
+    );
+    for (k, v) in headers {
+        ask.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let mut stream = TcpStream::connect(r.addr).await.unwrap();
+    stream
+        .write_all(format!("{ask}\r\n{body}").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(LONG, writing)
+        .await
+        .expect("the press reaches the code host in time")
+        .expect("the press reaches the code host");
+    drop(stream);
+    // The server has the time to see that the connection is gone: without
+    // it the press would end as one never cut off, and the test pass.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+/// Obeya's key, for a route under its door.
+const AS_OBEYA: [(&str, &str); 2] = [
+    ("x-industry-annex", "obeya"),
+    ("x-industry-annex-key", OBEYA_KEY),
+];
+
+/// The one bump is recorded, and a press of the other kind is refused for
+/// it.
+async fn one_bump_in_hand(r: &Rig, session: &str) {
+    assert_eq!(r.proposed(), ["jules"]);
+    assert_eq!(r.app_pending().map(|p| p.pull), Some(FIRST_BUMP));
+    let (status, body) = r
+        .obeya(
+            session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "patch"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(r.proposed(), ["jules"], "no second bump");
+}
+
+#[tokio::test]
+async fn a_prepare_cut_off_while_its_bump_opens_records_it() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let path = format!("/annex/obeya/f/{FACTORY}/releases/prepare");
+    cut_off(&r, &session, &path, &AS_OBEYA, json!({"kind": "minor"})).await;
+    one_bump_in_hand(&r, &session).await;
+}
+
+#[tokio::test]
+async fn a_milestones_press_cut_off_while_its_bump_opens_records_it() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let path = format!("/factory/{FACTORY}/milestones");
+    let origin = format!("http://{LANDING}");
+    let headers = [("origin", origin.as_str())];
+    cut_off(&r, &session, &path, &headers, json!({"action": "release"})).await;
+    one_bump_in_hand(&r, &session).await;
+}
+
+#[tokio::test]
+async fn a_release_cut_off_while_it_merges_wakes_the_pass() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let minor = json!({"kind": "minor"});
+    let (status, body) = r
+        .obeya(&session, "POST", "releases/prepare", Some(minor.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    read_prepared(&r, "clean");
+    let path = format!("/annex/obeya/f/{FACTORY}/releases/release");
+    cut_off(&r, &session, &path, &AS_OBEYA, minor).await;
+    assert_eq!(r.merges().len(), 1);
+}
+
+/// Holds the next write of a person: says that it began, and waits.
+fn hold_write(
+    r: &Rig,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (began, writing) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    *r.tracker.as_written.lock().unwrap() = Some(Box::new(move || {
+        let _ = began.send(());
+        let _ = wait.recv();
+    }));
+    (writing, go)
+}
+
+/// Waits until `done` holds, which a press dropped with its connection
+/// never brings about.
+async fn ends(what: &str, done: impl Fn() -> bool) {
+    let all = async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(LONG, all).await.expect(what);
+}
+
+/// A comment with a key whose connection is cut while it is posted is
+/// recorded: the same press again answers its address and posts nothing
+/// (#3246).
+#[tokio::test]
+async fn a_comment_cut_off_while_it_is_posted_is_not_posted_twice() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = asked_with_key("One word.", "chat-9");
+    let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/comment");
+    let (writing, go) = hold_write(&r);
+    hang_up(
+        &r,
+        LANDING,
+        &session,
+        &path,
+        &AS_OBEYA,
+        asked.clone(),
+        writing,
+    )
+    .await;
+    go.send(()).unwrap();
+    ends("the comment's address is recorded", || {
+        matches!(
+            r.store.claim(FACTORY, 432, "jules", "chat-9", 0, true),
+            Ok(workshop_sync::CommentKey::Posted(_))
+        )
+    })
+    .await;
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/comment", Some(asked))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A hold cut short after its note, then pressed again from `host` with a
+/// connection that is cut while that press finishes it, and stopped at the
+/// same place: what is left to finish is kept, so the press after it posts
+/// no second note (#3246).
+async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
+    let r = rig().await;
+    let session = r.session().await;
+    r.tracker
+        .world
+        .clone()
+        .ticket(432, |t| t.mark(mark_of(ticket::READY)));
+    // A note is looked for among those posted since the press began.
+    r.tracker.world.set_now(At::new(now()));
+    let hold = json!({"kind": "hold", "reason": "wait"});
+    let may = |standing| {
+        let world = r.tracker.world.clone();
+        world.with_account("jules", AccountKind::Person, standing);
+    };
+    // Who may comment and not take a label off leaves the press cut short.
+    may(Standing::Read);
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/act", Some(hold.clone()))
+        .await;
+    assert_eq!(status, 502, "{body}");
+    let left = || r.store.cut(FACTORY, 432, "jules").unwrap().is_some();
+    assert!(left(), "the first press is cut short");
+    let (writing, go) = hold_write(&r);
+    hang_up(&r, host, &session, path, headers, hold.clone(), writing).await;
+    assert!(!left(), "the second press has taken the cut");
+    go.send(()).unwrap();
+    ends("what is left to finish is kept", left).await;
+    may(Standing::Write);
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/432/act", Some(hold))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one note in all");
+}
+
+#[tokio::test]
+async fn a_cut_press_finished_from_obeya_and_cut_off_posts_one_note() {
+    let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/act");
+    finished_once(LANDING, &path, &AS_OBEYA).await;
+}
+
+#[tokio::test]
+async fn a_cut_press_finished_on_the_ticket_page_and_cut_off_posts_one_note() {
+    let host = "chat.example.org";
+    let path = format!("/api/{FACTORY}/ticket/432/act");
+    finished_once(host, &path, &[("origin", &format!("http://{host}"))]).await;
 }

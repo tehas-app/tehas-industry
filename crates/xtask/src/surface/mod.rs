@@ -135,7 +135,14 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 77] = [
+pub const NOT_PUBLIC: [(&str, Why); 79] = [
+    // What industry-pull.service runs when git stopped its pull: the unit is
+    // written by the same release, and nobody else calls it.
+    ("command industry settings finish-pull", Why::Internal),
+    (
+        "flag industry settings finish-pull --checkout",
+        Why::Internal,
+    ),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),

@@ -303,3 +303,30 @@ fn the_gateway_key_goes_over_plain_http_only_to_a_local_address() {
         assert!(!e.contains(KEY), "the key is never shown");
     }
 }
+
+/// The relay's listener serves within the limits of `net::serve`: a head
+/// has its time, and a caller past the most is refused.
+#[tokio::test(start_paused = true)]
+async fn the_relay_serves_within_its_limits() {
+    let relay = relay_to("http://127.0.0.1:9").await;
+    let mut held = Vec::new();
+    for _ in 0..net::RELAY_MOST {
+        let mut s = TcpStream::connect(relay).await.unwrap();
+        s.write_all(b"POST / HTTP/1.1\r\n").await.unwrap();
+        held.push(s);
+    }
+    let soon = std::time::Duration::from_secs(3);
+    let mut past = TcpStream::connect(relay).await.unwrap();
+    past.write_all(ASK.as_bytes()).await.unwrap();
+    let mut got = String::new();
+    let end = tokio::time::timeout(soon, past.read_to_string(&mut got)).await;
+    assert!(end.is_ok(), "past the most and not refused");
+    assert_eq!(
+        *got,
+        *net::refusal("text/plain; charset=utf-8", net::TOO_MANY)
+    );
+    for s in &mut held {
+        let end = tokio::time::timeout(net::HEAD_TIME + soon, s.read(&mut [0; 9])).await;
+        assert_eq!(end.expect("open past the head's time").unwrap(), 0);
+    }
+}

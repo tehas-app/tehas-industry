@@ -345,8 +345,12 @@ async fn a_refused_read_ends_the_handles_of_its_person() {
         assert!(later.iter().all(|handle| lives(handle).is_some()));
         later.push(open());
         let cookie = [("cookie", r.cookie.as_str())];
-        let (status, _, _) = raw(r.w.addr, "GET", CHAT, "/api/factories", &cookie, None).await;
-        assert_eq!(status, 200);
+        // A page that asks nothing of the code host.
+        for with in [&cookie[..], &[]] {
+            let (_, _, page) = raw(r.w.addr, "GET", LANDING, "/room", with, None).await;
+            let page = String::from_utf8(page.to_vec()).unwrap();
+            assert_eq!(page.contains(PERSON), !with.is_empty(), "{page}");
+        }
     }
 }
 
