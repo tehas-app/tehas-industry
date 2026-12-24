@@ -915,6 +915,59 @@ mod adapter_hosts {
         assert_eq!(ids.len(), before, "a repository stands twice");
     }
 
+    /// A row says what it is for. A repository that is several things has one
+    /// row, for the first of them, and the settings repository's row says so
+    /// whatever else that repository is, at both places.
+    #[test]
+    fn a_row_says_what_it_is_for() {
+        use settings::view::{Named, Place, Purpose, rows};
+        let annex = settings::view::annex::OBEYA.repo;
+        let (_d, _at, s) = with_files("adapter-row-purposes");
+        let of = |place, settings, components: &[&str]| -> Vec<(String, Purpose)> {
+            let named = Named {
+                settings,
+                backlog: Some("acme/backlog"),
+                components,
+            };
+            let rows = rows(&s, place, &named).unwrap();
+            rows.into_iter()
+                .map(|r| (r.repository, r.purpose))
+                .collect()
+        };
+        let want = |rows: &[(&str, Purpose)]| -> Vec<(String, Purpose)> {
+            rows.iter().map(|(r, p)| ((*r).to_owned(), *p)).collect()
+        };
+        let web = "example-org/acme-web";
+        assert_eq!(
+            of(
+                Place::Workshop,
+                "acme/settings",
+                &["Example-Org/Acme-Web", annex, "acme/parts", "Acme/Settings"]
+            ),
+            want(&[
+                (web, Purpose::Project),
+                ("acme/settings", Purpose::Settings),
+                (annex, Purpose::Project),
+                ("acme/backlog", Purpose::Verbs),
+                ("acme/parts", Purpose::Verbs),
+            ])
+        );
+        assert_eq!(
+            of(Place::Host, "acme/settings", &["acme/parts"]),
+            want(&[
+                (web, Purpose::Project),
+                ("acme/skills", Purpose::Files),
+                ("acme/factories", Purpose::Files),
+                (annex, Purpose::Files),
+                ("acme/settings", Purpose::Settings),
+            ])
+        );
+        for place in [Place::Host, Place::Workshop] {
+            let rows = of(place, "Example-Org/Acme-Web", &[]);
+            assert_eq!(rows[0], (web.to_owned(), Purpose::Settings), "{place:?}");
+        }
+    }
+
     /// A settings file with `[[skills]]` repositories answers the host's
     /// rows with each of them among the row names, beside the factories'
     /// and the settings': the lent eye of a skills repository mints

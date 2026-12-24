@@ -54,7 +54,7 @@ use provision::{
     RowEntry, cert_make, cert_pin, cert_probe, change_rows, is_hex64, is_row_id, pin_of, read_rows,
     workshop_rows,
 };
-use settings::view::{Place, row_id};
+use settings::view::{Place, Purpose, Row};
 use tehas_ports::Scope;
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -2972,16 +2972,15 @@ fn old_row_pins(have: Option<&str>) -> Result<Vec<(String, Vec<String>)>, String
 /// fills them. The unit dials by the machine's listener pins, the same
 /// value the container's rows file carries in its listener section; the
 /// row's own client pins stand in its file entry alone. The host of the
-/// settings repository's row, `of_settings`, is told so, as the machine's
-/// own is: it asks the files reads and no other host does. Every other row's
-/// host is told the uid of the user whose programs run the agent, and binds
+/// settings repository's row is told so, as the machine's own is: it asks the
+/// files reads and no other host does. Every other row's host is told the uid of the user whose programs run the agent, and binds
 /// that user a socket in [`agent_dir`]: the agent's own user, `agent_uid`,
 /// which is not the workshop's and opens none of the five. The settings
 /// repository's row has none: the gateway forwards nothing from it.
 fn container_adapter_unit(
     id: &str,
     repo: &str,
-    of_settings: bool,
+    purpose: Purpose,
     tag: &str,
     uids: Uids,
     listener: &MachineListener,
@@ -2992,12 +2991,12 @@ fn container_adapter_unit(
     } else {
         format!("{}:{}", listener.name, listener.port)
     };
-    let (env, paths) = match of_settings {
-        true => (
+    let (env, paths) = match runs_the_agent(purpose) {
+        false => (
             "Environment=TEHAS_ADAPTER_FOR=files\n".to_owned(),
             String::new(),
         ),
-        false => (
+        true => (
             format!("Environment=TEHAS_ADAPTER_AGENT_UID={}\n", uids.agent),
             format!("ReadWritePaths={}\n", agent_dir(id)),
         ),
@@ -3017,6 +3016,16 @@ fn container_adapter_unit(
         (adapter_unit_path(id), text),
         (adapter_dropin_path(id), ADAPTER_DROPIN.replace("@ID@", id)),
     ]
+}
+
+/// Whether a row of this purpose gives the agent a socket: a project's and
+/// one of the chat's verbs do. The gateway forwards nothing from a row that
+/// is read for its files alone.
+fn runs_the_agent(purpose: Purpose) -> bool {
+    match purpose {
+        Purpose::Project | Purpose::Verbs => true,
+        Purpose::Settings | Purpose::Files => false,
+    }
 }
 
 /// The two users a row's host admits: the workshop's, on the five sockets,
@@ -3076,18 +3085,19 @@ fn agent_dir(id: &str) -> String {
 /// sockets' group is the container's own user, the one whose programs
 /// reach them, as the machine's group is its industry user.
 ///
-/// Every row but `settings`, the settings repository's, has a folder for the
-/// agent's socket. It is made here because the host may not make it, its
+/// Every row but the settings repository's has a folder for the agent's
+/// socket. It is made here because the host may not make it, its
 /// parent being root's, and because a unit that names a folder to write in
 /// that is not there does not start. Others pass through it and list nothing.
-fn adapter_stand_steps(ids: &[String], settings: &str) -> Built<Vec<Step>> {
+fn adapter_stand_steps(rows: &[Row]) -> Built<Vec<Step>> {
     let mut steps = vec![
         roots_folder(INDUSTRY_ETC)?,
         roots_folder(ADAPTER_ETC)?,
         machine::dir_of(ON, "root", "root", ADAPTER_INSTANCES, "0755")?,
         machine::dir_of(ON, "root", "root", TEHAS_HOME, "0755")?,
     ];
-    for id in ids {
+    for row in rows {
+        let id = row.id.as_str();
         let user = format!("tehas-ad-{id}");
         let cert_dir = adapter_cert_dir(id);
         let cert = format!("{cert_dir}/client.pem");
@@ -3144,7 +3154,7 @@ fn adapter_stand_steps(ids: &[String], settings: &str) -> Built<Vec<Step>> {
             machine::dir_of(ON, "root", "root", &format!("{TEHAS_HOME}/{id}"), "0755")?,
             machine::dir_of(ON, &user, USER, &format!("{TEHAS_HOME}/{id}/sock"), "2750")?,
         ]);
-        if id != settings {
+        if runs_the_agent(row.purpose) {
             steps.push(machine::dir_of(ON, &user, &user, &agent_dir(id), "0711")?);
         }
         steps.push(machine::dir_of(
@@ -3228,8 +3238,7 @@ fn stand_adapter_hosts<R: Runner>(
         )));
     }
     let ids: Vec<String> = want.iter().map(|x| x.id.as_str().to_owned()).collect();
-    let settings_row = row_id(Place::Workshop, &settings_name);
-    let ground = adapter_stand_steps(&ids, settings_row.as_str()).map_err(Stop::Failed)?;
+    let ground = adapter_stand_steps(&want).map_err(Stop::Failed)?;
     run_steps(r, &ground, say).map_err(Stop::Failed)?;
     let old = old_row_pins(
         machine::read(r, ON, ADAPTER_ROWS)
@@ -3327,7 +3336,7 @@ fn stand_adapter_hosts<R: Runner>(
         let files = container_adapter_unit(
             id,
             &row.repository,
-            row.id == settings_row,
+            row.purpose,
             &tag,
             Uids {
                 login: login_uid,
@@ -3733,7 +3742,7 @@ mod tests {
         let files = container_adapter_unit(
             "1234abcd",
             "acme/web",
-            false,
+            Purpose::Project,
             "v2.2.0-alpha.2",
             Uids {
                 login: 990,
@@ -3787,11 +3796,11 @@ mod tests {
             port: 8481,
             spki: vec!["c".repeat(64)],
         };
-        let said = |of_settings| {
+        let said = |purpose| {
             let files = container_adapter_unit(
                 "1234abcd",
                 "acme/settings",
-                of_settings,
+                purpose,
                 "v2.2.0-alpha.2",
                 Uids {
                     login: 990,
@@ -3812,8 +3821,11 @@ mod tests {
             assert_eq!(its, lines, "each line once");
             rest
         };
-        let own = beside(said(true), &["Environment=TEHAS_ADAPTER_FOR=files"]);
-        let other = beside(said(false), &agent);
+        let own = beside(
+            said(Purpose::Settings),
+            &["Environment=TEHAS_ADAPTER_FOR=files"],
+        );
+        let other = beside(said(Purpose::Project), &agent);
         assert_eq!(own, other, "the lines each host is told beside");
     }
 
@@ -3830,7 +3842,7 @@ mod tests {
         let files = container_adapter_unit(
             "1234abcd",
             "acme/settings",
-            true,
+            Purpose::Settings,
             "v2.2.0-alpha.2",
             Uids {
                 login: 990,
@@ -3907,7 +3919,7 @@ mod tests {
         let files = container_adapter_unit(
             "1234abcd",
             "acme/web",
-            false,
+            Purpose::Project,
             "v2.2.0-alpha.2",
             Uids {
                 login: 990,

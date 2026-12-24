@@ -38,7 +38,8 @@ pub use config::{
 pub use console::{CHUNK, Consoles, clean};
 pub use inside::{
     AGENT_USER, HandedSockets, Handles, MILL_PATH, MILL_SOCKET, MillSocket, PROGRAM_SOCKET,
-    PROGRAM_USER, ProgramSocket, handed_sockets, handles_of, mill_queue, serve_mill, serve_program,
+    PROGRAM_USER, ProgramSocket, ServedBy, handles_of, mill_queue, serve_mill, serve_program,
+    sockets_to_serve,
 };
 pub use issues_kept::IssuesKept;
 pub use people::{Moment, People};

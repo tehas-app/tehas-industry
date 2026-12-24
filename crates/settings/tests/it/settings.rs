@@ -6788,7 +6788,8 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(Fleet::of(&s), Err(settings::view::NO_FLEET.to_owned()));
+    let why = "industry.toml: no [fleet]; name the industries industry-fleet drives";
+    assert_eq!(Fleet::of(&s), Err(why.to_owned()));
 }
 
 #[test]

@@ -4641,7 +4641,19 @@ impl Release {
     /// Its package in the new shape: each program holds the tag, so the
     /// host says which release stands, and the adapter folder its files.
     fn package(&self) -> Vec<u8> {
+        self.package_of(release_members(self.tag))
+    }
+
+    /// [`Release::package`] of a release that has no `program`.
+    fn package_without(&self, program: &str) -> Vec<u8> {
         let mut made = release_members(self.tag);
+        let whole = made.len();
+        made.retain(|(name, _, _)| !name.ends_with(&format!("/bin/{program}")));
+        assert_eq!(made.len(), whole - 1, "{program} was not in the package");
+        self.package_of(made)
+    }
+
+    fn package_of(&self, mut made: Vec<(String, Vec<u8>, u32)>) -> Vec<u8> {
         for (name, bytes, _) in &mut made {
             if name.contains("/bin/") {
                 *bytes = self.tag.as_bytes().to_vec();
@@ -4855,6 +4867,76 @@ fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
         assert_eq!(in_place(&l), "v2.1.3");
         assert!(!tar.exists(), "2.1.3 reads no tar and is left none");
     }
+}
+
+/// A program this release names and the older one does not have yet.
+const NOT_YET: &str = "industry-millwright";
+
+/// A host on the second of [`two_releases`], where the first has no
+/// [`NOT_YET`], or, with `forward`, one on the first where the second has
+/// none. Then a run to the other release: what it returned, with the text of
+/// the host's `NOT_YET` and of its `.prev` after it.
+fn a_move_to_one_without_it(
+    forward: bool,
+    check_fails: bool,
+) -> (Result<(), String>, String, [Option<String>; 2]) {
+    let (_r, l, h) = host();
+    let releases = two_releases(true);
+    let [first, next] = &releases;
+    let s = Standing {
+        h: &h,
+        l: &l,
+        releases: &releases,
+    };
+    upgraded_by_2_1_3(&s, first);
+    let to = if forward {
+        next
+    } else {
+        release_package_bytes(&h, next.tag, &next.package());
+        s.upgrade(next.tag).unwrap();
+        first
+    };
+    release_package_bytes(&h, to.tag, &to.package_without(NOT_YET));
+    if check_fails {
+        h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    }
+    let done = s.upgrade(to.tag);
+    let text = |name: String| std::fs::read_to_string(l.bin().join(name)).ok();
+    let left = [text(NOT_YET.to_owned()), text(format!("{NOT_YET}.prev"))];
+    (done, in_place(&l), left)
+}
+
+/// An older release has every program of its own and none that came later:
+/// the way back to it goes through, and the host is left none of those.
+#[test]
+fn the_way_back_leaves_no_program_the_older_release_does_not_have() {
+    let (done, stands, left) = a_move_to_one_without_it(false, false);
+    done.unwrap();
+    assert_eq!(stands, "v2.2.0-alpha.11");
+    assert_eq!(left, [None, None]);
+}
+
+/// Such a program goes only once the check has passed: a way back whose
+/// check fails puts the release back with all its programs.
+#[test]
+fn a_way_back_whose_check_fails_keeps_the_program_the_older_release_lacks() {
+    let (done, stands, [program, _]) = a_move_to_one_without_it(false, true);
+    let e = done.unwrap_err();
+    assert!(e.contains("industry-loop.service"), "{e}");
+    assert_eq!(stands, "v2.2.0-alpha.12");
+    assert_eq!(program.as_deref(), Some("v2.2.0-alpha.12"));
+}
+
+/// On the way forward a release has every program this one names, so one
+/// that is missing stops the upgrade, and the release that ran is back.
+#[test]
+fn an_upgrade_to_a_release_that_lacks_a_program_stops() {
+    let (done, stands, [program, _]) = a_move_to_one_without_it(true, false);
+    let e = done.unwrap_err();
+    assert!(e.contains(NOT_YET), "{e}");
+    assert!(e.contains("v2.2.0-alpha.11 is back in place"), "{e}");
+    assert_eq!(stands, "v2.2.0-alpha.11");
+    assert_eq!(program.as_deref(), Some("v2.2.0-alpha.11"));
 }
 
 /// An upgrade past the old tar whose check fails for another reason puts

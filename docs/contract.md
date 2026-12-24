@@ -4491,9 +4491,10 @@ The workshop takes a second socket from systemd, by the descriptor name
 the agent's user, `workshop-agent`, alone, by the uid the kernel gives, and
 has one thing: a factory's queue, read or moved as the millwright by the same
 functions, with the same refusals and the same words in the chat as before.
-Handed neither socket the workshop behaves as before. It does not start (78)
-when it is handed one whose user is not there, is root, or has the uid of the
-workshop's own user or of the other socket's.
+Handed neither socket the workshop behaves as before. Handed both, it leaves
+the people's address to the Interface's program. It does not start (78) when it
+is handed one of the two alone, or one whose user is not there, is root, or has
+the uid of the workshop's own user or of the other socket's.
 
 `industry-workshop queue` asks on `/run/industry/mill.sock`. Only where no such
 file is there does it ask at `INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket

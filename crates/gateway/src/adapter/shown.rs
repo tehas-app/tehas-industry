@@ -25,7 +25,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use settings::Settings;
-use settings::view::{Named, Place, annex, rows};
+use settings::view::{Named, Place, Purpose, annex, rows};
 
 /// The least between two readings of settings that gave nothing and whose
 /// files stand as they were: what stopped it can lie outside them, as a
@@ -227,6 +227,7 @@ fn projects(s: &Settings) -> Repos {
     let annex = s.registry.spec(annex::NAME).map(|a| a.repo.to_owned());
     Ok(shown
         .into_iter()
+        .filter(|r| r.purpose == Purpose::Project)
         .map(|r| r.repository)
         .chain(annex)
         .collect())
