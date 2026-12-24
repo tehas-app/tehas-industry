@@ -102,7 +102,14 @@ pub const REFUSED: &str = "refused";
 /// Obeya's on `/annex/obeya/...`. A regular expression, as Caddy's `path`
 /// matcher ignores case and would let `/ANNEX/OBEYA/` through too. Caddy
 /// matches the cleaned path, so `/annex/obeya/../x` is `/x` and refused.
-fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, String)], pad: usize) -> String {
+/// `marked` puts [`PROXY_STATUS`] on its 403.
+fn refuse_bridge(
+    ip: Ipv4Addr,
+    prefix: u8,
+    programs: &[(Ipv4Addr, String)],
+    pad: usize,
+    marked: bool,
+) -> String {
     let p = " ".repeat(pad);
     // The network is the address masked by the prefix, whatever the prefix,
     // so the door covers exactly the bridge's addresses.
@@ -116,9 +123,10 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, String)], pad:
             )
         })
         .collect();
+    let line = mark("denied", pad, marked);
     format!(
         "{p}@denied {{\n{p}    remote_ip {net}/{prefix}\n{p}    not remote_ip {ip}\n{exceptions}{p}}}\n\
-         {p}respond @denied \"{REFUSED}\" 403\n"
+         {line}{p}respond @denied \"{REFUSED}\" 403\n"
     )
 }
 
@@ -126,6 +134,42 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, String)], pad:
 /// Caddy's `path_regexp`, which is case-sensitive.
 fn door_paths(name: &str) -> String {
     format!("^/annex/{name}/")
+}
+
+/// The header (RFC 9209) by which an annex tells a 403 of the proxy's own
+/// from one of the site it asked (#3346). Every `reverse_proxy` takes it out
+/// of the header of a final answer from behind. Caddy lets a trailer of that
+/// name through, and where answers are compressed puts it in the header of
+/// one without a body (seen on 2.6.2). So a site behind can still claim it.
+/// That fools no annex, as all it gets through to is its own site and the
+/// workshop, which sends none: the contract promises that much and no more.
+///
+/// The file has neither before the settings give an annex a release, so a
+/// host without one keeps its file. Obeya's guard says nothing of itself: its
+/// line stays as the released ones write it.
+const PROXY_STATUS: &str = "Proxy-Status";
+
+/// What [`PROXY_STATUS`] says: the proxy itself refused the request.
+const PROXY_REFUSED: &str = "\"industry; error=http_request_denied\"";
+
+/// The line that marks the 403 of `matcher`, when it is `marked`.
+fn mark(matcher: &str, pad: usize, marked: bool) -> String {
+    match marked {
+        true => format!(
+            "{}header @{matcher} {PROXY_STATUS} {PROXY_REFUSED}\n",
+            " ".repeat(pad)
+        ),
+        false => String::new(),
+    }
+}
+
+/// The line of a `reverse_proxy` that takes the mark out of what comes from
+/// behind, when refusals are `marked`.
+fn unmark(pad: usize, marked: bool) -> String {
+    match marked {
+        true => format!("{}header_down -{PROXY_STATUS}\n", " ".repeat(pad)),
+        false => String::new(),
+    }
 }
 
 /// The snippet that compresses a site's answers.
@@ -162,6 +206,8 @@ struct Door<'a> {
     port: u16,
     /// Whether the workshop's site lets its address in on its own paths.
     open: bool,
+    /// Whether its guard's 403 has [`PROXY_STATUS`].
+    marked: bool,
 }
 
 impl Door<'_> {
@@ -214,19 +260,14 @@ fn slot_address(bridge: Ipv4Addr, slot: u8) -> Ipv4Addr {
 }
 
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
-/// `port`, found by the bridge's dnsmasq, indented by `pad` spaces, with
-/// `extra` lines inside it.
-fn proxy_with(machine: &str, port: u16, ip: Ipv4Addr, pad: usize, extra: &[String]) -> String {
+/// `port`, found by the bridge's dnsmasq, indented by `pad` spaces.
+fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
     let p = " ".repeat(pad);
-    let extra: String = extra.iter().map(|l| format!("{p}    {l}\n")).collect();
+    let line = unmark(pad + 4, marked);
     format!(
         "{p}reverse_proxy {{\n{p}    dynamic a {{\n{p}        name {machine}.incus\n{p}        \
-         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{extra}{p}}}\n"
+         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{line}{p}}}\n"
     )
-}
-
-fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize) -> String {
-    proxy_with(machine, port, ip, pad, &[])
 }
 
 /// The Caddyfile of `sites`, with no annex but Obeya. Only tests call this: a
@@ -250,6 +291,7 @@ pub fn caddyfile_with(
         address: o.address,
         port: o.port,
         open: true,
+        marked: false,
     });
     let doors: Vec<Door> = obeya
         .chain(annexes.iter().map(|(a, stands)| Door {
@@ -257,8 +299,13 @@ pub fn caddyfile_with(
             address: a.address,
             port: a.port,
             open: *stands,
+            marked: true,
         }))
         .collect();
+    let marked = !annexes.is_empty();
+    let to = |machine: &str, port, pad| proxy(machine, port, ip, pad, marked);
+    let shut =
+        |programs: &[(Ipv4Addr, String)], pad| refuse_bridge(ip, prefix, programs, pad, marked);
     let guard = |pad: usize| {
         let p = " ".repeat(pad);
         doors
@@ -270,13 +317,14 @@ pub fn caddyfile_with(
         format!(
             "http://{pattern}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             guard(4),
-            proxy("{labels.1}", port, ip, 4)
+            to("{labels.1}", port, 4)
         )
     };
     let mut snippet = compress_snippet();
     for d in &doors {
+        let line = mark(d.name, 4, d.marked);
         snippet.push_str(&format!(
-            "({}) {{\n    @{n} remote_ip {}\n    respond @{n} 403\n}}\n\n",
+            "({}) {{\n    @{n} remote_ip {}\n{line}    respond @{n} 403\n}}\n\n",
             d.guard(),
             d.address,
             n = d.name
@@ -301,8 +349,8 @@ pub fn caddyfile_with(
             "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
-            refuse_bridge(ip, prefix, &programs, 4),
-            proxy(CONTAINER, c.port, ip, 4)
+            shut(&programs, 4),
+            to(CONTAINER, c.port, 4)
         ));
     }
     for d in &doors {
@@ -315,7 +363,7 @@ pub fn caddyfile_with(
         out.push_str(&format!(
             "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{others}{}}}\n",
             d.name,
-            proxy(d.name, d.port, ip, 4)
+            to(d.name, d.port, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);
@@ -329,16 +377,16 @@ pub fn caddyfile_with(
             .map_or_else(String::new, |c| {
                 format!(
                     "    handle /host/* {{\n{}{}    }}\n",
-                    refuse_bridge(ip, prefix, &[], 8),
-                    proxy(CONTAINER, c.port, ip, 8)
+                    shut(&[], 8),
+                    to(CONTAINER, c.port, 8)
                 )
             });
         out.push_str(&format!(
             "\nhttp://{f}.{domain} {{\n    import {COMPRESS}\n    handle /mcp {{\n        request_body {{\n            \
              max_size 64KB\n        }}\n{mcp_guard}{}    }}\n{host}    handle {{\n{}{}    }}\n}}\n",
-            proxy(f, MCP_PORT, ip, 8),
+            to(f, MCP_PORT, 8),
             guard(8),
-            proxy(f, 8080, ip, 8)
+            to(f, 8080, 8)
         ));
     }
     // Each host site is the workshop's whole, behind the same door as the
@@ -348,8 +396,8 @@ pub fn caddyfile_with(
         for f in &c.factories {
             out.push_str(&format!(
                 "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-                refuse_bridge(ip, prefix, &[], 4),
-                proxy(CONTAINER, c.port, ip, 4)
+                shut(&[], 4),
+                to(CONTAINER, c.port, 4)
             ));
         }
     }
@@ -361,15 +409,16 @@ pub fn caddyfile_with(
         for a in &sites.annex_views {
             out.push_str(&format!(
                 "\nhttp://{a}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-                refuse_bridge(ip, prefix, &[], 4),
-                proxy(CONTAINER, c.port, ip, 4)
+                shut(&[], 4),
+                to(CONTAINER, c.port, 4)
             ));
         }
     }
     if let Some(g) = gateway {
         // A streamed answer goes on as it comes, as it does to a factory.
+        let line = unmark(8, marked);
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n{}    reverse_proxy {g} {{\n        flush_interval -1\n    }}\n}}\n",
+            "\nhttp://{}.{domain} {{\n{}    reverse_proxy {g} {{\n        flush_interval -1\n{line}    }}\n}}\n",
             settings::GATEWAY_NAME,
             guard(4)
         ));

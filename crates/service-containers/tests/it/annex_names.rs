@@ -135,7 +135,7 @@ fn each_annex_reaches_its_own_paths_and_no_other_site() {
         assert!(!own.contains(&guard), "its own site: {own}");
         assert!(
             c.contains(&format!(
-                "(not_the_{name}) {{\n    @{name} remote_ip {address}\n    respond @{name} 403\n}}\n"
+                "(not_the_{name}) {{\n    @{name} remote_ip {address}\n    header @{name} Proxy-Status \"industry; error=http_request_denied\"\n    respond @{name} 403\n}}\n"
             )),
             "{c}"
         );
@@ -175,7 +175,7 @@ fn an_annex_that_does_not_stand_has_no_way_in_and_keeps_its_guard() {
     assert!(site(&c, "http://*.tehas {").contains("import not_the_sample\n"));
     assert!(
         c.contains(&format!(
-            "(not_the_sample) {{\n    @sample remote_ip {}\n    respond @sample 403\n}}\n",
+            "(not_the_sample) {{\n    @sample remote_ip {}\n    header @sample Proxy-Status \"industry; error=http_request_denied\"\n    respond @sample 403\n}}\n",
             sample.address
         )),
         "{c}"
@@ -183,8 +183,8 @@ fn an_annex_that_does_not_stand_has_no_way_in_and_keeps_its_guard() {
 }
 
 /// Obeya beside a registered annex: each is shut out of the other's site,
-/// and both of the gateway's. Without the lines that name the annex the file
-/// is what it is without the annex.
+/// and both of the gateway's. Without the lines that name the annex, and
+/// the marks, the file is what it is without the annex.
 #[test]
 fn beside_obeya_each_keeps_to_its_own() {
     let (_d, s) = settings_with(&[("sample", 1)]);
@@ -207,6 +207,11 @@ fn beside_obeya_each_keeps_to_its_own() {
         assert!(shut_to("http://gateway.tehas {", name), "{name}");
     }
 
+    // The marks of the proxy's refusals are there for the annex alone.
+    let with: String = with
+        .split_inclusive('\n')
+        .filter(|l| !l.contains("Proxy-Status"))
+        .collect();
     // Its site first, while its lines are whole; the guard in a factory's
     // site stands deeper than the others'.
     let own = [
@@ -227,6 +232,43 @@ fn beside_obeya_each_keeps_to_its_own() {
     assert_eq!(rest, caddyfile_with("tehas", ip, PREFIX, &sites, &[]));
 }
 
+/// Each 403 of the proxy's says that it is, but the one of Obeya's guard; and
+/// no site lets what is behind it say so (#3346).
+#[test]
+fn a_refusal_of_the_proxys_is_marked_and_no_other() {
+    let (_d, s) = settings_with(&[("sample", 1)]);
+    let ip = bridge(&s).unwrap().0;
+    let mut sites = Sites::of(&s, ip);
+    sites.gateway = Some(std::net::SocketAddr::new(ip.into(), 8480));
+    sites.annex_views = vec!["sample".to_owned()];
+    sites.obeya = Some(ObeyaNames {
+        address: obeya_address(ip),
+        port: 8493,
+    });
+    let sample = names(&s).remove(0);
+    let c = caddyfile_with("tehas", ip, PREFIX, &sites, &[(sample, false)]);
+    let lines: Vec<&str> = c.lines().map(str::trim).collect();
+    let mut refusals = 0;
+    for (n, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("respond @") else {
+            continue;
+        };
+        refusals += 1;
+        let who = rest.split(' ').next().unwrap();
+        let mark = format!("header @{who} Proxy-Status \"industry; error=http_request_denied\"");
+        assert_eq!(lines[n - 1] == mark, who != "obeya", "{who}: {c}");
+    }
+    assert_eq!(refusals, 6, "{c}");
+    let blocks: Vec<&str> = c.split("reverse_proxy ").skip(1).collect();
+    assert_eq!(blocks.len(), 11, "{c}");
+    let named = lines.iter().filter(|l| l.contains("Proxy-Status")).count();
+    assert_eq!(named, refusals - 1 + blocks.len(), "nowhere else: {c}");
+    for block in blocks {
+        let inside = &block[..block.find("\n    }\n").unwrap()];
+        assert!(inside.contains("header_down -Proxy-Status"), "{block}");
+    }
+}
+
 /// With no annex registered the file is what it was.
 #[test]
 fn with_no_annex_registered_nothing_changes() {
@@ -236,6 +278,7 @@ fn with_no_annex_registered_nothing_changes() {
         file(&s, &[]),
         caddyfile_of("tehas", ip, PREFIX, &Sites::of(&s, ip))
     );
+    assert!(!file(&s, &[]).contains("Proxy-Status"));
 }
 
 /// The container of `a` as an apply leaves it.
@@ -596,4 +639,35 @@ fn a_container_that_lost_its_filter_loses_its_way_in() {
             .iter()
             .any(|line| line.contains("systemctl restart caddy"))
     );
+}
+
+/// The first annex the settings register, and the last one they take out:
+/// each writes the file and starts Caddy again once, a run between them does
+/// neither, and the file of before comes back byte for byte (#3346).
+#[test]
+fn the_first_annex_in_and_the_last_one_out_change_the_file_once_each() {
+    let (d, _) = settings_with(&[("sample", 1)]);
+    let l = Layout::under(&d.join("root"));
+    let toml = d.join("repo/industry.toml");
+    let with = std::fs::read_to_string(&toml).unwrap();
+    let without = with.split("\n[annex.sample]").next().unwrap();
+    let run = |settings: &str| {
+        std::fs::write(&toml, settings).unwrap();
+        let f = Fake::default();
+        written(&f, &l, &d);
+        let starts = f
+            .ran()
+            .iter()
+            .filter(|line| line.contains("systemctl restart caddy"))
+            .count();
+        let file = std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap();
+        (file, starts)
+    };
+    let (before, _) = run(without);
+    assert!(!before.contains("Proxy-Status"), "{before}");
+    let (first, starts) = run(&with);
+    assert!(first.contains("Proxy-Status"), "{first}");
+    assert_eq!(starts, 1, "the first annex");
+    assert_eq!(run(&with), (first, 0), "the same settings again");
+    assert_eq!(run(without), (before, 1), "the last annex out");
 }

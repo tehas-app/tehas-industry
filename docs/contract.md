@@ -1498,6 +1498,19 @@ generator's `NOT_PUBLIC` as building.
   runs such an annex (#3182), `industry settings check` and `industry annex
   apply` refuse it with 78 before anything of the host is touched; with no
   name the apply then refuses the whole run and says which name still works.
+  - **A 403 of the proxy's own**, the proxy of the `<suffix>` names on this
+    host, has the header `proxy-status` with exactly `industry;
+    error=http_request_denied` (RFC 9209), from industry 2.3.0 on, once it has
+    written the names. The annex asked a name it is not let in to, or a path
+    of the workshop's that is not its own; or it asked its own path while
+    industry does not find its container at its address, isolated, pinned and
+    filtered there, which the next `industry annex apply` or `init` says if it
+    is still so. All that the proxy lets an annex through to is its own site
+    and its own paths of the workshop, and the workshop never sends that
+    header: a 403 of the workshop's comes without it. It means this in the
+    header of a 403 alone, not in a trailer or another answer. The guard on
+    Obeya's address has no mark: to Obeya, a 403 without the header says
+    nothing about who sent it (#3346).
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
   /plugin/<name>/<path>` with the annex's embedded plugin files when the
