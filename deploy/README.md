@@ -1781,7 +1781,8 @@ workshop's container these skills are root's and read only.
 
 A repository that is not public is read as the adapter's app of industry, so
 the app must be installed on it. That holds for a `[[skills]]` repository, for
-the repository that `[backend] release_repo` names, and for an annex's. The host has an
+the repository that `[backend] release_repo` names, for an annex's, and for a
+plugin's where the plugin is on for a factory. The host has an
 adapter host for each of them, and over it the gateway gives a token that reads
 the files of that one repository. It is held in memory alone and goes with the
 run. `init` makes the adapter host, and so does the pull of the settings within

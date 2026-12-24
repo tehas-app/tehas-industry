@@ -8,9 +8,9 @@ use super::super::shown::Script;
 use super::board_laws::{board_body, persisted_target, released_text};
 use super::mint_laws::{
     CLIENT_ID, CLIENT_SECRET, GOOD_SIGNIN_V2, Goes, MINTED, SETTINGS_REPO, USER_TOKEN, adapter_v2,
-    add_factory, forwarded, github, have_read, holds_no_secret, industry_toml, mints, of_repo,
-    of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, show, signin_v2,
-    start_shipped_as, start_shipped_reading, start_shipped_saying, start_shipped_shown,
+    add_factory, code_host_root, forwarded, github, have_read, holds_no_secret, industry_toml,
+    mints, of_repo, of_web, own_project, request_v2, send_as, shipped_api, shipped_persisted, show,
+    signin_v2, start_shipped_as, start_shipped_reading, start_shipped_saying, start_shipped_shown,
     start_signing_at, webflow,
 };
 use super::*;
@@ -548,6 +548,55 @@ fn not_verbs_of(repo: &str) -> Vec<(String, String)> {
         ("a sign-in".to_owned(), signin_v2(GOOD_SIGNIN_V2)),
     ]);
     asks
+}
+
+/// The host's row of a plugin's repository is given the files reads while the
+/// plugin is on, and may ask what the App is; every other ask is refused, with
+/// nothing asked of the supplier. The factory it is on for is refused the
+/// files, though its own repository be the plugin's. Once the entry is gone
+/// the row asks of the App alone.
+#[tokio::test]
+async fn a_row_of_a_plugin_is_given_its_files_alone() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let entry = |name: &str, repo: &str| {
+        format!(
+            "\n[[plugin]]\nname = {name:?}\nrepo = \"{}{repo}\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+            code_host_root(),
+            "1".repeat(40)
+        )
+    };
+    let was = std::cell::RefCell::default();
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        let toml = industry_toml(conf);
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let on = entry("notes", "acme/backlog") + &entry("own", "acme/web");
+        std::fs::write(&toml, format!("{text}{on}")).unwrap();
+        was.replace((toml, text));
+    })
+    .await;
+    place(&run, &[("b", "host", "0000abcd", "acme/backlog"), WORKSHOP]);
+    for (what, ask) in not_verbs_of("acme/backlog") {
+        if what == "raw files" || what == "the App" {
+            continue;
+        }
+        refused_with(&send_as(&run, "b", &ask).await, "scope", &what);
+    }
+    refused_with(&send_as(&run, "a", &raw("files")).await, "scope", "factory");
+    nothing_left(&sup, "a plugin's row");
+    let got = send_as(&run, "b", &raw("files")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(mints(&sup), [of_repo("backlog", &[("contents", "read")])]);
+
+    let (toml, text): (std::path::PathBuf, String) = was.into_inner();
+    std::fs::write(toml, text).unwrap();
+    for (what, ask) in not_verbs_of("acme/backlog") {
+        let got = send_as(&run, "b", &ask).await;
+        if what == "the App" {
+            assert_ne!(header_of(&got, UPSTREAM_ERROR), Some("scope"), "{got}");
+        } else {
+            refused_with(&got, "scope", &what);
+        }
+    }
 }
 
 /// The workshop's row of a repository that `MW_BACKLOG` or `MW_COMPONENTS`

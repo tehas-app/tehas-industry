@@ -317,6 +317,13 @@ pub(crate) const FILES_ALONE: Failure = Failure::of(
     "scope",
     "this row is given a token that reads the files of the settings repository, and nothing else",
 );
+/// What the host's row of a repository that is a plugin's alone, or nobody's
+/// any more, hears to all but the files reads and the App question.
+pub(crate) const PLUGIN_ALONE: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "scope",
+    "this row is given a token that reads the files of a plugin that is on, and nothing else",
+);
 /// What the workshop's row of a repository that the chat's verbs alone act on
 /// hears to all but the asks it has ([`RowScope::Agent`]).
 pub(crate) const AGENT_ALONE: Failure = Failure::of(
@@ -712,11 +719,23 @@ impl Minter {
     /// read, and write issues, comments and labels. Nothing of the workshop
     /// pushes, merges or tags there, so no row of it may.
     ///
+    /// A row of the host is held to the files reads where its repository is
+    /// only a plugin's, or nobody's any more: the row stands until the next
+    /// `init`, and its key is worth no more than that until then. The settings
+    /// repository's is never held so.
+    ///
     /// The settings are read once ([`Shown::kind`]), so a pull that lands
     /// while the request is judged never leaves the row between the two.
     pub(crate) fn held(&self, bound: &Bound) -> RowScope {
         if !bound.workshop {
-            return RowScope::Open;
+            let open = !bound.row
+                || self.is_settings_or_nameless(bound)
+                || self.shown.host_works(&bound.repo);
+            return if open {
+                RowScope::Open
+            } else {
+                RowScope::Files
+            };
         }
         if self.is_settings_or_nameless(bound) {
             return RowScope::Files;
@@ -1829,6 +1848,39 @@ mod tests {
                 };
                 assert_eq!(minter.held(&bound), held, "{bound:?}");
             }
+        }
+    }
+
+    /// The host's row of a repository that is a plugin's alone, or nobody's
+    /// any more, is held to the files reads. The settings repository's is not,
+    /// nor is one the host works on, nor a factory's certificate, nor any row
+    /// where no settings loaded since the start.
+    #[test]
+    fn a_row_of_the_host_is_held_to_the_files_where_nothing_works_there() {
+        for (works, repo, row, files) in [
+            (Some("acme/web"), "acme/notes", true, true),
+            (Some("acme/web"), "Acme/Web", true, false),
+            (Some("acme/web"), "acme/settings", true, false),
+            (Some("acme/web"), "acme/notes", false, false),
+            (None, "acme/notes", true, false),
+        ] {
+            let shown = Shown::fixed(&[], &["acme/notes"]).with_works(works);
+            let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+                .with_settings(Some("Acme/Settings".to_owned()), shown);
+            let bound = Bound {
+                factory: "law".to_owned(),
+                repo: repo.to_owned(),
+                origins: None,
+                own_app: false,
+                row,
+                workshop: false,
+            };
+            let held = minter.held(&bound) == RowScope::Files;
+            assert_eq!(held, files, "{works:?} {bound:?}");
+            // The code of a plugin goes to the host's row, never to a
+            // factory, though its own repository be the plugin's.
+            let may = row && repo != "Acme/Web";
+            assert_eq!(minter.may_raw(&bound, "files"), may, "{bound:?}");
         }
     }
 

@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::super::shown::Shown;
-use super::mint_laws::{add_factory, have_read, industry_toml, shipped_settings, show};
+use super::mint_laws::{
+    add_factory, code_host_root, have_read, industry_toml, shipped_settings, show,
+};
 
 const WEB: &str = "acme/web";
 const BETA: &str = "beta/web";
@@ -128,8 +130,46 @@ fn an_annex_and_a_release_repository_are_read_while_they_are_named() {
     std::fs::write(&toml, named + entry).unwrap();
     settings::load(&root).expect("settings with an annex and a release repository");
     assert!(shown.on_host(annex.repo) && shown.on_host("acme/tehas"));
+    assert!(shown.host_works(annex.repo) && shown.host_works("acme/tehas"));
     std::fs::write(&toml, &without).unwrap();
     assert!(!shown.on_host(annex.repo) && !shown.on_host("acme/tehas"));
+}
+
+/// The repository of a plugin is read on the host while its entry has the
+/// plugin on for a factory, and no longer: the next question after the change
+/// is refused. No factory is shown it, not the one the plugin is on for.
+#[test]
+fn a_plugins_repository_is_read_while_the_plugin_is_on() {
+    let (_dir, root, shown) = checkout(&["acme-web"]);
+    let toml = industry_toml(&root);
+    let without = std::fs::read_to_string(&toml).unwrap();
+    let entry = |on: &str| {
+        format!(
+            "{without}\n[[plugin]]\nname = \"notes\"\nrepo = \"{}acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [{on}]\n",
+            code_host_root(),
+            "1".repeat(40)
+        )
+    };
+    assert!(!shown.on_host("acme/notes"));
+    for (text, read) in [
+        (entry("\"acme-web\""), true),
+        (entry(""), false),
+        (entry("\"acme-web\", \"beta-web\""), true),
+        (without.clone(), false),
+    ] {
+        std::fs::write(&toml, &text).unwrap();
+        settings::load(&root).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(shown.on_host("acme/notes"), read, "{text}");
+        assert!(!shown.has("acme/notes"), "the workshop is shown it");
+        // On or off, the host works there no more than for the code.
+        assert!(!shown.host_works("acme/notes") && shown.host_works(WEB));
+    }
+    // Settings that do not load make no row wider.
+    std::fs::write(&toml, "[").unwrap();
+    assert!(!shown.on_host("acme/notes"));
+    assert!(!shown.host_works("acme/notes") && shown.host_works(WEB));
+    let anew = Shown::of(Some(root.clone()));
+    assert!(anew.host_works("acme/notes"));
 }
 
 /// Files that change while they are read give no mixed picture either. The

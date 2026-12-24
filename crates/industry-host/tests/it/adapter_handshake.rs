@@ -333,6 +333,7 @@ fn a_dial_by_the_units_pins_reaches_the_listener_the_file_vouches_for() {
             settings: "acme/settings",
             backlog: None,
             components: &[],
+            code_host: Some("https://github.com/"),
         },
         &crate::common::carried_pin(),
         None,
@@ -605,6 +606,7 @@ fn an_address_named_listener_is_made_once_and_the_second_sync_is_still() {
         settings: "acme/settings",
         backlog: None,
         components: &[],
+        code_host: Some("https://github.com/"),
     };
     let first = industry_host::adapter::sync(
         &prod,

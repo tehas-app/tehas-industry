@@ -921,6 +921,7 @@ mod adapter_hosts {
             settings,
             backlog: Some("acme/backlog"),
             components: &["acme/components", "acme/parts"],
+            code_host: Some("https://github.com/"),
         }
     }
 
@@ -974,6 +975,7 @@ mod adapter_hosts {
                 settings,
                 backlog: Some("acme/backlog"),
                 components,
+                code_host: Some("https://github.com/"),
             };
             let rows = rows(&s, place, &named).unwrap();
             rows.into_iter()
@@ -1046,6 +1048,74 @@ mod adapter_hosts {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), before, "a repository stands twice");
+    }
+
+    /// The host reads the files of a plugin's repository where the plugin is
+    /// on for a factory and its address is one of the code host: a repository
+    /// of the same name elsewhere is another one, and gets no row.
+    #[test]
+    fn the_repository_of_a_plugin_that_is_on_is_a_row_of_the_host() {
+        let (_d, _at, mut s) = example("adapter-plugin-rows", "v2.2.0");
+        let plugin = |name: &str, repo: &str, factories: &[&str]| settings::Plugin {
+            name: name.to_owned(),
+            repo: repo.to_owned(),
+            commit: "1".repeat(40),
+            ceiling: "view".to_owned(),
+            version: None,
+            grants: Some("view".to_owned()),
+            factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        s.plugins = vec![
+            plugin("on", "https://github.com/acme/on", &["acme-web"]),
+            plugin("off", "https://github.com/acme/off", &[]),
+            plugin(
+                "far",
+                "https://github.com.example.org/acme/far",
+                &["acme-web"],
+            ),
+        ];
+        let rows = |place| settings::view::rows(&s, place, &named("acme/settings")).unwrap();
+        let host = rows(settings::view::Place::Host);
+        let [web, on, own] = &host[..] else {
+            panic!("{host:?}");
+        };
+        assert_eq!(
+            [&web.repository, &on.repository, &own.repository],
+            ["example-org/acme-web", "acme/on", "acme/settings"]
+        );
+        assert!(on.files && !web.files);
+        assert_eq!(on.purpose, settings::view::Purpose::Files);
+        let work = rows(settings::view::Place::Workshop);
+        assert!(!work.iter().any(|r| r.repository == "acme/on"), "{work:?}");
+    }
+
+    /// `init` itself makes that row stand on a host.
+    #[test]
+    fn init_makes_the_row_of_a_plugin_that_is_on() {
+        let (d, at, _s) = example("adapter-plugin-init", "v2.2.0");
+        let toml = at.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let entry = format!(
+            "\n[[plugin]]\nname = \"on\"\nrepo = \"https://github.com/acme/on\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+            "1".repeat(40)
+        );
+        std::fs::write(&toml, text + &entry).unwrap();
+        let l = Layout::under(&d);
+        std::fs::create_dir_all(l.settings()).unwrap();
+        copy(&at, &l.settings());
+        let a = provision::layout::Answers {
+            settings_url: "git@github.com:acme/settings.git".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &a).unwrap();
+        let h = common::Host::default();
+        h.answer("id tehas-ad-", 1, "");
+        h.answer("sh -c test -f", 1, "");
+        h.answer("systemctl is-enabled", 1, "");
+        industry_host::init::units_only(&h, &l, None, &mut |_| {}).unwrap();
+        let rows = std::fs::read_to_string(industry_host::adapter::rows_file(&l)).unwrap();
+        assert!(rows.contains("acme/on"), "{rows}");
     }
 
     /// The example's settings with a private skills repository, skills in
@@ -1153,6 +1223,7 @@ mod adapter_hosts {
                     settings: "Acme/Settings",
                     backlog: None,
                     components: &[],
+                    code_host: Some("https://github.com/"),
                 },
                 &common::carried_pin(),
                 None,
@@ -1305,6 +1376,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,
@@ -1420,6 +1492,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,
@@ -1540,6 +1613,7 @@ mod adapter_hosts {
                 settings: "acme/settings",
                 backlog: None,
                 components: &[],
+                code_host: Some("https://github.com/"),
             },
             &common::carried_pin(),
             None,

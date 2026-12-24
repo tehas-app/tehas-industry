@@ -7,16 +7,19 @@
 //! shows names, as the chat's verbs need
 //! ([`settings::view::workshop_millwright_repos`]). A
 //! row of the host is given the files of a repository whose files the host
-//! reads.
+//! reads. One whose repository is only a plugin's, or that nothing names, is
+//! given nothing beside them ([`Shown::host_works`]).
 //!
 //! The first two are asked together, by one reading, with each request of a
-//! row of the workshop ([`Shown::kind`]), the last when a row of the host asks
-//! for the files, and neither for a factory's certificate. Each question looks at the settings files
-//! ([`settings::files_now`]) and loads them again only when one changed. Files
-//! that change while they are loaded, or that a git run may be writing, are
-//! between two states: what the last reading gave stands, and the next
-//! question looks again. Settings that do not load give neither, and settings
-//! that name no factory give no project.
+//! row of the workshop ([`Shown::kind`]). Whether the host works on more than
+//! the files is asked with each request of a row of the host, and the files
+//! when it asks for them; a factory's certificate asks none of this. Each
+//! question looks at the settings files ([`settings::files_now`]) and loads
+//! them again only when one changed. Files that change while they are loaded,
+//! or that a git run may be writing, are between two states: what the last
+//! reading gave stands, and the next question looks again. Settings that do
+//! not load give no project and no files, and leave what the host works on as
+//! the last that loaded had it; settings that name no factory give no project.
 
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -60,6 +63,9 @@ struct State {
     projects: List,
     /// The repositories whose files the host reads, beside the settings'.
     on_host: List,
+    /// The repositories the host's commands work on: the factories', and
+    /// those whose files it reads for more than a plugin.
+    works: Repos,
     /// The repositories the factories of the workshop name for the chat's
     /// verbs, beside the projects.
     named: List,
@@ -91,6 +97,7 @@ impl Shown {
                     "the host is given the files of the settings repository and of",
                     "the host is given the files of the settings repository alone",
                 )),
+                works: Err(String::new()),
                 named: List::of((
                     "the workshop's chat is given the agent's scope and the reads alone on",
                     "the workshop's chat reaches no repository beside the projects",
@@ -124,6 +131,17 @@ impl Shown {
     /// Whether the settings as they stand have the host read `repo`'s files.
     pub(crate) fn on_host(&self, repo: &str) -> bool {
         self.now().gives(|state| &mut state.on_host, repo)
+    }
+
+    /// Whether a command of the host works on `repo` beside reading a
+    /// plugin's code there, by the settings that loaded last. None did since
+    /// the start: nobody can say, and it may be.
+    pub(crate) fn host_works(&self, repo: &str) -> bool {
+        let state = self.now();
+        state
+            .works
+            .as_ref()
+            .map_or(true, |all| all.iter().any(|r| r.eq_ignore_ascii_case(repo)))
     }
 
     /// The state, of the settings as they stand.
@@ -210,6 +228,11 @@ impl State {
             return;
         }
         (self.files, self.at) = (files, Some(Instant::now()));
+        // Kept where the settings do not load, so that a plugin's row grows no
+        // wider by that.
+        if let Ok(works) = read.as_ref().map_err(String::clone).and_then(works) {
+            self.works = Ok(works);
+        }
         (self.projects.now, self.on_host.now, self.named.now) = match read {
             Ok(s) => (projects(&s), on_host(&s), named(&s)),
             Err(why) => (Err(why.clone()), Err(why.clone()), Err(why)),
@@ -247,10 +270,27 @@ fn named(s: &Settings) -> Repos {
 
 /// The repositories whose files the settings `s` have the host read.
 fn on_host(s: &Settings) -> Repos {
-    let rows =
-        rows(s, Place::Host, &Named::default()).map_err(|why| format!("the host's rows: {why}"))?;
+    use port_site::entry;
+    let entry = entry::adapter(
+        entry::SHIPPED_LIST,
+        entry::SHIPPED_PIN,
+        entry::SHIPPED_WORLD,
+    )?;
+    let named = Named {
+        code_host: entry.git_root.as_deref(),
+        ..Named::default()
+    };
+    let rows = rows(s, Place::Host, &named).map_err(|why| format!("the host's rows: {why}"))?;
     let read = rows.into_iter().filter(|row| row.files);
     Ok(read.map(|row| row.repository).collect())
+}
+
+/// The repositories of the host's rows but those that stand for a plugin's
+/// code alone.
+fn works(s: &Settings) -> Repos {
+    let rows =
+        rows(s, Place::Host, &Named::default()).map_err(|why| format!("the host's rows: {why}"))?;
+    Ok(rows.into_iter().map(|row| row.repository).collect())
 }
 
 #[cfg(test)]
@@ -271,6 +311,15 @@ impl Shown {
     pub(crate) fn with_named(self, named: &[&str]) -> Shown {
         let list = named.iter().map(|r| (*r).to_owned()).collect();
         self.state.lock().unwrap().named.now = Ok(list);
+        self
+    }
+
+    /// The same, with `works` what the host works on; None: no settings loaded
+    /// since the start.
+    pub(crate) fn with_works(self, works: Option<&str>) -> Shown {
+        self.state.lock().unwrap().works = works
+            .map(|repo| vec![repo.to_owned()])
+            .ok_or_else(String::new);
         self
     }
 

@@ -2947,6 +2947,19 @@ pub(super) fn shipped_settings(conf: &Path) -> settings::Settings {
     settings::load(conf).expect("the shipped example settings read for the laws")
 }
 
+/// Where the code host of the shipped entry has its repositories.
+pub(super) fn code_host_root() -> String {
+    use port_site::entry;
+    entry::adapter(
+        entry::SHIPPED_LIST,
+        entry::SHIPPED_PIN,
+        entry::SHIPPED_WORLD,
+    )
+    .unwrap()
+    .git_root
+    .unwrap()
+}
+
 /// Industry's own file of the settings in `conf`, the one toml at their top.
 pub(super) fn industry_toml(conf: &Path) -> PathBuf {
     let files = std::fs::read_dir(conf).expect("the settings' folder");

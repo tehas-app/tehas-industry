@@ -615,6 +615,7 @@ pub fn workshop_rows(
         // Each factory may name one of its own, so they are among these.
         backlog: None,
         components: &components,
+        code_host: None,
     };
     settings::view::rows(s, Place::Workshop, &named)
 }
