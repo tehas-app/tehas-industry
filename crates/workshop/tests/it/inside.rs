@@ -697,6 +697,42 @@ async fn no_text_of_an_error_reaches_either_page() {
     }
 }
 
+/// The workshop goes with its socket, and another one stands at the same path:
+/// the program that runs on asks the new one.
+#[test]
+fn the_program_finds_the_socket_of_a_workshop_started_again() {
+    let runtime = || tokio::runtime::Runtime::new().unwrap();
+    let (first, second, own) = (runtime(), runtime(), runtime());
+    let (w, _) = first.block_on(Workshop::read());
+    let program = own.block_on(Program::start(&w));
+    let page = |cookie: &str| {
+        own.block_on(async {
+            let with = [("cookie", cookie)];
+            raw(program.addr, "GET", LANDING, "/", &with, None).await
+        })
+    };
+    let cookie = own.block_on(program.sign_in());
+    let (status, _, before) = page(&cookie);
+    assert_eq!(status, 200);
+
+    first.shutdown_timeout(Duration::from_secs(5));
+    std::fs::remove_file(&w.socket).unwrap();
+    // Asked while nobody answers, whatever it says of that.
+    page(&cookie);
+
+    let (new, _) = second.block_on(Workshop::read());
+    let person = new.person.clone().unwrap();
+    let handle = "made-up".to_owned();
+    new.people.lock().unwrap().insert(handle, person);
+    std::fs::rename(&new.socket, &w.socket).unwrap();
+    let cookie = own.block_on(program.sign_in());
+    let (status, _, after) = page(&cookie);
+    assert_eq!(status, 200);
+    assert_eq!(before.len(), after.len());
+    assert!(!program.life.is_finished());
+    own.block_on(program.stop());
+}
+
 /// The program stops on any tag but its own, so the tag `hello` names, the
 /// one every line of the root's `Cargo.toml` pins and the program's are one.
 #[tokio::test]
@@ -981,4 +1017,39 @@ async fn the_same_but_for_the_list(state: State) {
         assert_eq!(a, b, "{state:?}: line {} of the page", at + 1);
     }
     assert_eq!(ours.html, theirs.html, "{state:?}");
+}
+
+/// The units `industry workshop create` can make name the sockets, users and
+/// folders that the workshop and the Interface's program go by.
+#[test]
+fn the_program_s_units_name_what_both_programs_go_by() {
+    use service_containers::workshop::{ANNEX_VIEWS, PROGRAM_USER, program_units};
+
+    assert_eq!(PROGRAM_USER, workshop::PROGRAM_USER);
+    let units = program_units();
+    for (path, name, user) in [
+        (
+            interface_program::UI_SOCK,
+            workshop::PROGRAM_SOCKET,
+            workshop::PROGRAM_USER,
+        ),
+        (
+            workshop::MILL_PATH,
+            workshop::MILL_SOCKET,
+            workshop::AGENT_USER,
+        ),
+    ] {
+        let of_it = |text: &str| {
+            [
+                format!("ListenStream={path}"),
+                format!("FileDescriptorName={name}"),
+                format!("SocketGroup={user}"),
+            ]
+            .iter()
+            .all(|line| text.lines().any(|l| l == line))
+        };
+        let found = units.iter().filter(|(_, text)| of_it(text)).count();
+        assert_eq!(found, 1, "{path}: {units:#?}");
+    }
+    assert_eq!(ANNEX_VIEWS, interface_program::views::COPIES_FOLDER);
 }
