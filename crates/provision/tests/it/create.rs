@@ -4216,6 +4216,31 @@ fn the_tries_of_the_first_reads_end_within_three_minutes() {
     assert!(fake.pushed().is_empty());
 }
 
+/// The gateway refuses a token for settings it has not read yet by the cause
+/// of an app that may not do this: a create says what to do in both cases, and
+/// of no other cause.
+#[test]
+fn a_refused_token_says_that_a_new_repository_may_need_a_moment() {
+    for (cause, new) in [
+        ("the app is installed and may not do this", true),
+        ("the app is not installed on this project", false),
+    ] {
+        let d = Dirs::new();
+        let s = beside(&d, named_listener());
+        let fake = road_fake(&s, login_open());
+        // The App answers, and its token is refused.
+        let refused = Some((Outcome::Forbidden, Some(cause)));
+        fake.cred_fails.borrow_mut().extend([None, refused]);
+        let e = run_create(&fake, &d, &s).expect_err(cause);
+        assert!(e.contains("may not do what this road needs"), "{e}");
+        let again = "only just added to the settings, run the command again in ten seconds";
+        assert_eq!(e.contains(again), new, "{cause}: {e}");
+        assert_eq!(e.contains("journalctl -u industry-gateway"), new, "{e}");
+        assert!(fake.pauses.borrow().is_empty(), "{cause} waited");
+        assert!(fake.pushed().is_empty(), "{cause}");
+    }
+}
+
 /// What a person or an hour must cure is asked once: a refusal, a fault of
 /// the key or the certificate, a spent budget, a call out of its time and a
 /// host that is not there.

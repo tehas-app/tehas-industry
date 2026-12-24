@@ -112,6 +112,15 @@ impl Shown {
         }
     }
 
+    /// The settings at `root`, of which the gateway loaded `loaded` as it
+    /// started. That says what the host works on until a reading of its own
+    /// does: a git lock that a crash left can hold the first one up for long.
+    pub(crate) fn begun(root: &Path, loaded: &Settings) -> Shown {
+        let shown = Shown::of(Some(root.to_owned()));
+        shown.state.lock().unwrap().works = works(loaded);
+        shown
+    }
+
     /// What `repo` is to a row of the workshop, by one reading of the
     /// settings as they stand: one of the projects, a repository the
     /// factories of the workshop name for the chat's verbs, or neither. A
@@ -134,14 +143,16 @@ impl Shown {
     }
 
     /// Whether a command of the host works on `repo` beside reading a
-    /// plugin's code there, by the settings that loaded last. None did since
-    /// the start: nobody can say, and it may be.
+    /// plugin's code there, by the settings that loaded last. No answer is
+    /// a no, and the log says why there is no newer one.
     pub(crate) fn host_works(&self, repo: &str) -> bool {
-        let state = self.now();
-        state
-            .works
-            .as_ref()
-            .map_or(true, |all| all.iter().any(|r| r.eq_ignore_ascii_case(repo)))
+        let mut state = self.now();
+        let works = |r: &String| r.eq_ignore_ascii_case(repo);
+        let yes = state.works.as_ref().is_ok_and(|all| all.iter().any(works));
+        if !yes {
+            state.say(|state| &mut state.on_host);
+        }
+        yes
     }
 
     /// The state, of the settings as they stand.
@@ -195,14 +206,18 @@ impl List {
 }
 
 impl State {
-    /// Whether `repo` is on `list`, which the log names when it is another
-    /// one than it said last.
-    fn gives(&mut self, list: fn(&mut State) -> &mut List, repo: &str) -> bool {
+    /// Name `list` in the log, when it is another one than it said last.
+    fn say(&mut self, list: fn(&mut State) -> &mut List) {
         if let Some(line) = list(self).news() {
             eprintln!("adapter listener: {line}");
             #[cfg(test)]
             self.said.push(line);
         }
+    }
+
+    /// Whether `repo` is on `list`, which the log names ([`State::say`]).
+    fn gives(&mut self, list: fn(&mut State) -> &mut List, repo: &str) -> bool {
+        self.say(list);
         let repos = list(self).now.as_deref().unwrap_or_default();
         repos.iter().any(|r| r.eq_ignore_ascii_case(repo))
     }

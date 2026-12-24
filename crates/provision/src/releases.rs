@@ -541,8 +541,18 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, Unansw
     // The mint is asked here, not through `mint_of`: the create reads
     // the port's `units: ` prefix, so this way out keeps it whole.
     let mut port = r.road_port(repo)?;
-    port.mint(ROAD_SCOPE)
-        .map_err(|o| mint_failed(repo, &o, port.cause()))?;
+    if let Err(o) = port.mint(ROAD_SCOPE) {
+        let mut failed = mint_failed(repo, &o, port.cause());
+        // The gateway refuses by this cause too where the settings it has
+        // read give the host no work in `repo`.
+        if port.cause() == Some(Cause::NotAllowed.to_string().as_str()) {
+            failed.said += &format!(
+                ". If {repo} was only just added to the settings, run the command again in ten seconds; \
+                 if it ends so again, journalctl -u industry-gateway says whether the gateway can read the settings"
+            );
+        }
+        return Err(failed);
+    }
     Ok(login.to_owned())
 }
 

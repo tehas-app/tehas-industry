@@ -599,6 +599,32 @@ async fn a_row_of_a_plugin_is_given_its_files_alone() {
     }
 }
 
+/// A git lock that a crash left stands before the first reading of the
+/// settings: a command of the host still works on a factory's repository, by
+/// the settings the gateway started with. It is refused a skill's files until
+/// the settings can be read, and everything of a repository nothing names.
+#[tokio::test]
+async fn an_old_lock_at_the_start_leaves_the_host_its_factories() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_shipped_saying(sup.addr, None, SHIPPED_LIST, None, &[], None, |conf| {
+        have_read(conf, &["acme/skills"]);
+        let git = conf.parent().unwrap().join(".git");
+        std::fs::create_dir(&git).unwrap();
+        let lock = std::fs::File::create(git.join("index.lock")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        lock.set_modified(old).unwrap();
+    })
+    .await;
+    let row = |repo| [("b", "host", "0000abcd", repo)];
+    place(&run, &row("acme/web"));
+    let got = send_as(&run, "b", &raw("read")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    for (repo, ask) in [("acme/skills", "files"), ("acme/notes", "read")] {
+        place(&run, &row(repo));
+        refused_with(&send_as(&run, "b", &raw(ask)).await, "scope", repo);
+    }
+}
+
 /// The workshop's row of a repository that `MW_BACKLOG` or `MW_COMPONENTS`
 /// of a factory the workshop shows names, and that is no project, is given
 /// what the chat's verbs ask there and no more: the agent's word and `read`,

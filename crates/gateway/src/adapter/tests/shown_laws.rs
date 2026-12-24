@@ -5,9 +5,13 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::super::holder::Holder;
+use super::super::mint::{Minter, RowScope};
 use super::super::shown::Shown;
+use super::super::tls::Bound;
 use super::mint_laws::{
     add_factory, code_host_root, have_read, industry_toml, shipped_settings, show,
 };
@@ -168,8 +172,6 @@ fn a_plugins_repository_is_read_while_the_plugin_is_on() {
     std::fs::write(&toml, "[").unwrap();
     assert!(!shown.on_host("acme/notes"));
     assert!(!shown.host_works("acme/notes") && shown.host_works(WEB));
-    let anew = Shown::of(Some(root.clone()));
-    assert!(anew.host_works("acme/notes"));
 }
 
 /// Files that change while they are read give no mixed picture either. The
@@ -232,4 +234,90 @@ fn settings_that_did_not_read_are_read_again() {
     assert!(!shown.has(WEB), "read again at once");
     shown.wait();
     assert!(shown.has(WEB));
+}
+
+/// A factory that came into the settings after the gateway's start is served
+/// at the next request, with no wait. Where an old lock keeps the settings
+/// from being read it is refused, and the log says why, once.
+#[test]
+fn a_new_factorys_repository_is_served_as_soon_as_the_settings_can_be_read() {
+    let (dir, root, _) = checkout(&["acme-web"]);
+    let shown = Shown::begun(&root, &settings::load(&root).unwrap());
+    assert!(shown.host_works(WEB) && !shown.host_works("acme/new"));
+    add_factory(&root, "acme-new", "acme/new");
+    settings::load(&root).expect("settings with one factory more");
+    assert!(shown.host_works("acme/new"), "at once");
+
+    let lock = dir.path().join(".git/index.lock");
+    let held = std::fs::File::create(&lock).unwrap();
+    held.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    add_factory(&root, "acme-next", "acme/next");
+    let before = shown.said().len();
+    assert!(!shown.host_works("acme/next") && !shown.host_works("acme/next"));
+    let said = shown.said();
+    assert_eq!(said.len(), before + 1, "{said:#?}");
+    assert!(said[before].contains("index.lock"), "{said:#?}");
+    std::fs::remove_file(&lock).unwrap();
+    shown.wait();
+    assert!(shown.host_works("acme/next"));
+}
+
+/// What each kind of row of the host is given in each state of the settings.
+/// Only a row that the settings give work is open, and no state opens a
+/// plugin's.
+#[test]
+fn each_row_of_the_host_in_each_state_of_the_settings() {
+    const SETTINGS: &str = "acme/settings";
+    let (dir, root, _) = checkout(&["acme-web"]);
+    let toml = industry_toml(&root);
+    let good = std::fs::read_to_string(&toml).unwrap()
+        + &format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"{}acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+            code_host_root(),
+            "1".repeat(40)
+        );
+    std::fs::write(&toml, &good).unwrap();
+    let loaded = settings::load(&root).expect("settings with a plugin");
+    // Whether a row is open, and whether it may ask its repository's files.
+    let given = |shown: Shown, name: Option<&str>| {
+        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test")
+            .with_settings(name.map(str::to_owned), shown);
+        [SETTINGS, WEB, "acme/notes", "acme/gone"].map(|repo| {
+            let bound = Bound {
+                factory: "law".to_owned(),
+                repo: repo.to_owned(),
+                origins: None,
+                own_app: false,
+                row: true,
+                workshop: false,
+            };
+            let open = minter.held(&bound) == RowScope::Open;
+            (open, minter.may_raw(&bound, "files"))
+        })
+    };
+    let (all, open, files, app) = ((true, true), (true, false), (false, true), (false, false));
+    let named = Some(SETTINGS);
+    let begun = || Shown::begun(&root, &loaded);
+
+    assert_eq!(given(begun(), named), [all, open, files, app], "loaded");
+    let unnamed = given(begun(), None);
+    assert_eq!(unnamed, [app, open, files, app], "no repository named");
+
+    // A lock that a crash left, which stands before the first reading.
+    let lock = dir.path().join(".git/index.lock");
+    let held = std::fs::File::create(&lock).unwrap();
+    held.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    assert_eq!(given(begun(), named), [all, open, app, app], "an old lock");
+    std::fs::remove_file(&lock).unwrap();
+
+    // Read once more, then broken; and broken before the first reading.
+    let read = begun();
+    assert!(read.on_host("acme/notes"));
+    std::fs::write(&toml, "[").unwrap();
+    assert_eq!(given(read, named), [all, open, app, app], "broken later");
+    assert_eq!(given(begun(), named), [all, open, app, app], "broken");
+    let never = given(Shown::of(Some(root.clone())), named);
+    assert_eq!(never, [all, app, app, app], "none ever loaded");
 }

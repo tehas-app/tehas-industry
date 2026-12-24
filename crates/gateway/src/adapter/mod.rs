@@ -237,19 +237,23 @@ pub(crate) struct Setup {
     /// The settings repository, `owner/name`: its rows may mint the files
     /// reads. None where its checkout names none.
     settings_repo: Option<String>,
-    /// The settings folder, which says while the gateway runs which projects
+    /// What the settings folder says while the gateway runs: which projects
     /// the workshop's rows are served for, and of which repositories the
-    /// host's rows may mint the files reads too ([`shown`]). None gives
-    /// neither.
-    settings_at: Option<PathBuf>,
+    /// host's rows may mint the files reads too ([`shown`]).
+    shown: Shown,
 }
 
 impl Setup {
-    /// The same setup, with the settings folder it runs with and the
-    /// settings repository its rows pull from.
-    pub(crate) fn with_settings(self, at: &Path, settings_repo: Option<String>) -> Setup {
+    /// The same setup, with the settings `loaded` from the folder `at`, which
+    /// it runs with, and the settings repository its rows pull from.
+    pub(crate) fn with_settings(
+        self,
+        loaded: &settings::Settings,
+        at: &Path,
+        settings_repo: Option<String>,
+    ) -> Setup {
         Setup {
-            settings_at: Some(at.to_owned()),
+            shown: Shown::begun(at, loaded),
             settings_repo,
             ..self
         }
@@ -364,7 +368,7 @@ impl Setup {
             operations: Some(Arc::new(vetted.operations)),
             released: Some(Arc::new(released)),
             settings_repo: None,
-            settings_at: None,
+            shown: Shown::of(None),
         })
     }
 
@@ -400,8 +404,7 @@ impl Setup {
             records,
             supplier: Arc::new(supplier),
             minter: Arc::new(
-                Minter::new(Arc::clone(&holder), api)
-                    .with_settings(self.settings_repo, Shown::of(self.settings_at)),
+                Minter::new(Arc::clone(&holder), api).with_settings(self.settings_repo, self.shown),
             ),
             signin: Arc::new(Exchanger::new(Arc::clone(&holder), GITHUB_WEB, api)),
             key_missing: self.key_missing,

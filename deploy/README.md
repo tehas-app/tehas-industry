@@ -2293,8 +2293,9 @@ container gets a new industry release or a changed secret:
   `journalctl -u industry-gateway` and `sudo industry doctor` say why and what
   to do. While git writes the checkout the gateway keeps what it read before. A
   git lock there, `.git/index.lock`, that is more than a minute old counts as
-  settings that do not load once a settings file has changed. The factory's own
-  certificate does not depend on any of this;
+  settings that do not load once a settings file has changed, or where the
+  gateway has not read them since its start. The factory's own certificate does
+  not depend on any of this;
 - pi's `models.json`, pointed at the relay for the gateway's `[workshop] pool`.
   pi holds no key: `industry-workshop-relay.service` adds it (spec
   `2026-10-29-millwright-chat.md`, "Models");

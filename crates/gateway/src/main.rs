@@ -88,8 +88,9 @@ fn args() -> Option<Source> {
 /// The `owner/name` the settings checkout at `repo` was cloned from, read
 /// as the workshop reads its own: the repository whose rows may mint the
 /// files reads, wherever they are. None, and said, where the checkout names
-/// none: those rows are refused them then, and so is every row of the workshop, since its row
-/// of that repository cannot be told from the others.
+/// none: its rows are like any other then, a row of the host is held unless the
+/// host works on its repository, and every row of the workshop is refused,
+/// since its row of that repository cannot be told from the others.
 fn settings_repository(repo: &Path) -> Option<String> {
     let dir = repo.to_string_lossy();
     let words = argv_owners::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
@@ -106,7 +107,7 @@ fn settings_repository(repo: &Path) -> Option<String> {
         });
     if name.is_none() {
         eprintln!(
-            "{}: its origin names no settings repository: no row of it may mint the files reads, and no row of the workshop is served",
+            "{}: its origin names no settings repository: its row is served no files and is held to /v2/app unless the settings give the host work there, and no row of the workshop is served; set origin to the repository's github.com address, see that git pull works there, and restart the gateway",
             repo.display()
         );
     }
@@ -185,7 +186,7 @@ async fn main() -> ExitCode {
                     };
                     // Every industry has the adapter listener.
                     let setup = adapter::Setup::of(&s, secret)?
-                        .with_settings(&repo, settings_repository(&repo));
+                        .with_settings(&s, &repo, settings_repository(&repo));
                     match Config::from_settings(&s, secret) {
                         Ok(c) => Ok(Plan {
                             records: c.records.clone(),

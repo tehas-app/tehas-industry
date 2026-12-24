@@ -664,7 +664,7 @@ async fn start_reaching(
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
@@ -1339,7 +1339,7 @@ async fn an_unknown_pin_mints_nothing() {
         operations: None,
         released: None,
         settings_repo: None,
-        settings_at: None,
+        shown: Shown::of(None),
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -3115,7 +3115,7 @@ pub(super) async fn start_shipped_shown(
     let client = setup.client.take();
     // The minter is the one the plan makes, of the settings it is given.
     let mut ready = setup
-        .with_settings(&conf, Some(SETTINGS_REPO.to_owned()))
+        .with_settings(&settings, &conf, Some(SETTINGS_REPO.to_owned()))
         .ready(&dir.path().join("records.jsonl"))
         .expect("the listener is ready");
     ready.supplier = Arc::new(supplier_at(addr));

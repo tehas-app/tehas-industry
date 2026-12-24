@@ -1165,7 +1165,8 @@ generator's `NOT_PUBLIC` as building.
   or name no factory, no repository is on it, the annex's neither. While git
   writes the checkout the list stays as it was read before. A git lock there,
   `.git/index.lock`, that is more than a minute old counts as settings that do
-  not load once a settings file has changed. A change of the list decides the
+  not load once a settings file has changed, or where the gateway has not read
+  them since its start. A change of the list decides the
   requests that come after it: one already judged runs on to its end, 120 s at
   most, or 600 s for a download. A factory's own certificate does not depend
   on it. The host's row of the settings
@@ -1178,10 +1179,11 @@ generator's `NOT_PUBLIC` as building.
   same lock; while the settings do not load, the settings repository is the
   only one. A row of the host whose repository is a plugin's alone is served
   those files and `/v2/app`, and nothing else: `403` with `scope`. One whose
-  repository the settings name no more is served `/v2/app` alone. While the
-  settings do not load it is given no files, and is judged by those that loaded
-  last; where none did since the gateway started, by its place like any row of
-  the host. Each `400`
+  repository the settings name no more is served `/v2/app` alone, and so is the
+  settings repository's own where its checkout does not name it and the settings
+  give the host no work there. While the settings do not load, no row of the
+  host but the settings repository's is given files, and each is judged by those that loaded
+  last, those the gateway started with among them. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
