@@ -276,9 +276,8 @@ async fn a_reason_of_a_megabyte_is_cut() {
 
 #[tokio::test]
 async fn a_reason_cannot_forge_a_status_line() {
-    let mut r = row_json();
-    r["x\n  fake line: everything fine"] = json!(1);
-    let (why, text) = kept_reason(plugin_answer(Some(r))).await;
+    let forged = "x\n  fake line: everything fine";
+    let (why, text) = kept_reason(changed_row(|r| r["state"] = forged.into())).await;
     one_clean_line(&why);
     assert!(
         why.contains("x\\n  fake line"),
@@ -305,12 +304,11 @@ async fn a_reason_carries_no_escape_sequence() {
 }
 
 #[tokio::test]
-async fn a_key_with_control_bytes_is_shown_not_kept() {
-    let mut r = row_json();
-    r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
-    let (why, _) = kept_reason(plugin_answer(Some(r))).await;
+async fn a_word_with_control_bytes_is_shown_not_kept() {
+    let spoof = "\n\u{1b}[31mspoof\u{202e}";
+    let (why, _) = kept_reason(changed_row(|r| r["state"] = spoof.into())).await;
     one_clean_line(&why);
-    assert!(why.contains("unknown field"), "{why}");
+    assert!(why.contains("unknown variant"), "{why}");
     assert!(why.contains("spoof"), "{why}");
 }
 
