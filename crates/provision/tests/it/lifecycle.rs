@@ -3401,6 +3401,96 @@ async fn run_upgrade_on<B: Backend>(f: &Fake, backend: &B, d: &Dirs) -> Result<(
     .await
 }
 
+/// Someone else acting on the factory while an upgrade of it runs: `act`
+/// runs once, when the upgrade first asks the installed release what it
+/// is, which is after its drain and before its end.
+struct Meanwhile<'a, A>(&'a Fake, Mutex<Option<A>>);
+
+impl<A, F> Backend for Meanwhile<'_, A>
+where
+    A: FnOnce() -> F + Send,
+    F: Future<Output = ()> + Send,
+{
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        let drained = self.0.ran("tehas@a drain");
+        if drained && args.first().is_some_and(|a| a == "api") {
+            let act = self.1.lock().unwrap().take();
+            if let Some(act) = act {
+                act().await;
+            }
+        }
+        Backend::run(self.0, factory, args).await
+    }
+}
+
+/// An undrain asked while an upgrade runs would start cycles in the middle
+/// of it: it is refused, and the drain and its mark are kept (#3294).
+#[tokio::test]
+#[ignore = "#3294: an upgrade holds no lock against this"]
+async fn an_undrain_during_an_upgrade_is_refused() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let asked = Mutex::new(None);
+    let during = Meanwhile(
+        &f,
+        Mutex::new(Some(|| async {
+            let r = undrain_asked(&f, &f, "a", &mut quiet()).await;
+            *asked.lock().unwrap() = Some((r, upgrade_marked(&f, "a")));
+        })),
+    );
+    run_upgrade_on(&f, &during, &d).await.unwrap();
+    let (r, marked) = asked.lock().unwrap().take().expect("asked mid-upgrade");
+    assert!(r.is_err(), "undrained during the upgrade: {:#?}", f.calls());
+    assert_eq!(marked, Ok(true));
+}
+
+/// A drain a person asks for while an upgrade runs is theirs: the upgrade
+/// does not clear it at its end, or the drain was refused (#3294).
+#[tokio::test]
+#[ignore = "#3294: an upgrade holds no lock against this"]
+async fn a_persons_drain_during_an_upgrade_outlives_it() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let asked = Mutex::new(None);
+    let during = Meanwhile(
+        &f,
+        Mutex::new(Some(|| async {
+            forget_upgrade_drain(&f, "a", &mut quiet());
+            let hold = self::asked(None);
+            let r = drain_held(&f, &f, "a", &hold, DRAIN_FOR, &mut quiet()).await;
+            *asked.lock().unwrap() = Some(r);
+        })),
+    );
+    run_upgrade_on(&f, &during, &d).await.unwrap();
+    let r = asked.lock().unwrap().take().expect("asked mid-upgrade");
+    assert!(
+        r.is_err() || !f.ran("tehas@a limit clear"),
+        "the person's drain was cleared: {:#?}",
+        f.calls()
+    );
+}
+
+/// A second upgrade of a factory is refused while one runs, with no
+/// `[archive]` in the settings too (#3294).
+#[tokio::test]
+#[ignore = "#3294: an upgrade holds no lock against this"]
+async fn a_second_upgrade_during_an_upgrade_is_refused() {
+    let d = Dirs::new("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let second = Mutex::new(None);
+    let during = Meanwhile(
+        &f,
+        Mutex::new(Some(|| async {
+            *second.lock().unwrap() = Some(outcome(run_upgrade_on(&f, &f, &d).await));
+        })),
+    );
+    let first = run_upgrade_on(&f, &during, &d).await;
+    let (code, e) = second.lock().unwrap().take().expect("asked mid-upgrade");
+    assert_ne!(code, 0, "both ran: {:#?}", f.calls());
+    assert!(e.contains("upgrade"), "{e}");
+    first.unwrap();
+}
+
 /// A drain that stands and only runs out of its wait keeps its mark, so
 /// the next upgrade takes the drain as its own and the loop leaves it
 /// alone; before, the drain stood unmarked and was later read as a
