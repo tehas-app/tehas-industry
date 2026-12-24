@@ -118,10 +118,12 @@ fn adapter_plan<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<crate::adapter::Sync, Stop> {
     let repo = crate::adapter::settings_repo(settings_url).map_err(Stop::Settings)?;
+    let entry = provision::releases::vetted_entry().map_err(Stop::Failed)?;
     let named = settings::view::Named {
         settings: &repo,
         backlog: None,
         components: &[],
+        code_host: entry.git_root.as_deref(),
     };
     // Rows that do not read are the settings' own fault, answered with 78
     // like every other settings error; a row that fails to stand is 1.

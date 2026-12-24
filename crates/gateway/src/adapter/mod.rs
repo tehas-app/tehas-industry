@@ -1550,7 +1550,15 @@ fn answer<B>(
     // so a pull that lands meanwhile cannot leave it between two classes.
     let files = matches!(&p.route, Route::Core(_, Core::MintScope(s)) if s == mint::FILES_SCOPE);
     match reach.minter.held(bound) {
-        RowScope::Files if !files => return refuse(mint::FILES_ALONE),
+        // The host asks of its own App why it was given no token.
+        RowScope::Files if !bound.workshop && matches!(&p.route, Route::Core(_, Core::App)) => {}
+        RowScope::Files if !files => {
+            return refuse(if bound.workshop {
+                mint::FILES_ALONE
+            } else {
+                mint::PLUGIN_ALONE
+            });
+        }
         // A row of the chat's verbs alone: the adapter's class, asking one of
         // its words, and no other road, no person, no raw mint.
         RowScope::Agent => {

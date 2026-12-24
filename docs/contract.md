@@ -1151,12 +1151,18 @@ generator's `NOT_PUBLIC` as building.
   most, or 600 s for a download. A factory's own certificate does not depend
   on it. The host's row of the settings
   repository, and of a repository whose files the settings have the host read
-  (a `[[skills]]` entry, `[backend] release_repo`, an annex's), is served
+  (a `[[skills]]` entry, `[backend] release_repo`, an annex's, a `[[plugin]]`
+  that is on for a factory), is served
   `POST /v2/mint/files` for that repository; any other row of the host, and
   every factory, is answered `403` with `scope`. The gateway reads those
   repositories from the settings while it runs too, by the same reading and the
   same lock; while the settings do not load, the settings repository is the
-  only one. Each `400`
+  only one. A row of the host whose repository is a plugin's alone is served
+  those files and `/v2/app`, and nothing else: `403` with `scope`. One whose
+  repository the settings name no more is served `/v2/app` alone. While the
+  settings do not load it is given no files, and is judged by those that loaded
+  last; where none did since the gateway started, by its place like any row of
+  the host. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than

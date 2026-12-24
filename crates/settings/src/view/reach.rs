@@ -98,6 +98,9 @@ pub struct Named<'a> {
     /// The components `file-issue` searches, and the backlogs of a caller
     /// that has several (`provision::workshop_rows`): their rows are alike.
     pub components: &'a [&'a str],
+    /// Where the code host of the adapter's app keeps its repositories,
+    /// `https://<host>/`. None names no plugin's repository.
+    pub code_host: Option<&'a str>,
 }
 
 /// The repositories whose files a command on the host reads, beside the
@@ -105,9 +108,11 @@ pub struct Named<'a> {
 /// that `[backend] release_repo` names, and the repository of each annex the
 /// settings hold. Each is read as a stranger where it is public, else with a
 /// token that reads its files alone, minted over its row of the host.
-/// tehas's own release repository is public, so it is not among them. A
-/// repository may stand here twice, or be a factory's too.
-fn file_repos(s: &Settings) -> Vec<&str> {
+/// tehas's own release repository is public, so it is not among them. So is
+/// the repository of each plugin that is on for a factory, where it is on the
+/// code host at `code_host`: industry hands a factory the code of one that is
+/// not public. A repository may stand here twice, or be a factory's too.
+fn file_repos<'a>(s: &'a Settings, code_host: Option<&str>) -> Vec<&'a str> {
     let Backend::Incus { source, .. } = &s.backend;
     let release = match source {
         Source::Release { repo } if !repo.eq_ignore_ascii_case(RELEASE_REPO_DEFAULT) => {
@@ -121,7 +126,16 @@ fn file_repos(s: &Settings) -> Vec<&str> {
         .filter(|spec| crate::view::annex::registered(s, spec.name).is_some())
         .map(|spec| spec.repo);
     let skills = s.skills.iter().map(|k| k.repo.as_str());
-    skills.chain(release).chain(annexes).collect()
+    let plugins = s
+        .plugins
+        .iter()
+        .filter(|p| !p.factories.is_empty())
+        .filter_map(|p| queue::login::project_at(code_host?, &p.repo));
+    skills
+        .chain(release)
+        .chain(annexes)
+        .chain(plugins)
+        .collect()
 }
 
 /// Every repository the settings name that a program at `place` reaches,
@@ -158,7 +172,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             }
             // The files token of a repository that is not public is minted
             // over the row of that repository.
-            for repo in file_repos(s) {
+            for repo in file_repos(s, named.code_host) {
                 push(repo, Purpose::Files);
             }
             push(named.settings, Purpose::Settings);
@@ -193,7 +207,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
         }
     }
     let mut reads = match place {
-        Place::Host => file_repos(s),
+        Place::Host => file_repos(s, named.code_host),
         Place::Workshop => Vec::new(),
     };
     reads.push(named.settings);
