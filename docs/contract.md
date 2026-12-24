@@ -910,7 +910,11 @@ generator's `NOT_PUBLIC` as building.
   plugin on for it and that line missing, a create or an upgrade is refused
   (78) before its drain. So it is where a plugin has a view or an action and
   the factory lacks `TEHAS_DOMAIN` or `TEHAS_PLUGIN_ACCESS`, without which it
-  serves neither and may refuse every command. A `--no-drain` upgrade writes no settings and switches
+  serves neither and may refuse every command. A factory whose `instance.env`
+  sets `TEHAS_PLUGIN_COMPONENT_MAX` to another number than 33554432 is refused
+  the same way at tehas v2.3.0-alpha.3 or later, with a plugin on for it or not:
+  industry does not hand that number to the plugins' unit on the machine, and
+  the factory installs nothing where the two differ. A `--no-drain` upgrade writes no settings and switches
   nothing off, so a plugin the new release refuses ends it with exit 1. A
   factory from a checkout gets the lines alone, and its own `tehas update` does
   the rest.

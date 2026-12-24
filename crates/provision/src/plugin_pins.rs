@@ -185,6 +185,38 @@ fn refuse_before_plugins(f: &settings::Factory, on: &[&str], release: &str) -> R
     ))
 }
 
+/// The setting that caps a plugin's component, in a factory's `instance.env`.
+/// The unit of the plugins' operator holds the same number.
+const COMPONENT_MAX: &str = "TEHAS_PLUGIN_COMPONENT_MAX";
+/// What stands where neither names one.
+const COMPONENT_MAX_DEFAULT: &str = "33554432";
+/// The first tehas release whose install stops where the two differ.
+pub(crate) const COMPONENT_MAX_SINCE: &str = "v2.3.0-alpha.3";
+
+/// Refuses factory `f` at tehas `release` where its own `instance.env` sets
+/// [`COMPONENT_MAX`] to another number than the default. Industry does not
+/// hand the number to the unit, so that release's install could stop, after
+/// the drain and the push (#3380).
+pub(crate) fn refuse_own_cap(f: &settings::Factory, release: &str) -> Result<(), String> {
+    if !crate::create::at_or_past(release, COMPONENT_MAX_SINCE) {
+        return Ok(());
+    }
+    let file = f.dir.join("instance.env");
+    let env = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match settings::env_value(&env, COMPONENT_MAX) {
+        Some(v) if !v.is_empty() && v != COMPONENT_MAX_DEFAULT => Err(format!(
+            "{} sets {COMPONENT_MAX} to another number than {COMPONENT_MAX_DEFAULT}. Industry does \
+             not hand that number to the plugins' unit of {}, and tehas {release} installs nothing \
+             where the two differ. Take the line out. If `bootstrap.sh plugins` was run on the \
+             machine with `--component-max`, run it there again first, with \
+             `--component-max {COMPONENT_MAX_DEFAULT}`",
+            file.display(),
+            f.name
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Whether factory `f` can run what the settings `s` have on for it, by its
 /// own `instance.env`. With its switch off every push would end badly for it,
 /// and without what a view needs the factory serves none, and may refuse every

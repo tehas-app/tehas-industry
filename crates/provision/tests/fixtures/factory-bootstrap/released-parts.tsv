@@ -16,3 +16,4 @@ v2.1.0-beta.8	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	r
 v2.1.0-rc.1	34d61ba93cd65e29776da7a1298c2a95eadd917a9dae87bd2edff61b8c77eb8d	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
 v2.1.0-rc.2	ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
 v2.1.0-rc.3	ccd4d82cfa55d49e6e7ff0c693f8c8755f084ba3fc326d004fd8fc26ba52617e	root plugins slice user dev clock check	--repo --move --upstream --upstream-spki --upstream-cert --upstream-cert-key
+v2.3.0-alpha.3	8ba9ed954e26de7086f6de5eb3b29cd110a9c26b1fc8ae3e92335f9e936c2620	root plugins adapter-unit slice user dev clock check	--repo --component-max --move --upstream --upstream-spki --upstream-cert --upstream-cert-key

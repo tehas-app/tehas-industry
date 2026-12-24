@@ -8023,6 +8023,25 @@ async fn a_create_at_a_release_before_plugins_is_refused_with_one_on() {
     }
 }
 
+/// A create with a cap that industry doesn't hand on is refused, with nothing
+/// of the factory touched or asked (#3380).
+#[tokio::test]
+async fn a_create_with_a_cap_of_its_own_is_refused() {
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.3.0-alpha.3");
+    let file = s.factories["acme-web"].dir.join("instance.env");
+    let env = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{env}TEHAS_PLUGIN_COMPONENT_MAX=1048576\n")).unwrap();
+    let factory = Answers::drained(&[]);
+    let got = command_create(&fake, &factory, &d, &s).await;
+    let Err(provision::lifecycle::Stop::Settings(e)) = got else {
+        panic!("{got:?}");
+    };
+    assert!(e.contains("Take the line out"), "{e}");
+    assert!(factory.asked().is_empty(), "{:?}", factory.asked());
+    assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+}
+
 /// The restart of the manager the create of a factory at work would make,
 /// with no drain: the command stops before it touches the machine, names
 /// the project and the unit, and says to drain, create and undrain. A

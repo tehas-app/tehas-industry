@@ -1070,6 +1070,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
+        crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
         restart_takes_a_drain(runner, backend, settings, name)
@@ -1418,6 +1419,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             releases.extend(running.as_ref().and_then(|r| r.as_deref()));
         }
         releases.push(tag.unwrap_or(&f.tag));
+        crate::plugin_pins::refuse_own_cap(f, tag.unwrap_or(&f.tag)).map_err(ways_out)?;
     }
     crate::plugin_pins::hold(runner, (settings, repo), f, &words, &releases, say)
         .map_err(ways_out)?;

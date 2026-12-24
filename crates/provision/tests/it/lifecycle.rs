@@ -5569,6 +5569,62 @@ async fn an_upgrade_from_or_to_a_release_before_plugins_is_refused_before_the_dr
     assert!(e.contains("sudo industry factory undrain a"), "{e}");
 }
 
+/// A cap that industry doesn't hand on stops the upgrade before the drain,
+/// and not in the factory's own install after it (#3380).
+#[tokio::test]
+async fn a_cap_of_the_factorys_own_is_refused_before_the_drain() {
+    for (to, line, refused) in [
+        ("v2.3.0-alpha.3", "TEHAS_PLUGIN_COMPONENT_MAX=1048576", true),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX='1048576'", true),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX=33554432", false),
+        ("v2.31.0", "TEHAS_PLUGIN_COMPONENT_MAX=", false),
+        ("v2.31.0", "# no cap", false),
+        ("v2.2.1", "TEHAS_PLUGIN_COMPONENT_MAX=1048576", false),
+    ] {
+        let d = Dirs::release(to);
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}{line}\n")).unwrap();
+        let f = upgradable("v2.2.0", to);
+        publish(&f, to);
+        let got = run_upgrade(&f, &d).await.0;
+        if refused {
+            let (code, e) = outcome(got);
+            assert_eq!(code, 78, "{e}");
+            for says in [
+                "sets TEHAS_PLUGIN_COMPONENT_MAX to another number than 33554432",
+                &format!("tehas {to} installs nothing"),
+                "`--component-max 33554432`",
+            ] {
+                assert!(e.contains(says), "{says}: {e}");
+            }
+            assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+            assert!(pushed_envs(&f).is_empty());
+        } else {
+            assert!(f.ran("tehas@a drain"), "{to} {line}: {got:?}");
+        }
+    }
+
+    // With `--tag` the tag is not written. Without a drain nothing is pushed
+    // or installed, so nobody is stopped.
+    for no_drain in [false, true] {
+        let d = Dirs::release("v2.2.0");
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}TEHAS_PLUGIN_COMPONENT_MAX=1048576\n")).unwrap();
+        let f = upgradable("v2.2.0", "v2.31.0");
+        publish(&f, "v2.31.0");
+        let got = run_at(&f, &d, no_drain, Some("v2.31.0")).await.0;
+        if no_drain {
+            assert!(!format!("{got:?}").contains("COMPONENT_MAX"), "{got:?}");
+            assert_eq!(d.factory(), factory_toml("v2.31.0"), "{got:?}");
+        } else {
+            assert_eq!(outcome(got).0, 78);
+            assert_eq!(d.factory(), factory_toml("v2.2.0"));
+        }
+    }
+}
+
 /// A plugin's version is held to its commit before the drain. A host that
 /// is down stops an upgrade before the drain, or not at all: nothing is asked
 /// after it, whatever the repository would say then (#3232).
