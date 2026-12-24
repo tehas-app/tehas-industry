@@ -12,6 +12,7 @@ pub mod names;
 pub mod obeya;
 mod service;
 pub mod toolchain;
+mod whose;
 pub mod workshop;
 
 // The annex recipe stays a private module: the binary and the tests name
@@ -25,3 +26,7 @@ pub use annex::{
     names_problems as annex_names_problems, not_run as annex_not_run, refused as annex_refused,
     releases as annex_releases, start_steps as annex_start_steps, steps as annex_steps,
 };
+
+// Asked by the tests at the root until an apply of a second annex can show
+// them (#3224).
+pub use whose::{held as annex_address_held, not_its_own as annex_machine_refused};

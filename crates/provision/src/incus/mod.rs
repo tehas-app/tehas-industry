@@ -93,6 +93,10 @@ impl What {
 /// The hold note's words, as `hold` says them.
 fn note_what(m: &MachineName, n: Note, verb: &str) -> What {
     match n {
+        Note::Annex => What::both(format!(
+            "whose container {} is: {PROGRAM} config {verb}",
+            m.as_str()
+        )),
         Note::Hold => What::both(format!("the hold note: {PROGRAM} config {verb}")),
         Note::Drain if verb == "get" => What::none(),
         Note::Drain => What::both(format!(

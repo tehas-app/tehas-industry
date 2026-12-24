@@ -37,9 +37,9 @@ use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
-    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
-    MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Owner, Presence, ProgramName, PutFile,
-    Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
+    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineName,
+    MachineSpec, MachineState, Machines, MemoryLimit, Mode, Nic, Note, OwnNic, Owner, Presence,
+    ProgramName, PutFile, Ran, Refusal, Run, Secret, Size, Target, UserName, Who,
 };
 use crate::releases::{FirstReads, Unanswered};
 use settings::envfile::{sets, value_of};
@@ -4017,6 +4017,32 @@ fn size_of(cpus: u32, memory_gib: u32) -> Result<Size, String> {
     Size::new(cpus, mib).map_err(|e| e.to_string())
 }
 
+/// Refused when the machine `name` is there and is an annex's container: a
+/// create takes a machine that is there as the factory's own. A machine with
+/// no mark is not refused, as no factory's has one.
+fn not_an_annexs<R: Runner>(runner: &R, name: &str) -> Result<(), String> {
+    let m = MachineName::new(name).map_err(|e| e.to_string())?;
+    if !runner
+        .machines()
+        .exists(&Target::Factory(m.clone()))
+        .map_err(|f| format!("read the state of {name}: {f}"))?
+    {
+        return Ok(());
+    }
+    let mark = runner
+        .machines()
+        .note(&m, Note::Annex)
+        .map_err(|f| format!("{name}: whose machine it is: {f}"))?;
+    match mark {
+        None => Ok(()),
+        Some(annex) => Err(format!(
+            "{name}: the machine of that name is the container of annex {annex}, not a \
+             factory's. Nothing on it was changed. Where the annex is gone for good, delete \
+             its container with incus delete --force {name} and run this again"
+        )),
+    }
+}
+
 /// What a factory's machine is launched with.
 fn factory_spec(image: &str, cpus: u32, memory_gib: u32) -> Result<MachineSpec, String> {
     Ok(MachineSpec {
@@ -5795,6 +5821,9 @@ pub fn install<R: Runner>(
                 return Err(format!("clone the platform: {}", out.failure()));
             }
             write_instance_env()?;
+            if !upgrade {
+                not_an_annexs(runner, name)?;
+            }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
@@ -5936,6 +5965,9 @@ pub fn install<R: Runner>(
                 &work_dir
             };
             write_instance_env()?;
+            if !upgrade {
+                not_an_annexs(runner, name)?;
+            }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
             // The installer refuses a credential file that is not there,

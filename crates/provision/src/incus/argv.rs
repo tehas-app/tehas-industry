@@ -18,6 +18,7 @@ pub(crate) const PROGRAM: &str = "incus";
 /// The keys of industry's own notes on a machine.
 pub(crate) const HOLD_KEY: &str = "user.industry.hold";
 pub(crate) const DRAIN_KEY: &str = "user.industry.drain";
+pub(crate) const ANNEX_KEY: &str = "user.industry.annex";
 
 /// The bridge the machines are on.
 pub const BRIDGE: &str = "incusbr0";
@@ -236,6 +237,9 @@ pub(crate) fn launch(p: &Project, n: &str, spec: &MachineSpec) -> Line {
     if spec.kind == Kind::Factory {
         config.extend(words(&FACTORY_CONFIG));
     }
+    if spec.kind == Kind::Annex {
+        config.push(format!("{ANNEX_KEY}={n}"));
+    }
     config.push(format!("limits.cpu={}", spec.size.cpus()));
     config.push(format!("limits.memory={}", memory(spec.size.memory_mib())));
     if let Some(rules) = &spec.apparmor {
@@ -292,6 +296,7 @@ pub(crate) fn note_key(note: Note) -> &'static str {
     match note {
         Note::Hold => HOLD_KEY,
         Note::Drain => DRAIN_KEY,
+        Note::Annex => ANNEX_KEY,
     }
 }
 
@@ -920,6 +925,34 @@ pub(crate) mod tests {
             profile_get(&p).argv()[..2],
             ["incus", "--project=tehas-lab"]
         );
+    }
+
+    /// An annex's container carries its name from its launch on, in the same
+    /// line, so there is no moment it stands without. Another machine's line
+    /// has no word of it.
+    #[test]
+    fn only_an_annexs_container_is_launched_with_its_name() {
+        let spec = |kind| MachineSpec {
+            image: crate::machines::Image::new("images:ubuntu/26.04").unwrap(),
+            size: Size::new(1, 1024).unwrap(),
+            apparmor: None,
+            nic: crate::machines::Nic {
+                port_isolated: true,
+                ipv4: None,
+                ipv4_filtered: false,
+            },
+            kind,
+        };
+        let line = |kind| launch(&lab(), "sample", &spec(kind)).argv().join(" ");
+        let annex = line(Kind::Annex);
+        assert!(annex.contains(" -c user.industry.annex=sample "), "{annex}");
+        assert_eq!(
+            annex.replace(" -c user.industry.annex=sample", ""),
+            line(Kind::Service)
+        );
+        for other in [Kind::Service, Kind::Factory] {
+            assert!(!line(other).contains(ANNEX_KEY), "{other:?}");
+        }
     }
 
     /// Under `timeout` the flag goes after the `incus` word inside, not in
