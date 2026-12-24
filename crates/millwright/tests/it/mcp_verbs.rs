@@ -904,7 +904,8 @@ fn chat_send_that_runs_out_says_the_message_was_delivered() {
     assert_eq!(out.status.code(), Some(75), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("message 412 was delivered to tehas"), "{err}");
-    assert!(err.contains("no answer in 1 seconds"), "{err}");
+    let end = "no answer in 1 seconds. Look in the chat before you send it again\n";
+    assert!(err.ends_with(end), "{err}");
     assert!(out.stdout.is_empty());
     assert_eq!(chat.posted().len(), 1);
 }
@@ -1155,6 +1156,34 @@ fn sent_to(url: &str, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+/// A message that gets no answer ends the wait at once, whichever word of a
+/// later release says it, and is posted once.
+#[test]
+fn chat_send_ends_at_a_message_that_gets_no_answer() {
+    let why = "the workshop started again before this message was answered";
+    for (body, why) in [
+        (json!({"state": "not-answered", "why": why}), why),
+        (json!({"state": "given-up"}), "given-up"),
+    ] {
+        let chat = scripted_chat(answers(&[
+            ("202 Accepted", json!({"id": 412, "repeated": false})),
+            ("200 OK", json!({"state": "waiting"})),
+            ("200 OK", body),
+        ]));
+        let (code, out, err) = sent_to(&chat.url, &["--wait", "10"]);
+        assert_eq!((code, out.as_str()), (Some(4), ""), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "industry-mcp: chat-send: message 412 was delivered to tehas, but it was not \
+                 answered: {why}. Look in the chat before you send it again: a part of it may \
+                 be done\n"
+            )
+        );
+        assert_eq!(chat.posted.lock().unwrap().len(), 1);
+    }
+}
+
 /// A try with no answer, and one that a server on the way failed: the next
 /// has the same key, and the message's number answers it.
 #[test]
@@ -1319,6 +1348,79 @@ fn chat_send_takes_a_name_text_and_a_bounded_wait() {
     let out = chat_send(Some(&chat.url), Some(&key), &["tehas"], &long);
     assert_eq!(out.status.code(), Some(64), "{out:?}");
     assert!(chat.seen.lock().unwrap().is_empty());
+}
+
+/// Every command prints the usage for `--help` and `-h`, and the program for `help`, on standard output
+/// and with 0, and does nothing else: no setting is asked for. A word that is
+/// no command is refused as before, with the usage on standard error.
+#[test]
+fn help_is_the_usage_and_no_failure() {
+    let ask = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+            .args(args)
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.code(), text(out.stdout), text(out.stderr))
+    };
+    let (code, usage, err) = ask(&["--help"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(usage.starts_with("usage: industry-mcp call "), "{usage}");
+    let verbs = [
+        "call",
+        "status",
+        "status-sweep",
+        "refused",
+        "history",
+        "decisions",
+        "park-evidence",
+        "events",
+        "millwright-decisions",
+        "millwright-inbox",
+        "chat-send",
+    ];
+    for verb in verbs {
+        assert!(usage.contains(&format!("industry-mcp {verb}")), "{verb}");
+        for args in [vec![verb, "--help"], vec![verb, "x", "-h"]] {
+            let got = ask(&args);
+            assert_eq!(got, (Some(0), usage.clone(), String::new()), "{args:?}");
+        }
+    }
+    for args in [&["-h"][..], &["help"], &["help", "chat-send"]] {
+        assert_eq!(
+            ask(args),
+            (Some(0), usage.clone(), String::new()),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["chat-sent", "--help"][..],
+        &["helps"],
+        &["status", "--hepl"],
+        &[],
+    ] {
+        let (code, out, err) = ask(args);
+        assert_eq!((code, out.as_str()), (Some(64), ""), "{args:?}");
+        assert!(err.contains(usage.trim_end()), "{args:?}: {err}");
+    }
+}
+
+/// Whoever reads the usage may stop early.
+#[test]
+fn help_that_is_not_read_is_no_failure() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
 }
 
 /// How many times `tool` was called.

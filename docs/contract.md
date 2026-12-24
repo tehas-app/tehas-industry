@@ -4618,9 +4618,10 @@ chat twice (#3354). It gives the message a key of its own choice, and posts to
   is 202 with that first message's `id` and `"repeated": true`. Nothing is
   added to the chat then, and it does not count towards the messages an hour.
 - **`repeated` says that the message is in the chat**, not that the session
-  acts on it. When the workshop stops before the turn that took the message
-  ends, its answer stays `waiting`, and the same post again does not ask the
-  session anew. A sender bounds how long it waits for an answer.
+  acts on it. When the workshop starts again before the message is answered, it
+  stays without an answer ("A sender's message that a restart left", below), and
+  the same post again does not ask the session anew. A sender bounds how long it
+  waits for an answer.
 - **Another text** under a key that was used is refused with 409, and is not in
   the chat. The texts are compared byte for byte.
 - **A key is kept for 7 days** from the message that was taken, over a restart
@@ -4644,6 +4645,44 @@ message once, without one. The exit codes stay.
 | --- | --- | --- |
 | A message on `POST /api/<factory>/messages` may be `{"key", "message"}`. Its answer has `repeated` beside `id`, and another text under a used key is 409 | field, status, added | Senders |
 | A body with a `key` that is not null and a `text` is refused with 400, where the `key` was passed over | status | Senders. No release named such a member |
+
+### A sender's message that a restart left
+
+When the workshop starts, each sender's message that has no answer gets none any
+more, and says so (#3367). `GET /api/<factory>/messages/<id>` then answers 200
+with:
+
+```
+{"state": "not-answered", "why": "the workshop started again before this message was answered"}
+```
+
+- **The message is not handed to the session again** by itself: the turn that had
+  it may have done a part of what it asks. Whether to ask again is for the
+  sender or a person to decide, after a look in the chat.
+- **The states** are `waiting`, `answered` and `not-answered`. Only `waiting` can
+  still change. A sender that meets a state it does not know takes it as one with
+  no answer, and does not wait on. `why` is a sentence for a person.
+- **The same post under the same key** still says `repeated`, with the first
+  message's `id`, and this state says the rest.
+- **In the chat**, the line of such a message has `"state": "not-answered"`
+  beside `seq` and `line`, on `GET /api/<factory>/lines` and in the stream. Other
+  lines have no `state`. A note in the chat names the messages of the 7 days
+  before the start, the newest five by number and sender. An older one is marked
+  without a note.
+- **An older workshop** on the same state does not know the mark, and says
+  `waiting` of such a message.
+
+`industry-mcp chat-send` ends at once with 4 at a message that gets no answer,
+and says that it was delivered, that it was not answered, and to look in the chat
+before it is sent again. It ends with 75, as before, when no answer came in the
+time given. An older `chat-send` waits its whole time and ends with 75; it does
+not send the message again.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/messages/<id>` has the state `not-answered`, with `why`, where it said `waiting` with no end | field, added | Senders. One that knows only `waiting` and `answered` has to take any other state as one with no answer |
+| A sender's line in the chat's JSON may have `state` | field, added | The Interface's pages |
+| `industry-mcp chat-send` ends with 4 when the message gets no answer | exit code, added | Whoever runs it |
 
 ## Contract changes by date
 

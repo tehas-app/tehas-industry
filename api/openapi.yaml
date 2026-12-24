@@ -72,12 +72,12 @@ paths:
           type: string
     get:
       operationId: getApiFactoryMessagesId
-      summary: The answer to the sender's own message, waiting or given.
+      summary: The answer to the sender's own message, waiting, given or not coming.
       security:
         - senderKey: []
       responses:
         "200":
-          description: state waiting, or state answered with the answer.
+          description: state waiting, state answered with the answer, or state not-answered with why.
         "401":
           description: A sender's key is needed.
         "403":

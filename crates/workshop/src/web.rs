@@ -128,6 +128,9 @@ pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
 /// "The route").
 pub const MESSAGE_MAX: usize = 8 << 10;
+/// The state of a sender's message that a restart left without an answer.
+const NOT_ANSWERED: &str = "not-answered";
+const WHY_NOT_ANSWERED: &str = "the workshop started again before this message was answered";
 /// The longest key of a sender's message.
 const MESSAGE_KEY_MAX: usize = 128;
 /// The most text one "Add to logbook" posts, in characters: under
@@ -154,14 +157,18 @@ type Out = axum::body::Body;
 /// Line `seq` as the chat page takes it. What millwright, the
 /// administrator or a sender wrote is Markdown, so it comes as `html` too,
 /// from the one Markdown renderer; the page shows that and never renders
-/// the text itself.
-pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
+/// the text itself. A sender's message that a restart `left` without an
+/// answer says so in `state`.
+pub fn shown(seq: i64, line: &Line, left: bool) -> serde_json::Value {
     let mut v = serde_json::json!({ "seq": seq, "line": line });
     if matches!(
         line.kind,
         Kind::Millwright | Kind::Question | Kind::Admin | Kind::Sender
     ) {
         v["html"] = render(&line.text, Refs::Plain).into();
+    }
+    if left {
+        v["state"] = NOT_ANSWERED.into();
     }
     v
 }
@@ -5928,17 +5935,28 @@ impl App {
             }
         };
         match self.store.since(f, after, LINES_MAX) {
-            Ok(lines) => json_answer(
-                StatusCode::OK,
-                &Value::Array(
-                    lines
-                        .into_iter()
-                        .map(|(seq, line)| shown(seq, &line))
-                        .collect(),
-                ),
-            ),
+            Ok(lines) => {
+                let left = self.left_of(f, &lines);
+                let lines = lines.into_iter();
+                let shown = lines.map(|(seq, line)| shown(seq, &line, left.contains_key(&seq)));
+                json_answer(StatusCode::OK, &Value::Array(shown.collect()))
+            }
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         }
+    }
+
+    /// Which of `lines` of `f`, oldest first, are senders' messages that a
+    /// restart left without an answer.
+    fn left_of(&self, f: &str, lines: &[(i64, Line)]) -> BTreeMap<i64, i64> {
+        let (Some((first, _)), Some((last, _))) = (lines.first(), lines.last()) else {
+            return BTreeMap::new();
+        };
+        self.store
+            .not_answered(f, *first, *last)
+            .unwrap_or_else(|e| {
+                eprintln!("industry-workshop: {f}: {e}");
+                BTreeMap::new()
+            })
     }
 
     /// [`App::queue_json`] as an answer.
@@ -6344,7 +6362,19 @@ impl App {
                 StatusCode::OK,
                 &json!({"state": "answered", "answer": answer}),
             ),
-            Ok(None) => json_answer(StatusCode::OK, &json!({"state": "waiting"})),
+            Ok(None) => match self.store.not_answered(f, id, id) {
+                Ok(marked) if marked.is_empty() => {
+                    json_answer(StatusCode::OK, &json!({"state": "waiting"}))
+                }
+                Ok(_) => json_answer(
+                    StatusCode::OK,
+                    &json!({"state": NOT_ANSWERED, "why": WHY_NOT_ANSWERED}),
+                ),
+                Err(e) => {
+                    eprintln!("industry-workshop: {f}: {e}");
+                    error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
+                }
+            },
             Err(e) => {
                 eprintln!("industry-workshop: {f}: {e}");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
@@ -6826,10 +6856,11 @@ impl Stream {
             if got.is_empty() {
                 return Ok(());
             }
+            let left = self.app.left_of(&self.factory, &got);
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(&seq.to_string()), &shown(seq, &line)))
-                    .await?;
+                let v = shown(seq, &line, left.contains_key(&seq));
+                self.send(event("line", Some(&seq.to_string()), &v)).await?;
             }
         }
     }

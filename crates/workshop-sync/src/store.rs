@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use serde::{Deserialize, Serialize};
 
 use crate::board::Book;
-use workshop_sessions::{Keep, Line, ShiftEnd};
+use workshop_sessions::{Keep, Left, Line, ShiftEnd};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lines (
@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS answers (
     factory TEXT NOT NULL,
     id INTEGER NOT NULL,
     answer TEXT NOT NULL,
+    PRIMARY KEY (factory, id)
+);
+CREATE TABLE IF NOT EXISTS not_answered (
+    factory TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
     PRIMARY KEY (factory, id)
 );
 CREATE TABLE IF NOT EXISTS guard_holds (
@@ -498,6 +504,32 @@ impl Store {
             )
             .optional()
             .map_err(sqlerr)
+    }
+
+    /// The lines of `factory` from `first` to `last` that are senders'
+    /// messages a restart left without an answer, each with when it was
+    /// marked. One that has an answer all the same is none of them.
+    pub fn not_answered(
+        &self,
+        factory: &str,
+        first: i64,
+        last: i64,
+    ) -> Result<BTreeMap<i64, i64>, String> {
+        let db = self.rd();
+        let mut q = db
+            .prepare(
+                "SELECT id, at FROM not_answered AS n
+                 WHERE factory = ?1 AND id BETWEEN ?2 AND ?3
+                 AND NOT EXISTS
+                     (SELECT 1 FROM answers WHERE factory = n.factory AND id = n.id)",
+            )
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, first, last], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(sqlerr)?;
+        rows.collect::<Result<_, _>>().map_err(sqlerr)
     }
 
     /// Up to `limit` lines of `factory` after sequence number `after`, oldest
@@ -1514,6 +1546,80 @@ impl Keep for Store {
             )
             .map_err(sqlerr)?;
         Ok(())
+    }
+
+    fn leave_unanswered(
+        &self,
+        factory: &str,
+        at: i64,
+        note: &dyn Fn(&[Left]) -> Option<Line>,
+    ) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        // A line that is no JSON is passed over: it must not keep the others
+        // from their mark.
+        let left = {
+            let mut q = tx
+                .prepare(
+                    "SELECT seq, COALESCE(json_extract(line, '$.from'), 'unnamed'),
+                            json_extract(line, '$.at')
+                     FROM lines AS l
+                     WHERE factory = ?1
+                     AND CASE WHEN json_valid(line)
+                         THEN json_extract(line, '$.kind') = 'sender' ELSE 0 END
+                     AND NOT EXISTS
+                         (SELECT 1 FROM answers WHERE factory = l.factory AND id = l.seq)
+                     AND NOT EXISTS
+                         (SELECT 1 FROM not_answered WHERE factory = l.factory AND id = l.seq)
+                     ORDER BY seq",
+                )
+                .map_err(sqlerr)?;
+            let rows = q
+                .query_map(params![factory], |r| {
+                    Ok(Left {
+                        id: r.get(0)?,
+                        sender: r.get(1)?,
+                        at: r.get(2)?,
+                    })
+                })
+                .map_err(sqlerr)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(sqlerr)?
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        for l in &left {
+            tx.execute(
+                "INSERT INTO not_answered (factory, id, at) VALUES (?1, ?2, ?3)",
+                params![factory, l.id, at],
+            )
+            .map_err(sqlerr)?;
+        }
+        if let Some(line) = note(&left) {
+            let line = serde_json::to_string(&line).map_err(|e| format!("store: {e}"))?;
+            tx.execute(
+                "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+                params![factory, line],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    fn unanswered(&self, factory: &str, limit: u32) -> Result<Vec<(Line, i64)>, String> {
+        let lines = self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1
+             ORDER BY seq DESC LIMIT ?2",
+            params![factory, limit],
+        )?;
+        let (Some((last, _)), Some((first, _))) = (lines.first(), lines.last()) else {
+            return Ok(Vec::new());
+        };
+        let marked = self.not_answered(factory, *first, *last)?;
+        let with_mark = |(seq, line)| Some((line, *marked.get(&seq)?));
+        Ok(lines.into_iter().filter_map(with_mark).collect())
     }
 
     fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {

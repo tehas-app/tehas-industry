@@ -2552,3 +2552,102 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     assert_eq!(row(9)["asked"], true, "the millwright's question: {rows}");
     assert_eq!(logins, [bot.clone(), bot], "the next pi's logins: {said}");
 }
+
+/// One of a sender's calls: the status and the JSON.
+async fn sender_asks(s: &Setup, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "chat.tehas")
+        .header("authorization", "Bearer key-of-the-sender")
+        .body(Full::new(Bytes::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        )))
+        .unwrap();
+    let resp = tx.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The state of the sender's message `id` once it is no longer `waiting`.
+async fn settled(s: &Setup, id: i64) -> Value {
+    let path = format!("/api/acme-web/messages/{id}");
+    for _ in 0..600 {
+        let (status, got) = sender_asks(s, "GET", &path, None).await;
+        assert_eq!(status, 200, "{got}");
+        if got["state"] != "waiting" {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("message {id} waits still");
+}
+
+/// The workshop is killed in the middle of a sender's turn and started again
+/// (#3367): the turn, which may have done a part of its work, is not begun
+/// again, neither by the start nor by the same post under its key, and the
+/// sender reads that no answer comes. What was answered before stays, and a
+/// message posted now is answered.
+#[tokio::test]
+async fn a_turn_cut_by_a_restart_is_not_begun_again() {
+    const PART: &str = "wait-for-go with the second part";
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("industry.toml"),
+        "\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n",
+    );
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(
+        &secrets.join("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION"),
+        "key-of-the-sender",
+        0o600,
+    );
+    let post = |key: &str, text: &str| {
+        let body = json!({"key": key, "message": text});
+        sender_asks(&s, "POST", "/api/acme-web/messages", Some(body))
+    };
+    let log = |name: &str| std::fs::read_to_string(s.d.path().join("log").join(name));
+
+    let mut served = s.serve(&secrets).await;
+    let first = post("k-1", "hello").await.1["id"].as_i64().unwrap();
+    let answered = json!({"state": "answered", "answer": REPLY});
+    assert_eq!(settled(&s, first).await, answered);
+    let cut = post("k-2", PART).await.1["id"].as_i64().unwrap();
+    for _ in 0..600 {
+        if log("records-1").unwrap_or_default().contains(PART) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log("records-1").unwrap().contains(PART), "no turn began");
+    // The turn goes on only once the workshop is gone. Its log is not read
+    // to the end: the fake pi, which holds it open too, waits for `go`.
+    served.child.kill().await.unwrap();
+    std::fs::write(s.d.path().join("log/go"), "").unwrap();
+
+    let _served = s.serve(&secrets).await;
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+    assert_eq!(settled(&s, first).await, answered);
+    let again = post("k-2", PART).await;
+    assert_eq!(again, (202, json!({"id": cut, "repeated": true})));
+    let new = post("k-3", "reply-quiet").await.1["id"].as_i64().unwrap();
+    assert_eq!(settled(&s, new).await["state"], "answered");
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+
+    // The new pi has the message once, quoted among what was said, with the
+    // word that it is not to be taken up again.
+    let read = log("records-2").unwrap();
+    assert_eq!(read.matches(PART).count(), 1, "{read}");
+    let (before, after) = read.split_once(PART).unwrap();
+    assert!(before.contains("Where you left off"), "{read}");
+    let word = "\\n[The workshop started again before this message was answered";
+    assert!(after.starts_with(word), "{read}");
+}

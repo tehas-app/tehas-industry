@@ -554,7 +554,7 @@ fn resume_lines_stay_within_the_total() {
             )
         })
         .collect();
-    let s = resume(&lines).unwrap();
+    let s = resume(&lines, &[]).unwrap();
     assert!(
         s.chars().count() < RESUME_MAX + 400,
         "{}",
@@ -571,7 +571,11 @@ fn resume_lines_stay_within_the_total() {
 #[test]
 fn a_long_resume_line_is_cut_with_a_marker() {
     let long = format!("{}{}", "a".repeat(RESUME_LINE_MAX), "TAIL");
-    let s = resume(&[line(Kind::Millwright, &long), line(Kind::Admin, "short")]).unwrap();
+    let s = resume(
+        &[line(Kind::Millwright, &long), line(Kind::Admin, "short")],
+        &[],
+    )
+    .unwrap();
     assert!(
         s.contains(&format!(
             "\nYou: {} {RESUME_CUT}",
@@ -588,7 +592,7 @@ fn a_long_resume_line_is_cut_with_a_marker() {
 #[test]
 fn a_cut_senders_line_stays_quoted_and_the_marker_is_not_theirs() {
     let long = format!("{}{}", "b".repeat(RESUME_LINE_MAX), "TAIL");
-    let s = resume(&[sender(&long)]).unwrap();
+    let s = resume(&[sender(&long)], &[]).unwrap();
     assert!(
         s.contains(&format!(
             "\nSender ci, a program and not the administrator, wrote:\n> {}\n{RESUME_CUT}",
@@ -607,7 +611,7 @@ fn an_administrators_line_is_kept_over_newer_pass_reports() {
     ];
     lines
         .extend((0..20).map(|n| line(Kind::Millwright, &format!("pass {n} {}", "p".repeat(2000)))));
-    let s = resume(&lines).unwrap();
+    let s = resume(&lines, &[]).unwrap();
     assert!(
         s.contains("\nAdministrator: please look at the red build"),
         "{s}"
@@ -626,7 +630,7 @@ fn an_administrators_line_is_kept_over_newer_pass_reports() {
 
 #[test]
 fn resume_lines_of_only_reading_give_nothing() {
-    assert_eq!(resume(&[line(Kind::Working, "reading")]), None);
+    assert_eq!(resume(&[line(Kind::Working, "reading")], &[]), None);
 }
 
 /// The in-memory keeper keeps by the store's rules
@@ -634,4 +638,151 @@ fn resume_lines_of_only_reading_give_nothing() {
 #[test]
 fn kept_keeps_as_the_store_does() {
     testing::keeps_as_the_store_does(&Kept::default(), super::support::some_waits());
+}
+
+/// The end of what a new pi is told of a message a restart left.
+const LEFT: &str = "Do not take it up again unasked.]";
+
+fn unix_now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_secs()).unwrap()
+}
+
+/// A sender's message posted `days` days and `seconds` seconds ago.
+fn sent_ago(text: &str, days: i64, seconds: i64) -> Line {
+    Line {
+        at: unix_now() - days * 24 * 3600 - seconds,
+        ..sender(text)
+    }
+}
+
+fn notes(kept: &Kept) -> Vec<String> {
+    let lines = kept.since(FACTORY, 0, 1000).unwrap();
+    lines
+        .into_iter()
+        .filter(|(_, l)| l.kind == Kind::Note)
+        .map(|(_, l)| l.text)
+        .collect()
+}
+
+/// A message told of as left without an answer says so under its quote, in
+/// industry's words, and no other line does.
+#[test]
+fn a_message_left_without_an_answer_says_so_where_a_new_pi_reads_it() {
+    let (left, done) = (sender("fix #1"), sender("fix #2"));
+    let lines = [left.clone(), done, line(Kind::Admin, "hello")];
+    let s = resume(&lines, &[left]).unwrap();
+    assert!(s.contains("\n> fix #1\n[The workshop started again"), "{s}");
+    assert_eq!(s.matches(LEFT).count(), 1, "{s}");
+}
+
+/// The chat's note names the newest five messages of the last 7 days, and
+/// counts the others of them. An older one is marked without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_note_at_a_start_tells_of_the_messages_of_seven_days() {
+    let kept = Arc::new(Kept::default());
+    let mut ids = Vec::new();
+    for (text, days, seconds) in [("last year", 365, 0), ("just over", 7, 60)] {
+        kept.append(FACTORY, &sent_ago(text, days, seconds))
+            .unwrap();
+    }
+    for n in 0..6 {
+        let l = sent_ago(&format!("new {n}"), 6, 0);
+        ids.push(kept.append(FACTORY, &l).unwrap());
+    }
+    let d = dir();
+    drop(start_on(&d, kept.clone()));
+    let named: Vec<String> = ids[1..]
+        .iter()
+        .rev()
+        .map(|i| format!("{i} from ci"))
+        .collect();
+    let note = format!(
+        "The workshop started again before these messages were answered: {} and 1 older. \
+         Millwright does not take them up again by itself.",
+        named.join(", ")
+    );
+    assert_eq!(notes(&kept), [note]);
+    assert_eq!(kept.unanswered(FACTORY, 100).unwrap().len(), 8);
+    // The next start has nothing new to tell.
+    drop(start_on(&d, kept.clone()));
+    assert_eq!(notes(&kept).len(), 1);
+    // One alone is told of as one.
+    let id = kept.append(FACTORY, &sent_ago("alone", 0, 0)).unwrap();
+    drop(start_on(&d, kept.clone()));
+    let note = format!(
+        "The workshop started again before this message was answered: {id} from ci. \
+         Millwright does not take it up again by itself."
+    );
+    assert_eq!(notes(&kept)[1], note);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_messages_alone_are_marked_without_a_word() {
+    let kept = Arc::new(Kept::default());
+    kept.append(FACTORY, &sent_ago("last year", 365, 0))
+        .unwrap();
+    let d = dir();
+    let (session, _r) = start_on(&d, kept.clone());
+    assert!(notes(&kept).is_empty());
+    assert_eq!(kept.unanswered(FACTORY, 100).unwrap().len(), 1);
+    // Nor is the session told, though it reads the line.
+    session.input(Input::Admin("hello".into()));
+    let told = prompted(&d, 1).await;
+    assert!(told.contains("last year"), "{told}");
+    assert!(!told.contains("started again before"), "{told}");
+}
+
+/// What the fake's start `n` read, once it read a prompt.
+async fn prompted(d: &TestDir, n: usize) -> String {
+    for _ in 0..1200 {
+        let read = std::fs::read_to_string(d.path().join(format!("log/records-{n}")));
+        if let Ok(text) = read
+            && text.contains("\"type\":\"prompt\"")
+            && text.ends_with('\n')
+        {
+            return text;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("start {n} of the fake read no prompt");
+}
+
+/// pi's own restart is none of the workshop's: the message goes to the next
+/// pi, which answers it, and no mark is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_a_new_pi_takes_over_is_not_marked() {
+    let kept = Arc::new(Kept::default());
+    let d = dir();
+    std::fs::write(d.path().join("log/die-reading"), "1\n").unwrap();
+    let (session, _r) = start_on(&d, kept.clone());
+    let l = sent_ago("fix #1", 0, 0);
+    let id = kept.append(FACTORY, &l).unwrap();
+    session.input(Input::Sender {
+        id,
+        name: "ci".into(),
+        text: l.text,
+    });
+    for _ in 0..1200 {
+        if kept.answer(FACTORY, id).unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(kept.answer(FACTORY, id).unwrap().as_deref(), Some(REPLY));
+    let told = prompted(&d, 2).await;
+    assert!(told.contains("fix #1"), "{told}");
+    assert!(!told.contains(LEFT), "{told}");
+    assert!(kept.unanswered(FACTORY, 100).unwrap().is_empty());
+}
+
+/// A store that cannot mark them stops no session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_that_is_not_kept_stops_no_session() {
+    let kept = Arc::new(Kept::new(Mode::Refuses));
+    let d = dir();
+    let (session, _r) = start_on(&d, kept.clone());
+    assert!(kept.refused().contains(&"leave_unanswered".to_owned()));
+    session.input(Input::Admin("hello".into()));
+    prompted(&d, 1).await;
 }
