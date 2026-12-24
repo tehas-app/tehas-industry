@@ -2939,6 +2939,14 @@ anything is placed, with one sentence, and `annex apply` downloads and
 installs nothing of vipune or its model. Set `memory = "local"`, or leave
 it out.
 
+### What a run prints
+
+On a public repository everybody who signs in can read the console and the
+debug output of a run. tehas strikes out the tokens and keys that its settings
+name and what looks like a token of a known kind. That is a net for accidents,
+not a wall: a secret of another form, a short one, or one that is encoded is
+shown. So print no secrets in a run.
+
 ### Obeya from 2.0
 
 From industry 2.1.1 Obeya's room works on 2.1 (tehas-app/tehas-industry#3016),
