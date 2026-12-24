@@ -410,13 +410,16 @@ impl Ran {
     }
 }
 
-/// A note industry keeps on a factory's machine, its own record of it.
+/// A note industry keeps on a machine, its own record of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Note {
     /// Held on purpose by a person, and why.
     Hold,
     /// The drain it holds is an upgrade's.
     Drain,
+    /// The machine is the container of the annex it names, given at its
+    /// launch and by nothing else ([`Kind::Annex`]).
+    Annex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,11 +428,14 @@ pub enum Force {
     Yes,
 }
 
-/// A factory's machine runs its own containers; a service container none.
+/// A factory's machine runs its own containers; a service container none. The
+/// container of an annex the settings register carries [`Note::Annex`], its
+/// name, from its launch on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Factory,
     Service,
+    Annex,
 }
 
 /// What a machine is launched with.

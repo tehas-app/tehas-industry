@@ -2038,6 +2038,46 @@ fn a_second_run_keeps_the_machine_and_applies_the_rest_again() {
     );
 }
 
+/// A machine that is there is taken as the factory's, so one that is an
+/// annex's container is refused before anything of it is changed (#3224). One
+/// with no mark is taken as before: no factory's machine has a mark.
+#[test]
+fn a_create_refuses_the_container_of_an_annex() {
+    use provision::Note;
+    let d = Dirs::new();
+    for settings in [d.settings(), d.release()] {
+        let fake = Fake::default();
+        publish_signed(&fake, "v2.0.0");
+        let create_it = || {
+            create(
+                &fake,
+                &settings,
+                &d.repo,
+                &d.secrets,
+                "acme-web",
+                INDUSTRY_VERSION,
+                &mut |_: &str| {},
+            )
+        };
+        create_it().unwrap();
+        let name = MachineName::new("acme-web").unwrap();
+        fake.machines()
+            .set_note(&name, Note::Annex, "acme-web")
+            .unwrap();
+        let before = fake.port.calls().len();
+        let why = create_it().unwrap_err();
+        assert!(
+            why.contains("is the container of annex acme-web, not a factory's"),
+            "{why}"
+        );
+        let after = &fake.port.calls()[before..];
+        assert!(
+            matches!(after, [Call::Exists(_), Call::Note(_, Note::Annex)]),
+            "only asked: {after:#?}"
+        );
+    }
+}
+
 #[test]
 fn create_again_keeps_adopted_state() {
     let d = Dirs::new();

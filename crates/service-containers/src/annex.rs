@@ -66,6 +66,7 @@ use settings::view::annex::{self, Release, Spec};
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
+use crate::whose;
 use crate::workshop::{
     Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_pull_steps, annex_view_steps,
     asked, clone_pin, settings_in_clone, strings,
@@ -1294,6 +1295,14 @@ pub fn create<R: Runner>(
             let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
                 .map_err(Stop::Settings)?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
+            // Whose machine it is comes before anything is fetched or written.
+            let taken = match whose::not_its_own(r, spec).map_err(Stop::Failed)? {
+                Some(why) => Some(why),
+                None => whose::held(r, s, spec, plant.address),
+            };
+            if let Some(why) = taken {
+                return Err(Stop::Failed(why));
+            }
             let (bin, view) = program(r, l, spec, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,
@@ -1404,12 +1413,18 @@ pub fn create<R: Runner>(
             if let Err(e) = clear_view(r, spec, say) {
                 problems.push(e);
             }
-            if machine::holds(r, rec.service, &runs) {
-                say(&format!("{} is on for no factory", spec.guide));
-                let off = service::off_steps(&rec).map_err(Stop::Failed)?;
-                if let Err(e) = run_steps(r, &off, say) {
-                    problems.push(e);
+            match whose::not_its_own(r, spec) {
+                Err(e) => problems.push(e),
+                // Another's machine holds nothing of the annex to turn off.
+                Ok(Some(_)) => {}
+                Ok(None) if machine::holds(r, rec.service, &runs) => {
+                    say(&format!("{} is on for no factory", spec.guide));
+                    let off = service::off_steps(&rec).map_err(Stop::Failed)?;
+                    if let Err(e) = run_steps(r, &off, say) {
+                        problems.push(e);
+                    }
                 }
+                Ok(None) => {}
             }
         }
     }

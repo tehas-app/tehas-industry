@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
-    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Limits, MachineHost,
+    GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
     MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
     Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
     Status, Target, UserName, Version, Who,
@@ -714,6 +714,9 @@ impl Machines for FakeMachines {
                 m.limits = Limits::of(spec.size);
                 m.nic = Some(spec.nic);
                 m.users.extend(users.unwrap_or_default());
+                if spec.kind == Kind::Annex {
+                    m.notes.insert(Note::Annex, t.name().to_owned());
+                }
             });
             Ok(())
         })

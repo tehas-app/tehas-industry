@@ -113,7 +113,10 @@ pub(crate) fn container_steps(r: &Recipe, image: &str, address: Ipv4Addr) -> Bui
         size: Size::new(1, 1024).map_err(|e| e.to_string())?,
         apparmor: Some(BOOTS.to_owned()),
         nic: pinned,
-        kind: Kind::Service,
+        kind: match on {
+            Service::Annex(_) => Kind::Annex,
+            Service::Workshop | Service::Obeya => Kind::Service,
+        },
     };
     let mut steps = machine::isolated_steps(on, spec)?;
     let has = root(&["sh", "-c", r.has_packages])?;
@@ -386,11 +389,23 @@ fn applied(r: &Recipe) -> String {
 
 /// Whether the container of `on` answers that it has `address`.
 pub(crate) fn found_at<R: Runner>(run: &R, on: Service, address: Ipv4Addr) -> bool {
+    has_address(run, &Target::Service(on), address)
+}
+
+/// Whether the machine `on` answers that it has `address`.
+pub(crate) fn has_address<R: Runner>(run: &R, on: &Target, address: Ipv4Addr) -> bool {
     let want = address.to_string();
-    root(&["hostname", "-I"])
+    let Ok(ask) = root(&["hostname", "-I"]) else {
+        return false;
+    };
+    run.machines()
+        .exec(on, &ask)
         .ok()
-        .and_then(|ask| machine::asked(run, on, &ask))
-        .is_some_and(|has| has.split_whitespace().any(|a| a == want))
+        .filter(|ran| ran.ended.ok())
+        .is_some_and(|ran| {
+            let has = String::from_utf8_lossy(&ran.stdout);
+            has.split_whitespace().any(|a| a == want)
+        })
 }
 
 /// Refused unless the container is at `address`, filtered there: Caddy lets

@@ -14,7 +14,7 @@ use settings::view::{ObeyaNames, Sites};
 
 /// The settings of the example with a workshop, and each of `annexes`, a name
 /// and its slot, run by industry.
-fn settings_with(annexes: &[(&str, u8)]) -> (testing::TestDir, Settings) {
+pub(crate) fn settings_with(annexes: &[(&str, u8)]) -> (testing::TestDir, Settings) {
     let root = testing::TestDir::new("annex-names");
     let repo = root.join("repo");
     testing::copy_example(
@@ -252,7 +252,7 @@ fn pinned(address: Ipv4Addr) -> Nic {
     }
 }
 
-fn has(f: &Fake, a: &Annex, addresses: &str) {
+pub(crate) fn has(f: &Fake, a: &Annex, addresses: &str) {
     let ask = format!("exec {}: hostname -I", a.spec.name);
     f.answer(&[ask.as_str()], 0, addresses);
 }
