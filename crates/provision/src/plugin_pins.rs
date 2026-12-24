@@ -6,7 +6,9 @@
 //! a host runs the check. All of them judge alike:
 //!
 //! - A tag at another commit, or no such tag, refuses the entry.
-//! - With no answer an entry stands, and that is said, when this host's
+//! - A repository that wants an account, as a private one does, or is not
+//!   there, leaves the entry to its commit, and that is said.
+//! - With no other answer an entry stands, and that is said, when this host's
 //!   record has this version of this repository at this commit, and not
 //!   otherwise. A repository that is down keeps nobody from an upgrade.
 //!
@@ -24,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::create::Runner;
 use crate::plugin_pack::Lent;
+use crate::releases;
 
 /// How long the repositories may take, which are asked at once. `industry
 /// upgrade` gives the new release's whole check
@@ -182,43 +185,38 @@ fn judged<'a, R: Runner + ?Sized>(
         file: &r.plugin_records().join("confirmed.json"),
         confirms: &format!("`sudo industry settings check --repo {}`", at.display()),
     };
-    // One short time for all of them: a code host that hangs keeps nobody
-    // from an upgrade of industry.
-    let until = std::time::Instant::now() + BOUND;
     held.iter()
         .zip(told)
         .filter_map(|((name, pair), told)| {
             let mut say = |l: &str| say(&format!("plugin {name}: {l}"));
-            // git asks with no token, so a repository that is not public
-            // tells it nothing.
-            let answered = told.is_ok();
+            // git asks with no account here, so a repository that wants one
+            // tells it nothing, on any machine and at every question.
+            let hidden = told.as_ref().is_err_and(|w| releases::needs_account(w));
             let why = host.judge(pair, told, &mut say).err()?;
-            // The code host is asked only for one the record does not hold.
-            if !answered && is_hidden(r, &pair.repo, until) {
+            if hidden {
                 say(
                     "its repository is not public, or not there: the code host answers the same \
-                     for both, so look at its name. Its version is held to its commit when \
-                     its code is fetched for a factory",
+                     for both, so look at its name. The entry stands by its commit. Its version \
+                     is held to the tag only when industry fetches its code for a factory, from \
+                     the code host of the adapter's app; on another host nothing holds it",
                 );
+                match read(host.file) {
+                    Ok(kept) => kept
+                        .iter()
+                        .filter(|k| (&k.repo, &k.version) == (&pair.repo, &pair.version))
+                        .for_each(|k| {
+                            say(&format!(
+                                "this host was told before that its version {} is at the commit {}",
+                                k.version, k.commit
+                            ));
+                        }),
+                    Err(e) => say(&e),
+                }
                 return None;
             }
             Some(format!("plugin {name}: {why}"))
         })
         .collect()
-}
-
-/// Whether `repo` is on the code host of the adapter's app and strangers are
-/// not shown it. One that does not say so before `until` leaves the refusal as
-/// it is.
-fn is_hidden<R: Runner + ?Sized>(r: &R, repo: &str, until: std::time::Instant) -> bool {
-    let left = until.saturating_duration_since(std::time::Instant::now());
-    if left.as_secs() == 0 {
-        return false;
-    }
-    crate::releases::vetted_entry()
-        .ok()
-        .and_then(|e| queue::login::project_at(e.git_root.as_deref()?, repo).map(str::to_owned))
-        .is_some_and(|project| r.is_hidden(&project, left).unwrap_or(false))
 }
 
 /// Holds `p`, whose repository is not public, to its version with what git is

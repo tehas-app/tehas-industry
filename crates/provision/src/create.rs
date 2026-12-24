@@ -479,11 +479,6 @@ pub trait Runner {
     ) -> Result<(std::sync::Arc<dyn tehas_ports::Site>, bool), Unanswered> {
         crate::releases::files_site_eyes(self, &crate::layout::Layout::system(), repo)
     }
-    /// Whether a stranger is not shown `repo`, asked with no token and for
-    /// no longer than `within`.
-    fn is_hidden(&self, repo: &str, within: Duration) -> Result<bool, Unanswered> {
-        crate::releases::hidden(&crate::layout::Layout::system(), repo, within)
-    }
     /// The token that reads the files of `repo` alone, None where a stranger
     /// is shown them ([`Runner::release_site`] asks the same way).
     fn hidden_files(&self, repo: &str) -> Result<Option<tehas_ports::Token>, Unanswered> {

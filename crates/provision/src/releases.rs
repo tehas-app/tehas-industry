@@ -760,18 +760,11 @@ pub(crate) fn hidden_files<R: Runner + ?Sized>(
     l: &Layout,
     repo: &str,
 ) -> Result<Option<Token>, Unanswered> {
-    if hidden(l, repo, PASS)? {
-        files_token(r, repo).map(Some)
-    } else {
+    if shown_to_stranger(&stranger_site(l, repo)?, repo)? {
         Ok(None)
+    } else {
+        files_token(r, repo).map(Some)
     }
-}
-
-/// Whether a stranger is not shown `repo`, asked with no token and for no
-/// longer than `within`.
-pub(crate) fn hidden(l: &Layout, repo: &str, within: Duration) -> Result<bool, Unanswered> {
-    let site = stranger_site(l, repo)?;
-    shown_within(&site, repo, within).map(|shown| !shown)
 }
 
 /// The token that reads the files of `repo` and of no other, minted over the
@@ -1227,20 +1220,15 @@ impl Site for Bounded {
     }
 }
 
-/// The view's end for a pass made now: [`PASS`] from now.
+/// The view's end for a pass made now: [`PASS`] seconds after this
+/// machine's clock. A clock that cannot say names a bound already passed:
+/// the pass then answers nothing, which is the side to fail on.
 fn deadline() -> At {
-    after(PASS)
-}
-
-/// The moment `within` from now by this machine's clock. A clock that cannot
-/// say names a bound already passed: the pass then answers nothing, which is
-/// the side to fail on.
-fn after(within: Duration) -> At {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    At::new(now + within.as_secs() as i64)
+    At::new(now + PASS.as_secs() as i64)
 }
 
 /// One pass of the reader over the child's site as `by`, `run` given its
@@ -1276,15 +1264,10 @@ fn tag_of(tag: &str) -> Result<TagName, String> {
 /// as unknown: that refusal is the private answer. Any other refusal
 /// stands as itself.
 pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, Unanswered> {
-    shown_within(site, repo, PASS)
-}
-
-/// [`shown_to_stranger`], with no answer after `within`.
-fn shown_within(site: &Arc<dyn Site>, repo: &str, within: Duration) -> Result<bool, Unanswered> {
     let what = format!("the release repository {repo}");
     let bounded = Arc::clone(site);
     match port_site::pass::on_own_runtime(
-        move || Ok(Arc::clone(&bounded).until(after(within))),
+        move || Ok(Arc::clone(&bounded).until(deadline())),
         port_site::callers::HOST,
         |h| h.code_host(&Actor::Anonymous)?.facts(),
     )
@@ -1697,13 +1680,23 @@ pub(crate) fn ends_itself(bound: Duration) -> Duration {
     bound + Duration::from_secs(5)
 }
 
+/// How git's line begins where a repository is not shown to a stranger, or is
+/// not there: a code host answers the same for both.
+const NEEDS_ACCOUNT: &str = "fatal: could not read Username for '";
+
+/// Whether `why`, which [`why`] gave, says that git was asked for an account.
+/// No word of a server's is in it, and no repository's address has a space.
+pub(crate) fn needs_account(why: &str) -> bool {
+    why.contains(NEEDS_ACCOUNT)
+}
+
 /// How the lines begin that hold nothing a server wrote: git's, with the
 /// address as it was asked and what this machine found, and those of the
 /// shell and of `timeout`, when git did not start.
 const GITS_OWN: [&str; 8] = [
     "sh: ",
     "timeout: ",
-    "fatal: could not read Username for '",
+    NEEDS_ACCOUNT,
     "fatal: could not read Password for '",
     "fatal: Authentication failed for '",
     "fatal: repository '",

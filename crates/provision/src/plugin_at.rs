@@ -10,11 +10,13 @@ use crate::create::{Runner, Scratch};
 use crate::{Output, releases};
 
 /// The manifest at the root of a plugin's repository, by the factory's name.
-const MANIFEST: &str = "tehas-plugin.json";
+pub(crate) const MANIFEST: &str = "tehas-plugin.json";
 /// The most bytes a manifest may have.
-const MANIFEST_MAX: usize = 65_536;
+pub(crate) const MANIFEST_MAX: usize = 65_536;
 /// How long a fetch may take.
 const FETCH_BOUND: Duration = Duration::from_secs(60);
+/// How git ends when it can't do what it is asked.
+const GIT_REFUSED: i32 = 128;
 /// More than an answer about one file has.
 pub(crate) const LINE_MAX: usize = 1024;
 
@@ -47,8 +49,13 @@ pub fn manifest<R: Runner + ?Sized>(r: &R, repo: &str, commit: &str) -> Result<V
         lent: &[],
     };
     git.fetch(repo, commit)?;
+    read(&git, commit)
+}
+
+/// The bytes of the manifest at `commit`, which is in the folder of `git`.
+pub(crate) fn read<R: Runner + ?Sized>(git: &Git<'_, R>, commit: &str) -> Result<Vec<u8>, String> {
     let listed = git.run(&["ls-tree", "-l", "-z", commit, "--", MANIFEST], LINE_MAX)?;
-    let blob = blob_of(&listed).map_err(|why| format!("{what}: {why}"))?;
+    let blob = blob_of(&listed).map_err(|why| format!("{}: {why}", git.what))?;
     git.run(&["cat-file", "blob", blob], MANIFEST_MAX)
 }
 
@@ -94,10 +101,16 @@ pub(crate) struct Git<'a, R: ?Sized> {
 }
 
 impl<R: Runner + ?Sized> Git<'_, R> {
+    /// Makes the folder a repository of this run's own. No template, so no
+    /// hook or setting of this machine's comes with it.
+    pub(crate) fn init(&self) -> Result<(), String> {
+        self.run(&["init", "--quiet", "--bare", "--template="], LINE_MAX)?;
+        Ok(())
+    }
+
     /// The one commit `commit` of `repo`, without its history, in the folder.
     pub(crate) fn fetch(&self, repo: &str, commit: &str) -> Result<(), String> {
-        // No template, so no hook or setting of this machine's comes with it.
-        self.run(&["init", "--quiet", "--bare", "--template="], LINE_MAX)?;
+        self.init()?;
         self.run(
             &[
                 "fetch",
@@ -123,6 +136,20 @@ impl<R: Runner + ?Sized> Git<'_, R> {
     /// settings are the factory's for a plugin's fetch, and the account is
     /// what `lent` holds, if anything.
     pub(crate) fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, String> {
+        answer(self.what, self.asked(args, cap)?, cap)
+    }
+
+    /// [`Git::run`] of what is on this machine. Where git refuses, `refused`
+    /// is said, and git's words, which may be the repository's, are not.
+    pub(crate) fn here(&self, args: &[&str], cap: usize, refused: &str) -> Result<Vec<u8>, String> {
+        let out = self.asked(args, cap)?;
+        if out.status == Some(GIT_REFUSED) {
+            return Err(format!("{}: {refused}", self.what));
+        }
+        answer(self.what, out, cap)
+    }
+
+    fn asked(&self, args: &[&str], cap: usize) -> Result<Output, String> {
         let what = self.what;
         let dir = self
             .dir
@@ -150,11 +177,9 @@ impl<R: Runner + ?Sized> Git<'_, R> {
         let bound = releases::ends_itself(FETCH_BOUND);
         let mut env = releases::git_env().to_vec();
         env.extend_from_slice(self.lent);
-        let out = self
-            .r
+        self.r
             .ask_git(program, &args, &env, cap, bound)
-            .map_err(|e| format!("{what}: git: {e}"))?;
-        answer(what, out, cap)
+            .map_err(|e| format!("{what}: git: {e}"))
     }
 }
 

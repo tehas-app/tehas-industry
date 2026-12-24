@@ -17,8 +17,6 @@ struct Git {
     said: Result<String, String>,
     /// The one repository that is down, whatever the others say.
     down: Option<&'static str>,
-    /// Whether strangers are not shown a repository; None: nobody can say.
-    hidden: Option<bool>,
     records: PathBuf,
     asked: std::cell::RefCell<Vec<String>>,
 }
@@ -56,11 +54,6 @@ impl Runner for Git {
 
     fn plugin_records(&self) -> PathBuf {
         self.records.clone()
-    }
-
-    fn is_hidden(&self, repo: &str, _: Duration) -> Result<bool, crate::releases::Unanswered> {
-        assert_eq!(repo, "acme/notes");
-        self.hidden.ok_or_else(|| "nobody says".to_owned().into())
     }
 }
 
@@ -112,7 +105,6 @@ fn git(records: &Path, said: Result<String, String>) -> Git {
     Git {
         said,
         down: None,
-        hidden: None,
         records: records.to_owned(),
         asked: Default::default(),
     }
@@ -150,42 +142,46 @@ const BOTH: [Judge; 2] = [check, push];
 /// With the command that confirms it, to run as it stands.
 const NEVER: &str = "never confirmed to this host, and no answer now; run `sudo industry settings check --repo /var/lib/industry/settings/ours` once its repository answers: ";
 
-/// A repository that is not public answers no stranger, so its version waits
-/// for the fetch, which has a token. Where nobody can say that it is hidden,
-/// and for an address the token is not for, the refusal stands.
+/// A repository that wants an account answers no stranger, so its entry
+/// stands by its commit, on any code host and any machine: the check, and the
+/// push, which holds the version where it has a token. One that is down, or
+/// whose server only says that it wants one, is refused as before.
 #[test]
-fn the_version_of_a_hidden_repository_is_left_to_the_fetch() {
-    let root = crate::releases::vetted_entry().unwrap().git_root.unwrap();
-    let ask = |repo: String, hidden| {
-        let dir = testing::TestDir::new("hidden");
-        let p = settings::Plugin { repo, ..entry(C1) };
-        let (_settings, s) = settings_of(&p);
-        let git = Git {
-            hidden,
-            ..git(&dir, down())
-        };
-        let mut told = Vec::new();
-        let why = refused(&git, &s.settings, Path::new(AT), &mut |l| {
-            told.push(l.to_owned())
-        });
-        (why.join("\n"), told.join("\n"))
-    };
-    let of_app = || format!("{root}acme/notes");
-    let (why, told) = ask(of_app(), Some(true));
-    assert_eq!(why, "");
-    for part in [
-        "not public, or not there",
-        "look at its name",
-        "held to its commit when its code",
-    ] {
-        assert!(told.contains(part), "{part}: {told}");
+fn a_repository_that_wants_an_account_is_left_to_its_commit() {
+    let wants =
+        "fatal: could not read Username for 'https://example.org': terminal prompts disabled";
+    for judge in BOTH {
+        let d = testing::TestDir::new("plugin-pins-hidden");
+        let (why, told) = judge(&d, Err(wants.to_owned()), &entry(C1));
+        assert_eq!(why, "");
+        for part in [
+            "not public, or not there",
+            "look at its name",
+            "stands by its commit",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        // Nothing was confirmed by it.
+        for no_answer in [down(), Err(format!("remote: {wants}")), Ok(String::new())] {
+            let (why, _) = judge(&d, no_answer, &entry(C1));
+            assert!(why.contains("never confirmed to this host"), "{why}");
+        }
+        assert!(!told.contains("was told before"), "{told}");
+        // One that answers is held to its tag.
+        let (why, _) = judge(&d, at(C2), &entry(C1));
+        assert!(why.contains(&format!("is at the commit {C2}")), "{why}");
+        // What this host was told of the version before is said.
+        judge(&d, at(C2), &entry(C2));
+        let (why, told) = judge(&d, Err(wants.to_owned()), &entry(C1));
+        assert_eq!(why, "");
+        let before = format!("told before that its version 1.2.0 is at the commit {C2}");
+        assert!(told.contains(&before), "{told}");
+        // So is a record that does not read, which refuses nothing here.
+        std::fs::write(d.join("confirmed.json"), "{").unwrap();
+        let (why, told) = judge(&d, Err(wants.to_owned()), &entry(C1));
+        assert_eq!(why, "");
+        assert!(told.contains("which does not parse"), "{told}");
     }
-    for hidden in [Some(false), None] {
-        let (why, _) = ask(of_app(), hidden);
-        assert!(why.contains("never confirmed to this host"), "{why}");
-    }
-    let (why, _) = ask(REPO.to_owned(), Some(true));
-    assert!(why.contains("never confirmed to this host"), "{why}");
 }
 
 /// An annotated tag is read at its commit.
@@ -533,13 +529,13 @@ fn an_empty_answer_is_no_answer() {
     }
 }
 
-/// What a person can act on is told: a repository that is private or not
-/// there, and a machine where git did not start.
+/// What a person can act on is told: a repository that wants a password, and
+/// a machine where git did not start.
 #[test]
 fn a_cause_on_this_side_is_told() {
     let d = testing::TestDir::new("plugin-pins-cause");
     for own in [
-        "fatal: could not read Username for 'https://example.org': terminal prompts disabled",
+        "fatal: could not read Password for 'https://example.org': terminal prompts disabled",
         "timeout: failed to run command 'git': No such file or directory",
         "sh: 1: ulimit: error setting limit (Operation not permitted)",
         "fatal: unable to access 'https://example.org/': SSL certificate verification failed: certificate signer not trusted.",

@@ -817,8 +817,16 @@ generator's `NOT_PUBLIC` as building.
   `update`, the manifest before asked for too: no new plugin, no entry nobody
   granted, no moved tag, no version older than the entry's, and none where
   the entry has no version. It does cover another factory for what is
-  granted. A private repository is not read, and the refusal names the way
-  by hand. The two exit 0 when the change is written or there
+  granted. A private repository is not read over the network, and the
+  refusal names `--clone DIR`. With that both read a clone a person made with
+  their own account, and ask no network (#3255): the commit of the clone's tag,
+  which is the clone's own word and said to be, and the manifest by that
+  commit's object, never by the files in the folder. Each object that the
+  manifest is read by is held to its name, and no program that the clone's
+  settings name runs. The address of a new entry is `--from`, or else the clone's `origin` as it stands, which is
+  refused where it is no address an entry may have. The question shows an
+  `origin` other than the entry's address, but not one that can hold a
+  password. The two exit 0 when the change is written or there
   is none to make, 1 when it is refused, and 78 when the settings don't load.
   An entry with a `version` is held to its repository's tag `v<version>`,
   which git is asked for over https with no account. The settings check asks
@@ -856,12 +864,13 @@ generator's `NOT_PUBLIC` as building.
   does not parse confirms nothing and is left as it is, which is said: move it
   away to start anew. An entry
   without a `version` is held by its `commit` alone, which the check says. A
-  private repository tells a stranger nothing. Where industry's host can ask
-  the code host and hears that the repository is not public, or not there, the
-  check passes its entry with a note to look at the name, as the code host
-  answers the same for both. The version is held to its tag when the code is
-  fetched for a factory. Any other machine refuses it, so write the entry
-  without a `version` where a machine without the adapter checks the settings.
+  repository that wants an account, as a private one does, leaves its entry to
+  its `commit` too, on any machine, with a note to look at the name: a code
+  host answers the same for a repository that is not there (#3255). The note
+  also says at which other commit this host was told the version is. The
+  version is held to the tag only when industry fetches the code for a
+  factory, from the code host of the adapter's app; on another host nothing
+  holds it.
   A create, and an upgrade to another tag without `--no-drain`, of a factory
   from a release put its plugins in last (#3309, #3315). Until then the
   factory has those it runs, as far as `grants` still gives each right they

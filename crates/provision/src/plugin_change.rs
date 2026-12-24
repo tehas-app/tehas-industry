@@ -4,12 +4,13 @@
 //! host is touched.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use settings::Plugin;
 
 use crate::create::Runner;
 use crate::plugin_at;
+use crate::plugin_clone::{self, Clone as Cloned};
 use crate::plugin_pins;
 use crate::plugin_yes::{Weighed, weigh};
 
@@ -18,6 +19,9 @@ use crate::plugin_yes::{Weighed, weigh};
 pub struct Order {
     pub name: String,
     pub what: What,
+    /// A clone of the plugin's repository that a person made. The tag and the
+    /// manifest are read there and nothing is asked of the network.
+    pub clone: Option<PathBuf>,
     /// The commit a yes was given to beforehand.
     pub yes: Option<String>,
 }
@@ -25,7 +29,8 @@ pub struct Order {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     Enable {
-        /// The plugin's own repository, of a new one.
+        /// The plugin's own repository, of a new one. With a clone it is the
+        /// clone's `origin` where it is not given.
         from: Option<String>,
         /// With no `v`.
         version: Option<String>,
@@ -78,7 +83,12 @@ pub fn change<R: Runner + ?Sized>(
             Vec::new()
         }
     };
-    let Some(mut want) = wanted(&settings, order, entry, say)? else {
+    let source = match &order.clone {
+        Some(dir) => Source::Clone(Cloned::at(r, dir)?),
+        None => Source::Net(r),
+    };
+    let origin = source.origin();
+    let Some(mut want) = wanted(&settings, order, entry, origin.as_ref(), say)? else {
         entry.map(needs).iter().flatten().for_each(|l| say(l));
         return Ok(None);
     };
@@ -86,9 +96,7 @@ pub fn change<R: Runner + ?Sized>(
     none_off(&envs, &want, entry)?;
 
     let version = want.version.clone().unwrap_or_default();
-    want.commit = plugin_at::tagged(r, &want.repo, &version)
-        .map_err(|why| unanswered(&why, &want, entry.is_none()))?
-        .ok_or_else(|| format!("{} has no tag v{version}", want.repo))?;
+    want.commit = source.tagged(&want, &version, entry.is_none())?;
     let moved = entry
         .filter(|e| e.version == want.version && e.commit != want.commit)
         .map(|e| {
@@ -111,12 +119,12 @@ pub fn change<R: Runner + ?Sized>(
             want.commit
         )));
     }
-    let manifest = plugin_at::manifest(r, &want.repo, &want.commit)?;
+    let manifest = source.manifest(&want.repo, &want.commit)?;
     let before = entry.filter(|_| updates).map(|e| {
         if e.commit == want.commit {
             Ok(manifest.clone())
         } else {
-            plugin_at::manifest(r, &e.repo, &e.commit)
+            source.manifest(&e.repo, &e.commit)
         }
     });
     let before = before.as_ref().map(|b| b.as_deref().map_err(Clone::clone));
@@ -133,6 +141,10 @@ pub fn change<R: Runner + ?Sized>(
     }
     want.grants = Some(weighed.grants.clone());
     weighed.lines.iter().for_each(|l| say(l));
+    source
+        .word(&want, origin.as_ref())
+        .iter()
+        .for_each(|l| say(l));
     needs(&want).iter().for_each(|l| say(l));
     if entry == Some(&want) {
         say(&format!(
@@ -146,12 +158,75 @@ pub fn change<R: Runner + ?Sized>(
     Ok(Some(want.factories))
 }
 
+/// Where the tag and the manifest are read.
+enum Source<'a, R: ?Sized> {
+    /// The plugin's repository, asked as a stranger.
+    Net(&'a R),
+    Clone(Cloned<'a, R>),
+}
+
+impl<R: Runner + ?Sized> Source<'_, R> {
+    /// The address the clone came from, None without a clone.
+    fn origin(&self) -> Option<Result<String, String>> {
+        match self {
+            Source::Net(_) => None,
+            Source::Clone(c) => Some(c.origin()),
+        }
+    }
+
+    /// The commit of the tag of `version`, for the entry `want`, a `new` one
+    /// or not.
+    fn tagged(&self, want: &Plugin, version: &str, new: bool) -> Result<String, String> {
+        match self {
+            Source::Net(r) => plugin_at::tagged(*r, &want.repo, version)
+                .map_err(|why| unanswered(&why, want, new))?
+                .ok_or_else(|| format!("{} has no tag v{version}", want.repo)),
+            Source::Clone(c) => c.tagged(version)?.ok_or_else(|| {
+                format!(
+                    "the clone {} has no tag v{version}; fetch it there with your own account: git fetch --tags",
+                    c.named
+                )
+            }),
+        }
+    }
+
+    fn manifest(&self, repo: &str, commit: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Source::Net(r) => plugin_at::manifest(*r, repo, commit),
+            Source::Clone(c) => c.manifest(commit),
+        }
+    }
+
+    /// Whose word the tag is, and the clone's `origin` where another address
+    /// than that is written.
+    fn word(&self, want: &Plugin, origin: Option<&Result<String, String>>) -> Vec<String> {
+        let Source::Clone(c) = self else {
+            return Vec::new();
+        };
+        let version = want.version.as_deref().unwrap_or_default();
+        let mut lines = vec![format!(
+            "read from the clone {}: that v{version} is this commit is the clone's own word, and {} was not asked",
+            c.named, want.repo
+        )];
+        match origin {
+            Some(Ok(origin)) if *origin != want.repo => lines.push(format!(
+                "the clone came from another address than the entry has: {}",
+                plugin_clone::shown(origin)
+            )),
+            Some(Err(why)) => lines.push(why.clone()),
+            _ => {}
+        }
+        lines
+    }
+}
+
 /// The entry `order` asks for, its commit and grants still to be found, by
-/// what the settings alone say. None: there is nothing to change.
+/// what the settings and the clone's `origin` say. None: there is nothing to change.
 fn wanted(
     s: &settings::Settings,
     order: &Order,
     entry: Option<&Plugin>,
+    origin: Option<&Result<String, String>>,
     say: &mut dyn FnMut(&str),
 ) -> Result<Option<Plugin>, String> {
     let name = &order.name;
@@ -183,12 +258,29 @@ fn wanted(
         return Err("the settings have no factory".to_owned());
     }
     let Some(e) = entry else {
-        let (Some(from), Some(version)) = (from, version) else {
-            return Err(format!(
-                "industry.toml has no [[plugin]] {name:?}; a new one needs --from, the address of its repository, and --version"
-            ));
+        let new = || {
+            format!(
+                "industry.toml has no [[plugin]] {name:?}; a new one needs --from, the address of its repository, or --clone, and --version"
+            )
         };
-        settings::plugin_words(Some((name, from)), version)?;
+        let version = version.as_ref().ok_or_else(new)?;
+        let from = match (from, origin) {
+            (Some(from), _) => {
+                settings::plugin_words(Some((name, from)), version)?;
+                from
+            }
+            // As it stands: one of another form is never turned into an address.
+            (None, Some(origin)) => {
+                let other = "--from https://... gives the address to write";
+                let origin = origin.as_ref().map_err(|why| format!("{why}; {other}"))?;
+                settings::plugin_words(Some((name, origin)), version).map_err(|why| {
+                    let origin = plugin_clone::shown(origin);
+                    format!("{why}\nThe clone's origin is {origin}; {other}")
+                })?;
+                origin
+            }
+            (None, None) => return Err(new()),
+        };
         return Ok(Some(Plugin {
             name: name.clone(),
             repo: from.clone(),
@@ -326,45 +418,20 @@ fn agreed(w: &Weighed, yes: bool, ask: Ask<'_>) -> Result<(), String> {
     }
 }
 
-/// Why the repository gave no answer, and the steps left to a person whose
-/// plugin is private: it answers like one that is not there. The entry has no
-/// version, since the settings check asks for a version's tag the same way.
+/// Why the repository gave no answer, and the way for a person whose plugin
+/// is private: it answers like one that is not there.
 fn unanswered(why: &str, want: &Plugin, new: bool) -> String {
     let Plugin { name, repo, .. } = want;
-    let version = want.version.as_deref().unwrap_or_default();
-    let (write, ceiling) = if new {
-        (
-            "Add this to industry.toml",
-            "<what it asks for, with spaces between>",
-        )
-    } else {
-        (
-            "Make its entry in industry.toml this, with the ceiling it has: more than that is a decision of its own",
-            want.ceiling.as_str(),
-        )
-    };
     let was = if new {
         ""
     } else {
         "\nIf its repository answered before and does not now, find out why first: a change of hands looks the same."
     };
-    let factories: Vec<String> = want.factories.iter().map(|f| format!("{f:?}")).collect();
-    let factories = factories.join(", ");
     format!(
         r#"{why}
-A private repository is not read by this command, as it has no account for one. If this one is private, write its entry by hand:{was}
-1. Clone it with your own account and take the version's tag: git clone {repo} {name} && git -C {name} checkout --detach refs/tags/v{version}
-2. Read what it asks for: `asks` in {name}/tehas-plugin.json. With tehas at hand, `tehas plugin check {name}` says whether the plugin keeps the rules.
-3. Get the commit: git -C {name} rev-parse HEAD
-4. {write}, with no `version` line, since a settings check on another machine than industry's can't ask a private repository for its tag:
-[[plugin]]
-name = "{name}"
-repo = "{repo}"
-commit = "<the commit>"
-ceiling = "{ceiling}"
-grants = "<what it asks for, or a lower number of model tokens>"
-factories = [{factories}]
-5. Run `industry settings check`, and have the change reviewed. A factory runs plugins only where its own instance.env sets TEHAS_PLUGIN=on.
+A private repository is not read by this command, as it has no account for one. If this one is private, let the command read a clone of yours:{was}
+1. Clone it with your own account, outside the settings' own folder: git clone {repo} {name}
+2. Run this command again with the path of that folder, such as `--clone {name}`: it reads the tag and the manifest there, and asks no network.
 Industry fetches the plugin's code for the factory, so the adapter's app that industry acts as needs to be installed on that repository. On another code host than that app's, the factory fetches it itself, with a git credential helper in the ~/.gitconfig of its user. This tries the helper, on the factory's machine and as that user: env -u GIT_CONFIG_COUNT GIT_TERMINAL_PROMPT=0 git ls-remote {repo}"#
     )
 }

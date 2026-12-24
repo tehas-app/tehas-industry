@@ -143,6 +143,8 @@ fn an_enable_or_update_that_does_not_say_what_is_a_usage() {
             "--version",
             "1.3.0",
         ],
+        &["enable", "notes", "--all", "--clone"],
+        &["enable", "notes", "--all", "--clone", "a", "--clone", "b"],
         &["update", "notes"],
         &["update", "--version", "1.3.0"],
         &["update", "notes", "--version", "1.3.0", "--all"],
@@ -245,6 +247,30 @@ fn clock() -> TestDir {
         ),
     );
     dir
+}
+
+/// `--clone` reaches both commands: the clone is read, with no answer from
+/// the network, and the yes is still a person's.
+#[test]
+fn a_clone_is_read_by_enable_and_update() {
+    let (repo, clock) = (clone(), clock());
+    let was = std::fs::read(repo.join("industry.toml")).unwrap();
+    let at = clock.join("repo");
+    let at = at.to_str().unwrap();
+    let new = ["--version", "0.1.0", "--from", "https://example.org/clock"];
+    let enable = [&["enable", "clock", "--all", "--clone", at], &new[..]].concat();
+    let (code, _, err) = plugin(&repo, &enable);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("that v0.1.0 is this commit is the clone's own word"),
+        "{err}"
+    );
+    assert!(err.contains("nobody can answer here"), "{err}");
+    let update = ["update", "notes", "--version", "9.9.9", "--clone", at];
+    let (code, _, err) = plugin(&repo, &update);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("has no tag v9.9.9"), "{err}");
+    assert_eq!(std::fs::read(repo.join("industry.toml")).unwrap(), was);
 }
 
 /// What `enable clock` comes to in `repo`, with a terminal for its standard

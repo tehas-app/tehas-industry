@@ -721,12 +721,13 @@ fn plugin_args(mut it: impl Iterator<Item = String>) -> Option<Args> {
 fn plugin_change_args(enable: bool, mut it: impl Iterator<Item = String>) -> Option<Args> {
     use provision::{PluginOrder as Order, PluginWhat as What};
     let (mut repo, mut name, mut from, mut version, mut yes) = (None, None, None, None, None);
-    let (mut all, mut factories) = (false, Vec::new());
+    let (mut all, mut factories, mut clone) = (false, Vec::new(), None);
     while let Some(a) = it.next() {
         let once = match a.as_str() {
             "--repo" => &mut repo,
             "--version" => &mut version,
             "--yes" => &mut yes,
+            "--clone" => &mut clone,
             "--from" if enable => &mut from,
             "--factory" if enable => {
                 factories.push(it.next()?);
@@ -767,6 +768,7 @@ fn plugin_change_args(enable: bool, mut it: impl Iterator<Item = String>) -> Opt
         order: Order {
             name: name?,
             what,
+            clone: clone.map(PathBuf::from),
             yes,
         },
     })
