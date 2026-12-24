@@ -960,28 +960,52 @@ fn a_factory_layer_must_be_a_project_name() {
 }
 
 fn developers() -> std::collections::BTreeMap<String, settings::Developer> {
-    std::collections::BTreeMap::from([(
-        "alice".to_owned(),
-        settings::Developer {
-            name: "alice".to_owned(),
+    let of = |name: &str, pool: &str| {
+        let person = settings::Developer {
+            name: name.to_owned(),
             project: "acme-web".to_owned(),
-            pool: "main".to_owned(),
-        },
-    )])
+            pool: pool.to_owned(),
+        };
+        (name.to_owned(), person)
+    };
+    std::collections::BTreeMap::from([of("alice", "main"), of("bob", "lan")])
+}
+
+/// What `industry developer key <name>` prints: standard output, and the
+/// lines beside it.
+fn key_of(
+    r: &Fake,
+    name: &str,
+    suffix: Result<Option<&str>, &str>,
+) -> (Result<(), String>, String, Vec<String>) {
+    let (mut out, mut said) = (Vec::new(), Vec::new());
+    let done = industry_host::creds::developer_key(
+        r,
+        &host(),
+        &developers(),
+        name,
+        suffix,
+        &mut out,
+        &mut |line| said.push(line.to_owned()),
+    );
+    (done, String::from_utf8(out).unwrap(), said)
 }
 
 #[test]
 fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
     let r = Fake::default();
-    let key = industry_host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
-        .unwrap();
+    let (done, out, said) = key_of(&r, "alice", Ok(Some("tehas")));
+    done.unwrap();
+    let key = out.strip_suffix('\n').unwrap();
     assert!(key.len() >= settings::GATEWAY_KEY_MIN, "{key}");
+    assert!(!key.contains(char::is_whitespace), "the key alone: {out:?}");
     assert_eq!(
         settings::envfile::value_of(&r.stored.borrow(), "INDUSTRY_GATEWAY_KEY_DEV_ALICE")
             .as_deref(),
-        Some(key.as_str())
+        Some(key)
     );
-    assert!(r.argv.borrow().iter().all(|a| !a.contains(&key)));
+    assert!(r.argv.borrow().iter().all(|a| !a.contains(key)));
+    assert!(said.iter().all(|line| !line.contains(key)), "{said:#?}");
     assert!(
         r.argv
             .borrow()
@@ -990,18 +1014,120 @@ fn a_developer_key_is_made_stored_and_given_back_never_on_a_command_line() {
         "{:?}",
         r.argv.borrow()
     );
-    let again =
-        industry_host::creds::developer_key(&r, &host(), &developers(), "alice", &mut |_| {})
-            .unwrap();
-    assert_ne!(again, key, "a new key replaces the old one");
+    let (_, again, _) = key_of(&r, "alice", Ok(Some("tehas")));
+    assert_ne!(again, out, "a new key replaces the old one");
+}
+
+/// The lines after the key: the address of the person's pool, and how to
+/// list its models.
+#[test]
+fn a_developer_key_comes_with_the_address_it_is_for() {
+    let of = |name, suffix, n: usize| {
+        let (done, out, said) = key_of(&Fake::default(), name, suffix);
+        done.unwrap();
+        assert_eq!(out.lines().count(), 1, "{out:?}");
+        said[said.len() - n..].join("\n")
+    };
+    let last = |suffix, n| of("alice", suffix, n);
+    let spec = include_str!("../../../../docs/specs/2026-11-02-developer-callers.md");
+    let named = last(Ok(Some("tehas")), 3);
+    assert_eq!(
+        named,
+        "base address for the pool main: http://gateway.tehas/main/v1\n\
+         to list its models, run the next line by itself in bash or zsh. It waits and shows \
+         nothing: paste the key then, and press Enter\n\
+         (read -rs KEY && printf 'Authorization: Bearer %s' \"$KEY\" | \
+         curl -sS -H @- http://gateway.tehas/main/v1/models)"
+    );
+    // The pool is the person's own.
+    let lan = of("bob", Ok(Some("tehas")), 3);
+    assert_eq!(lan, named.replace("main", "lan"));
+    let lan = of("bob", Ok(None), 1);
+    assert!(lan.starts_with("the key is for the pool lan. "), "{lan}");
+    let unnamed = last(Ok(None), 1);
+    assert_eq!(
+        unnamed,
+        "the key is for the pool main. The gateway has no name on the network, so there is no \
+         address for it. To give it one, set `names` in /etc/industry/init.toml, or in the \
+         file of --preseed, and run sudo industry init"
+    );
+    for line in named.lines().chain(unnamed.lines()) {
+        let whole = line.starts_with(industry_host::creds::TO_COPY);
+        let shown = format!("\n{}{line}\n", if whole { "" } else { "industry: " });
+        assert!(spec.contains(&shown), "{shown}");
+    }
+    assert_eq!(
+        last(Err("line 1: no"), 1),
+        "the key is for the pool main. Its address is not known, as init's answers do not \
+         read: line 1: no"
+    );
+}
+
+/// What is said of a key that is stored and that nobody saw.
+const UNSEEN: &str = ". A new key for alice was made, is stored and was not shown; running this \
+                      again makes another";
+
+/// A gateway that does not restart leaves the new key stored: nothing is on
+/// standard output, and the error says that nobody saw the key.
+#[test]
+fn a_gateway_that_does_not_restart_leaves_a_key_nobody_saw() {
+    let r = Fake::default();
+    r.restarts.borrow_mut().push_back((1, "Job failed"));
+    let (done, out, said) = key_of(&r, "alice", Ok(Some("tehas")));
+    let e = done.unwrap_err();
+    let why = "industry-gateway.service did not restart: ";
+    assert!(e.starts_with(why) && e.ends_with(UNSEEN), "{e}");
+    assert!(out.is_empty(), "{out:?}");
+    let stored = r.stored.borrow();
+    let key = settings::envfile::value_of(&stored, "INDUSTRY_GATEWAY_KEY_DEV_ALICE").unwrap();
+    assert!(!e.contains(&*key) && said.iter().all(|l| !l.contains(&*key)));
+    // One that was not stored is not said to be.
+    let r = Fake {
+        encrypt: 1,
+        ..Fake::default()
+    };
+    let e = key_of(&r, "alice", Ok(None)).0.unwrap_err();
+    assert!(!e.contains("A new key"), "{e}");
+}
+
+/// A key that could not be printed is said, with no address beside it.
+#[test]
+fn a_developer_key_that_is_not_printed_is_said() {
+    struct Shut;
+    impl io::Write for Shut {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut said = Vec::new();
+    let e = industry_host::creds::developer_key(
+        &Fake::default(),
+        &host(),
+        &developers(),
+        "alice",
+        Ok(Some("tehas")),
+        &mut Shut,
+        &mut |line| said.push(line.to_owned()),
+    )
+    .unwrap_err();
+    assert!(e.starts_with("the key could not be printed: "), "{e}");
+    assert!(e.ends_with(UNSEEN), "{e}");
+    assert!(
+        !said.iter().any(|l| l.contains("gateway.tehas")),
+        "{said:?}"
+    );
 }
 
 #[test]
 fn a_key_for_someone_the_settings_do_not_name_is_not_made() {
     let r = Fake::default();
-    let e = industry_host::creds::developer_key(&r, &host(), &developers(), "eve", &mut |_| {})
-        .unwrap_err();
+    let (done, out, said) = key_of(&r, "eve", Ok(Some("tehas")));
+    let e = done.unwrap_err();
     assert!(e.contains("not a developer"), "{e}");
+    assert!(out.is_empty() && said.is_empty(), "{out:?} {said:?}");
     assert!(r.argv.borrow().is_empty(), "nothing touched");
 }
 

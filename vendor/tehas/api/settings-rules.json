@@ -200,6 +200,13 @@
       "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces"
     },
     {
+      "name": "TEHAS_PLUGIN_COMPONENT_MAX",
+      "rule": "component-max",
+      "when": "always",
+      "default": "33554432",
+      "reason": "expected a whole number of bytes that is a whole number of mebibytes, from 1 MiB to 64 MiB"
+    },
+    {
       "name": "TEHAS_PLUGIN_ACCESS",
       "rule": "one-of",
       "when": "given",

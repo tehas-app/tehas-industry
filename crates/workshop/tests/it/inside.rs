@@ -24,7 +24,7 @@ use interface_model::hello::{Hello, OriginSite};
 use interface_model::{Known as KnownModel, LineRows, activity, reading, status, usage};
 use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
-use testing::{TestDir, free_port};
+use testing::{Port, TestDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
@@ -114,6 +114,7 @@ pub(crate) struct Workshop {
     pub(crate) socket: PathBuf,
     /// What `hello` names as the people's address: free, for the program.
     listen: SocketAddr,
+    _port: Port,
     /// What the agents of the factories heard.
     pub(crate) agent: Arc<Double>,
     /// The people a handle on the socket names, beside those the workshop
@@ -158,7 +159,8 @@ impl Workshop {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(Arc::clone(&app).serve(listener));
         let socket = dir.path().join("ui.sock");
-        let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        let port = Port::hold();
+        let listen = port.at();
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let (named, signed_in) = (Arc::clone(&people), app.people());
         if let Some(uid) = uid {
@@ -180,6 +182,7 @@ impl Workshop {
             addr,
             socket,
             listen,
+            _port: port,
             agent,
             people,
             person: None,
@@ -697,6 +700,42 @@ async fn no_text_of_an_error_reaches_either_page() {
     }
 }
 
+/// The workshop goes with its socket, and another one stands at the same path:
+/// the program that runs on asks the new one.
+#[test]
+fn the_program_finds_the_socket_of_a_workshop_started_again() {
+    let runtime = || tokio::runtime::Runtime::new().unwrap();
+    let (first, second, own) = (runtime(), runtime(), runtime());
+    let (w, _) = first.block_on(Workshop::read());
+    let program = own.block_on(Program::start(&w));
+    let page = |cookie: &str| {
+        own.block_on(async {
+            let with = [("cookie", cookie)];
+            raw(program.addr, "GET", LANDING, "/", &with, None).await
+        })
+    };
+    let cookie = own.block_on(program.sign_in());
+    let (status, _, before) = page(&cookie);
+    assert_eq!(status, 200);
+
+    first.shutdown_timeout(Duration::from_secs(5));
+    std::fs::remove_file(&w.socket).unwrap();
+    // Asked while nobody answers, whatever it says of that.
+    page(&cookie);
+
+    let (new, _) = second.block_on(Workshop::read());
+    let person = new.person.clone().unwrap();
+    let handle = "made-up".to_owned();
+    new.people.lock().unwrap().insert(handle, person);
+    std::fs::rename(&new.socket, &w.socket).unwrap();
+    let cookie = own.block_on(program.sign_in());
+    let (status, _, after) = page(&cookie);
+    assert_eq!(status, 200);
+    assert_eq!(before.len(), after.len());
+    assert!(!program.life.is_finished());
+    own.block_on(program.stop());
+}
+
 /// The program stops on any tag but its own, so the tag `hello` names, the
 /// one every line of the root's `Cargo.toml` pins and the program's are one.
 #[tokio::test]
@@ -882,6 +921,19 @@ async fn side(addr: SocketAddr, cookie: &str) -> Side {
     }
 }
 
+/// Takes the name of the program's run out of a page of its own, and says
+/// whether one was there. Its pages' presses go by it.
+pub(crate) fn cut_run(html: &mut String) -> bool {
+    let marked = |html: &str| {
+        let from = html.find("<html data-run=\"")? + "<html".len();
+        let id = &html[from + " data-run=\"".len()..];
+        let id = &id[..id.find('"')?];
+        let hex = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        hex.then(|| from..from + " data-run=\"\"".len() + id.len())
+    };
+    marked(html).map(|at| html.drain(at)).is_some()
+}
+
 /// The menu's entries of [`FACTORY`], each a line of the page.
 pub(crate) fn menu_links() -> [String; 2] {
     let link = |at: &str, says: &str| {
@@ -924,6 +976,15 @@ struct Known {
 /// difference that is not here fails the test, and so does one here that is
 /// gone.
 const KNOWN: &[Known] = &[
+    Known {
+        name: "the program's run",
+        why: "the program makes one call of a press that a browser sends \
+              twice, and knows by its run, which its pages name, whether it \
+              still has the first; the workshop's own pages have no such name",
+        mends: "tehas-app/tehas-interface#116",
+        states: State::ALL,
+        undo: |ours, theirs| !cut_run(&mut ours.html) && cut_run(&mut theirs.html),
+    },
     Known {
         name: "Obeya's links",
         why: "the workshop links Obeya's page beside each factory it is on \
@@ -981,4 +1042,39 @@ async fn the_same_but_for_the_list(state: State) {
         assert_eq!(a, b, "{state:?}: line {} of the page", at + 1);
     }
     assert_eq!(ours.html, theirs.html, "{state:?}");
+}
+
+/// The units `industry workshop create` can make name the sockets, users and
+/// folders that the workshop and the Interface's program go by.
+#[test]
+fn the_program_s_units_name_what_both_programs_go_by() {
+    use service_containers::workshop::{ANNEX_VIEWS, PROGRAM_USER, program_units};
+
+    assert_eq!(PROGRAM_USER, workshop::PROGRAM_USER);
+    let units = program_units();
+    for (path, name, user) in [
+        (
+            interface_program::UI_SOCK,
+            workshop::PROGRAM_SOCKET,
+            workshop::PROGRAM_USER,
+        ),
+        (
+            workshop::MILL_PATH,
+            workshop::MILL_SOCKET,
+            workshop::AGENT_USER,
+        ),
+    ] {
+        let of_it = |text: &str| {
+            [
+                format!("ListenStream={path}"),
+                format!("FileDescriptorName={name}"),
+                format!("SocketGroup={user}"),
+            ]
+            .iter()
+            .all(|line| text.lines().any(|l| l == line))
+        };
+        let found = units.iter().filter(|(_, text)| of_it(text)).count();
+        assert_eq!(found, 1, "{path}: {units:#?}");
+    }
+    assert_eq!(ANNEX_VIEWS, interface_program::views::COPIES_FOLDER);
 }

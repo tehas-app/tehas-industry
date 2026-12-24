@@ -1407,6 +1407,7 @@ fn identity_and_reports_read_back() {
         PortName::CodeHost,
         PortName::Identity,
         PortName::Board,
+        PortName::Runs,
         PortName::Unknown,
     ] {
         round(port);
@@ -1563,6 +1564,18 @@ fn every_write() -> Vec<Write> {
             head: commit(),
             how: MergeHow::Squash,
         },
+        Write::SetDraft {
+            no: change,
+            draft: true,
+        },
+        Write::MergeAs {
+            no: change,
+            head: commit(),
+            base: Branch::new("main").unwrap(),
+            how: MergeHow::Merge,
+            subject: Some("Merge the change".into()),
+            drop_head: true,
+        },
         Write::Propose(proposal(Takeover::SameShape {
             message: "Bump".into(),
         })),
@@ -1585,6 +1598,7 @@ fn every_receipt() -> Vec<Receipt> {
         Receipt::Proposed(proposed()),
         Receipt::Target(TargetId::new("t")),
         Receipt::Edited(link()),
+        Receipt::Merged(Some(Branch::new("work").unwrap())),
         Receipt::Unknown,
     ]
 }
@@ -1611,6 +1625,9 @@ fn every_write_and_receipt_reads_back() {
         round(r);
     }
     round(Posted::new(bp(7), link()));
+    let mut ways = MergeWays::new();
+    ways.squash = true;
+    round(ways);
 }
 
 #[test]

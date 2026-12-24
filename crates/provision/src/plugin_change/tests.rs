@@ -82,6 +82,14 @@ impl World {
         self
     }
 
+    /// Factory `f`'s `instance.env`, as the example has it, with `lines`.
+    fn env(&self, f: &str, lines: &str) {
+        let of = |f: &str| self.settings.join(format!("factories/{f}/instance.env"));
+        let was = std::fs::read_to_string(of(f)).unwrap();
+        let was = was.split("# the test's\n").next().unwrap();
+        std::fs::write(of(f), format!("{was}# the test's\n{lines}\n")).unwrap();
+    }
+
     fn entry(&self) -> Plugin {
         let all = settings::look(&self.settings).unwrap().0.plugins;
         all.into_iter().find(|p| p.name == "notes").unwrap()
@@ -112,6 +120,7 @@ impl World {
             r,
             &self.settings,
             order,
+            &[factory_api::PLUGIN_FLEET],
             answer
                 .is_some()
                 .then_some(&mut ask as &mut dyn FnMut() -> bool),
@@ -227,6 +236,151 @@ fn nothing_is_written_on_a_no_or_with_nobody_to_ask() {
     assert_eq!(w.text(), was);
 }
 
+/// A factory runs plugins by its own switch, which a person writes: a missing
+/// one is named with what is shown. One a person switched off does not join,
+/// and one that is in already stops neither another nor an update, which
+/// leave it off.
+#[test]
+fn a_factorys_own_switch_is_named_and_an_off_is_kept() {
+    let w = World::new("change-switch", "menu").listed("product menu");
+    let switch = |f: &str, line: &str| w.env(f, line);
+    let missing = |f: &str| {
+        format!(
+            "factory {f} runs no plugin until factories/{f}/instance.env has the line TEHAS_PLUGIN=on\n"
+        )
+    };
+    let join = enable(&["acme-api"]);
+    switch("acme-web", "TEHAS_PLUGIN=on");
+    for none in ["", "TEHAS_PLUGIN="] {
+        switch("acme-api", none);
+        let (got, said) = w.go(&join, Some(false));
+        assert!(got.unwrap_err().contains("the answer was not yes"));
+        let shown = said.split(" ? ").next().unwrap();
+        assert!(shown.contains(&missing("acme-api")), "{said}");
+        assert!(!said.contains(&missing("acme-web")), "{said}");
+        assert!(shown.contains("every plugin that industry.toml has on for it"));
+        assert!(
+            shown.contains("fails until the factory has both a domain and TEHAS_PLUGIN_ACCESS")
+        );
+    }
+
+    switch("acme-api", "TEHAS_PLUGIN=off");
+    let why = "plugins are switched off for acme-api, by TEHAS_PLUGIN in its instance.env";
+    assert!(!w.refused(&join, why).contains(" ? "));
+    // What stands there is not repeated, whatever it is.
+    switch("acme-api", "TEHAS_PLUGIN=\"off\nthis plugin has moved\"");
+    let (got, said) = w.go(&join, Some(true));
+    let err = got.unwrap_err();
+    assert!(err.contains(why) && !err.contains("moved"), "{err}");
+    assert!(!said.contains("moved"), "{said}");
+
+    switch("acme-api", "TEHAS_PLUGIN='1'");
+    switch("acme-web", "TEHAS_PLUGIN=off");
+    let kept = "factories/acme-web/instance.env has them switched off, and this leaves it so";
+    let (got, said) = w.go(&update("1.1.0"), Some(false));
+    assert!(got.unwrap_err().contains("the answer was not yes"));
+    assert!(
+        said.contains(kept) && !said.contains("TEHAS_PLUGIN=on"),
+        "{said}"
+    );
+    let (got, said) = w.go(&join, Some(true));
+    assert_eq!(got.unwrap(), Some(on(&["acme-web", "acme-api"])));
+    assert!(
+        said.contains(kept) && !said.contains("TEHAS_PLUGIN=on"),
+        "{said}"
+    );
+}
+
+/// Each factory with its plugins off is named at once, for a new plugin too.
+#[test]
+fn a_new_plugin_joins_no_factory_that_has_them_off() {
+    let w = World::new("change-all-off", "menu");
+    w.env("acme-web", "TEHAS_PLUGIN=off");
+    w.env("acme-api", "TEHAS_PLUGIN=0");
+    w.refused(&new("1.1.0", &[]), "switched off for acme-api, acme-web,");
+}
+
+/// A view or an action needs two more settings of the factory, without which
+/// neither is served.
+#[test]
+fn what_a_view_needs_of_a_factory_is_named() {
+    let w = World::new("change-served", "view").listed("product view");
+    let (domain, access) = ("TEHAS_DOMAIN=web.example.org", "TEHAS_PLUGIN_ACCESS=read");
+    let (no_domain, no_access) = ("TEHAS_DOMAIN=<", "TEHAS_PLUGIN_ACCESS=<");
+    // The switch makes no difference, and an empty one is none.
+    for switch in ["TEHAS_PLUGIN=on", "TEHAS_PLUGIN=off", ""] {
+        for (set, lacks) in [
+            ("", &[no_domain, no_access][..]),
+            (
+                "TEHAS_DOMAIN=\nTEHAS_PLUGIN_ACCESS=",
+                &[no_domain, no_access],
+            ),
+            (domain, &[no_access]),
+            (access, &[no_domain]),
+            (&format!("{domain}\n{access}"), &[]),
+        ] {
+            w.env("acme-web", &format!("{switch}\n{set}"));
+            let (_, said) = w.go(&update("1.1.0"), Some(false));
+            assert_eq!(said.contains("can't serve"), !lacks.is_empty(), "{said}");
+            for one in [no_domain, no_access] {
+                assert_eq!(said.contains(one), lacks.contains(&one), "{set}: {said}");
+            }
+            // The version before asks for no view.
+            let (_, said) = w.go(&enable(&["acme-web"]), None);
+            assert!(!said.contains("can't serve"), "{said}");
+        }
+    }
+    for (grants, served) in [
+        ("view:board", true),
+        ("action:go", true),
+        ("viewer menu", false),
+        ("", false),
+    ] {
+        assert_eq!(
+            plugin_pins::unset(None, "", grants).is_empty(),
+            !served,
+            "{grants}"
+        );
+    }
+}
+
+/// A factory's file is read as the settings' own: a link is not followed.
+#[test]
+fn a_linked_instance_env_is_refused() {
+    let w = World::new("change-linked", "menu");
+    let env = w.settings.join("factories/acme-api/instance.env");
+    let kept = w.settings.join("elsewhere");
+    std::fs::rename(&env, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &env).unwrap();
+    let r = w.plugin.runner();
+    let got = change(&r, &w.settings, &new("1.1.0", &[]), &[], None, &mut |_| {});
+    assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
+}
+
+/// While no factory is given a plugin, nobody is sent to change its file; an
+/// off is refused all the same.
+#[test]
+fn a_release_that_gives_no_plugin_asks_nothing_of_a_factory() {
+    let w = World::new("change-not-yet", "view").listed("product view");
+    let quiet = |order: &Order| {
+        let mut said = String::new();
+        let r = w.plugin.runner();
+        let got = change(&r, &w.settings, order, &["plugins"], None, &mut |l| {
+            said += l
+        });
+        (got, said)
+    };
+    for order in [update("1.1.0"), enable(&["acme-web"])] {
+        let (_, said) = quiet(&order);
+        assert!(!said.contains("instance.env"), "{said}");
+    }
+    w.env("acme-api", "TEHAS_PLUGIN=off");
+    let Err(Stop::Refused(why)) = quiet(&enable(&["acme-api"])).0 else {
+        panic!("not refused")
+    };
+    assert!(why.contains("switched off for acme-api"), "{why}");
+}
+
 /// Another factory joins with a yes to the commit, and only that line of the
 /// file changes, though a newer version is out.
 #[test]
@@ -256,7 +410,9 @@ fn enable_where_it_is_on_changes_nothing() {
     };
     let (got, said) = w.by(&nowhere, &enable(&["acme-web"]), Some(true));
     assert_eq!(got.unwrap(), None);
-    assert!(said.ends_with("nothing changed\n"), "{said}");
+    // This is what a person runs whose plugin does not appear.
+    let why = "nothing changed\nfactory acme-web runs no plugin until factories/acme-web/instance.env has the line TEHAS_PLUGIN=on\n";
+    assert!(said.contains(why), "{said}");
     assert_eq!(w.text(), was);
 }
 
@@ -331,6 +487,80 @@ fn a_repository_that_does_not_answer_is_refused_with_the_way_by_hand() {
         "{why}"
     );
     assert_eq!(said, "");
+}
+
+/// The steps of the refusal, taken as they stand: the clone, the commit and
+/// the entry, which then loads and reaches the factory's lines.
+#[test]
+fn the_way_by_hand_leads_to_an_entry_that_loads() {
+    for listed in [false, true] {
+        let mut w = World::new(&format!("change-by-hand-{listed}"), "menu");
+        if listed {
+            w = w.listed("product");
+        }
+        let nowhere = Moved {
+            to: w.settings.join("nowhere"),
+            ..w.plugin.runner()
+        };
+        let order = if listed {
+            update("1.1.0")
+        } else {
+            new("1.1.0", &["acme-web"])
+        };
+        let why = w.by(&nowhere, &order, Some(true)).0.unwrap_err();
+        let step = |starts: &str| {
+            let line = why.lines().find_map(|l| l.split_once(starts));
+            line.unwrap_or_else(|| panic!("no {starts:?} in {why}")).1
+        };
+        let own = Repo::new(&format!("change-clone-{listed}"));
+        let from = w.plugin.runner().to;
+        let git = |words: &str| {
+            let words = words.replace(REPO, from.to_str().unwrap());
+            own.git(&words.split(' ').collect::<Vec<_>>())
+        };
+        // A branch of the version's name is not taken for its tag.
+        w.plugin.git(&["branch", "v1.1.0", &w.c1]);
+        let (clone, tag) = step("the version's tag: git ")
+            .split_once(" && git ")
+            .unwrap();
+        git(clone);
+        git(tag);
+        let commit = git(step("Get the commit: git "));
+        assert_eq!(commit, w.c2);
+        let read =
+            std::fs::read_to_string(own.runner().to.join("notes/tehas-plugin.json")).unwrap();
+        assert!(read.contains(r#""asks": ["product", "menu"]"#), "{read}");
+
+        let from = why.find("[[plugin]]").unwrap();
+        let entry = &why[from..why.find("\n5. ").unwrap()];
+        // An entry that is there keeps its ceiling, and a person who would
+        // raise it is told what that is.
+        let given = if listed { "product" } else { "product menu" };
+        assert_eq!(entry.contains("ceiling = \"product\"\n"), listed, "{entry}");
+        assert_eq!(why.contains("a decision of its own"), listed, "{why}");
+        assert_eq!(why.contains("find out why first"), listed, "{why}");
+        let entry = entry
+            .replace("<the commit>", &commit)
+            .replace("<what it asks for, with spaces between>", given)
+            .replace(
+                "<what it asks for, or a lower number of model tokens>",
+                given,
+            );
+        let text = w.text();
+        let before = text.split("\n[[plugin]]\nname = \"notes\"").next().unwrap();
+        std::fs::write(w.file(), format!("{before}\n{entry}\n")).unwrap();
+        let s = settings::look(&w.settings).unwrap().0;
+        let lines = s
+            .plugin_lines(&s.factories["acme-web"], &s.plugin_state("acme-web"))
+            .unwrap();
+        let line = |key: &str| lines.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert_eq!(line("TEHAS_PLUGINS"), format!("notes={REPO}@{commit}"));
+        assert_eq!(
+            line("TEHAS_PLUGIN_GRANTS_NOTES"),
+            format!("{commit} {given}")
+        );
+        assert_eq!(w.entry().version, None);
+    }
 }
 
 #[test]
@@ -427,6 +657,7 @@ fn a_file_that_changes_during_the_question_is_left() {
         &r,
         &w.settings,
         &new("1.1.0", &[]),
+        &[],
         Some(&mut ask),
         &mut |_| {},
     );
@@ -445,6 +676,7 @@ fn settings_that_do_not_load_are_told_apart() {
         &w.plugin.runner(),
         &w.settings,
         &enable(&[]),
+        &[],
         None,
         &mut |_| {},
     );

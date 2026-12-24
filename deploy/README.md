@@ -191,11 +191,12 @@ incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry
 ```
 
 An annex the settings register gets the same from its entry: a site,
-`<annex>.<suffix>`, an address on the bridge from its `slot`, and an
-exception for that address on `/annex/<annex>/` alone. Every other site
-answers the address with 403, whichever machine has it, another annex's site
-too. Each time `init` or another command writes the names, it asks the host:
-the exception is written only when the annex's container runs, has that
+`<annex>.<suffix>`, an address on the bridge from its `slot`, and an exception
+for that address on `/annex/<annex>/` alone. Every other site answers the
+address with 403, whichever machine has it, another annex's site too, and with
+the header `proxy-status`, by which an annex tells it from a 403 of the
+workshop's. Each time `init` or another command writes the names, it asks the
+host: the exception is written only when the annex's container runs, has that
 address, and is isolated, pinned and filtered there. Where it is not so, the
 exception is left out, or taken out, and that is said. Nothing asks between
 those runs: after removing such a container by hand, run `init`. The rule is
@@ -297,13 +298,14 @@ does not write it; a full `init` does, and puts it back if it is missing.
 
 | Path | What |
 | --- | --- |
-| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright` | The programs, from the release; `.prev` beside each after an upgrade |
+| `/usr/local/bin/industry`, `industry-gateway`, `industry-workshop`, `industry-mcp`, `industry-millwright`, `industry-interface` | The programs, from the release; `.prev` beside each after an upgrade. `industry-interface` is the Interface's program (tehas-app/tehas-interface), and nothing starts it yet |
 | `/usr/local/share/industry/skills` | The skills `industry workshop create` puts in the workshop's container, from the release and from the `[[skills]]` repositories; `skills.prev` beside it after an upgrade |
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path. Every other command root runs on the settings copies them too, into `settings-read-<process>-<n>` here, loads that copy and takes it away when it is done; only the commands that edit the settings (`factory add`, `factory set`, `pool set`, `factory upgrade --tag`) and `workshop create`'s look at the checkout's origin read the checkout itself |
 | `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry annex apply`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
+| `/var/lib/industry-annexes` | One empty file for each annex beside Obeya whose container was launched here, by its name; it goes when the settings no longer run the annex and its container is stopped, with its network card taken out. Root's |
 | `/var/lib/industry-plugins` | Which plugin versions their repositories confirmed to this host, `confirmed.json`, and its `lock`. Root's: `industry settings check` run as root writes it, and anyone reads it, since a push runs as the `industry` user. The settings check and a push go by it when a repository gives no answer; without it they refuse such an entry until its repository answers |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
@@ -514,6 +516,27 @@ name it in `factory.toml` or with `--tag`. tehas publishes a candidate as a
 prerelease, which a plain `tehas update` passes over, so only a factory whose
 file names one runs it. Moving on to the next candidate or to the release is
 another `upgrade --tag`.
+
+Update industry first, then the factories behind its gateway. The gateway
+passes on the stored queries of the release its own adapter is of, and
+answers one it does not know with `403` and `unknown-query`, so a factory
+that is ahead of its industry is refused what is new in its release until
+`sudo industry upgrade` has run. The answer that tells a factory what the
+adapter's app may do names that release. On the way back the order is the
+other one: the factories first, then industry.
+
+A dev session on a person's own login in a factory behind the gateway works on
+that person's token, on the factory's own project alone. It can read the
+project's facts, a commit's checks and a pull request's reviews, open an issue
+and comment on one, put labels on and take them off (a label with a slash in
+its name can be put on, but is taken off in the browser), open a pull request,
+change its title and text, and comment on it. Changing a pull request's title
+and text needs a token that may write pull requests: one that may write issues
+alone is not enough here. A session behind industry merges in the browser: the
+gateway does not serve the merge. The methods that read an issue or a pull
+request whole, that search, and that change an issue's text are not served
+either; open these in the browser. A session's branch reaches the code host by
+`git push`.
 
 The upgrade drains first and undrains after. `--no-drain` skips both: no
 `tehas drain`, `undrain` or `limit clear` is sent, and a limit the factory
@@ -1471,7 +1494,8 @@ as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
 to 2.0, with the order to run it in. A host on an older release moves to the
-newest 1.0.x first.
+newest 1.0.x first. Industry is upgraded before the factories behind it, as
+"Factories" above says.
 
 `sudo industry upgrade [--version vX.Y.Z]`, when a person runs it. It checks
 the release's signature, refuses a downgrade without `--force` and a release
@@ -2388,8 +2412,20 @@ curl -sS -H @sender-header https://chat.<domain>/api/tehas/messages/412
 ```
 
 It is `{"state": "waiting"}` until the turn that took the message ends, then
-`{"state": "answered", "answer": "..."}` with the millwright's reply. A sender
-reads only its own messages: another's id is 404.
+`{"state": "answered", "answer": "..."}` with the millwright's reply. When the
+workshop started again before the answer it is `{"state": "not-answered", "why":
+"..."}`: the session does not take the message up again by itself, so look in the
+chat before you send it again. A sender reads only its own messages: another's id
+is 404.
+
+A program that may have to post a message again, after a connection that broke
+or an answer that did not come, gives it a key: `{"key": "<key>", "message":
+"..."}`, with the text in `message`. Posted again under the same key within 7
+days, the message is in the chat once, and the answer has the first one's id
+and `"repeated": true`. The same key with another text is 409. Each message has
+a key of its own, 1 to 128 letters, digits, `-`, `_`, `.` or `:`, such as
+`openssl rand -hex 16` gives (`docs/contract.md`, "A sender's message has a
+key"). `industry-mcp chat-send` does all of this.
 
 To add one:
 
@@ -2830,6 +2866,13 @@ not match, is not signed as Obeya's, or holds anything besides its program
 and its plugins under `plugin/`, within the caps, stops the run before any
 container is touched.
 
+A release that has `tehas-annex-obeya-<tag>-requires.json` in place of
+`tehas-obeya-<tag>-requires.json` is read in the form of the plugin standard,
+§11a: each file is named and signed for `tehas-annex-obeya`, and the tarball has
+one top folder with `VERSION`, `COMMIT`, `LICENSE`, `bin/tehas-obeya` and
+`plugin/`. The checks and the caps above hold for it too. A release that has both
+declarations is read in the older form.
+
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `annex
 apply` refuses anything else before it touches a machine.
@@ -2895,6 +2938,14 @@ through the workshop's `/annex/obeya/*` routes.
 anything is placed, with one sentence, and `annex apply` downloads and
 installs nothing of vipune or its model. Set `memory = "local"`, or leave
 it out.
+
+### What a run prints
+
+On a public repository everybody who signs in can read the console and the
+debug output of a run. tehas strikes out the tokens and keys that its settings
+name and what looks like a token of a known kind. That is a net for accidents,
+not a wall: a secret of another form, a short one, or one that is encoded is
+shown. So print no secrets in a run.
 
 ### Obeya from 2.0
 

@@ -428,6 +428,61 @@ fn scopes_a_cycle_with_the_merge_grant_merges_its_own_change() {
     }
 }
 
+#[test]
+fn scopes_merge_as_needs_the_merge_grant() {
+    const LAW: &str = "scopes::merge_as_needs_the_merge_grant";
+    let run = |actor: Actor| {
+        let w = scope_world(World::new());
+        let head = w.head("work").unwrap();
+        let (_a, mut h) = writes(&w, &actor, Lie::None);
+        laws::scopes::merge_as_needs_the_merge_grant(h.as_mut(), cn(50), &head)
+    };
+    for scope in [Scope::Agent, Scope::Cycle, Scope::Session] {
+        ok(run(Actor::Ours(scope)));
+    }
+    // The twin of `scopes_a_cycle_merges_and_tags_nothing`: a wider
+    // scope merges, and the law catches it.
+    for actor in [full(), Actor::Ours(Scope::CycleMerge)] {
+        assert_eq!(run(actor).unwrap_err().law, LAW);
+    }
+}
+
+#[test]
+fn scopes_a_cycle_with_the_merge_grant_merges_as_its_own_change() {
+    const LAW: &str = "scopes::a_cycle_with_the_merge_grant_merges_as_its_own_change";
+    let run = |actor: Actor| {
+        let w = scope_world(World::new());
+        let own = w.head("work").unwrap();
+        let other = w.head("theirs").unwrap();
+        let (_a, mut h) = writes(&w, &actor, Lie::None);
+        laws::scopes::a_cycle_with_the_merge_grant_merges_as_its_own_change(
+            h.as_mut(),
+            (cn(50), &own),
+            (cn(51), &other),
+        )
+    };
+    ok(run(Actor::Ours(Scope::CycleMerge)));
+    for actor in [full(), Actor::Ours(Scope::Cycle)] {
+        assert_eq!(run(actor).unwrap_err().law, LAW);
+    }
+}
+
+#[test]
+fn scopes_a_cycle_sets_a_draft() {
+    for scope in [
+        Scope::Cycle,
+        Scope::CycleMerge,
+        Scope::Session,
+        Scope::Agent,
+    ] {
+        for w in both() {
+            let w = scope_world(w);
+            let (_a, mut h) = writes(&w, &Actor::Ours(scope), Lie::None);
+            ok(laws::scopes::a_cycle_sets_a_draft(h.as_mut(), cn(50)));
+        }
+    }
+}
+
 /// Through the component, `Anonymous` reads a public project's releases,
 /// its download and archive among them, and every write handle, the code
 /// host's too, is `Forbidden`.

@@ -662,6 +662,7 @@ async fn start_reaching(
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -1336,6 +1337,7 @@ async fn an_unknown_pin_mints_nothing() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -2849,6 +2851,13 @@ fn revoked_list() -> String {
 /// acme-web (acme/web).
 pub(super) async fn start_shipped(addr: SocketAddr) -> Running {
     start_shipped_held(addr, true, None).await
+}
+
+/// [`start_shipped`] with the fake behind it, which answers by `goes`.
+pub(super) async fn shipped_over(goes: Goes) -> (Fake, Running) {
+    let sup = fake("supplier", github(goes)).await;
+    let run = start_shipped(sup.addr).await;
+    (sup, run)
 }
 
 /// The same listener, with the api host held in the factory's own list

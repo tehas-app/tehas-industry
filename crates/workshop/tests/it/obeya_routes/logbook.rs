@@ -497,7 +497,7 @@ async fn a_person_who_may_not_read_the_repository_cannot_press() {
     }
     assert!(r.tracker.writes().is_empty());
     assert_eq!(r.key_of(432, TEXT), CommentKey::Claimed);
-    assert!(r.store.chat(FACTORY, 432, "jules").unwrap().is_empty());
+    assert!(r.store.presses(FACTORY, 432).unwrap().is_empty());
 }
 
 /// Each check of a press comes before anything is written.

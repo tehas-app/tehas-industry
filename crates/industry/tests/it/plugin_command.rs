@@ -337,3 +337,15 @@ fn only_a_yes_after_the_question_is_one() {
     let now = std::fs::read_to_string(repo.join("industry.toml")).unwrap();
     assert!(now.contains("name = \"clock\""), "{now}");
 }
+
+/// What a factory still needs is said by the words of the kit that industry
+/// carries: from the pull that brings the fleet word on, and not before.
+#[test]
+fn what_a_factory_needs_is_said_once_plugins_reach_one() {
+    let (code, _, err) = plugin(&clone(), &["enable", "notes", "--factory", "acme-web"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    let fleet = factory_api::kit_words().contains(&factory_api::PLUGIN_FLEET);
+    let line = "factories/acme-web/instance.env has the line TEHAS_PLUGIN=on";
+    assert_eq!(err.contains(line), fleet, "{err}");
+}

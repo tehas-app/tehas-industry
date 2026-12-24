@@ -1191,7 +1191,7 @@ async fn say_with_a_bad_viewer_is_400() {
 async fn queue_cli_posts_move() {
     let s = server().await;
     let home = testing::TestDir::new("workshop-home");
-    let queue = || tokio::process::Command::from(crate::program::workshop(&home));
+    let queue = || tokio::process::Command::from(crate::program::queue(&home));
     let out = queue()
         .args(["queue", FACTORY, &pin9(0).to_string()])
         .env("INDUSTRY_WORKSHOP_LISTEN", s.addr.to_string())
@@ -1261,7 +1261,7 @@ async fn queue_cli_says_a_refusal_s_title() {
         s.write_all(answer.as_bytes()).await.unwrap();
     });
     let home = testing::TestDir::new("workshop-home");
-    let out = tokio::process::Command::from(crate::program::workshop(&home))
+    let out = tokio::process::Command::from(crate::program::queue(&home))
         .args(["queue", FACTORY, &pin9(0).to_string()])
         .env("INDUSTRY_WORKSHOP_LISTEN", addr.to_string())
         .output()
@@ -1277,7 +1277,7 @@ async fn queue_cli_says_a_refusal_s_title() {
 async fn queue_cli_fails_closed() {
     let home = testing::TestDir::new("workshop-home");
     let run = |args: &[&str], listen: Option<&str>| {
-        let mut c = crate::program::workshop(&home);
+        let mut c = crate::program::queue(&home);
         c.args(args).env_remove("INDUSTRY_WORKSHOP_LISTEN");
         if let Some(l) = listen {
             c.env("INDUSTRY_WORKSHOP_LISTEN", l);
@@ -1408,7 +1408,7 @@ async fn the_frame_page_is_only_on_the_landing_site() {
 fn queue_cli_names_a_bad_move() {
     let home = testing::TestDir::new("workshop-home");
     let stderr = |m: &str| {
-        let out = crate::program::workshop(&home)
+        let out = crate::program::queue(&home)
             .args(["queue", FACTORY, m])
             .env("INDUSTRY_WORKSHOP_LISTEN", "127.0.0.1:9")
             .output()

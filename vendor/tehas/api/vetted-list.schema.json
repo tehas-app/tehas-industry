@@ -221,6 +221,39 @@
                   }
                 }
               },
+              "external": {
+                "type": "object",
+                "description": "The modules and the source of a package built outside tehas, whose build cannot be repeated byte for byte: its modules are hashed, never rebuilt, and an entry carrying this field is never blessed (the decision of 2026-12-16). A module named here is never also named in wasm; an older reader refuses a list that carries this field, the schema's own fail-closed rule for additions.",
+                "required": [
+                  "wasm",
+                  "source"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "wasm": {
+                    "type": "object",
+                    "description": "Each WebAssembly module by name, hashed: rebuild is not asked of an external package.",
+                    "additionalProperties": {
+                      "type": "object",
+                      "required": [
+                        "sha256"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                    "description": "The source the package was built from: the repository, owner and name, at the commit, as the release names a pinned source."
+                  }
+                }
+              },
               "origins": {
                 "type": [
                   "array",
@@ -556,12 +589,13 @@
                         "grants": {
                           "description": "Each scope the row can ask, with the permissions of that scope and their levels, in the site's words. With no grants a mint is unsupported; full holds every other scope (H20) and needs is within it (H23).",
                           "type": "object",
-                          "maxProperties": 7,
+                          "maxProperties": 8,
                           "propertyNames": {
                             "enum": [
                               "full",
                               "cycle",
                               "cycle-merge",
+                              "cycle-lend",
                               "session",
                               "read",
                               "files",

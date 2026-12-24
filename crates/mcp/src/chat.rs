@@ -16,6 +16,8 @@ use super::{Bounded, TIMEOUT, connect_of, http_client, system_lookup};
 
 /// The longest text the chat takes from a sender (the workshop's `MESSAGE_MAX`).
 pub const TEXT_MAX: usize = 8 << 10;
+/// How the chat refuses a message with no text, in every release since 2.1.
+const NO_TEXT: &str = "the message has no text";
 /// An answer is a reply of one turn; far past this it is not one.
 const ANSWER_MAX: usize = 1 << 20;
 
@@ -27,8 +29,16 @@ pub enum ChatError {
     /// 404 on the answer: no message of this sender has that id, or the chat
     /// has no such factory.
     NotFound,
-    /// The chat did not answer, or answered something else. The words say
-    /// what, with the chat's own `error` when it gave one.
+    /// No connection to the chat was made, so it did not take the request.
+    NoConnection(String),
+    /// The chat did not take the request, and that is certain: it refused in
+    /// its own words.
+    NotTaken(String),
+    /// The chat is of a release that reads no keys, and it did not take the
+    /// message.
+    NoKeys,
+    /// The chat did not answer, or answered something else. A message that
+    /// was posted may have been taken. The words say what came.
     Failed(String),
 }
 
@@ -37,7 +47,10 @@ impl fmt::Display for ChatError {
         match self {
             ChatError::Refused(status) => write!(f, "the chat refused the key: {status}"),
             ChatError::NotFound => f.write_str("the chat has no such message of this sender"),
-            ChatError::Failed(why) => f.write_str(why),
+            ChatError::NoKeys => f.write_str("the chat reads no keys of messages"),
+            ChatError::NoConnection(why) | ChatError::NotTaken(why) | ChatError::Failed(why) => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -49,6 +62,8 @@ impl std::error::Error for ChatError {}
 pub enum Answer {
     Waiting,
     Answered(String),
+    /// No answer comes any more, and why, as the chat said it.
+    NotAnswered(String),
 }
 
 pub struct Chat {
@@ -100,9 +115,21 @@ impl Chat {
         })
     }
 
-    /// Posts `text` to the session of `factory`. Gives the message's id.
+    /// Posts `text` to the session of `factory`. Gives the message's id. After
+    /// [`ChatError::Failed`] nobody can tell whether the message arrived.
     pub async fn send(&self, factory: &str, text: &str) -> Result<u64, ChatError> {
-        let body = json!({"text": text}).to_string();
+        self.post(factory, json!({"text": text}).to_string()).await
+    }
+
+    /// [`Chat::send`] under `key`: posted again, the message is in the chat
+    /// once, and its id is the first one's. A chat that reads no keys takes
+    /// nothing: [`ChatError::NoKeys`].
+    pub async fn send_once(&self, factory: &str, key: &str, text: &str) -> Result<u64, ChatError> {
+        let body = json!({"key": key, "message": text}).to_string();
+        self.post(factory, body).await
+    }
+
+    async fn post(&self, factory: &str, body: String) -> Result<u64, ChatError> {
         let path = format!("/api/{factory}/messages");
         let (status, answer) = self.request(Method::POST, &path, Some(body)).await?;
         if status != 202 {
@@ -128,10 +155,23 @@ impl Chat {
         if matches!(status, 401 | 403) {
             return ChatError::Refused(status);
         }
+        // What a chat that knows `text` alone says of a message with a key.
+        if status == 400 && answer["title"] == NO_TEXT {
+            return ChatError::NoKeys;
+        }
         // A refusal's sentence is its `title` (#2093), said there alone
         // (#2187).
         match answer["title"].as_str() {
-            Some(why) => ChatError::Failed(format!("{what}: the chat answered {status}: {why}")),
+            Some(why) => {
+                let said = format!("{what}: the chat answered {status}: {why}");
+                // Below 500 the chat refused. Above, it failed or a proxy
+                // answers for it, which says nothing of the message.
+                if (400..500).contains(&status) {
+                    ChatError::NotTaken(said)
+                } else {
+                    ChatError::Failed(said)
+                }
+            }
             None => ChatError::Failed(format!("{what}: the chat answered {status}")),
         }
     }
@@ -146,7 +186,7 @@ impl Chat {
     ) -> Result<(u16, Value), ChatError> {
         let uri: Uri = format!("{}{path}", self.base)
             .parse()
-            .map_err(|_| ChatError::Failed(format!("not a URL: {}{path}", self.base)))?;
+            .map_err(|_| ChatError::NotTaken(format!("not a URL: {}{path}", self.base)))?;
         let mut req = Request::builder()
             .method(method)
             .uri(uri)
@@ -157,14 +197,14 @@ impl Chat {
         }
         let req = req
             .body(Full::new(Bytes::from(body.unwrap_or_default())))
-            .map_err(|e| ChatError::Failed(e.to_string()))?;
+            .map_err(|e| ChatError::NotTaken(e.to_string()))?;
         let (status, bytes) = tokio::time::timeout(TIMEOUT, async {
             let res = self.http.request(req).await.map_err(|e| {
-                ChatError::Failed(if e.is_connect() {
-                    connect_of(&e)
+                if e.is_connect() {
+                    ChatError::NoConnection(connect_of(&e))
                 } else {
-                    format!("the chat: {e}")
-                })
+                    ChatError::Failed(format!("the chat: {e}"))
+                }
             })?;
             let status = res.status().as_u16();
             let bytes = Limited::new(res.into_body(), ANSWER_MAX)
@@ -188,13 +228,33 @@ impl Chat {
     }
 }
 
+/// A key for one message that no other message has: 128 random bits.
+pub fn new_key() -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bits = [0u8; 16];
+    SystemRandom::new()
+        .fill(&mut bits)
+        .map_err(|_| "the system gives no random numbers".to_owned())?;
+    Ok(bits.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// The id of a posted message, `{"id": 412}`.
 pub fn id_of(answer: &Value) -> Option<u64> {
     answer["id"].as_u64()
 }
 
-/// The state of a message, `{"state": "waiting"}` or
-/// `{"state": "answered", "answer": "..."}`. An answered state with no text
+/// The most characters read of why a message was not answered.
+const WHY_MAX: usize = 200;
+
+/// `why` as one short line for a terminal.
+fn short(why: &str) -> String {
+    let shown = why.chars().filter(|c| !c.is_control());
+    shown.take(WHY_MAX).collect()
+}
+
+/// The state of a message, `{"state": "waiting"}`,
+/// `{"state": "answered", "answer": "..."}` or `{"state": "not-answered",
+/// "why": "..."}`. Any other state is one with no answer too. An answered state with no text
 /// is not taken as an empty answer: `NOTHING_NEW` is `""`, said so.
 pub fn answer_of(answer: &Value) -> Result<Answer, String> {
     match answer["state"].as_str() {
@@ -203,7 +263,11 @@ pub fn answer_of(answer: &Value) -> Result<Answer, String> {
             .as_str()
             .map(|a| Answer::Answered(a.to_owned()))
             .ok_or_else(|| "answered, but with no answer".to_owned()),
-        Some(other) => Err(format!("not a state: {other}")),
+        Some("not-answered") => answer["why"]
+            .as_str()
+            .map(|why| Answer::NotAnswered(short(why)))
+            .ok_or_else(|| "not answered, but with no word why".to_owned()),
+        Some(other) => Ok(Answer::NotAnswered(short(other))),
         None => Err("the answer has no state".into()),
     }
 }
@@ -220,7 +284,16 @@ mod tests {
             Ok(Answer::Answered(String::new()))
         );
         assert!(answer_of(&json!({"state": "answered"})).is_err());
-        assert!(answer_of(&json!({"state": "lost"})).is_err());
+        assert_eq!(
+            answer_of(&json!({"state": "not-answered", "why": "it stopped\u{1b}[2J"})),
+            Ok(Answer::NotAnswered("it stopped[2J".into()))
+        );
+        assert!(answer_of(&json!({"state": "not-answered"})).is_err());
+        // A state of a later release is no answer, and is not waited on.
+        assert_eq!(
+            answer_of(&json!({"state": "lost"})),
+            Ok(Answer::NotAnswered("lost".into()))
+        );
         assert!(answer_of(&Value::Null).is_err());
     }
 

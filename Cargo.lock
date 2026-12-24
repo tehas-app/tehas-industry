@@ -951,6 +951,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "interface"
+version = "0.1.0"
+dependencies = [
+ "tehas-interface-program",
+ "testing",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1087,6 +1095,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "net",
+ "ring",
  "serde",
  "serde_json",
  "testing",
@@ -1926,7 +1935,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1934,8 +1943,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-auth"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "axum",
  "base64",
@@ -1952,8 +1961,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-inside"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -1968,8 +1977,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "chrono",
  "serde",
@@ -1978,8 +1987,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "askama",
  "chrono",
@@ -1992,8 +2001,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-program"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "axum",
  "base64",
@@ -2017,8 +2026,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-routes"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2026,8 +2035,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-server"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "axum",
  "base64",
@@ -2049,8 +2058,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "askama",
  "chrono",
@@ -2060,8 +2069,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-views"
-version = "2.3.0-alpha.8"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.8#f43cd809c1a629faa7beab3f576a7a62dd873860"
+version = "2.3.0-alpha.9"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.0-alpha.9#fc7e56ec3b9d455dfc1948674f8f6c29941db6c3"
 dependencies = [
  "axum",
  "bytes",

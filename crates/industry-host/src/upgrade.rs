@@ -19,6 +19,7 @@ use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
+use service_containers::workshop::{PROGRAM, program_down_command, program_out, workshop_is_down};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -182,7 +183,7 @@ fn a_later_program(name: &str, aside: &[&str]) -> bool {
 /// The version as it sorts, by `queue::milestone::Tag`'s order: a
 /// prerelease (`-alpha.N`, `-beta.N`, `-rc.N`) comes before its version,
 /// beta before rc, and rc.10 after rc.9. The `v` is optional.
-fn version(v: &str) -> Result<queue::milestone::Tag, String> {
+pub(crate) fn version(v: &str) -> Result<queue::milestone::Tag, String> {
     queue::milestone::Tag::parse(v).ok_or_else(|| {
         format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N)")
     })
@@ -1137,6 +1138,9 @@ fn finish<R: HostRunner>(
     } else {
         Vec::new()
     };
+    // Read now, since the unpacked release is gone by the end. Its own create
+    // knows nothing of the program it does not have.
+    let without_the_program = older && !at.programs.join(PROGRAM).is_file();
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -1248,11 +1252,18 @@ fn finish<R: HostRunner>(
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            let brought = workshop(r, l, s, dir, say).map_err(|e| {
+            let brought = workshop(r, l, s, dir, without_the_program, say).map_err(|e| {
+                // Taking the program away stops the workshop, here or in the
+                // release's own create, and only that create starts it again.
+                let down = if workshop_is_down(r) {
+                    "; the workshop is stopped until then"
+                } else {
+                    ""
+                };
                 format!(
                     "upgraded to {tag}, but the workshop's container did not report taking it: \
                      {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
-                     it first; then sudo industry workshop create brings it up to date again"
+                     it first; then sudo industry workshop create brings it up to date again{down}"
                 )
             });
             let mut failed = Vec::new();
@@ -1744,6 +1755,7 @@ fn workshop<R: Runner>(
     l: &Layout,
     current: &settings::Settings,
     dir: &Path,
+    without_the_program: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Brought, String> {
     if current.workshop.is_none() {
@@ -1762,6 +1774,16 @@ fn workshop<R: Runner>(
             ));
             return Ok(Brought::Untold(e.to_string()));
         }
+    }
+    if without_the_program {
+        // The workshop of that release answers people itself, so nothing may
+        // stand at their address or hand it a socket when it starts.
+        program_out()
+            .and_then(|steps| run_steps(r, &steps, say))
+            .map_err(|e| {
+                let run = in_container_as(r, &program_down_command());
+                format!("{e}\nfirst see that the container runs, then run {run}")
+            })?;
     }
     let layer = l
         .credstore()

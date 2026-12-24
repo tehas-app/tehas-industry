@@ -23,7 +23,7 @@ const FD: i32 = 7;
 
 const POLL: Duration = Duration::from_millis(50);
 
-pub(super) struct Held(File);
+pub(crate) struct Held(File);
 
 impl Held {
     /// The lock under `home`, waited for up to `wait` seconds. Err is the status:
@@ -61,6 +61,21 @@ impl Held {
                     return Err(1);
                 }
             }
+        }
+    }
+
+    /// The lock under `home` if nobody holds it, with nothing said. Ok(None):
+    /// an update, or another program that takes it, is running.
+    pub fn free(home: &Path) -> io::Result<Option<Held>> {
+        fs::create_dir_all(Home::new(home).state_dir())?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(Home::new(home).state(State::UpdateLock))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(Held(lock))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
         }
     }
 
@@ -106,6 +121,15 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(Held::take(&d.0, 1).err(), Some(1));
         assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_and_a_held_one_is_not_waited_for() {
+        let d = dir("lock-free");
+        let held = Held::free(&d.0).unwrap().unwrap();
+        assert!(Held::free(&d.0).unwrap().is_none());
+        assert_eq!(Held::take(&d.0, 0).err(), Some(1));
+        drop(held);
     }
 
     #[test]

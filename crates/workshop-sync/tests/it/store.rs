@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
-use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
+use workshop_sessions::{Keep, Kind, Left, Line, ShiftEnd, Waits, Why, waits_of};
 use workshop_sync::ticket_chat::{PENDING_STALE, thread};
 use workshop_sync::{
-    ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, Store,
+    ChangeRow, ChatKind, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, SENT_KEPT, Sent,
+    Store,
 };
 
 fn dir() -> TestDir {
@@ -388,31 +389,40 @@ fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
     (d, store)
 }
 
-/// A chat's rows as their text and whether plugin skills shaped them.
-fn said(rows: &[ChatRow]) -> Vec<(&str, bool)> {
-    rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect()
+/// The rows of the chat a ticket had before 2.3, presses among them, as they
+/// lie in the store: their text and whether plugin skills shaped them.
+fn kept(d: &TestDir) -> Vec<(String, bool)> {
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    let mut rows = db
+        .prepare("SELECT text, shaped FROM ticket_chat ORDER BY id")
+        .unwrap();
+    let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn said(rows: &[(&str, bool)]) -> Vec<(String, bool)> {
+    rows.iter().map(|(t, s)| ((*t).to_owned(), *s)).collect()
 }
 
 /// Industry 2.0 updates from 1.0.x: a store v1.0.0 made opens
 /// under 2.0 as it is and keeps its lines, chat and tickets.
 #[test]
 fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
-    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
+    let (d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-new.sql"));
     assert_eq!(store.recent("alpha", 10).unwrap()[0].text, "kept");
     assert_eq!(
-        said(&store.chat("alpha", 7, "ann").unwrap()),
-        [("why is it stuck?", false), ("It waits on a review.", true)]
+        kept(&d),
+        said(&[("why is it stuck?", false), ("It waits on a review.", true)])
     );
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
     store
         .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "ann held this")
         .unwrap();
-    let rows = store.chat("alpha", 7, "ann").unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(kept(&d).len(), 3);
     // The rows of the chat a ticket had before 2.3 are kept and drawn for
     // nobody, the person they are of among them.
-    let drawn = thread(&rows, &store.presses("alpha", 7).unwrap(), &[], "ann");
+    let drawn = thread(&store.presses("alpha", 7).unwrap(), &[], "ann");
     let texts: Vec<&str> = drawn.iter().filter_map(|r| r["text"].as_str()).collect();
     assert_eq!(texts, ["ann held this"], "{drawn:?}");
 }
@@ -422,13 +432,13 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
 /// before reads as one nothing shaped, and is kept beside a new press.
 #[test]
 fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
-    let (_d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
+    let (d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     store
         .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "New.")
         .unwrap();
     assert_eq!(
-        said(&store.chat("alpha", 7, "ann").unwrap()),
-        [("An answer from before.", false), ("New.", false)]
+        kept(&d),
+        said(&[("An answer from before.", false), ("New.", false)])
     );
     assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
 }
@@ -654,6 +664,28 @@ impl testing::Keeper for Rules {
     fn set_answer(&self, factory: &str, id: i64, answer: &str) {
         Keep::set_answer(&self.0, factory, id, answer).unwrap();
     }
+    fn ask(&self, factory: &str, text: &str, at: i64) -> i64 {
+        let l = Line {
+            from: Some("one".to_owned()),
+            at,
+            ..line(Kind::Sender, text, at)
+        };
+        Keep::append(&self.0, factory, &l).unwrap()
+    }
+    fn leave(&self, factory: &str, at: i64, say: Option<&str>) -> Vec<(i64, String, i64)> {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let note = |left: &[Left]| {
+            let words = left.iter().map(|l| (l.id, l.sender.clone(), l.at));
+            seen.borrow_mut().extend(words);
+            say.map(|text| line(Kind::Note, text, at))
+        };
+        Keep::leave_unanswered(&self.0, factory, at, &note).unwrap();
+        seen.into_inner()
+    }
+    fn left(&self, factory: &str, limit: u32) -> Vec<(String, i64)> {
+        let left = Keep::unanswered(&self.0, factory, limit).unwrap();
+        left.into_iter().map(|(l, at)| (l.text, at)).collect()
+    }
     fn answer(&self, factory: &str, id: i64) -> Option<String> {
         self.0.answer(factory, id).unwrap()
     }
@@ -675,29 +707,6 @@ fn the_store_keeps_by_the_keep_rules() {
         1000,
     ));
     testing::keeps_as_the_store_does(&Rules(open(&d.join("chat.db"))), some);
-}
-
-/// A person's chat kept before 2.0 has GitHub's spelling of their login,
-/// and a person's login is now the identity port's, folded to lower case:
-/// their old rows are still theirs, found without case, and still no one
-/// else's.
-#[test]
-fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
-    let d = dir();
-    let store = open(&d.path().join("chat.db"));
-    store
-        .chat_add("alpha", 7, "JuleS", 10, ChatKind::Press, "Kept before 2.0.")
-        .unwrap();
-    store
-        .chat_add("alpha", 7, "jules", 11, ChatKind::Press, "Said after.")
-        .unwrap();
-    store
-        .chat_add("alpha", 7, "jule", 12, ChatKind::Press, "Someone else.")
-        .unwrap();
-    assert_eq!(
-        said(&store.chat("alpha", 7, "jules").unwrap()),
-        [("Kept before 2.0.", false), ("Said after.", false)]
-    );
 }
 
 /// A cut is the end of one press: the take has one winner, and a take of
@@ -1688,4 +1697,162 @@ fn a_said_key_is_kept_for_its_time() {
     assert!(say(&store, "alpha", "ann", "last", at));
     assert!(!store.was_said("alpha", "ann", "k").unwrap());
     assert!(store.was_said("alpha", "ann", "n0").unwrap());
+}
+
+/// A sender's key is its own in one factory's chat, for its time and over a
+/// restart, and holds for one text.
+#[test]
+fn a_sent_key_is_kept_for_its_time() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let t = 1_000_000;
+    // The line may differ from the text that was sent.
+    let line = line(Kind::Sender, "masked", t);
+    let send = |s: &Store, f: &str, who: &str, text: &str, at: i64| {
+        s.append_sent(f, &line, (who, "k", text), at, || true)
+            .unwrap()
+    };
+    let store = open(&path);
+    let Sent::Taken(first) = send(&store, "alpha", "one", "hello", t) else {
+        panic!("the first was not taken");
+    };
+    drop(store);
+    let store = open(&path);
+    let late = t + SENT_KEPT - 1;
+    let again = send(&store, "alpha", "one", "hello", late);
+    assert_eq!(again, Sent::Repeated(first));
+    let other = send(&store, "alpha", "one", "hello!", late);
+    assert_eq!(other, Sent::OtherText);
+    for (factory, sender) in [("alpha", "two"), ("beta", "one")] {
+        let sent = send(&store, factory, sender, "hello", late);
+        assert!(matches!(sent, Sent::Taken(n) if n > first), "{sent:?}");
+    }
+    assert_eq!(store.since("alpha", 0, 10).unwrap().len(), 2);
+    // A post again does not lengthen the time.
+    let new = send(&store, "alpha", "one", "hello!", t + SENT_KEPT);
+    assert!(matches!(new, Sent::Taken(n) if n > first), "{new:?}");
+}
+
+/// A caller is asked about a new message alone, and one it does not allow
+/// leaves nothing.
+#[test]
+fn a_sent_message_that_is_not_allowed_leaves_nothing() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let line = line(Kind::Sender, "hello", 1);
+    let send = |allowed: bool| {
+        let message = ("one", "k", "hello");
+        store.append_sent("alpha", &line, message, 1, || allowed)
+    };
+    assert_eq!(send(false), Ok(Sent::NotAllowed));
+    assert!(store.since("alpha", 0, 10).unwrap().is_empty());
+    let Ok(Sent::Taken(n)) = send(true) else {
+        panic!("the message was not taken");
+    };
+    assert_eq!(send(false), Ok(Sent::Repeated(n)));
+}
+
+/// A release that knows no senders' keys goes on with the same file, and the
+/// keys are there when this one is back.
+#[test]
+fn sent_keys_are_there_after_a_release_that_knows_none() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let a_line = line(Kind::Sender, "hello", 1);
+    let send = |s: &Store, key: &str| {
+        s.append_sent("alpha", &a_line, ("one", key, "hello"), 1, || true)
+            .unwrap()
+    };
+    // A file of that release has no such table.
+    drop(open(&path));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE sent_keys").unwrap();
+    let store = open(&path);
+    let first = send(&store, "k");
+    drop(store);
+    // It writes its own lines beside the table.
+    let json = serde_json::to_string(&line(Kind::Sender, "without", 2)).unwrap();
+    db.execute(
+        "INSERT INTO lines (factory, line) VALUES ('alpha', ?1)",
+        [json],
+    )
+    .unwrap();
+    let store = open(&path);
+    let Sent::Taken(n) = first else {
+        panic!("the first was not taken: {first:?}");
+    };
+    assert_eq!(send(&store, "k"), Sent::Repeated(n));
+    assert_eq!(send(&store, "new"), Sent::Taken(n + 2));
+}
+
+/// Of the same message sent by several at the same moment, each with the file
+/// open on its own, one is taken, and the others get its number.
+#[test]
+fn a_message_sent_by_several_at_once_is_one() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let stores: Vec<Store> = (0..8).map(|_| open(&path)).collect();
+    let line = line(Kind::Sender, "hello", 1);
+    for round in 0..20 {
+        let key = format!("k-{round}");
+        let start = std::sync::Barrier::new(stores.len());
+        let sent: Vec<Sent> = std::thread::scope(|s| {
+            let each = stores.iter().map(|store| {
+                s.spawn(|| {
+                    start.wait();
+                    let message = ("one", key.as_str(), "hello");
+                    store.append_sent("alpha", &line, message, 1, || true)
+                })
+            });
+            let each: Vec<_> = each.collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap().unwrap())
+                .collect()
+        });
+        let n = stores[0].last_seq("alpha").unwrap();
+        let taken = sent.iter().filter(|s| **s == Sent::Taken(n)).count();
+        let again = sent.iter().filter(|s| **s == Sent::Repeated(n)).count();
+        assert_eq!((taken, again), (1, 7), "{sent:?}");
+        assert_eq!(n, round + 1);
+    }
+}
+
+/// A ticket shows its newest 500 presses, oldest first: of one more, the
+/// first is the one that is missing.
+#[test]
+fn of_501_presses_the_first_is_missing() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    for n in 1..=501 {
+        let text = format!("press {n}");
+        store
+            .chat_add("alpha", 7, "ann", n, ChatKind::Press, &text)
+            .unwrap();
+    }
+    let shown = store.presses("alpha", 7).unwrap();
+    let shown: Vec<i64> = shown.iter().map(|r| r.at).collect();
+    assert_eq!(shown, (2..=501).collect::<Vec<i64>>());
+}
+
+/// A stored line that does not read keeps no other message from its mark.
+#[test]
+fn a_line_that_is_no_json_stops_no_mark() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let ask = |text: &str| testing::Keeper::ask(&Rules(open(&d.join("chat.db"))), "alpha", text, 5);
+    let before = ask("before");
+    rusqlite::Connection::open(d.join("chat.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO lines (factory, line) VALUES ('alpha', '{\"kind\":\"sender\"')",
+            [],
+        )
+        .unwrap();
+    let after = ask("after");
+    store.leave_unanswered("alpha", 9, &|_| None).unwrap();
+    let marked = store.not_answered("alpha", before, after).unwrap();
+    assert_eq!(
+        marked.into_iter().collect::<Vec<_>>(),
+        [(before, 9), (after, 9)]
+    );
 }

@@ -9,7 +9,8 @@
 //! law above says something about the adapter. `imports` holds the host's
 //! check of a component's imports, on the probe and on the components of
 //! `tests/imports`. `site` holds the site's own answers (the meter, the
-//! marks' names, the markers' text) and the deadline of a view.
+//! marks' names, the markers' text) and the deadline of a view. `minor`
+//! holds a component of 3.0.0 and one of 3.1.0 under this host.
 
 // The module stands public as the served laws have it, so the helpers
 // that one program takes alone are not told dead by the other.
@@ -23,6 +24,7 @@ mod code_host_writes;
 mod copy;
 mod identity;
 mod imports;
+mod minor;
 mod site;
 mod stub;
 mod ticket_writes;

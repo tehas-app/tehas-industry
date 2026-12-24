@@ -17,6 +17,11 @@ use serde_json::{Value, json};
 
 pub const KEY: &str = "k";
 
+/// One made-up log, masked, and what two real servers, a tehas 2.2.1 and a
+/// 2.3.0-alpha.2, answered to reads of it with `factory_log`: `{log, reads:
+/// [{factory, args, answer or refused}]}`.
+pub const RECORDED_LOG: &str = include_str!("../fixtures/factory-log.json");
+
 /// What the fake answers.
 #[derive(Clone, Default)]
 pub struct Script {

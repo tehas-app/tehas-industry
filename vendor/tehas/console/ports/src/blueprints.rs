@@ -311,7 +311,10 @@ pub trait BlueprintWrites: Blueprints {
     /// Open a new blueprint.
     fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>>;
     /// The title and body. `conflict` of `changed` if no longer at `since`.
-    /// Markers not named in `markers` are kept.
+    /// The adapter reads and compares just before it writes. Where the site
+    /// has no conditional write, a change made between the two is replaced,
+    /// and the answer says the edit was made. Markers not named in `markers`
+    /// are kept.
     fn edit(
         &mut self,
         no: BlueprintNo,

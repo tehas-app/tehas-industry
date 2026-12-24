@@ -227,6 +227,12 @@ mod tests {
     /// What the real store answers the dry run of a store at this schema, the
     /// version SQLite keeps at byte 60 of the file.
     fn refused(schema: i32) -> (u8, String) {
+        refused_with(|bytes| bytes[60..64].copy_from_slice(&schema.to_be_bytes()))
+    }
+
+    /// What the real store answers the dry run of a store it made and `change`
+    /// then wrote in.
+    fn refused_with(change: impl Fn(&mut Vec<u8>)) -> (u8, String) {
         let d = dir("newer");
         let call = |words: &str| {
             let words: Vec<&str> = words.split(' ').collect();
@@ -236,9 +242,34 @@ mod tests {
             .unwrap();
         let file = Home::new(d.0.path()).state(State::StoreDb);
         let mut bytes = fs::read(&file).unwrap();
-        bytes[60..64].copy_from_slice(&schema.to_be_bytes());
+        change(&mut bytes);
         fs::write(&file, bytes).unwrap();
         call("migrate --dry-run").unwrap_err()
+    }
+
+    /// The store of 2.3.0-alpha.2 has no `poll_cost.adapter`: the column under
+    /// another name of the same length makes one.
+    #[test]
+    fn the_store_of_2_3_0_alpha_2_stops_the_update_before_current_moves() {
+        let (status, line) = refused_with(|bytes| {
+            let column = b"adapter INTEGER NOT NULL DEFAULT 0";
+            let at: Vec<usize> = (0..bytes.len() - column.len())
+                .filter(|&i| bytes[i..].starts_with(column))
+                .collect();
+            assert_eq!(at.len(), 1);
+            bytes[at[0]..at[0] + 7].copy_from_slice(b"adaptor");
+        });
+        assert_eq!(status, 78, "{line}");
+        let quoted = line.replace('\'', "'\\''");
+        let (rc, said, current, _d) = moved(&format!("echo '{quoted}' >&2; exit {status}"));
+        assert_eq!((rc, current.as_str()), (Some(78), "v3.0.0"), "{said}");
+        assert!(
+            said.ends_with(&format!(
+                "{line}\nstore: v2.0.0 cannot take this host's store; nothing was switched\n"
+            )),
+            "{said}"
+        );
+        assert!(line.contains("tehas-35-<time>.db"), "{line}");
     }
 
     #[test]

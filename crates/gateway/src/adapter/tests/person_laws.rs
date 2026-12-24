@@ -17,7 +17,7 @@ use tehas_adapter_api::lend::PERSON_METHODS;
 
 /// A fake supplier and a listener of the shipped entry before it, with the
 /// two rows of acme/web at their places.
-async fn start_persons() -> (Fake, Running) {
+pub(super) async fn start_persons() -> (Fake, Running) {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_shipped_as(sup.addr, SHIPPED_LIST, None, &[], None).await;
     place(
@@ -31,21 +31,21 @@ async fn start_persons() -> (Fake, Running) {
 }
 
 /// Another project, as the shipped root writes it.
-fn another() -> String {
+pub(super) fn another() -> String {
     own_project().replace("acme", "beta")
 }
 
 /// One ask: the port method it names, where it names one, its verb, and its
 /// path and query on the api host.
-type Ask = (Option<&'static str>, &'static str, String);
+pub(super) type Ask = (Option<&'static str>, &'static str, String);
 
 /// The ask `verb` of `path` under the port method `method`.
-fn ask(method: &'static str, verb: &'static str, path: String) -> Ask {
+pub(super) fn ask(method: &'static str, verb: &'static str, path: String) -> Ask {
     (Some(method), verb, path)
 }
 
 /// `ask` as a person sends it, their token with it.
-fn as_person((method, verb, path): &Ask) -> String {
+pub(super) fn as_person((method, verb, path): &Ask) -> String {
     let named = method
         .map(|m| format!("Tehas-Port-Method: {m}\r\n"))
         .unwrap_or_default();
@@ -97,7 +97,7 @@ async fn passed(sup: &Fake, run: &Running, asks: &[Ask]) {
 
 /// What the workshop's presses send: each port method with the verbs and
 /// the paths of its calls, as the plugin's own table of routes has them.
-fn presses() -> Vec<Ask> {
+pub(super) fn presses() -> Vec<Ask> {
     let calls: [(&str, &[(&str, &str)]); 9] = [
         ("code-host.facts", &[("GET", "")]),
         ("ticket-writes.file", &[("POST", "/issues")]),
@@ -254,13 +254,14 @@ async fn a_person_is_served_the_named_methods_alone() {
 }
 
 /// The root opens to a person from the workshop, where people sign in, and
-/// from no other certificate: neither a factory's nor a row of the host.
+/// from no row of the host. What a factory's own certificate is served is
+/// `session_laws`'.
 #[tokio::test]
 async fn a_person_of_no_workshop_row_stands_on_no_root() {
     let (sup, run) = start_persons().await;
-    let facts = |path| [ask("code-host.facts", "GET", path)];
-    refused(&sup, &run, "a", &facts(own_project())).await;
-    refused(&sup, &run, "b", &facts(own_project())).await;
+    let mut asks = presses();
+    asks.extend(super::session_laws::calls());
+    refused(&sup, &run, "b", &asks).await;
 }
 
 /// Nothing goes out as a person on the workshop's row of the settings

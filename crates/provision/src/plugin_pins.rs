@@ -79,6 +79,36 @@ pub(crate) fn hold<R: Runner + ?Sized>(
     }
 }
 
+/// The factory's own switch for plugins, in its `instance.env`.
+pub const SWITCH: &str = "TEHAS_PLUGIN";
+
+/// Whether the `instance.env` `env` has the factory run plugins, None where it
+/// says nothing of it. The factory takes `on`, `1`, `off` and `0` alone.
+pub fn switch(env: &str) -> Option<bool> {
+    let said = settings::env_value(env, SWITCH).filter(|v| !v.is_empty())?;
+    Some(matches!(said.as_str(), "on" | "1"))
+}
+
+/// What the `instance.env` `env`, with the `domain` the settings read from it,
+/// has to set and doesn't, for a plugin with `grants` to be on. A view and an
+/// action are served at a name of the factory's domain to those it lets in:
+/// without these none is, and with `view` or an action granted the factory
+/// refuses every command, its switch on or off.
+pub fn unset(domain: Option<&str>, env: &str, grants: &str) -> Vec<&'static str> {
+    let served = |g: &str| g == "view" || g.starts_with("view:") || g.starts_with("action:");
+    let mut lacks = Vec::new();
+    if !grants.split(' ').any(served) {
+        return lacks;
+    }
+    if domain.is_none() {
+        lacks.push("TEHAS_DOMAIN=<its name>");
+    }
+    if settings::env_value(env, "TEHAS_PLUGIN_ACCESS").is_none_or(|v| v.is_empty()) {
+        lacks.push("TEHAS_PLUGIN_ACCESS=<the least permission that sees a view>");
+    }
+    lacks
+}
+
 /// Why each of `plugins` is refused, a line for each that is. All their
 /// repositories are asked at once, within `bound`, so that one that hangs
 /// takes no other's turn.

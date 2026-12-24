@@ -204,6 +204,18 @@ pub(crate) fn exists(p: &Project, n: &str) -> Line {
     ]))
 }
 
+/// Every machine's name and the mark of the annex it was launched for, empty
+/// on the others, one machine a line.
+pub(crate) fn annexes(p: &Project) -> Line {
+    Line::incus(p.first(vec![
+        "list".to_owned(),
+        "--format".to_owned(),
+        "csv".to_owned(),
+        "-c".to_owned(),
+        format!("n,config:{ANNEX_KEY}"),
+    ]))
+}
+
 pub(crate) fn info(p: &Project, n: &str) -> Line {
     Line::incus(p.first(words(&["info", n])))
 }
@@ -260,6 +272,15 @@ pub(crate) fn start(p: &Project, n: &str) -> Line {
 
 pub(crate) fn stop(p: &Project, n: &str) -> Line {
     Line::incus(p.first(words(&["stop", n])))
+}
+
+/// A clean shutdown that Incus gives up after `secs`.
+pub(crate) fn stop_within(p: &Project, n: &str, secs: u64) -> Line {
+    Line::incus(p.first(words(&["stop", n, "--timeout", &secs.to_string()])))
+}
+
+pub(crate) fn stop_forced(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["stop", n, "--force"])))
 }
 
 pub(crate) fn delete(p: &Project, n: &str, force: Force) -> Line {
@@ -326,6 +347,9 @@ pub(crate) fn resize(p: &Project, n: &str, to: Size) -> Line {
 }
 
 pub(crate) const ISOLATION_KEY: &str = "security.port_isolation";
+/// The kind of a device, and the kind that is no device.
+pub(crate) const DEVICE_KIND: &str = "type";
+pub(crate) const NO_DEVICE: &str = "none";
 pub(crate) const ADDRESS_KEY: &str = "ipv4.address";
 pub(crate) const FILTERING_KEY: &str = "security.ipv4_filtering";
 
@@ -344,6 +368,15 @@ pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
     let mut out = words(&["config", "device", "set", n, "eth0"]);
     out.extend(nic_settings(nic));
     Line::incus(p.first(out))
+}
+
+pub(crate) fn device_remove(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["config", "device", "remove", n, "eth0"])))
+}
+
+/// A device of the kind `none` in the place of the profile's.
+pub(crate) fn device_none(p: &Project, n: &str) -> Line {
+    Line::incus(p.first(words(&["config", "device", "add", n, "eth0", NO_DEVICE])))
 }
 
 /// The machine's `runuser`, by its whole path: root starts it, and a name

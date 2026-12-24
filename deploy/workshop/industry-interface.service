@@ -1,0 +1,39 @@
+# Made by industry workshop create in the workshop's container, and only by a
+# release whose Interface's program has the people's address. An edit here is lost.
+# PartOf= alone and no Requires=: a workshop that fails to start does not leave
+# the program down for good.
+[Unit]
+Description=industry-interface: the pages people meet
+PartOf=industry-workshop.service
+After=industry-workshop.service
+
+[Service]
+User=@PROGRAM_USER@
+Group=@PROGRAM_USER@
+ExecStart=/usr/local/bin/industry-interface
+Restart=always
+RestartSec=30
+RestartPreventExitStatus=78
+UMask=0077
+LimitCORE=0
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/industry -/var/lib/industry -@STATE@ -@KEYS@ -@AGENT_ROOT@ -@RELAY_HOME@
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

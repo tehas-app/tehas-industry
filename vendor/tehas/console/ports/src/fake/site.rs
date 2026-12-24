@@ -17,9 +17,9 @@ use crate::{
     Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, ChangeNo, Cite, Cites, CodeHost,
     CodeHostWrites, Comment, CommentId, Depth, Filter, GitRemote, Got, Identity, Item, Join,
     KeyText, Login, MarkHeld, Marker, MarkerEdit, MeterRow, Named, OpenWork, Outcome, Pool,
-    PortName, ProjectId, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Scope, Site,
-    SitePage, Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, TokenStore, Took,
-    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
+    PortName, ProjectId, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Runs, Scope,
+    Site, SitePage, Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, TokenStore,
+    Took, Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -213,11 +213,11 @@ fn may_make(by: &Actor, scope: Option<Scope>, port: PortName, write: bool) -> Go
 }
 
 /// May `by`, acting with `scope`, call `op`: `Forbidden` where not. An
-/// agent's token writes tickets, blueprints and a change's talk, never a
-/// file, a merge, a tag or a release. A cycle's or a session's proposes,
-/// opens, edits and comments on a change, and merges, tags and releases
-/// nothing; a cycle's with the product's merge grant also merges its own
-/// change (checked in the merge). A cycle's also files, notes and edits a
+/// agent's token writes tickets, blueprints and a change's talk and draft,
+/// never a file, a merge, a tag or a release. A cycle's or a session's
+/// proposes, opens, edits, comments on and drafts a change, and merges,
+/// tags and releases nothing; a cycle's with the product's merge grant
+/// also merges its own change (checked in the merge). A cycle's also files, notes and edits a
 /// ticket and opens, comments on and edits a blueprint, as its relay does,
 /// with text alone (`Ctx::text_alone`); a session's writes no ticket or
 /// blueprint. Anonymous asks identity only about others. A person's
@@ -237,14 +237,21 @@ pub(crate) fn allowed(by: &Actor, scope: Option<Scope>, op: Op) -> Got<()> {
                     | C::UnmarkChange
                     | C::CommentChange
                     | C::CloseChange
+                    | C::SetDraft
             ),
             Some(Scope::Cycle | Scope::Session) => matches!(
                 c,
-                C::Propose | C::OpenChange | C::EditChange | C::CommentChange
+                C::Propose | C::OpenChange | C::EditChange | C::CommentChange | C::SetDraft
             ),
             Some(Scope::CycleMerge) => matches!(
                 c,
-                C::Propose | C::OpenChange | C::EditChange | C::CommentChange | C::Merge
+                C::Propose
+                    | C::OpenChange
+                    | C::EditChange
+                    | C::CommentChange
+                    | C::SetDraft
+                    | C::Merge
+                    | C::MergeAs
             ),
             _ => false,
         },
@@ -413,6 +420,12 @@ impl Site for FakeSite {
             },
             world: self.world.clone(),
         }))
+    }
+
+    /// The world's runs, read only. A site that does not serve the code
+    /// host's realm has none to read: `Refused(Unsupported)`.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        Ok(Box::new(self.handle(by, caller, PortName::Runs, false)?))
     }
 
     fn meter(&self) -> Vec<MeterRow> {

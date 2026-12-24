@@ -12,8 +12,8 @@ use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
     MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent, Size,
-    Status, Target, UserName, Version, Who,
+    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run, Said, Secret, Sent,
+    Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
@@ -35,6 +35,10 @@ pub enum Call {
     Resize(Target, Size),
     Nic(Target),
     SetNic(Target, Nic),
+    StopHard(Target),
+    Unplug(Target),
+    PlugIn(Target),
+    Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
     ClearNote(MachineName, Note),
@@ -66,16 +70,16 @@ pub enum Call {
 impl Call {
     pub fn op(&self) -> Op {
         match self {
-            Call::State(_) | Call::Exists(_) => Op::State,
+            Call::State(_) | Call::Exists(_) | Call::Annexes => Op::State,
             Call::Launch(..) => Op::Launch,
             Call::Start(_) => Op::Start,
-            Call::Stop(_) => Op::Stop,
+            Call::Stop(_) | Call::StopHard(_) => Op::Stop,
             Call::Delete(..) => Op::Delete,
             Call::WaitBooted(..) => Op::WaitBooted,
             Call::Limits(_) => Op::Size,
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
-            Call::SetNic(..) => Op::SetNic,
+            Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -212,6 +216,8 @@ struct Machine {
     other: Option<String>,
     limits: Limits,
     nic: Option<Nic>,
+    /// Its card is taken out: a device that is none.
+    unplugged: bool,
     notes: BTreeMap<Note, String>,
     users: BTreeMap<UserName, Ids>,
     files: Files,
@@ -307,6 +313,7 @@ impl FakeMachines {
                 other: None,
                 limits: Limits::of(size),
                 nic: None,
+                unplugged: false,
                 notes: BTreeMap::new(),
                 users: BTreeMap::new(),
                 files: BTreeMap::new(),
@@ -808,6 +815,10 @@ impl Machines for FakeMachines {
         self.apply(|| -> Got<OwnNic> {
             self.call(Call::SetNic(t.clone(), *nic))?;
             self.there(t, |m| {
+                if m.unplugged {
+                    let why = said(t, "has no card to set");
+                    return Err(Fault::Refused(Refusal::Invalid, why));
+                }
                 let (was, had) = match m.nic {
                     Some(had) => (OwnNic::Had, had),
                     None => (OwnNic::Made, Nic::default()),
@@ -822,6 +833,50 @@ impl Machines for FakeMachines {
                 Ok(was)
             })
         })
+    }
+
+    fn stop_hard(&self, t: &Target) -> Did {
+        self.apply(|| -> Did {
+            self.call(Call::StopHard(t.clone()))?;
+            self.there(t, |m| {
+                m.presence = Presence::Stopped;
+                Ok(())
+            })
+        })
+    }
+
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::Unplug(t.clone()))?;
+            self.there(t, |m| {
+                m.nic = Some(Nic::default());
+                Ok(!std::mem::replace(&mut m.unplugged, true))
+            })
+        })
+    }
+
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::PlugIn(t.clone()))?;
+            self.there(t, |m| {
+                let was = std::mem::take(&mut m.unplugged);
+                if was {
+                    m.nic = None;
+                }
+                Ok(was)
+            })
+        })
+    }
+
+    fn annexes(&self) -> Got<Vec<Service>> {
+        self.call(Call::Annexes)?;
+        let world = self.world();
+        Ok(world
+            .machines
+            .iter()
+            .filter(|(_, m)| m.presence != Presence::Missing)
+            .filter_map(|(t, m)| Service::launched_for(t.name(), m.notes.get(&Note::Annex)?))
+            .collect())
     }
 
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {

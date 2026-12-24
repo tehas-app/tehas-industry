@@ -32,7 +32,7 @@ use tehas_ports::{
 use factory_api::ISSUE_MAX;
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::store::{ChatKind, ChatRow, HistoryRow};
+use crate::store::{ChatRow, HistoryRow};
 
 /// The longest text one logbook entry shows, in characters.
 const LOGBOOK_TEXT_MAX: usize = 2000;
@@ -429,6 +429,10 @@ pub const ANSWER_SAID: &str = "Your answer is sent to the factory. It acts on it
 pub const ANSWER_NOT_YOURS: &str = "An answer is given as the account signed in, not as another.";
 /// What the answer press says when it names another ticket than its route.
 pub const ANSWER_OTHER_TICKET: &str = "The answer names another ticket than this one.";
+/// What the answer press says when tehas takes no answer under the person's
+/// login (`AnswerAsk::new`).
+pub const ANSWER_LOGIN: &str = "The factory's release takes no answer under this login. \
+                                Another person of the factory's list can answer.";
 /// What the answer press says when no question of that kind waits, or the
 /// question does not offer the option (tehas answer's exit 3).
 pub const NOTHING_WAITS: &str =
@@ -487,18 +491,22 @@ pub fn answer_press(
         return Err(ANSWER_OTHER_TICKET);
     }
     use factory_api::factory::{AnswerAsk, Choice};
+    let no_ask = || match queue::login::is_login(&body.by) {
+        true => ANSWER_LOGIN,
+        false => NOT_A_PRESS,
+    };
     // Words are an answer of their own, never beside another choice.
     match (body.choice.as_str(), &body.text) {
         (TEXT, Some(words)) => {
             if words.is_empty() || words.len() > factory_api::factory::TEXT_MAX {
                 return Err(WORDS_BOUND);
             }
-            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, Choice::Text(words.clone()), &body.by).ok_or_else(no_ask)
         }
         (TEXT, None) | (_, Some(_)) => Err(NOT_A_PRESS),
         (word, None) => {
             let choice = Choice::from_word(word).ok_or(NOT_A_CHOICE)?;
-            AnswerAsk::new(n, choice, &body.by).ok_or(NOT_A_PRESS)
+            AnswerAsk::new(n, choice, &body.by).ok_or_else(no_ask)
         }
     }
 }
@@ -751,49 +759,29 @@ pub fn logbook(item: &WorkItem) -> Vec<Value> {
 }
 
 /// What was done on a ticket as one person's page draws it, oldest first:
-/// their own presses as bubbles, everyone else's presses and the ticket's
-/// history as lines between them. A history row that only says again what a
-/// press just did is left out, and so is whatever else `own` holds of the
-/// chat the page had before 2.3.
-pub fn thread(
-    own: &[ChatRow],
-    presses: &[ChatRow],
-    history: &[HistoryRow],
-    login: &str,
-) -> Vec<Value> {
+/// of the ticket's `presses` their own as bubbles, matched without case as a
+/// row kept before 2.0 has the code host's spelling, everyone else's as
+/// lines, and the ticket's history as lines between them. A history row that
+/// only says again what a press just did is left out.
+pub fn thread(presses: &[ChatRow], history: &[HistoryRow], login: &str) -> Vec<Value> {
     let mut out: Vec<(i64, i64, Value)> = Vec::new();
-    for r in own.iter().filter(|r| r.kind == ChatKind::Press) {
-        let row = json!({
-            "id": r.id,
-            "at": r.at,
-            "kind": "press",
-            "who": r.login,
-            "text": r.text,
-            "logged": r.logged,
-        });
+    for r in presses {
+        let row = if queue::login::same_login(&r.login, login) {
+            json!({
+                "id": r.id,
+                "at": r.at,
+                "kind": "press",
+                "who": r.login,
+                "text": r.text,
+                "logged": r.logged,
+            })
+        } else {
+            json!({ "at": r.at, "kind": "line", "text": r.text, "logged": r.logged })
+        };
         out.push((r.at, r.id, row));
     }
-    for r in presses
-        .iter()
-        .filter(|r| !queue::login::same_login(&r.login, login))
-    {
-        out.push((
-            r.at,
-            r.id,
-            json!({ "at": r.at, "kind": "line", "text": r.text, "logged": r.logged }),
-        ));
-    }
-    let all_presses: Vec<&ChatRow> = own
-        .iter()
-        .filter(|r| r.kind == ChatKind::Press)
-        .chain(
-            presses
-                .iter()
-                .filter(|r| !queue::login::same_login(&r.login, login)),
-        )
-        .collect();
     for h in history {
-        let echo = all_presses.iter().any(|p| {
+        let echo = presses.iter().any(|p| {
             (p.at..=p.at + ECHO).contains(&h.at)
                 && (p.text == h.what || p.text.starts_with(&format!("{}:", h.what)))
         });
@@ -856,7 +844,6 @@ pub struct Page<'a> {
     pub epic: Option<(u64, usize)>,
     pub allowed: bool,
     pub login: &'a str,
-    pub own: &'a [ChatRow],
     pub presses: &'a [ChatRow],
     pub history: &'a [HistoryRow],
     /// What the sync read of the factory's features: every one industry
@@ -965,7 +952,7 @@ pub fn view(p: &Page<'_>) -> Value {
         "question": question,
         "stop": stop,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": thread(p.own, p.presses, p.history, p.login),
+        "chat": thread(p.presses, p.history, p.login),
         // The chat had an assistant until 2.3. Obeya reads this shape.
         "assistant": { "on": false, "thinking": false },
         "logbook": as_markdown(with_question(logbook(p.issue), p.asked)),

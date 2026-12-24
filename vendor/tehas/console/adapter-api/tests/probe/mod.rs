@@ -12,13 +12,14 @@ pub(crate) mod blueprints;
 pub(crate) mod board;
 pub(crate) mod code_host;
 mod code_host_writes;
+mod minor;
 mod ticket_writes;
 mod tickets;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tehas_adapter_api::bindings::tehas::adapter::blobs::Host as _;
 use tehas_adapter_api::bindings::tehas::adapter::http::{
@@ -29,8 +30,8 @@ use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::shim::{BotId, StandingRead};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
-    SameItem, Site, Sum, Took, Unread, Whole,
+    AccountId, Actor, At, Blobs, Caller, ChangeNo, Got, Identity, Links, Login, Outcome, ProjectId,
+    Refusal, SameItem, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -153,6 +154,10 @@ pub enum Kind {
     /// Each extra import is asked in the resource dtors, so it stays in
     /// the component rather than being dropped as unused.
     Foreign(&'static str),
+    /// The forwarder built for the world as 3.0.0 gave it: what 3.1.0
+    /// added left out (`tehas_adapter_api::minor`), every name at 3.0.0.
+    /// A component of the older minor, under this minor's host.
+    Older,
 }
 
 /// The strings the aliased import probe gives `what-are`, each the same
@@ -531,29 +536,39 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
 }
 
 type Built = &'static (Engine, Component, String);
+type Cell = &'static OnceLock<(Engine, Component, String)>;
 
 /// The probe of `kind`, built once: its engine, its component, and the
 /// name of the interface it imports and exports.
 pub(crate) fn probe(kind: Kind) -> Built {
-    static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
-    let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
-    let made: &mut Built = built
+    static BUILT: Mutex<Option<HashMap<Kind, Cell>>> = Mutex::new(None);
+    // The lock ends with this statement: a kind that is built already is
+    // answered at once while another one compiles.
+    let cell = *BUILT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
         .get_or_insert_with(HashMap::new)
         .entry(kind.clone())
-        .or_insert_with(|| Box::leak(Box::new(build(kind))));
-    made
+        .or_insert_with(|| Box::leak(Box::default()));
+    cell.get_or_init(|| build(kind))
 }
 
 /// The probe of `kind`, built.
 fn build(kind: Kind) -> (Engine, Component, String) {
+    // The older world's folder lives until the probe is built, and goes
+    // when this returns or panics.
+    let (world_dir, probe_dir, _older) = match kind {
+        Kind::Older => {
+            let older = older();
+            (older.0.join("adapter"), older.0.join("probe"), Some(older))
+        }
+        _ => (dir("../../api/adapter"), dir("tests/probe/wit"), None),
+    };
     let mut resolve = Resolve::new();
     resolve
-        .push_dir(dir("../../api/adapter"))
+        .push_dir(&world_dir)
         .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-    let mut package = resolve
-        .push_dir(dir("tests/probe/wit"))
-        .expect("the probe's world")
-        .0;
+    let mut package = resolve.push_dir(&probe_dir).expect("the probe's world").0;
     let name = match &kind {
         Kind::Foreign(name) => {
             // One package per file, so `push_dir`'s one-package rule does
@@ -600,7 +615,8 @@ fn build(kind: Kind) -> (Engine, Component, String) {
             | Kind::AliasedImport
             | Kind::Stub
             | Kind::StubRealms
-            | Kind::Foreign(_) => wit_component::StringEncoding::UTF8,
+            | Kind::Foreign(_)
+            | Kind::Older => wit_component::StringEncoding::UTF8,
         },
         false,
     )
@@ -616,6 +632,54 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     let engine = Engine::new(&config).expect("an engine");
     let component = Component::new(&engine, bytes).expect("the probe compiles");
     (engine, component, site)
+}
+
+/// The folder of the older world, removed when the value drops.
+struct Older(std::path::PathBuf);
+
+impl Drop for Older {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The world as 3.0.0 gave it and the probe's world of it, in `adapter`
+/// and `probe` of a folder of this call's own: `api/adapter` without what
+/// 3.1.0 added, and every name of the package at 3.0.0.
+fn older() -> Older {
+    use tehas_adapter_api::{imports, minor};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "tehas-probe-older-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let older = Older(base.clone());
+    let (world, probe) = (base.join("adapter"), base.join("probe"));
+    for d in [&world, &probe] {
+        std::fs::create_dir_all(d).expect("a folder for the older world");
+    }
+    let at = |text: &str| {
+        text.replace(
+            &format!("@{}", imports::VERSION),
+            &format!("@{}", minor::BASE),
+        )
+    };
+    for e in std::fs::read_dir(dir("../../api/adapter")).expect("api/adapter reads") {
+        let path = e.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "wit") {
+            continue;
+        }
+        let mut text = std::fs::read_to_string(&path).expect("the wit reads");
+        if path.file_name().is_some_and(|n| n == "adapter.wit") {
+            text = minor::older(&text).expect("the world as 3.0.0 gave it");
+        }
+        let name = path.file_name().expect("a file name");
+        std::fs::write(world.join(name), at(&text)).expect("the older wit writes");
+    }
+    let text = std::fs::read_to_string(dir("tests/probe/wit/probe.wit")).expect("probe.wit");
+    std::fs::write(probe.join("probe.wit"), at(&text)).expect("the older probe writes");
+    older
 }
 
 /// What the test's host answers in place of the fake.
@@ -715,6 +779,12 @@ pub enum Lie {
     /// call the shim holds names no port method, so its request is
     /// `refused(invalid)`.
     Gated,
+    /// `list-runs` answers these runs, and no more, whatever was asked:
+    /// a component lying about a page of runs.
+    Runs(Vec<w::Run>),
+    /// `merge-as` merges as asked, and names this text as the branch that
+    /// still stands.
+    Left(String),
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,
@@ -761,6 +831,8 @@ pub struct Host {
     /// oldest first: the laws read back which entry named the factory's
     /// own account.
     entered: Entered,
+    /// What a merge-as misnamed, with its change, oldest first.
+    misnamed: Misnames,
     /// The bot of the entry now entering, set by `owner` just before the
     /// same entry's `bounded`.
     pending_bot: Option<Option<std::num::NonZeroU64>>,
@@ -770,6 +842,9 @@ pub struct Host {
 
 /// The end the shim gave each port call, oldest first.
 pub type Ends = Arc<Mutex<Vec<At>>>;
+
+/// What each merge-as misnamed, as the shim told the host (`HostGives`).
+pub type Misnames = Arc<Mutex<Vec<(ChangeNo, cross::Misnamed)>>>;
 
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
@@ -830,6 +905,14 @@ impl Given for Host {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((call.map(|(m, _)| m.to_string()), bot));
+    }
+
+    /// What a merge-as misnamed, as the host's log would be told it.
+    fn misnamed(&mut self, no: ChangeNo, why: &cross::Misnamed) {
+        self.misnamed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((no, why.clone()));
     }
 
     /// The host the ports' fake answers its remotes of: the one host the
@@ -1299,6 +1382,7 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     code_host_writes::link(&mut i)?;
+    minor::link(&mut i)?;
     board::link(&mut i)?;
     Ok(())
 }
@@ -1400,6 +1484,8 @@ pub struct HostGives {
     /// Where the host keeps the entries the shim entered, for the laws
     /// that read them back.
     pub entered: Entered,
+    /// Where the host keeps what a merge-as misnamed.
+    pub misnamed: Misnames,
     /// Where the ends of the port calls go; each then takes over a second.
     pub slow: Option<Ends>,
 }
@@ -1414,6 +1500,7 @@ impl HostGives {
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
             entered: Arc::default(),
+            misnamed: Arc::default(),
             slow: None,
         }
     }
@@ -1442,6 +1529,7 @@ pub fn made_linked(
             sunk: Vec::new(),
             files: Files::default(),
             entered: gives.entered.clone(),
+            misnamed: gives.misnamed.clone(),
             pending_bot: None,
             slow: gives.slow,
         },

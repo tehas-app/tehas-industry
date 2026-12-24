@@ -12,8 +12,10 @@ use std::num::{NonZeroU32, NonZeroU64};
 use tehas_ports::{
     AccountId, Act, At, Author, BlueprintNo, BoardAsk, Bound, Branch, ChangeAsk, ChangeFilter,
     ChangeNo, CommentId, CommitId, Cursor, Depth, FileName, Filter, HappenedKind, Login, Mark,
-    MarkerKey, RepoPath, State, TagName, TargetId, TicketKey, Window,
+    MarkerKey, RepoPath, RunFilter, RunId, State, TagName, TargetId, TicketKey, Window,
 };
+
+use super::runs::{en_list_runs, en_run};
 
 use super::{
     en_account_by_login, en_activity, en_add_part, en_apply, en_archive, en_as_blockers, en_assign,
@@ -22,16 +24,16 @@ use super::{
     en_bp_edit, en_bp_several, en_branch, en_branch_checks, en_ch_delta, en_ch_file, en_change,
     en_changed_files, en_changes, en_checks, en_close, en_close_at, en_close_change,
     en_closed_since, en_closed_work, en_comment_change, en_comments_by_id, en_conversation,
-    en_count, en_delta, en_download, en_edit, en_edit_change, en_edit_comment, en_edit_target,
-    en_ensure_mark, en_facts, en_fetch, en_file, en_filed_by, en_find_marked, en_history, en_kinds,
-    en_latest_release, en_list, en_mark, en_mark_change, en_marks, en_may_write, en_me, en_merge,
-    en_new_target, en_note, en_note_edits, en_notes, en_open_blueprint, en_open_change,
-    en_open_changes, en_open_work, en_parts, en_prepare, en_prepare_one, en_propose,
-    en_recent_releases, en_recent_tags, en_release, en_releases, en_remote, en_resolve_tag,
-    en_review_comments, en_reviews, en_set_kind, en_set_target, en_several,
-    en_several_with_closers, en_stop_waiting, en_tag, en_tags, en_target_work, en_targets,
-    en_ticket, en_unmark, en_unmark_change, en_wait_on, en_what_are, en_what_is, en_work_item,
-    Entry,
+    en_count, en_delta, en_diff, en_download, en_edit, en_edit_change, en_edit_comment,
+    en_edit_target, en_ensure_mark, en_facts, en_fetch, en_file, en_filed_by, en_find_marked,
+    en_history, en_kinds, en_latest_release, en_list, en_mark, en_mark_change, en_marks,
+    en_may_write, en_me, en_merge, en_merge_as, en_merge_ways, en_new_target, en_note,
+    en_note_edits, en_notes, en_open_blueprint, en_open_change, en_open_changes, en_open_work,
+    en_parts, en_prepare, en_prepare_one, en_propose, en_recent_releases, en_recent_tags,
+    en_release, en_releases, en_remote, en_resolve_tag, en_review_comments, en_reviews,
+    en_set_draft, en_set_kind, en_set_target, en_several, en_several_with_closers, en_stop_waiting,
+    en_tag, en_tags, en_target_work, en_targets, en_ticket, en_unmark, en_unmark_change,
+    en_wait_on, en_what_are, en_what_is, en_work_item, Entry,
 };
 
 /// One value of an entry: a word's name beside the values it gives.
@@ -378,6 +380,11 @@ pub fn law_entries() -> Vec<LawEntry> {
     push("code-host.release", &en_release(&tag));
     push("code-host.delta", &en_ch_delta(Some(&cursor), bound));
     push("code-host.remote", &en_remote());
+    push(
+        "code-host.diff",
+        &en_diff(ChangeNo::new(7).expect("a change number"), 4096),
+    );
+    push("code-host.merge_ways", &en_merge_ways());
     push("code-host-writes.open_change", &en_open_change());
     push(
         "code-host-writes.edit_change",
@@ -409,6 +416,44 @@ pub fn law_entries() -> Vec<LawEntry> {
     );
     push("code-host-writes.propose", &en_propose(&branch, &[]));
     push("code-host-writes.tag", &en_tag(&tag, &commit));
+    for draft in [true, false] {
+        push(
+            "code-host-writes.set_draft",
+            &en_set_draft(ChangeNo::new(7).expect("a change number"), draft),
+        );
+    }
+    // A head is dropped off a branch of the change's own, never the
+    // default one.
+    let head = Branch::new("feature").expect("a branch");
+    for subject in [Some("Land the work"), None] {
+        for dropped in [Some(&head), None] {
+            push(
+                "code-host-writes.merge_as",
+                &en_merge_as(
+                    ChangeNo::new(7).expect("a change number"),
+                    &commit,
+                    subject,
+                    dropped,
+                ),
+            );
+        }
+    }
+    push(
+        "runs.list_runs",
+        &en_list_runs(&RunFilter::default(), first),
+    );
+    push(
+        "runs.list_runs",
+        &en_list_runs(
+            &RunFilter {
+                head_commit: Some(commit.clone()),
+                branch: Some(branch.clone()),
+                workflow: Some("ci".to_string()),
+            },
+            first,
+        ),
+    );
+    push("runs.run", &en_run(RunId::new(7).expect("a run's number")));
     let plain_ask = BoardAsk::new(Depth::Cut { notes: 0 });
     let mut history_ask = BoardAsk::new(Depth::Cut { notes: 0 });
     history_ask.history_by_kind = vec![(HappenedKind::Marked, Window::Whole(tehas_ports::ALL_MAX))];

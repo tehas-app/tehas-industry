@@ -38,6 +38,8 @@ pub enum PortName {
     Identity,
     /// The joined reads.
     Board,
+    /// The runs of the code host's automation.
+    Runs,
     /// A port this copy does not know.
     #[serde(other)]
     Unknown,

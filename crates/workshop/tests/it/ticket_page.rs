@@ -508,6 +508,17 @@ async fn server_read(
 }
 
 impl Server {
+    /// Every row of the store's `ticket_chat` as it lies there: whose, of
+    /// what kind and its text.
+    fn kept(&self) -> Vec<[String; 3]> {
+        let db = rusqlite::Connection::open(self._dir.path().join("chat.db")).unwrap();
+        let mut rows = db
+            .prepare("SELECT login, kind, text FROM ticket_chat ORDER BY id")
+            .unwrap();
+        let rows = rows.query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]));
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
     async fn send(
         &self,
         method: &str,
@@ -678,7 +689,7 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert!(writes[0].1.remove.is_empty(), "{writes:?}");
-    let rows = s.store.chat(MANAGED, 398, "reader").unwrap();
+    let rows = s.store.presses(MANAGED, 398).unwrap();
     let press = rows.iter().find(|r| r.kind == ChatKind::Press).unwrap();
     assert!(press.text.ends_with("(cut short)"), "{}", press.text);
     assert!(press.logged.as_deref().is_some_and(|l| !l.is_empty()));
@@ -958,8 +969,17 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     assert!(!chat.contains("data-open=\"withdraw\""), "{chat}");
 }
 
-/// `chat` with the question's answers and its note left out.
+/// `chat` with the question's answers and its note left out, and the id of
+/// the question that a reply names, which comes with them.
 fn without_answers(chat: &str) -> String {
+    let id = " data-question=\"";
+    let chat = &match chat.split_once(id) {
+        Some((before, after)) => {
+            let (_, after) = after.split_once('"').expect("the end of the id");
+            format!("{before}{id}\"{after}")
+        }
+        None => chat.to_owned(),
+    };
     let Some(at) = chat.find("<div class=\"tk-question\">") else {
         return chat.to_owned();
     };
@@ -1003,7 +1023,13 @@ async fn the_first_and_the_full_view_agree_on_state() {
             );
             assert_eq!(first, full, "#{n}: {part}");
         }
+        // Which question it is comes with its answers: the first view names none.
+        let named = |chat: &str| chat.matches(" data-question=\"").count();
+        let none = first_parts["chat"].matches(" data-question=\"\"").count();
+        assert_eq!(named(&first_parts["chat"]), none, "#{n}");
         if n == 423 {
+            assert_eq!(none, 1, "#{n}");
+            assert!(!full_parts["chat"].contains(" data-question=\"\""), "#{n}");
             assert!(!first_parts["chat"].contains("&quot;choice&quot;"), "#{n}");
             // Not asked is not a failed read.
             assert!(
@@ -1300,7 +1326,7 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
     let chat = workshop::chat(&mine);
-    let press = json!({"issue": 398, "choice": "update", "by": "jules"}).to_string();
+    let press = json!({"issue": 398, "choice": "update", "by": "jules", "question": 1}).to_string();
     let escaped = press.replace('"', "&quot;");
     assert!(chat.contains(&escaped), "{chat}");
     let (status, v) = s
@@ -1351,7 +1377,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
         ], "why": null})
     );
     let chat = workshop::chat(&v);
-    let press = json!({"issue": 398, "choice": "park", "by": "jules"})
+    let press = json!({"issue": 398, "choice": "park", "by": "jules", "question": 2})
         .to_string()
         .replace('"', "&quot;");
     assert!(chat.contains(&press), "{chat}");
@@ -1620,9 +1646,11 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
     store
         .chat_add("acme", 398, "jules", 2, ChatKind::Press, "New.")
         .unwrap();
-    let rows = store.chat("acme", 398, "jules").unwrap();
-    let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect();
-    assert_eq!(got, [("Old.", false), ("New.", false)]);
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let kept = "SELECT count(*) FROM ticket_chat WHERE shaped = 0";
+    let kept: i64 = db.query_row(kept, [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 2);
 }
 
 #[tokio::test]
@@ -1917,7 +1945,7 @@ async fn a_ticket_without_a_sign_in_is_401() {
 #[tokio::test]
 async fn a_press_from_another_site_is_403_and_writes_nothing() {
     let s = server().await;
-    let before = s.store.chat(MANAGED, 398, "jules").unwrap().len();
+    let before = s.kept().len();
     let order = s.store.order(MANAGED).unwrap().priority;
     for origin in [
         None,
@@ -1943,7 +1971,7 @@ async fn a_press_from_another_site_is_403_and_writes_nothing() {
         }
     }
     assert!(s.fake.writes().is_empty());
-    assert_eq!(s.store.chat(MANAGED, 398, "jules").unwrap().len(), before);
+    assert_eq!(s.kept().len(), before);
     assert_eq!(s.store.order(MANAGED).unwrap().priority, order);
     // The same press from the chat site itself goes through.
     let (status, _) = s.act(&s.jules, MANAGED, 398, json!({"kind": "top"})).await;
@@ -2005,11 +2033,6 @@ fn history(at: i64, what: &str) -> HistoryRow {
 
 #[test]
 fn the_thread_shows_a_press_once_and_others_as_lines() {
-    let own = [
-        row(1, "jules", 100, ChatKind::Say, "Should it wait?"),
-        row(4, "jules", 101, ChatKind::Assistant, "It may."),
-        row(3, "jules", 300, ChatKind::Press, "jules held this: waits"),
-    ];
     let presses = [
         row(
             2,
@@ -2018,7 +2041,7 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
             ChatKind::Press,
             "teammate asked for a blueprint",
         ),
-        own[1].clone(),
+        row(3, "jules", 300, ChatKind::Press, "jules held this: waits"),
     ];
     let rows = [
         history(50, "the factory started the blueprint"),
@@ -2026,7 +2049,7 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
         history(320, "jules held this"),
         history(5000, "jules held this"),
     ];
-    let t = ticket_chat::thread(&own, &presses, &rows, "jules");
+    let t = ticket_chat::thread(&presses, &rows, "jules");
     let shown: Vec<(&str, &str)> = t
         .iter()
         .map(|r| (r["kind"].as_str().unwrap(), r["text"].as_str().unwrap()))
@@ -2043,24 +2066,21 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
 }
 
 #[test]
-fn a_store_keeps_each_person_s_chat_apart() {
+fn a_store_reads_the_presses_of_one_ticket_alone() {
     let d = dir();
     let store = Store::open(&d.path().join("chat.db")).unwrap();
-    let a = store
+    store
         .chat_add("f", 398, "jules", 1, ChatKind::Say, "mine")
         .unwrap();
     store
         .chat_add("f", 398, "teammate", 2, ChatKind::Say, "theirs")
         .unwrap();
     store
-        .chat_add("f", 399, "jules", 3, ChatKind::Say, "elsewhere")
+        .chat_add("f", 399, "jules", 3, ChatKind::Press, "elsewhere")
         .unwrap();
-    store
+    let a = store
         .chat_add("f", 398, "teammate", 4, ChatKind::Press, "pressed")
         .unwrap();
-    let mine = store.chat("f", 398, "jules").unwrap();
-    assert_eq!(mine.len(), 1);
-    assert_eq!(mine[0].text, "mine");
     let presses = store.presses("f", 398).unwrap();
     assert_eq!(presses.len(), 1);
     assert_eq!(presses[0].login, "teammate");
@@ -2068,13 +2088,13 @@ fn a_store_keeps_each_person_s_chat_apart() {
         .chat_logged(a, "https://github.com/a/b/issues/398#c")
         .unwrap();
     assert_eq!(
-        store.chat("f", 398, "jules").unwrap()[0].logged.as_deref(),
+        store.presses("f", 398).unwrap()[0].logged.as_deref(),
         Some("https://github.com/a/b/issues/398#c")
     );
     // An older store opens again and keeps them.
     drop(store);
     let again = Store::open(&d.path().join("chat.db")).unwrap();
-    assert_eq!(again.chat("f", 398, "jules").unwrap().len(), 1);
+    assert_eq!(again.presses("f", 398).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -2179,7 +2199,7 @@ async fn the_old_chat_is_kept_and_shown_to_nobody() {
             .chat_add(MANAGED, 398, "jules", seconds(), kind, &text)
             .unwrap();
     }
-    let kept = s.store.chat(MANAGED, 398, "jules").unwrap();
+    let kept = s.kept();
     assert_eq!(kept.len(), 5);
     let clean = |shown: &str| {
         for old in [
@@ -2207,8 +2227,29 @@ async fn the_old_chat_is_kept_and_shown_to_nobody() {
     let (status, v) = s.act(&s.jules, MANAGED, 398, log).await;
     assert_eq!(status, 200, "{v}");
     clean(&v.to_string());
-    let after = s.store.chat(MANAGED, 398, "jules").unwrap();
+    let after = s.kept();
     assert_eq!(after[..5], kept[..], "the old rows are as they were");
+}
+
+/// A person's own press stays on their page, whatever number of rows of the
+/// chat of 2.2 was written after it.
+#[tokio::test]
+async fn an_own_press_stays_on_the_page_behind_many_old_rows() {
+    let s = server().await;
+    let add = |kind, text: &str| {
+        s.store
+            .chat_add(MANAGED, 398, "jules", seconds(), kind, text)
+            .unwrap();
+    };
+    add(ChatKind::Press, "jules held this");
+    for n in 0..501 {
+        let old = [ChatKind::Say, ChatKind::Assistant][n % 2];
+        add(old, "old words");
+    }
+    let v = s.view(&s.jules, MANAGED, 398).await;
+    let chat = v["chat"].as_array().unwrap();
+    let shown: Vec<_> = chat.iter().map(|r| (&r["kind"], &r["text"])).collect();
+    assert_eq!(shown, [(&json!("press"), &json!("jules held this"))]);
 }
 
 /// The chat's own route is gone on both sites, before anything is kept.
@@ -2225,7 +2266,7 @@ async fn a_ticket_takes_no_message() {
         .shell("POST", &path, true, Some(LANDING_ORIGIN), Some(body))
         .await;
     assert_eq!(status, 404);
-    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+    assert!(s.kept().is_empty());
     assert!(s.fake.writes().is_empty());
 }
 
@@ -3393,7 +3434,7 @@ async fn signed_in_the_shell_serves_a_ticket_page() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
-    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    let rows = s.store.presses(MANAGED, 398).unwrap();
     assert!(
         rows.iter().any(|r| r.text.contains("from the shell")),
         "{rows:?}"
@@ -3455,7 +3496,7 @@ async fn signed_out_the_shell_ticket_page_is_the_sign_in() {
             .await;
         assert_eq!(status, 401, "{method} {api}: {body}");
     }
-    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+    assert!(s.kept().is_empty());
     assert!(s.fake.writes().is_empty());
 }
 
@@ -3529,7 +3570,7 @@ async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
             .await;
         assert_eq!(status, 403, "{origin:?}: {body}");
     }
-    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    let rows = s.store.presses(MANAGED, 398).unwrap();
     assert!(
         rows.iter().all(|r| !r.text.contains("from elsewhere")),
         "{rows:?}"

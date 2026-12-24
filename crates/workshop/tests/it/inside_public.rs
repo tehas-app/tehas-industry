@@ -29,6 +29,7 @@ use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
 use crate::route_snapshots::raw;
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys, person_grants,
+    seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -127,6 +128,24 @@ where
     tx.send_request(req.body(body).unwrap()).await.unwrap()
 }
 
+/// The host bridge's answer says in its `time` when it was made, to the second,
+/// so two of them may differ by the clock alone. The time is read here and must
+/// be now's; a mark takes its place, and every other byte stays as it came.
+fn without_its_moment(body: Bytes) -> Bytes {
+    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if v["bridge"].is_null() {
+        return body;
+    }
+    let time = v["time"].as_str().expect("the bridge's time");
+    let made = chrono::DateTime::parse_from_rfc3339(time).expect("a moment");
+    let off = seconds_now() - made.timestamp();
+    assert!((-1..=60).contains(&off), "{time} is {off} seconds off");
+    let text = std::str::from_utf8(&body).unwrap();
+    let member = format!(r#""time":"{time}""#);
+    assert_eq!(text.matches(&member).count(), 1, "{text}");
+    text.replace(&member, r#""time":"<now>""#).into()
+}
+
 /// An answer without the headers that tell the time or frame the bytes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Said {
@@ -143,6 +162,7 @@ impl Said {
             .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
             .collect();
         headers.sort();
+        let body = without_its_moment(body);
         Said {
             status,
             headers,
@@ -667,6 +687,38 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
     let post = ("POST", CHAT, "/api/acme-web/messages");
     let got = passed(&w, post, &with, r#"{"text":"hold #9"}"#).await;
     assert_eq!(got.status, 202, "{got:?}");
+}
+
+/// The id by which the program knows a press again is its own: a call that it
+/// passes on goes without it, and one that comes with it all the same is
+/// answered as without.
+#[tokio::test]
+async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
+    let (mut w, _) = workshop().await;
+    let (tap, sent) = tapped(&w.socket);
+    let socket = std::mem::replace(&mut w.socket, tap);
+    let program = Program::start(&w).await;
+    w.socket = socket;
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let with = [
+        ("authorization", bearer.as_str()),
+        ("x-industry-press", "made-up-id"),
+    ];
+    let post = ("POST", CHAT, "/api/acme-web/messages");
+    let text = r#"{"text":"hold #9"}"#;
+    sent.lock().unwrap().clear();
+    let got = at(program.addr, post, &with, text).await;
+    assert_eq!(got.status, 202, "{got:?}");
+    let bytes = sent.lock().unwrap().clone();
+    let went = String::from_utf8_lossy(&bytes).to_lowercase();
+    assert!(went.contains("post /v1/public/api/acme-web/messages "));
+    assert!(went.contains("authorization: "), "{went}");
+    assert!(!went.contains("x-industry-press"), "{went}");
+    assert!(!went.contains("made-up-id"), "{went}");
+    program.stop().await;
+    let ask = ("GET", FACTORY_SITE, "/host/bridge.json");
+    let named = passed(&w, ask, &with[1..], "").await;
+    assert_eq!(named, passed(&w, ask, &[], "").await);
 }
 
 /// A body that is as long as somebody holds its other end.

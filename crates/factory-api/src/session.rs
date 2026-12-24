@@ -155,7 +155,9 @@ impl std::fmt::Display for SessionFailure {
     }
 }
 
-/// Whether `login` is a GitHub account name, as `--login` takes one.
+/// Whether `login` is an account name as tehas takes one on a command, in
+/// `--login` and in `--by`. The rule is tehas's own, so it stands here and
+/// not in the queue's.
 pub(crate) fn login_ok(login: &str) -> bool {
     (1..=LOGIN_MAX).contains(&login.len())
         && !login.starts_with('-')

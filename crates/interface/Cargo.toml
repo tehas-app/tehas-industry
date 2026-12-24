@@ -1,0 +1,21 @@
+[package]
+name = "interface"
+version = "0.1.0"
+description = "industry-interface, the Interface's program that people meet, built from the tag the workspace pins"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "industry-interface"
+path = "src/main.rs"
+
+[dependencies]
+interface-program.workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true

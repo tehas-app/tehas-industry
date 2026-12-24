@@ -66,7 +66,7 @@ use workshop_sync::{
 };
 
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
-use workshop_sync::{ChatKind, Store};
+use workshop_sync::{ChatKind, Sent, Store};
 
 mod annex_view;
 mod ask;
@@ -128,6 +128,11 @@ pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
 /// "The route").
 pub const MESSAGE_MAX: usize = 8 << 10;
+/// The state of a sender's message that a restart left without an answer.
+const NOT_ANSWERED: &str = "not-answered";
+const WHY_NOT_ANSWERED: &str = "the workshop started again before this message was answered";
+/// The longest key of a sender's message.
+const MESSAGE_KEY_MAX: usize = 128;
 /// The most text one "Add to logbook" posts, in characters: under
 /// GitHub's limit for a comment.
 pub const LOG_MAX: usize = 60_000;
@@ -152,14 +157,18 @@ type Out = axum::body::Body;
 /// Line `seq` as the chat page takes it. What millwright, the
 /// administrator or a sender wrote is Markdown, so it comes as `html` too,
 /// from the one Markdown renderer; the page shows that and never renders
-/// the text itself.
-pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
+/// the text itself. A sender's message that a restart `left` without an
+/// answer says so in `state`.
+pub fn shown(seq: i64, line: &Line, left: bool) -> serde_json::Value {
     let mut v = serde_json::json!({ "seq": seq, "line": line });
     if matches!(
         line.kind,
         Kind::Millwright | Kind::Question | Kind::Admin | Kind::Sender
     ) {
         v["html"] = render(&line.text, Refs::Plain).into();
+    }
+    if left {
+        v["state"] = NOT_ANSWERED.into();
     }
     v
 }
@@ -4557,7 +4566,6 @@ impl App {
         let (waits, unnamed, epic) = self.waits_of(f, n);
         let managed = setup.managed();
         let now_is = ticket_chat::item_state(issue, managed, &waits, unnamed);
-        let own = self.store.chat(f, n, login)?;
         let presses = self.store.presses(f, n)?;
         let history = if managed {
             self.store.ticket(f, n)?.map(|(_, h)| h).unwrap_or_default()
@@ -4573,7 +4581,6 @@ impl App {
             epic,
             allowed: setup.takes_from(login),
             login,
-            own: &own,
             presses: &presses,
             history: &history,
             has_answer: self.answer_of(f),
@@ -5928,17 +5935,28 @@ impl App {
             }
         };
         match self.store.since(f, after, LINES_MAX) {
-            Ok(lines) => json_answer(
-                StatusCode::OK,
-                &Value::Array(
-                    lines
-                        .into_iter()
-                        .map(|(seq, line)| shown(seq, &line))
-                        .collect(),
-                ),
-            ),
+            Ok(lines) => {
+                let left = self.left_of(f, &lines);
+                let lines = lines.into_iter();
+                let shown = lines.map(|(seq, line)| shown(seq, &line, left.contains_key(&seq)));
+                json_answer(StatusCode::OK, &Value::Array(shown.collect()))
+            }
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         }
+    }
+
+    /// Which of `lines` of `f`, oldest first, are senders' messages that a
+    /// restart left without an answer.
+    fn left_of(&self, f: &str, lines: &[(i64, Line)]) -> BTreeMap<i64, i64> {
+        let (Some((first, _)), Some((last, _))) = (lines.first(), lines.last()) else {
+            return BTreeMap::new();
+        };
+        self.store
+            .not_answered(f, *first, *last)
+            .unwrap_or_else(|e| {
+                eprintln!("industry-workshop: {f}: {e}");
+                BTreeMap::new()
+            })
     }
 
     /// [`App::queue_json`] as an answer.
@@ -6230,12 +6248,9 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let text = match serde_json::from_slice::<Value>(&body) {
-            Ok(v) => v["text"].as_str().map(str::to_owned),
-            Err(_) => None,
-        };
-        let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-            return error(StatusCode::BAD_REQUEST, "the message has no text");
+        let (key, text) = match posted(&body) {
+            Ok(p) => p,
+            Err(why) => return error(StatusCode::BAD_REQUEST, why),
         };
         if text.len() > MESSAGE_MAX {
             return error(
@@ -6244,12 +6259,13 @@ impl App {
             );
         }
         let at = now();
-        if !self.take_message(&sender.name, f, at) {
-            return error(
+        let allowed = || self.take_message(&sender.name, f, at);
+        let too_many = || {
+            error(
                 StatusCode::TOO_MANY_REQUESTS,
                 &format!("at most {MESSAGES_PER_HOUR} messages an hour to one factory"),
-            );
-        }
+            )
+        };
         let line = Line {
             kind: Kind::Sender,
             text: text.clone(),
@@ -6257,18 +6273,55 @@ impl App {
             at,
             from: Some(sender.name.clone()),
         };
-        let Some(id) = self.append(f, &line) else {
-            return error(
+        let not_kept = || {
+            error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the message could not be kept",
-            );
+            )
+        };
+        let (id, said) = match &key {
+            None => {
+                if !allowed() {
+                    return too_many();
+                }
+                let Some(id) = self.append(f, &line) else {
+                    return not_kept();
+                };
+                (id, json!({"id": id}))
+            }
+            Some(key) => {
+                let message = (sender.name.as_str(), key.as_str(), text.as_str());
+                match self
+                    .board
+                    .append_sent(&self.store, f, &line, message, allowed)
+                {
+                    Ok(Sent::Taken(id)) => (id, json!({"id": id, "repeated": false})),
+                    // The session has it already.
+                    Ok(Sent::Repeated(id)) => {
+                        let first = json!({"id": id, "repeated": true});
+                        return json_answer(StatusCode::ACCEPTED, &first);
+                    }
+                    Ok(Sent::OtherText) => {
+                        return error(
+                            StatusCode::CONFLICT,
+                            "this key was used for a message with another text: \
+                             give each message a key of its own",
+                        );
+                    }
+                    Ok(Sent::NotAllowed) => return too_many(),
+                    Err(e) => {
+                        eprintln!("industry-workshop: {f}: {e}");
+                        return not_kept();
+                    }
+                }
+            }
         };
         tab.sink.input(Input::Sender {
             id,
             name: sender.name.clone(),
             text,
         });
-        json_answer(StatusCode::ACCEPTED, &json!({"id": id}))
+        json_answer(StatusCode::ACCEPTED, &said)
     }
 
     /// The answer to a sender's own message (spec
@@ -6309,7 +6362,19 @@ impl App {
                 StatusCode::OK,
                 &json!({"state": "answered", "answer": answer}),
             ),
-            Ok(None) => json_answer(StatusCode::OK, &json!({"state": "waiting"})),
+            Ok(None) => match self.store.not_answered(f, id, id) {
+                Ok(marked) if marked.is_empty() => {
+                    json_answer(StatusCode::OK, &json!({"state": "waiting"}))
+                }
+                Ok(_) => json_answer(
+                    StatusCode::OK,
+                    &json!({"state": NOT_ANSWERED, "why": WHY_NOT_ANSWERED}),
+                ),
+                Err(e) => {
+                    eprintln!("industry-workshop: {f}: {e}");
+                    error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
+                }
+            },
             Err(e) => {
                 eprintln!("industry-workshop: {f}: {e}");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "the store failed")
@@ -6578,6 +6643,38 @@ fn not_said(f: &str, why: &str) -> Response<Out> {
     *untouched(StatusCode::INTERNAL_SERVER_ERROR, said)
 }
 
+/// The key and the text of a sender's `body`: `{"text"}`, or `{"key",
+/// "message"}`. The text of a message with a key has a name of its own, so
+/// that a release which reads no keys refuses it and does not take it without
+/// its key. Else why it is refused.
+fn posted(body: &[u8]) -> Result<(Option<String>, String), &'static str> {
+    let said = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    let full = |name: &str| {
+        let text = said[name].as_str().filter(|t| !t.trim().is_empty());
+        text.map(str::to_owned).ok_or("the message has no text")
+    };
+    let key = match &said["key"] {
+        Value::Null => return full("text").map(|t| (None, t)),
+        Value::String(k) if is_message_key(k) => k.clone(),
+        _ => {
+            return Err("a key is 1 to 128 characters: letters A to Z and a to z, \
+                 digits, and - _ . :");
+        }
+    };
+    if !said["text"].is_null() {
+        return Err("a message with a key has its text in `message`, not in `text`");
+    }
+    full("message").map(|t| (Some(key), t))
+}
+
+/// Whether `key` is one a sender may give its message.
+fn is_message_key(key: &str) -> bool {
+    (1..=MESSAGE_KEY_MAX).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
 /// The body, or the answer when it is too big or cannot be read. The
 /// arms take both request types, the door's and the table's, so the body
 /// is generic (#2090).
@@ -6759,10 +6856,11 @@ impl Stream {
             if got.is_empty() {
                 return Ok(());
             }
+            let left = self.app.left_of(&self.factory, &got);
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(&seq.to_string()), &shown(seq, &line)))
-                    .await?;
+                let v = shown(seq, &line, left.contains_key(&seq));
+                self.send(event("line", Some(&seq.to_string()), &v)).await?;
             }
         }
     }

@@ -92,6 +92,17 @@ impl KeptEnv {
 /// How the note on a message not sent again begins. The summary leaves the
 /// note out, as it does the message: it names the message.
 const NOT_SENT_AGAIN: &str = "Millwright stopped twice while handling your message";
+/// How many messages without an answer the note at a start names.
+const LEFT_NAMED: usize = 5;
+/// How long before the start, in seconds, a message without an answer may
+/// have been posted for the chat and the session to be told of it: 7 days.
+/// An older one is marked for whoever asks, and no more.
+const LEFT_TOLD: i64 = 7 * 24 * 3600;
+/// What a new pi is told below a sender's message that a restart left without
+/// an answer.
+const LEFT_UNANSWERED: &str = "[The workshop started again before this message was answered, \
+     and its sender is told so. The turn that had it may have done a part of what it asks. \
+     Do not take it up again unasked.]";
 /// The note for a message pi answered with a failure.
 const REFUSED: &str =
     "Millwright could not take the last message. If it was yours, please send it again.";
@@ -385,6 +396,17 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     env
 }
 
+/// A sender's message without an answer, as [`Keep::leave_unanswered`] finds
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    /// The number of its line.
+    pub id: i64,
+    pub sender: String,
+    /// When it was posted.
+    pub at: i64,
+}
+
 /// What a session keeps: its lines and the answers to senders, the waits
 /// its replies named, and each pi's shift with its skill reads and the merge
 /// guard's holds. A trait, so the sessions do not own the store: the store
@@ -424,6 +446,21 @@ pub trait Keep: Send + Sync {
     /// `id`. The first answer stays: a message is answered by the turn that
     /// took it.
     fn set_answer(&self, factory: &str, id: i64, answer: &str) -> Result<(), String>;
+
+    /// Marks each sender's message to `factory` that has neither an answer
+    /// nor the mark as one that was not answered, at `at`, and keeps the line
+    /// `note` makes of them, given oldest first, if it makes one: all of it
+    /// or nothing. With no such message nothing is written.
+    fn leave_unanswered(
+        &self,
+        factory: &str,
+        at: i64,
+        note: &dyn Fn(&[Left]) -> Option<Line>,
+    ) -> Result<(), String>;
+
+    /// The senders' messages among the last `limit` lines of `factory` that
+    /// [`Keep::leave_unanswered`] marked, each with when it was marked.
+    fn unanswered(&self, factory: &str, limit: u32) -> Result<Vec<(Line, i64)>, String>;
 
     /// The last `limit` lines of `factory`, oldest first: what a restarted
     /// pi is told it said.
@@ -476,6 +513,12 @@ impl Session {
         shift: Shift,
         notify: broadcast::Sender<(String, i64)>,
     ) -> Session {
+        // The messages that waited were in the last process's memory alone,
+        // so no turn answers them any more.
+        let at = now();
+        if let Err(e) = store.leave_unanswered(&spec.factory, at, &|left| left_note(left, at)) {
+            eprintln!("industry-workshop: {}: {e}", spec.factory);
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         let (pi_tx, pi_rx) = mpsc::unbounded_channel();
         let (stop, stop_rx) = mpsc::unbounded_channel();
@@ -1494,6 +1537,17 @@ impl Keeper {
                 return None;
             }
         };
+        let left: Vec<Line> = match self.store.unanswered(&self.spec.factory, RECENT) {
+            Ok(l) => l
+                .into_iter()
+                .filter(|(l, marked)| is_told(l.at, *marked))
+                .map(|(l, _)| l)
+                .collect(),
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+                Vec::new()
+            }
+        };
         // Newest first: a message waiting is the latest line of its text,
         // and an older one with the same text was answered.
         let mut unsettled = self.unsettled.clone();
@@ -1517,7 +1571,7 @@ impl Keeper {
             kept.push(l);
         }
         kept.reverse();
-        resume(&kept)
+        resume(&kept, &left)
     }
 
     /// Answers the senders' messages of the turn that ended with `reply`,
@@ -1668,14 +1722,21 @@ fn short(m: &str) -> String {
 /// or `None` when they hold nothing but what it was reading. Each line is
 /// cut to `RESUME_LINE_MAX` and the whole kept within `RESUME_MAX`, newest
 /// first: the administrator's and the senders' lines before the others, so
-/// long pass reports cannot push out what a person or a program asked.
-pub fn resume(lines: &[Line]) -> Option<String> {
+/// long pass reports cannot push out what a person or a program asked. A
+/// sender's line that is in `left` had no answer, and says so.
+pub fn resume(lines: &[Line], left: &[Line]) -> Option<String> {
     if !lines.iter().any(|l| l.kind != Kind::Working) {
         return None;
     }
     let entries: Vec<(bool, String)> = lines
         .iter()
-        .filter_map(|l| Some((matches!(l.kind, Kind::Admin | Kind::Sender), entry(l)?)))
+        .filter_map(|l| {
+            let mut e = entry(l)?;
+            if l.kind == Kind::Sender && left.contains(l) {
+                e.push_str(&format!("\n{LEFT_UNANSWERED}"));
+            }
+            Some((matches!(l.kind, Kind::Admin | Kind::Sender), e))
+        })
         .collect();
     let mut keep = vec![false; entries.len()];
     let mut total = 0;
@@ -1707,6 +1768,48 @@ pub fn resume(lines: &[Line]) -> Option<String> {
         }
     }
     Some(s)
+}
+
+/// Whether a message posted at `said` is recent enough at the start at
+/// `started` for the chat and the session to be told that it had no answer.
+fn is_told(said: i64, started: i64) -> bool {
+    started.saturating_sub(said) <= LEFT_TOLD
+}
+
+/// The chat's line, at the start at `started`, on the messages of `left`
+/// that are told of ([`is_told`]): the newest [`LEFT_NAMED`] by number and
+/// sender. `None` with none of them.
+fn left_note(left: &[Left], started: i64) -> Option<Line> {
+    let told: Vec<&Left> = left.iter().filter(|l| is_told(l.at, started)).collect();
+    if told.is_empty() {
+        return None;
+    }
+    let named: Vec<String> = told
+        .iter()
+        .rev()
+        .take(LEFT_NAMED)
+        .map(|l| format!("{} from {}", l.id, l.sender))
+        .collect();
+    let more = match told.len() - named.len() {
+        0 => String::new(),
+        n => format!(" and {n} older"),
+    };
+    let (what, them) = if told.len() == 1 {
+        ("this message was", "it")
+    } else {
+        ("these messages were", "them")
+    };
+    Some(Line {
+        kind: Kind::Note,
+        text: format!(
+            "The workshop started again before {what} answered: {}{more}. \
+             Millwright does not take {them} up again by itself.",
+            named.join(", ")
+        ),
+        links: Vec::new(),
+        at: started,
+        from: None,
+    })
 }
 
 /// One line as a new pi reads it, from its LF on, or `None` for one it need

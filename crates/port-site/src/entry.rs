@@ -4,9 +4,10 @@
 //! the gateway, the pages and the wizard read the entry from. The list,
 //! the adapter pin and the vendored world beside this crate say together
 //! which plugin carries the adapter and what it may ask of its origin:
-//! one entry, whose policy is the vendored world's and whose component
-//! is the pin's bytes, holding the label a person sees, the docs a page
-//! links, the origins a request may cross, and the reach that fences it.
+//! one entry, whose policy is of the vendored world's major and no newer
+//! than that world, and whose component is the pin's bytes, holding the
+//! label a person sees, the docs a page links, the origins a request may
+//! cross, and the reach that fences it.
 //! Nothing else is believed: an entry that is not that one is a foreign
 //! plugin, and a list with two candidates or none is held with a reason
 //! that names the plugin, never repaired.
@@ -22,6 +23,8 @@ const COMPONENT_IN_PACKAGE: &str = "dist/wasm/adapter.wasm";
 /// The component's path inside the pinned release's tarball, as `pack`
 /// writes it beside the adapter host.
 const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
+/// The path of the list of stored queries inside the same tarball.
+const OPERATIONS_IN_RELEASE: &str = "libexec/adapter/dist/operations.json";
 /// Longest label, as the entry schema holds it.
 const LABEL_MAX: usize = 24;
 /// What no label holds: the characters of markup.
@@ -104,9 +107,10 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 
 /// The adapter of the release, from the three texts beside this crate:
 /// `list` a vetted plugin list, `pin` an adapter pin, and `world` the
-/// vendored world's WIT, whose package line is the world a candidate's
-/// policy must equal whole. A list that is not the one it writes, a world
-/// that names no adapter package, a pin without its component line, a
+/// vendored world's WIT, whose package line is the newest world a candidate's
+/// policy may name: the same major, and no newer than that line. A list that
+/// is not the one it writes, a world that names no adapter package, a pin
+/// without its component line, a
 /// candidate whose bytes are not the pin's, two candidates or none, two
 /// origins under one id or on one host, and an entry without its label,
 /// origins, reach or operations, or with a label that holds markup or a
@@ -125,17 +129,21 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let component = pin_component(pin)?;
     let mut found: Vec<(&str, &VettedEntry)> = Vec::new();
     for listed in &read.entries {
-        if listed.entry.policy == named {
+        if serves(&listed.entry.policy, &named) {
             found.push((listed.plugin.as_str(), &listed.entry));
         }
     }
     let (name, entry) = match found.as_slice() {
-        [] => return Err(format!("the vetted list carries no entry of {named}")),
+        [] => {
+            return Err(format!(
+                "the vetted list carries no entry that serves {named}"
+            ));
+        }
         [only] => *only,
         many => {
             let names: Vec<&str> = many.iter().map(|(plugin, _)| *plugin).collect();
             return Err(format!(
-                "the vetted list carries {} entries of {named}: {}",
+                "the vetted list carries {} entries that serve {named}: {}",
                 names.len(),
                 names.join(", ")
             ));
@@ -270,10 +278,36 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     })
 }
 
-/// The world the vendored WIT speaks: its package line, which a
-/// candidate's policy must equal whole. A WIT of no package line, or of
-/// two, is refused: the vendored caller and the pinned program speak one
-/// world, so the line can be no guess.
+/// Whether an adapter whose policy is `policy` serves the world `named`, both
+/// `<package>@<major>.<minor>.<patch>`: the same package and major, and a
+/// version no newer than the world's. A minor only adds, so an adapter of an
+/// older one may still serve; one of a newer one may need what this world lacks.
+/// Which versions load is the adapter host's to say, and this reader does not
+/// know its list. A version of another shape serves nothing.
+fn serves(policy: &str, named: &str) -> bool {
+    let (Some((package, has)), Some((world, wants))) = (version(policy), version(named)) else {
+        return false;
+    };
+    package == world && has[0] == wants[0] && has <= wants
+}
+
+/// The package and the three numbers of `<package>@<major>.<minor>.<patch>`,
+/// each number written the one way it can be.
+fn version(word: &str) -> Option<(&str, [u64; 3])> {
+    let (package, rest) = word.split_once('@')?;
+    let mut parts = rest.split('.');
+    let mut whole = || {
+        let part = parts.next()?;
+        let n = part.parse::<u64>().ok()?;
+        (n.to_string() == part).then_some(n)
+    };
+    let three = [whole()?, whole()?, whole()?];
+    parts.next().is_none().then_some((package, three))
+}
+
+/// The world the vendored WIT speaks: its package line. A WIT of no package
+/// line, or of two, is refused: every policy is measured against that line, so
+/// it can be no guess.
 fn world_name(world: &str) -> Result<String, String> {
     let lines: Vec<&str> = world
         .lines()
@@ -298,10 +332,59 @@ fn world_name(world: &str) -> Result<String, String> {
     Ok(body.to_owned())
 }
 
+/// The release of the adapter and its list of stored queries, as a reader of
+/// another release compares them: the pin's tag, and the sha256 of the bytes
+/// of `dist/operations.json` in that release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Released {
+    /// The release's tag, `v` first.
+    pub release: String,
+    /// The sha256 of the release's list, 64 lower case hex digits.
+    pub operations: String,
+}
+
+/// The [`Released`] of `pin`, the tag as the pull of the adapter wrote it,
+/// which takes a release's tag alone. A pin without its tag line, with two, or
+/// without its list's line is refused.
+pub fn released(pin: &str) -> Result<Released, String> {
+    let read = read_pin(pin)?;
+    let release = read
+        .tag
+        .ok_or_else(|| "the pin names no tag".to_owned())?
+        .to_owned();
+    Ok(Released {
+        release,
+        operations: read.file(OPERATIONS_IN_RELEASE)?,
+    })
+}
+
+/// A pin as its lines write it: the tag, and the hash of each file by its
+/// path in the release.
+struct Pin<'a> {
+    tag: Option<&'a str>,
+    files: BTreeMap<&'a str, &'a str>,
+}
+
+impl Pin<'_> {
+    /// The hash the pin's `file` line holds for `path`.
+    fn file(&self, path: &str) -> Result<String, String> {
+        self.files
+            .get(path)
+            .map(|hash| (*hash).to_owned())
+            .ok_or_else(|| format!("the pin holds no {path} line"))
+    }
+}
+
 /// The pinned component's hash: the pin's `file` line for
-/// [`COMPONENT_IN_RELEASE`], every hash on the way a SHA-256 of lower
-/// case hex. A pin that does not read is refused, not repaired.
+/// [`COMPONENT_IN_RELEASE`].
 fn pin_component(pin: &str) -> Result<String, String> {
+    read_pin(pin)?.file(COMPONENT_IN_RELEASE)
+}
+
+/// `pin` read whole, every hash on the way a SHA-256 of lower case hex. A
+/// pin that does not read is refused, not repaired.
+fn read_pin(pin: &str) -> Result<Pin<'_>, String> {
+    let mut tag = None;
     let mut files = BTreeMap::new();
     for line in pin.lines() {
         let line = line.trim();
@@ -313,7 +396,12 @@ fn pin_component(pin: &str) -> Result<String, String> {
             return Err(format!("the pin writes no value: {line}"));
         };
         match key {
-            "tag" | "shapes" => {}
+            "tag" => {
+                if tag.replace(value).is_some() {
+                    return Err("the pin writes its tag twice".to_owned());
+                }
+            }
+            "shapes" => {}
             "release" => {
                 if parts.next().is_none() {
                     return Err("the pin's release line names no tarball".to_owned());
@@ -332,10 +420,7 @@ fn pin_component(pin: &str) -> Result<String, String> {
             other => return Err(format!("the pin writes what it does not know: {other}")),
         }
     }
-    files
-        .get(COMPONENT_IN_RELEASE)
-        .map(|hash| (*hash).to_owned())
-        .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
+    Ok(Pin { tag, files })
 }
 
 /// `hash` as the entry or its pin writes one: 64 lower case hex digits,
@@ -437,7 +522,7 @@ mod tests {
 
     use super::{
         DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
-        item_of_page, label, project_of_remote, web_host,
+        item_of_page, label, project_of_remote, released, web_host,
     };
 
     /// The world a fixture list speaks, as its vendored WIT would.
@@ -582,6 +667,68 @@ mod tests {
         let one = list(&[entry("fixture", "tehas:adapter@2.0.0", HASH, &full())]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("another world is held");
         assert!(why.contains("no entry"), "{why}");
+    }
+
+    /// The adapter's policy at `version`, and the world whose line names it.
+    fn policy(version: &str) -> String {
+        ADAPTER_3.replace("3.0.0", version)
+    }
+    fn world(version: &str) -> String {
+        WORLD.replace("3.0.0", version)
+    }
+
+    /// The factory's world grows by a minor while the pinned adapter stays
+    /// the one built before it: that one is still the adapter.
+    #[test]
+    fn an_entry_of_an_older_minor_of_the_world_is_the_adapter() {
+        let newer = &world("3.1.0");
+        for policy in ["3.0.0", "3.0.7", "3.1.0"].map(policy) {
+            let one = list(&[entry("fixture", &policy, HASH, &full())]);
+            assert!(adapter(&one, &pin(HASH), newer).is_ok(), "{policy}");
+        }
+        // The numbers are compared as numbers.
+        let ten = &world("3.10.0");
+        let one = list(&[entry("fixture", &policy("3.9.0"), HASH, &full())]);
+        assert!(adapter(&one, &pin(HASH), ten).is_ok());
+        // Its component is the pin's all the same.
+        let foreign = list(&[entry("fixture", ADAPTER_3, &"e".repeat(64), &full())]);
+        let why = adapter(&foreign, &pin(HASH), newer).expect_err("foreign bytes are held");
+        assert!(why.contains("not the pinned bytes"), "{why}");
+        // Two that serve it are still one too many.
+        let two = list(&[
+            entry("fixture", ADAPTER_3, HASH, &full()),
+            entry("other", &policy("3.1.0"), HASH, &full()),
+        ]);
+        let why = adapter(&two, &pin(HASH), newer).expect_err("two are held");
+        assert!(why.contains("2 entries"), "{why}");
+    }
+
+    /// A newer world than the vendored one, another major, another package
+    /// and a version that is not three plain numbers are each no adapter.
+    #[test]
+    fn an_entry_the_world_does_not_cover_is_no_adapter() {
+        let newer = &world("3.1.0");
+        for policy in [
+            policy("3.1.1"),
+            policy("3.2.0"),
+            policy("2.9.9"),
+            policy("4.0.0"),
+            PLUGIN_1.replace("1.0.0", "3.0.0"),
+            policy("3.0"),
+            policy("3.0.0.0"),
+            policy("3.0.0-rc.1"),
+            policy("3.0.0+build"),
+            policy("3.00.0"),
+            policy("+3.0.0"),
+            policy("3.0.0 "),
+            policy("3.0.18446744073709551616"),
+            policy("3.0.0@3.0.0"),
+            ADAPTER_3.replace("@3.0.0", ""),
+        ] {
+            let one = list(&[entry("fixture", &policy, HASH, &full())]);
+            let why = adapter(&one, &pin(HASH), newer).expect_err(&policy);
+            assert!(why.contains("no entry"), "{policy}: {why}");
+        }
     }
 
     /// A candidate whose component is not the pinned bytes is a
@@ -939,6 +1086,45 @@ mod tests {
     fn the_shipped_label_is_the_entrys() {
         let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
         assert_eq!(label(), read.label);
+    }
+
+    /// The release and the list's checksum are the pin's own two lines.
+    #[test]
+    fn the_shipped_pin_names_its_release_and_its_list() {
+        let read = released(SHIPPED_PIN).expect("the shipped pin");
+        let line = |key: &str, end: &str| {
+            let found = SHIPPED_PIN
+                .lines()
+                .find(|l| l.starts_with(key) && l.ends_with(end))
+                .expect("the pin's line");
+            found.split(' ').nth(1).expect("its value").to_owned()
+        };
+        assert_eq!(read.release, line("tag ", ""));
+        assert_eq!(read.operations, line("file ", "/dist/operations.json"));
+    }
+
+    /// A pin that leaves one of the two out, or writes a second tag, names
+    /// nothing.
+    #[test]
+    fn a_pin_that_does_not_name_its_release_is_refused() {
+        let tag = SHIPPED_PIN
+            .lines()
+            .find(|l| l.starts_with("tag "))
+            .expect("the tag line");
+        let list = SHIPPED_PIN
+            .lines()
+            .find(|l| l.ends_with("/dist/operations.json"))
+            .expect("the list's line");
+        for (what, pin) in [
+            ("no tag", SHIPPED_PIN.replace(tag, "")),
+            (
+                "two tags",
+                SHIPPED_PIN.replace(tag, "tag v1.0.0\ntag v1.0.0"),
+            ),
+            ("no list", SHIPPED_PIN.replace(list, "")),
+        ] {
+            assert!(released(&pin).is_err(), "{what} was taken");
+        }
     }
 
     /// The three queries the released host composes ride the entry by

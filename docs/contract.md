@@ -238,7 +238,7 @@ stops the generator with its path rather than dropping names.
 | The relay of an annex's framed views, `GET` and `POST /relay/<annex>/<path>` on the landing site, and its headers `x-industry-relay`, `x-industry-method` and `x-industry-framed` | Public from industry 2.1.1 (#2586, `docs/specs/2026-12-01-ui-layer.md`, section 7.4). The shell's page sends a framed view's `request` and `subscribe` here with the person's session cookie and `x-industry-relay: call`, which a page of another site cannot send without a preflight that industry never grants. The route takes a call only with that header, from a person signed in, for an annex whose door is open and whose view site is served now with its release pinned. An annex whose address industry does not have is relayed no call, and one that passes the checks ends `down`: before #3224 that is each annex beside Obeya. It refuses a call whose `Sec-Fetch-Site`, when there, is not `same-origin`, whose `Origin`, when there, is not the landing site, and one whose `Sec-Fetch-Mode` is `navigate`. A read is a `GET`, a stream a `GET` with `Accept: text/event-stream`, and a write a `POST` naming `POST`, `PUT`, `PATCH` or `DELETE` in `x-industry-method`, with a JSON body of at most 16777216 bytes. The path is relative to the annex's API root, `/api/` on the annex's site, and never reaches another path of it; it is decoded once and refused with a dot or dot dot segment (with a `;` parameter too), an empty segment inside it, a backslash, a colon, a percent or a control character, and a query is refused with a control character. `x-industry-framed`, when the page sends it, is the framed version. The call goes to the annex's own door with the annex key, `x-industry-session`, a frame session of the person at that annex and no other, and `x-industry-framed`, and nothing else of the browser's request: no cookie, no origin, no `x-industry-login`. The framed version is the view site's own `/_v/<version>/`: a call framed from a version the view site no longer serves ends `reload` at the relay, with no call of the annex, and otherwise the annex is told in `x-industry-framed` the tag the settings pin it at, the release the view was framed from. An annex that does not serve that release answers with `x-industry-relay: reload`. The route's own outcomes carry `x-industry-relay`, the word the view's call ends with: `refused` (400, 401, 403, 404, 413, and 409 when the press names somebody else than who is signed in), `reload` (409), `down` (502, 503, 504) or `failed` (502: an answer over 1048576 bytes, of a type the relay does not pass on, or a 101, which is no final answer; the answer after any other 1xx counts). Every other answer is the annex's: its status and body, typed `application/json`, `application/problem+json` or `text/plain; charset=utf-8` when the annex's one media type is that, or its event stream, with no other header of the annex's. Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. An annex call has 30 seconds to answer whole, and a stream 30 seconds to answer its head | `route`, `header` |
 | The page of a view opened as a page, `GET /v/<part>/<view>` on the landing site | Public from industry 2.1.1 (#2587, `docs/specs/2026-12-01-ui-layer.md`, section 5). `<part>` is the annex whose embedded plugin gives the view and `<view>` its id; only a view the vouched manifest opens as a page (`"open": "page"`) has one, and a view id two plugins of the annex give has none. A `factory` query names the factory it is opened for, when the annex is on for it. The page holds one `<tehas-plugin-view>` the size of the page, with the attributes `data-annex`, `view`, `theme`, `locale` and, with a factory, `part`; nothing of the person is on that element, in its attributes or over its port. Signed out it is the sign-in's page. A view, an annex or a factory not served is 404, and so is an annex whose door is shut. The page's markup is internal | `route` |
 | What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
-| The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
+| The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names". Since 2.3 a message may have a key, so that it can be posted again: see "A sender's message has a key" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
 | Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
@@ -805,6 +805,12 @@ generator's `NOT_PUBLIC` as building.
   raises. `enable` also refuses
   a tag that was moved and an ask the entry's `grants` lack. A `model:`
   number is written as the lowest of the ask, the entry's and the ceiling's.
+  A factory runs plugins only where its own `instance.env` sets
+  `TEHAS_PLUGIN=on`. It serves a view or an action only with `TEHAS_DOMAIN`
+  and `TEHAS_PLUGIN_ACCESS` there too, and may refuse every command without
+  them. These commands never write that file. They name what is missing in it, from the first release that
+  gives a factory plugins. `enable` refuses to add a factory that has plugins
+  switched off; one that is in already is only named.
   `--yes <commit>`, all 40 digits, is a yes without a question. It has to be
   the tag's commit, and covers only what the entry's `grants` have and, for
   `update`, the manifest before asked for too: no new plugin, no entry nobody
@@ -911,6 +917,56 @@ generator's `NOT_PUBLIC` as building.
   organisation, user and account data, and GraphQL's own search across
   them, as industry's App, on its rate limit, which the REST fence
   refuses; nothing parses the document.
+  In version 2 the same address takes the stored queries of industry's own
+  copy of the adapter's release and no other body: a JSON object of `query`,
+  `operationName` and `variables`, each once, whose variables name the
+  factory's own project alone. From 2.3 a query of that form whose variables
+  name no other project, and whose name is not in the release's list or whose
+  text is not the listed one, is `403` with `unknown-query`: the factory's
+  adapter is of another release than industry's. Industry is updated first,
+  then the factories behind it. A variable `owner`, `org`, `name` or `repo`,
+  or a search the gateway can read, that names another project, and another
+  form, is `403` with `board`. A body that is too large, not whole or late is
+  answered as on every other path. The text of an unknown query is not judged
+  for the project it names. Nothing is minted or sent for a query refused with
+  either word, and no answer, record or log holds anything of the body
+  (tehas-app/tehas-industry#3341).
+  From 2.3 a factory's own certificate may ask `person` in version 2 for a dev
+  session on a person's own login, with that person's token, on paths of the
+  factory's own project alone (tehas-app/tehas-industry#3339): the project's
+  facts, a commit's checks, a pull request's reviews, opening an issue,
+  commenting on one, putting a label on and taking it off, making a label or
+  changing one, opening a pull request, changing its title and text, and
+  commenting on it, with the reads these methods make before or after their
+  write: of the issue, of the pull request, of the comments of either, and of
+  the pull requests of one head. A label whose name has a slash, a backslash, a
+  `?` or a `#` can be put on and not taken off or changed: its escape breaks
+  the path rules, and the request is `400` with `protocol`. The same holds for
+  a name with a `%` or a `;`, and the request is `403` with `destination`. The
+  person's own account is read as before, whatever the method. Each of these
+  methods has its own calls, by verb, path and the keys of the query. The body
+  of the change of a pull request is one JSON object of `title`, `body` or
+  both, each once and as text. Of any other `POST` or `PATCH` the gateway
+  judges that the body has no content coding and that its kind, where it names
+  one, is JSON, and not what it says. A body that comes with a `GET` or a
+  `DELETE` is not judged and goes on. A request that is none of its method's
+  calls is `403` with `destination`; a path that breaks the path rules and a
+  body that is too large, not whole or late are answered as on every other
+  path. Every other method is `503` with `not-served`, those that ask a stored
+  query, a search, a merge or a branch among them. Nothing is sent for any of
+  these refusals. The text of a `not-served` says why where the method is on
+  the adapter's list for a person: of a merge, that a session behind industry
+  merges in the browser. The method is the caller's own word, and the gateway
+  does not know whose session it is: the factory's host answers for the token.
+  The gateway keeps and logs no token and no login. The list may grow in any
+  release.
+  `GET /v2/app`, which tells a factory what industry's App is and holds on
+  its project, names that release from 2.3: `adapter` is an object of
+  `release`, its tag, and `operations`, the sha256 of the bytes of the
+  release's `dist/operations.json` in 64 lower case hex digits. Where a
+  factory's own list has that checksum, the two know the same queries. A reader
+  passes over a member it does not know, so a factory of 2.2 reads the
+  answer as before.
   `GET` of GitHub's issue search is forwarded only when its query string
   holds no raw `;`, its keys are `q` once and `page`, `per_page`, `sort`
   and `order` alone, each of those four with a value of ASCII letters
@@ -1530,6 +1586,19 @@ generator's `NOT_PUBLIC` as building.
   runs such an annex (#3182), `industry settings check` and `industry annex
   apply` refuse it with 78 before anything of the host is touched; with no
   name the apply then refuses the whole run and says which name still works.
+  - **A 403 of the proxy's own**, the proxy of the `<suffix>` names on this
+    host, has the header `proxy-status` with exactly `industry;
+    error=http_request_denied` (RFC 9209), from industry 2.3.0 on, once it has
+    written the names. The annex asked a name it is not let in to, or a path
+    of the workshop's that is not its own; or it asked its own path while
+    industry does not find its container at its address, isolated, pinned and
+    filtered there, which the next `industry annex apply` or `init` says if it
+    is still so. All that the proxy lets an annex through to is its own site
+    and its own paths of the workshop, and the workshop never sends that
+    header: a 403 of the workshop's comes without it. It means this in the
+    header of a 403 alone, not in a trailer or another answer. The guard on
+    Obeya's address has no mark: to Obeya, a 403 without the header says
+    nothing about who sent it (#3346).
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
   /plugin/<name>/<path>` with the annex's embedded plugin files when the
@@ -4534,14 +4603,16 @@ that is there and refuses, or does not answer, is an error (1), and the
 command does not go on to the address. With neither it exits 78.
 
 No name of the public surface changes, and `scripts/queue` and
-`scripts/approvals` are called as before. Nothing in this release's units makes
-the socket yet. The way over `INDUSTRY_WORKSHOP_LISTEN` is deprecated: it
+`scripts/approvals` are called as before. `industry workshop create` does not
+make the socket in this release. The way over `INDUSTRY_WORKSHOP_LISTEN` is deprecated: it
 leaves industry with the switch to the Interface's program, which takes that
 address.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the agent's user |
+| `industry-interface`, the Interface's program, is in the release and on the host; nothing starts it | host | None yet |
+| `[workshop] listen` is answered by the Interface's program where the workshop was handed both sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over neither; the setting's name and values stay as they are |
 | A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
 
 No `factory-api` item changes.
@@ -4563,6 +4634,93 @@ what is not known and where to look before pressing again
 | A message on `/api/<factory>/say` may name `key`, a text of at most 200 bytes: the same text under the same key, by the same person, is in the chat once, for 7 days. Another text under that key is another message and is posted; the same key of another person, or in another factory, is another key | field, added | The Interface's pages |
 
 Obeya's routes answer as before, and no `factory-api` item changes.
+
+### A sender's message has a key
+
+A sender that got no answer can post its message again without having it in the
+chat twice (#3354). It gives the message a key of its own choice, and posts to
+`POST /api/<factory>/messages`:
+
+```
+{"key": "4f1c...", "message": "hold #12 until the release"}
+```
+
+- **The key** is 1 to 128 characters: letters A to Z and a to z, digits, and
+  `-`, `_`, `.` and `:`. Any other is refused with 400. It belongs to the
+  sender, by its name in `[workshop.senders.<name>]`, and to the factory: the
+  same key of another sender, or to another factory, is another key.
+- **The text** of a message with a key is in `message`, not in `text`. A body
+  with a `key` and a `text` is refused with 400.
+- **The answer** to a message that is taken is 202 with `{"id": 412,
+  "repeated": false}`. When the same text was taken under that key before, it
+  is 202 with that first message's `id` and `"repeated": true`. Nothing is
+  added to the chat then, and it does not count towards the messages an hour.
+- **`repeated` says that the message is in the chat**, not that the session
+  acts on it. When the workshop starts again before the message is answered, it
+  stays without an answer ("A sender's message that a restart left", below), and
+  the same post again does not ask the session anew. A sender bounds how long it
+  waits for an answer.
+- **Another text** under a key that was used is refused with 409, and is not in
+  the chat. The texts are compared byte for byte.
+- **A key is kept for 7 days** from the message that was taken, over a restart
+  too. After that a message under it is a new one. A message that was refused
+  uses no key.
+- **An older workshop** reads no keys. One of 2.1 or 2.2 refuses such a message
+  with 400 and the title `the message has no text`, and does not take it. From
+  2.3 on no message that has both a valid `key` and a text in `message` is
+  refused with that title.
+
+A message without a key, `{"text": "..."}`, is taken and answered as before:
+posted twice, it is in the chat twice.
+
+`industry-mcp chat-send` gives each message a key of its own. While the chat
+cannot be reached or does not say what became of the message, it posts it again
+under the same key, the last time at most 120 seconds after the first, or at
+most what `--retry <seconds>` says, 0 to 600. A chat that reads no keys gets the
+message once, without one. The exit codes stay.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| A message on `POST /api/<factory>/messages` may be `{"key", "message"}`. Its answer has `repeated` beside `id`, and another text under a used key is 409 | field, status, added | Senders |
+| A body with a `key` that is not null and a `text` is refused with 400, where the `key` was passed over | status | Senders. No release named such a member |
+
+### A sender's message that a restart left
+
+When the workshop starts, each sender's message that has no answer gets none any
+more, and says so (#3367). `GET /api/<factory>/messages/<id>` then answers 200
+with:
+
+```
+{"state": "not-answered", "why": "the workshop started again before this message was answered"}
+```
+
+- **The message is not handed to the session again** by itself: the turn that had
+  it may have done a part of what it asks. Whether to ask again is for the
+  sender or a person to decide, after a look in the chat.
+- **The states** are `waiting`, `answered` and `not-answered`. Only `waiting` can
+  still change. A sender that meets a state it does not know takes it as one with
+  no answer, and does not wait on. `why` is a sentence for a person.
+- **The same post under the same key** still says `repeated`, with the first
+  message's `id`, and this state says the rest.
+- **In the chat**, the line of such a message has `"state": "not-answered"`
+  beside `seq` and `line`, on `GET /api/<factory>/lines` and in the stream. Other
+  lines have no `state`. A note in the chat names the messages of the 7 days
+  before the start, the newest five by number and sender. An older one is marked
+  without a note.
+- **An older workshop** on the same state does not know the mark, and says
+  `waiting` of such a message.
+
+`industry-mcp chat-send` ends at once with 4 at a message that gets no answer,
+and says that it was delivered, that it was not answered, and to look in the chat
+before it is sent again. It ends with 75, as before, when no answer came in the
+time given. An older `chat-send` waits its whole time and ends with 75; it does
+not send the message again.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /api/<factory>/messages/<id>` has the state `not-answered`, with `why`, where it said `waiting` with no end | field, added | Senders. One that knows only `waiting` and `answered` has to take any other state as one with no answer |
+| A sender's line in the chat's JSON may have `state` | field, added | The Interface's pages |
+| `industry-mcp chat-send` ends with 4 when the message gets no answer | exit code, added | Whoever runs it |
 
 ## Contract changes by date
 

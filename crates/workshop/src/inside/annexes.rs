@@ -2,11 +2,14 @@
 //! program needs to draw and serve its views (the design's 2.4 endpoint
 //! 30). Each word is the one industry's own pages go by.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::response::Response;
-use interface_model::annexes::{Annex, Annexes};
+use interface_model::annexes::Annex;
+use serde::Serialize;
+use wire::view_list::{PlaceKind, SourceKind, View};
 
 use super::{Inside, answer, as_browser};
 use crate::web::App;
@@ -15,14 +18,52 @@ pub(super) async fn h_annexes(State(s): State<Arc<Inside>>) -> Response {
     answer(&of(&s.app))
 }
 
+/// The answer: the Interface's `Annexes`, each annex with one field more than
+/// the pinned model has. The model's own takes its place when the pin has it.
+#[derive(Serialize)]
+struct Told {
+    annexes: Vec<ToldAnnex>,
+}
+
+#[derive(Serialize)]
+struct ToldAnnex {
+    #[serde(flatten)]
+    annex: Annex,
+    /// The surfaces its own list puts in the menu, in the list's order, while
+    /// the poll keeps the list. An embedded plugin's views are the vouched
+    /// copy's to name, never a list's.
+    menu: Vec<MenuView>,
+}
+
+/// One view of a list for the menu. `{factory}` in the path is not filled in:
+/// which factory it is depends on the person who reads the menu.
+#[derive(Serialize)]
+struct MenuView {
+    id: String,
+    title: String,
+    order: u64,
+    path: String,
+}
+
+fn menu_view(v: View) -> Option<MenuView> {
+    let drawn = v.place.kind == PlaceKind::Menu && v.source.kind == SourceKind::Surface;
+    drawn.then_some(MenuView {
+        id: v.id,
+        title: v.title,
+        order: v.place.order,
+        path: v.source.path,
+    })
+}
+
 /// The annexes in the registry's order. One with no origin registered is
 /// left out: there is nowhere to send a browser. The pins are read once, so
 /// they are all of the same settings.
-fn of(app: &App) -> Annexes {
+fn of(app: &App) -> Told {
     let views = app.view_annexes.get();
     let mut pins = views.map(|(_, pins)| pins.all()).unwrap_or_default();
+    let mut kept: BTreeMap<_, _> = app.view_lists.fresh(net::now()).into_iter().collect();
     let annexes = app.view_lists.annexes().iter().filter_map(|a| {
-        Some(Annex {
+        let annex = Annex {
             name: a.name.clone(),
             origin: a.origin.clone()?,
             view_origin: app
@@ -36,9 +77,12 @@ fn of(app: &App) -> Annexes {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-        })
+        };
+        let list = kept.remove(&a.name).map(|read| read.list.views);
+        let menu = list.into_iter().flatten().filter_map(menu_view).collect();
+        Some(ToldAnnex { annex, menu })
     });
-    Annexes {
+    Told {
         annexes: annexes.collect(),
     }
 }
@@ -84,7 +128,7 @@ mod tests {
         app.view_list_annexes(ViewListAnnexes::read_from(dir.path(), &names, moves));
         for n in 0..2 {
             let told = of(&app).annexes;
-            let pins: Vec<_> = told.iter().map(|a| a.pinned.as_deref()).collect();
+            let pins: Vec<_> = told.iter().map(|a| a.annex.pinned.as_deref()).collect();
             let want = format!("v1.0.{n}");
             assert_eq!(pins, [Some(want.as_str()); 3]);
             assert_eq!(reads.load(SeqCst), n + 1);

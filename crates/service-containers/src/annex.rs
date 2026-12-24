@@ -22,7 +22,8 @@
 //!    release that carries no declaration is refused from the list of files
 //!    the release carries, by that value and not by a failed download), and
 //!    its program unpacked from it, the package holding only the program
-//!    and files under `plugin/` ([`unpack`]), the plugin folders checked
+//!    and files under `plugin/`, and in the standard's form what [`form`]
+//!    names at its top ([`unpack`]), the plugin folders checked
 //!    and vouched for ([`vouch`]) as `vouched.json` beside the kept release
 //!    (#2527), its view copy beside it (the set, the tag it was vouched at
 //!    among it, and the `plugin/` files, #2528), and the program seen to be root's alone and those
@@ -63,6 +64,8 @@ use std::path::{Path, PathBuf};
 use settings::Settings;
 use settings::view::annex::{self, Release, Spec};
 
+use self::form::{Form, Tarball};
+use crate::gone;
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
@@ -75,6 +78,7 @@ use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 
 mod fits;
+mod form;
 mod vouch;
 pub use vouch::{KeptPlugin, kept_plugins, listed_refused};
 
@@ -380,7 +384,7 @@ struct Checked {
     /// The tarball's bytes, which are what is unpacked, so what is unpacked
     /// is what was checked.
     tarball: Vec<u8>,
-    /// The declaration's bytes, `<program>-<tag>-requires.json`.
+    /// The declaration's bytes, the release's `-<tag>-requires.json`.
     requires: Vec<u8>,
 }
 
@@ -388,39 +392,33 @@ struct Checked {
 /// own: its SHA-256 is the one its `.sha256` names, and it is signed with
 /// the annex's `key` as the tarball of that tag, each signature naming its
 /// own file of that tag.
-fn checked_tarball(
-    spec: &Spec,
-    dir: &Path,
-    key: &str,
-    tag: &str,
-    arch: &str,
-) -> Result<Vec<u8>, String> {
-    let [tarball, sum, sig] = provision::layout::annex_files(spec.program, tag, arch);
+fn checked_tarball(form: Form<'_>, dir: &Path, key: &str, arch: &str) -> Result<Vec<u8>, String> {
+    let [tarball, sum, sig] = form.files(arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
     provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
-    provision::layout::verify_signed(key, &data, &signature, spec.program, tag, &tarball)?;
+    provision::layout::verify_signed(key, &data, &signature, form.named, form.tag, &tarball)?;
     Ok(data)
 }
 
 /// The declaration of `tag` in `dir`, once it is signed with the annex's
 /// `key` as that tag's declaration.
-fn checked_requires(spec: &Spec, dir: &Path, key: &str, tag: &str) -> Result<Vec<u8>, String> {
-    let [requires, requires_sig] = provision::layout::annex_requires(spec.program, tag);
+fn checked_requires(form: Form<'_>, dir: &Path, key: &str) -> Result<Vec<u8>, String> {
+    let [requires, requires_sig] = form.requires();
     let declared = std::fs::read(dir.join(&requires)).map_err(|e| format!("{requires}: {e}"))?;
     let signature = std::fs::read_to_string(dir.join(&requires_sig))
         .map_err(|e| format!("{requires_sig}: {e}"))?;
-    provision::layout::verify_signed(key, &declared, &signature, spec.program, tag, &requires)?;
+    provision::layout::verify_signed(key, &declared, &signature, form.named, form.tag, &requires)?;
     Ok(declared)
 }
 
 /// The release of `tag` for `arch` in `dir`, both of its parts checked: the
 /// tarball and the declaration ([`checked_tarball`], [`checked_requires`]).
-fn checked(spec: &Spec, dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
+fn checked(form: Form<'_>, dir: &Path, key: &str, arch: &str) -> Result<Checked, String> {
     Ok(Checked {
-        tarball: checked_tarball(spec, dir, key, tag, arch)?,
-        requires: checked_requires(spec, dir, key, tag)?,
+        tarball: checked_tarball(form, dir, key, arch)?,
+        requires: checked_requires(form, dir, key)?,
     })
 }
 
@@ -678,9 +676,9 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l, spec).join(&rel.tag);
-    let tarball = provision::layout::annex_tarball(spec.program, &rel.tag, arch);
-    let [requires, _] = provision::layout::annex_requires(spec.program, &rel.tag);
-    let data = if let Ok(release) = checked(spec, &dir, key, &rel.tag, arch) {
+    let kept = Form::found(spec, &rel.tag, |f| dir.join(f).exists());
+    let (form, data) = if let Ok(release) = checked(kept, &dir, key, arch) {
+        let ([tarball, ..], [requires, _]) = (kept.files(arch), kept.requires());
         say(&format!(
             "{tarball}: signed with {}, and the hash its .sha256 names",
             spec.key_words
@@ -688,7 +686,7 @@ fn program<R: Runner>(
         say(&format!("{requires}: signed with {}", spec.key_words));
         fits_or_refuse(spec, &rel.tag, &release.requires, served)?;
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
-        release.tarball
+        (kept, release.tarball)
     } else {
         // The asking of the runner makes the eye, at the same seam the
         // release fetch takes: a stranger's where the repository is shown,
@@ -705,8 +703,11 @@ fn program<R: Runner>(
         let carried =
             provision::releases::release_files_if_any_as(&site, by.clone(), spec.repo, &rel.tag)
                 .map_err(|e| failed(e.into()))?;
+        let listed = |f: &str| carried.iter().flatten().any(|c| c == f);
+        let form = Form::found(spec, &rel.tag, listed);
+        let ([tarball, ..], [requires, _]) = (form.files(arch), form.requires());
         if let Some(carried) = &carried {
-            for file in provision::layout::annex_requires(spec.program, &rel.tag) {
+            for file in form.requires() {
                 if !carried.contains(&file) {
                     return Err(undeclared(spec, &rel.tag, &file));
                 }
@@ -725,11 +726,11 @@ fn program<R: Runner>(
             by.clone(),
             spec.repo,
             &rel.tag,
-            &provision::layout::annex_requires(spec.program, &rel.tag),
+            &form.requires(),
             &dir,
         )
         .map_err(|e| failed(e.into()))?;
-        let declared = checked_requires(spec, &dir, key, &rel.tag).map_err(failed)?;
+        let declared = checked_requires(form, &dir, key).map_err(failed)?;
         say(&format!("{requires}: signed with {}", spec.key_words));
         fits_or_refuse(spec, &rel.tag, &declared, served)?;
         say(&format!("{} {} fits this industry", spec.guide, rel.tag));
@@ -739,23 +740,25 @@ fn program<R: Runner>(
             by,
             spec.repo,
             &rel.tag,
-            &provision::layout::annex_files(spec.program, &rel.tag, arch),
+            &form.files(arch),
             &dir,
         )
         .map_err(|e| failed(e.into()))?;
-        let data = checked_tarball(spec, &dir, key, &rel.tag, arch).map_err(failed)?;
+        let data = checked_tarball(form, &dir, key, arch).map_err(failed)?;
         say(&format!(
             "{tarball}: signed with {}, and the hash its .sha256 names",
             spec.key_words
         ));
-        data
+        (form, data)
     };
+    let [name, ..] = form.files(arch);
+    let tarball = form.tarball(&name);
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
     say(&format!("unpack {}'s program", spec.guide));
-    let plugins = unpack(spec, &data, &tarball, &release, &bin).map_err(failed)?;
-    as_checked(l, spec, &bin, &data, &tarball).map_err(failed)?;
+    let plugins = unpack(spec, &data, tarball, &release, &bin).map_err(failed)?;
+    as_checked(l, spec, &bin, &data, tarball).map_err(failed)?;
     // The trust guard, against the set this run vouches for and nothing
     // older: a `[[plugin]]` entry naming a plugin this release embeds is
     // refused with 78 before the set is written and before any machine,
@@ -784,7 +787,7 @@ fn program<R: Runner>(
     say(&format!("write {}", vouch::VOUCHED));
     vouch::write(&dir, &vouched).map_err(failed)?;
     say(&format!("write {}'s view copy", spec.guide));
-    let view = write_view(spec, &dir, &vouched, &data, &tarball).map_err(failed)?;
+    let view = write_view(spec, &dir, &vouched, &data, tarball).map_err(failed)?;
     Ok((bin, view))
 }
 
@@ -831,7 +834,7 @@ fn write_view(
     dir: &Path,
     vouched: &vouch::Vouched,
     data: &[u8],
-    name: &str,
+    name: Tarball<'_>,
 ) -> Result<PathBuf, String> {
     let new = dir.join(VIEW_NEW);
     clear(&new)?;
@@ -852,7 +855,7 @@ fn write_view_in(
     copy: &Path,
     vouched: &vouch::Vouched,
     data: &[u8],
-    name: &str,
+    name: Tarball<'_>,
 ) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -907,16 +910,17 @@ fn write_view_in(
 /// The program [`unpack`] wrote in `bin`, right before root digests it and
 /// installs it: only root can change it or a folder above it
 /// ([`provision::layout::roots_alone`]), and its bytes are the program the
-/// checked tarball `data`, named `name`, holds. So what is installed is
+/// checked `tarball` with the bytes `data` holds. So what is installed is
 /// what the signature covers, and nobody else can put another program at
 /// that path before the install reads it.
-pub(crate) fn as_checked(
+pub(crate) fn as_checked<'n>(
     l: &Layout,
     spec: &Spec,
     bin: &Path,
     data: &[u8],
-    name: &str,
+    tarball: impl Into<Tarball<'n>>,
 ) -> Result<(), String> {
+    let tarball = tarball.into();
     let at = bin.join(spec.program);
     provision::layout::roots_alone(l, &at).map_err(|(path, why)| {
         format!(
@@ -924,26 +928,27 @@ pub(crate) fn as_checked(
             path.display()
         )
     })?;
-    let want = contents_in(data, name, spec.program, &CAPS)?.program;
+    let want = contents_in(data, tarball, spec.program, &CAPS)?.program;
     let got = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
     if got != want {
         return Err(format!(
-            "{}: not the program {name} holds, as it was checked",
-            at.display()
+            "{}: not the program {} holds, as it was checked",
+            at.display(),
+            tarball.name
         ));
     }
     Ok(())
 }
 
-/// The annex's program from its release tarball `data`, named `name`,
+/// The annex's program from its release's `tarball` with the bytes `data`,
 /// written to `bin`, a directory made here, private, that must not be there
 /// yet, and the vouched entries of its plugin folders, checked and returned
 /// before anything is written ([`contents_in`], [`vouch::checked`]).
 /// The tarball must hold the entry's program and, under `plugin/`, regular
 /// files and directories only: no link of any kind, no device or fifo, no
 /// absolute path, no `.` or `..` part, no backslash, no path held by two
-/// entries, no entry but the program outside
-/// `plugin/`, no more than [`PLUGIN_ENTRIES_MAX`] entries or
+/// entries, no entry outside `plugin/` but the program and what [`form`] names
+/// at the top of the standard's form, no more than [`PLUGIN_ENTRIES_MAX`] entries or
 /// [`PLUGIN_BYTES_MAX`] bytes under it, and every folder there a plugin
 /// folder with its manifest, its index and that index agreeing with its
 /// files. The manifest of each plugin claims the annex at this `release`,
@@ -952,16 +957,23 @@ pub(crate) fn as_checked(
 /// may follow the tar's end but zeros, in any gzip member, and the program
 /// is at most [`PROGRAM_MAX`]. A refusal leaves no `bin` and writes no
 /// `vouched.json`.
-pub(crate) fn unpack(
+pub(crate) fn unpack<'n>(
     spec: &Spec,
     data: &[u8],
-    name: &str,
+    tarball: impl Into<Tarball<'n>>,
     release: &str,
     bin: &Path,
 ) -> Result<Vec<vouch::VouchedPlugin>, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let contents = contents_in(data, name, spec.program, &CAPS)?;
-    let plugins = vouch::checked(name, &contents.files, &contents.dirs, spec.name, release)?;
+    let tarball = tarball.into();
+    let contents = contents_in(data, tarball, spec.program, &CAPS)?;
+    let plugins = vouch::checked(
+        tarball.name,
+        &contents.files,
+        &contents.dirs,
+        spec.name,
+        release,
+    )?;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(bin)
@@ -1014,15 +1026,26 @@ struct Contents {
     dirs: Vec<String>,
 }
 
-/// The contents of the tarball `data`, named `name`, [`unpack`]'s rules
+/// The contents of `tarball` with the bytes `data`, [`unpack`]'s rules
 /// checked for every entry under `caps`, nothing written. The path checked
 /// is `path_bytes`, the one the tar crate itself would write to: a GNU long
 /// name or a PAX `path` over the header's name. Besides the one regular
 /// file named `program` the tarball may hold only regular files and
 /// directories under `plugin/`, and the caps on their count and bytes are
-/// the ones `caps` gives.
-fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Contents, String> {
+/// the ones `caps` gives. One in the standard's form has all of it below one
+/// top folder, the program in `bin/` there and three files beside it
+/// ([`form`]); the paths returned are the ones below that folder.
+fn contents_in<'n>(
+    data: &[u8],
+    tarball: impl Into<Tarball<'n>>,
+    program: &str,
+    caps: &Caps,
+) -> Result<Contents, String> {
     use std::io::Read;
+    let tarball = tarball.into();
+    let name = tarball.name;
+    let program = &tarball.program(program);
+    let mut tops = form::Tops::default();
     let unreadable = |e: std::io::Error| format!("{name} does not read as a tarball: {e}");
     // Every gzip member, so nothing can hide in a second one.
     let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(data));
@@ -1037,10 +1060,14 @@ fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Co
     let mut plugin_bytes: u64 = 0;
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
-        let path = entry.path_bytes();
-        let shown = String::from_utf8_lossy(&path).into_owned();
+        let whole = entry.path_bytes().into_owned();
+        let path = tarball.below(&whole)?;
+        let shown = String::from_utf8_lossy(&whole).into_owned();
         let kind = entry.header().entry_type();
-        if *path == *program.as_bytes() {
+        if tarball.top_entry(&mut tops, path, &mut entry)? {
+            continue;
+        }
+        if path == program.as_bytes() {
             if found.is_some() {
                 return Err(format!("{name} holds more than {program}: {shown:?} too"));
             }
@@ -1142,10 +1169,12 @@ fn contents_in(data: &[u8], name: &str, program: &str, caps: &Caps) -> Result<Co
             ));
         }
         return Err(format!(
-            "{name} holds {shown:?}: besides {program} it may hold only files under plugin/"
+            "{name} holds {shown:?}: {}",
+            tarball.may_hold(program)
         ));
     }
     let program = found.ok_or_else(|| format!("{name} holds no {program}"))?;
+    tarball.tops_there(&tops)?;
     // After the tar's end: zeros only, and not without end.
     let mut rest = archive.into_inner().take(PADDING_MAX + 1);
     let mut block = [0u8; 8192];
@@ -1319,7 +1348,14 @@ pub fn create<R: Runner>(
     let mut problems = Vec::new();
     match container {
         Some((plant, files, bin, view, key, tag)) => {
-            service::bring_up(
+            // On record before the launch, and again whatever came of it: a run
+            // that found the annex taken out meanwhile, and no container yet,
+            // forgets the first.
+            let own = spec.plant == annex::Plant::Own;
+            if own {
+                gone::launched(l, loaded, spec.name, say)?;
+            }
+            let up = service::bring_up(
                 &rec,
                 r,
                 l,
@@ -1330,7 +1366,15 @@ pub fn create<R: Runner>(
                 files,
                 &bin,
                 say,
-            )?;
+            );
+            let recorded = match own {
+                true => gone::is_up(l, spec.name, say),
+                false => Ok(()),
+            };
+            if let (Err(_), Err(Stop::Settings(e) | Stop::Failed(e))) = (&up, &recorded) {
+                say(e);
+            }
+            up.and(recorded)?;
             // The view copy into the workshop's container, after the vouch
             // and the plant: written beside, made read only, swapped in
             // (#2528). The workshop is asked first, as the off path asks

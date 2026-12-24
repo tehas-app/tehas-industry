@@ -9,8 +9,8 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    check_scratch, check_settings_on, factory_ops, host_secrets_refused_on, is_root, upgrade_gated,
-    want_project,
+    check_scratch, check_settings_on, developer_key_on, factory_ops, host_secrets_refused_on,
+    is_root, upgrade_gated, want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -244,6 +244,10 @@ impl Runner for Fake {
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         Ok(out(self.0.call(program, args)))
+    }
+
+    fn input(&self, program: &str, args: &[String], _: &[u8]) -> io::Result<Output> {
+        self.ask(program, args)
     }
 }
 
@@ -564,4 +568,52 @@ fn settings_check_does_not_pass_a_plugin_version_it_could_not_ask_for() {
         stdout,
         "industry: plugin alone: it names no version, so it is held by its commit alone\n"
     );
+}
+
+/// `industry developer key` on a host set up with `names`: what it says, and
+/// its exit code.
+fn developer_key(names: Option<&str>, out: &mut impl io::Write) -> (ExitCode, String) {
+    let d = TestDir::new("industry-developer-key");
+    let l = Layout::under(&d);
+    let answers = Answers {
+        settings_url: "git@github.com:acme/settings.git".into(),
+        settings_dir: None,
+        names: names.map(str::to_owned),
+    };
+    provision::layout::save(&l, &answers).unwrap();
+    let alice = settings::Developer {
+        name: "alice".into(),
+        project: "acme-web".into(),
+        pool: "lan".into(),
+    };
+    let people = [("alice".to_owned(), alice)].into();
+    let mut said = String::new();
+    let mut say = |line: &str| said += &format!("{line}\n");
+    let done = developer_key_on(&Fake::default(), &l, &people, "alice", out, &mut say);
+    (done, said)
+}
+
+/// The address is under the name init was given, and with none it is not
+/// said.
+#[test]
+fn a_developer_key_has_the_address_of_inits_answer() {
+    let mut out = Vec::new();
+    let (code, said) = developer_key(Some("example"), &mut out);
+    assert_eq!(code, ExitCode::SUCCESS, "{said}");
+    assert!(said.contains("http://gateway.example/lan/v1\n"), "{said}");
+    assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
+    let (code, said) = developer_key(None, &mut out);
+    assert_eq!(code, ExitCode::SUCCESS, "{said}");
+    assert!(said.contains("no name on the network"), "{said}");
+    assert!(!said.contains("http://"), "{said}");
+}
+
+/// A key that is not printed is a failure, by its exit code too.
+#[test]
+fn a_developer_key_that_is_not_printed_fails() {
+    let mut full = io::Cursor::new([0u8; 0]);
+    let (code, said) = developer_key(Some("example"), &mut full);
+    assert_eq!(code, ExitCode::from(1), "{said}");
+    assert!(said.contains("was not shown"), "{said}");
+    assert!(!said.contains("http://"), "{said}");
 }

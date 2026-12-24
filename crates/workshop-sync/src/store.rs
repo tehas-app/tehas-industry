@@ -16,7 +16,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use serde::{Deserialize, Serialize};
 
 use crate::board::Book;
-use workshop_sessions::{Keep, Line, ShiftEnd};
+use workshop_sessions::{Keep, Left, Line, ShiftEnd};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS lines (
@@ -91,6 +91,12 @@ CREATE TABLE IF NOT EXISTS answers (
     answer TEXT NOT NULL,
     PRIMARY KEY (factory, id)
 );
+CREATE TABLE IF NOT EXISTS not_answered (
+    factory TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (factory, id)
+);
 CREATE TABLE IF NOT EXISTS guard_holds (
     factory TEXT NOT NULL,
     day TEXT NOT NULL,
@@ -130,6 +136,15 @@ CREATE TABLE IF NOT EXISTS said_keys (
     at INTEGER NOT NULL,
     UNIQUE (factory, login, key)
 );
+CREATE TABLE IF NOT EXISTS sent_keys (
+    factory TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    key TEXT NOT NULL,
+    text_sum BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (factory, sender, key)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -145,6 +160,23 @@ CREATE TABLE IF NOT EXISTS holds (
 pub const SAID_KEPT: i64 = 7 * 24 * 60 * 60;
 /// How many keys one login has in one factory's chat, the newest.
 pub const SAID_KEYS_MAX: u32 = 1000;
+/// How long the key of a sender's message is kept, in seconds, from the
+/// message on: far longer than a sender tries, over a long weekend. The
+/// contract names it.
+pub const SENT_KEPT: i64 = 7 * 24 * 60 * 60;
+
+/// What became of a sender's message under a key ([`Store::append_sent`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// The message is new: its number.
+    Taken(i64),
+    /// The same text is in the chat under this key: that message's number.
+    Repeated(i64),
+    /// The key belongs to a message with another text.
+    OtherText,
+    /// The message is new, and the caller did not allow it.
+    NotAllowed,
+}
 
 /// One change of a ticket's state: when, the state before and after in the
 /// page's words, who or what made it, and what happened in plain words.
@@ -472,6 +504,32 @@ impl Store {
             )
             .optional()
             .map_err(sqlerr)
+    }
+
+    /// The lines of `factory` from `first` to `last` that are senders'
+    /// messages a restart left without an answer, each with when it was
+    /// marked. One that has an answer all the same is none of them.
+    pub fn not_answered(
+        &self,
+        factory: &str,
+        first: i64,
+        last: i64,
+    ) -> Result<BTreeMap<i64, i64>, String> {
+        let db = self.rd();
+        let mut q = db
+            .prepare(
+                "SELECT id, at FROM not_answered AS n
+                 WHERE factory = ?1 AND id BETWEEN ?2 AND ?3
+                 AND NOT EXISTS
+                     (SELECT 1 FROM answers WHERE factory = n.factory AND id = n.id)",
+            )
+            .map_err(sqlerr)?;
+        let rows = q
+            .query_map(params![factory, first, last], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(sqlerr)?;
+        rows.collect::<Result<_, _>>().map_err(sqlerr)
     }
 
     /// Up to `limit` lines of `factory` after sequence number `after`, oldest
@@ -880,23 +938,10 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
-    /// `login`'s own chat about `factory`'s `issue`, its newest
-    /// [`CHAT_MAX`] rows, oldest first. No one else's rows are in it. The
-    /// login is matched without case: a row kept before 2.0 has GitHub's
-    /// spelling, and a person's login is now the identity port's, folded
-    /// to lower case.
-    pub fn chat(&self, factory: &str, issue: u64, login: &str) -> Result<Vec<ChatRow>, String> {
-        self.chat_rows(
-            "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
-             WHERE factory = ?1 AND issue = ?2 AND login = ?3 COLLATE NOCASE
-             ORDER BY id DESC LIMIT ?4",
-            params![factory, issue_key(issue)?, login, CHAT_MAX],
-        )
-    }
-
     /// Everyone's presses on `factory`'s `issue`, the newest [`CHAT_MAX`],
     /// oldest first: what was posted to the logbook from the page, which
-    /// every person's chat shows.
+    /// every person's page shows. The rows of the chat a ticket had before
+    /// 2.3 are not read.
     pub fn presses(&self, factory: &str, issue: u64) -> Result<Vec<ChatRow>, String> {
         self.chat_rows(
             "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
@@ -1104,6 +1149,63 @@ impl Store {
         .map_err(sqlerr)?;
         tx.commit().map_err(sqlerr)?;
         Ok(Some(seq))
+    }
+
+    /// Appends `line`, the message `text` of `sender` under `key`, and keeps
+    /// the key, both or neither, unless a message is there under that key.
+    /// `allowed` is asked for a new message alone. All of it is one write, so
+    /// of two at the same moment the later finds the earlier. The key goes
+    /// [`SENT_KEPT`] seconds after `now`.
+    pub fn append_sent(
+        &self,
+        factory: &str,
+        line: &Line,
+        (sender, key, text): (&str, &str, &str),
+        now: i64,
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<Sent, String> {
+        use sha2::Digest;
+        let json = serde_json::to_string(line).map_err(|e| format!("store: {e}"))?;
+        // Of the text as it was sent: a line may be kept otherwise.
+        let sum = sha2::Sha256::digest(text.as_bytes()).to_vec();
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        let there: Option<(Vec<u8>, i64)> = tx
+            .query_row(
+                "SELECT text_sum, seq FROM sent_keys
+                 WHERE factory = ?1 AND sender = ?2 AND key = ?3 AND at > ?4",
+                params![factory, sender, key, now - SENT_KEPT],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        match there {
+            Some((first, seq)) if first == sum => return Ok(Sent::Repeated(seq)),
+            Some(_) => return Ok(Sent::OtherText),
+            None if !allowed() => return Ok(Sent::NotAllowed),
+            None => {}
+        }
+        tx.execute(
+            "DELETE FROM sent_keys WHERE at <= ?1",
+            params![now - SENT_KEPT],
+        )
+        .map_err(sqlerr)?;
+        tx.execute(
+            "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+            params![factory, json],
+        )
+        .map_err(sqlerr)?;
+        let seq = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO sent_keys (factory, sender, key, text_sum, seq, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![factory, sender, key, sum, seq, now],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(Sent::Taken(seq))
     }
 
     /// Claims `key` as `login`'s Obeya comment key on `factory`'s `issue`
@@ -1444,6 +1546,80 @@ impl Keep for Store {
             )
             .map_err(sqlerr)?;
         Ok(())
+    }
+
+    fn leave_unanswered(
+        &self,
+        factory: &str,
+        at: i64,
+        note: &dyn Fn(&[Left]) -> Option<Line>,
+    ) -> Result<(), String> {
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlerr)?;
+        // A line that is no JSON is passed over: it must not keep the others
+        // from their mark.
+        let left = {
+            let mut q = tx
+                .prepare(
+                    "SELECT seq, COALESCE(json_extract(line, '$.from'), 'unnamed'),
+                            json_extract(line, '$.at')
+                     FROM lines AS l
+                     WHERE factory = ?1
+                     AND CASE WHEN json_valid(line)
+                         THEN json_extract(line, '$.kind') = 'sender' ELSE 0 END
+                     AND NOT EXISTS
+                         (SELECT 1 FROM answers WHERE factory = l.factory AND id = l.seq)
+                     AND NOT EXISTS
+                         (SELECT 1 FROM not_answered WHERE factory = l.factory AND id = l.seq)
+                     ORDER BY seq",
+                )
+                .map_err(sqlerr)?;
+            let rows = q
+                .query_map(params![factory], |r| {
+                    Ok(Left {
+                        id: r.get(0)?,
+                        sender: r.get(1)?,
+                        at: r.get(2)?,
+                    })
+                })
+                .map_err(sqlerr)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(sqlerr)?
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        for l in &left {
+            tx.execute(
+                "INSERT INTO not_answered (factory, id, at) VALUES (?1, ?2, ?3)",
+                params![factory, l.id, at],
+            )
+            .map_err(sqlerr)?;
+        }
+        if let Some(line) = note(&left) {
+            let line = serde_json::to_string(&line).map_err(|e| format!("store: {e}"))?;
+            tx.execute(
+                "INSERT INTO lines (factory, line) VALUES (?1, ?2)",
+                params![factory, line],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    fn unanswered(&self, factory: &str, limit: u32) -> Result<Vec<(Line, i64)>, String> {
+        let lines = self.select(
+            "SELECT seq, line FROM lines WHERE factory = ?1
+             ORDER BY seq DESC LIMIT ?2",
+            params![factory, limit],
+        )?;
+        let (Some((last, _)), Some((first, _))) = (lines.first(), lines.last()) else {
+            return Ok(Vec::new());
+        };
+        let marked = self.not_answered(factory, *first, *last)?;
+        let with_mark = |(seq, line)| Some((line, *marked.get(&seq)?));
+        Ok(lines.into_iter().filter_map(with_mark).collect())
     }
 
     fn recent(&self, factory: &str, limit: u32) -> Result<Vec<Line>, String> {

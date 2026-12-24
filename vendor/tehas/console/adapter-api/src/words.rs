@@ -8,14 +8,19 @@ use std::time::Instant;
 
 use tehas_ports::{Scope, Sent, Token};
 
+use crate::sockets::Port;
+
 /// What core sent with the port call in flight beside its token (spec
 /// 5.2, 5.4 and 10.4): the call's request id, the calling socket's scope,
-/// one word, and the addresses core resolved, by name. The gate puts it
-/// on each request of the call. The default is that nothing came.
+/// one word, the port the call asks, and the addresses core resolved, by
+/// name. The gate puts it on each request of the call, the scope and the
+/// port as the one bound they have ([`crate::stamp::bound`]). The default
+/// is that nothing came.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stamp {
     pub request: Option<[u8; 16]>,
     pub scope: Option<Scope>,
+    pub port: Option<Port>,
     pub resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
@@ -139,6 +144,12 @@ pub enum Cause {
     /// The App is installed and may not do what the call asks (`scope`,
     /// `permissions`, `code`).
     NotAllowed,
+    /// The upstream mints nothing for the scope word of a container's call:
+    /// it does not know the word yet ([`Cause::named_for`]).
+    ScopeNotServed,
+    /// As [`Cause::ScopeNotServed`], of a call another request of which the
+    /// upstream took: the call may have done part of its work.
+    ScopeCut,
     /// The upstream does not serve the request.
     NotServed,
     /// The upstream is busy.
@@ -185,12 +196,37 @@ impl Cause {
         })
     }
 
+    /// [`Cause::named`] for the port call `stamp` came with: the word
+    /// `scope` on a container's call is an upstream that does not know the
+    /// call's own scope word yet, which updating it mends and no grant of
+    /// the App does.
+    pub fn named_for(headers: &[(String, String)], stamp: &Stamp) -> Option<Cause> {
+        let cause = Cause::named(headers)?;
+        let container = stamp
+            .scope
+            .is_some_and(|scope| crate::stamp::of_container(scope, stamp.port));
+        let refused = container
+            && headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(UPSTREAM_ERROR))
+                .is_some_and(|(_, word)| word.trim().eq_ignore_ascii_case("scope"));
+        Some(if refused {
+            Cause::ScopeNotServed
+        } else {
+            cause
+        })
+    }
+
     /// Whether the cause is a refusal of the ask and no failure of the
-    /// way out: the App is not installed on the project, or may not do
-    /// this. A call that failed for one ends `Forbidden`, and asking
-    /// again changes nothing until a person acts.
+    /// way out: the App is not installed on the project, may not do
+    /// this, or the upstream does not know the scope word. A call that
+    /// failed for one ends `Forbidden`, and asking again changes nothing
+    /// until a person acts.
     pub fn refuses(self) -> bool {
-        matches!(self, Cause::NotInstalled | Cause::NotAllowed)
+        matches!(
+            self,
+            Cause::NotInstalled | Cause::NotAllowed | Cause::ScopeNotServed | Cause::ScopeCut
+        )
     }
 }
 
@@ -207,6 +243,8 @@ impl fmt::Display for Cause {
             Cause::Destination => "upstream refused the destination",
             Cause::NotInstalled => "the app is not installed on this project",
             Cause::NotAllowed => "the app is installed and may not do this",
+            Cause::ScopeNotServed => "the upstream does not serve this call yet",
+            Cause::ScopeCut => "the upstream served a part of this call alone",
             Cause::NotServed => "upstream does not serve it",
             Cause::Busy => "upstream busy",
             Cause::Supplier => "upstream could not reach the supplier",
@@ -258,7 +296,7 @@ pub trait Keys {
 
 #[cfg(test)]
 mod tests {
-    use super::{scope_of, scope_word};
+    use super::{scope_of, scope_word, Cause, Port, Stamp};
     use tehas_ports::Scope;
 
     /// Each word names one scope and reads back as the very scope it
@@ -286,5 +324,47 @@ mod tests {
         for word in ["", "nope", "READ", "read write"] {
             assert_eq!(scope_of(word), None, "{word:?} names no scope");
         }
+    }
+
+    /// An upstream's `scope` on a container's call says that it does not
+    /// know the call's word yet; on any other scope's, and for every other
+    /// word, the cause is what it was.
+    #[test]
+    fn a_containers_scope_refused_is_a_word_the_upstream_does_not_know() {
+        let header = |word: &str| vec![("Tehas-Upstream-Error".to_string(), word.to_string())];
+        let on = |word, scope, port| {
+            let stamp = Stamp {
+                scope,
+                port: Some(port),
+                ..Stamp::default()
+            };
+            Cause::named_for(&header(word), &stamp)
+        };
+        let named = |word, scope| on(word, scope, Port::CodeHost);
+        let not_served = Some(Cause::ScopeNotServed);
+        for scope in [Scope::Cycle, Scope::CycleMerge, Scope::Session] {
+            assert_eq!(named(" Scope ", Some(scope)), not_served, "{scope:?}");
+        }
+        for scope in [Scope::Full, Scope::Agent, Scope::Read, Scope::Files] {
+            assert_eq!(named("scope", Some(scope)), Some(Cause::NotAllowed));
+        }
+        assert_eq!(named("scope", None), Some(Cause::NotAllowed));
+        for port in [Port::Site, Port::Mint, Port::Credential] {
+            let got = on("scope", Some(Scope::Cycle), port);
+            assert_eq!(got, Some(Cause::NotAllowed), "{port:?}");
+        }
+        for word in ["permissions", "code", "absent", "busy", "not-served", "x"] {
+            assert_eq!(
+                named(word, Some(Scope::Cycle)),
+                Cause::named(&header(word)),
+                "{word}"
+            );
+        }
+        assert_eq!(Cause::named_for(&[], &Stamp::default()), None);
+        assert!(Cause::ScopeNotServed.refuses());
+        assert_eq!(
+            Cause::ScopeNotServed.to_string(),
+            "the upstream does not serve this call yet"
+        );
     }
 }

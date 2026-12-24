@@ -1728,6 +1728,20 @@ fn annex_apply<R: provision::create::Runner>(
         list_refused.iter().for_each(|p| log(p));
         return ExitCode::from(EX_CONFIG);
     }
+    // Those the settings no longer have, or have at another slot, come first,
+    // as one that is applied below may have the old slot of one. A load that
+    // refuses is said by the recipe's own load.
+    if let Ok(loaded) = provision::layout::load_settings(&l, repo)
+        && let Err(e) = service_containers::annex_gone(runner, &l, &loaded, &mut |line| log(line))
+    {
+        use service_containers::workshop::Stop;
+        let (Stop::Settings(why) | Stop::Failed(why)) = &e;
+        log(&format!("stopped: {why}"));
+        return ExitCode::from(match e {
+            Stop::Settings(_) => EX_CONFIG,
+            Stop::Failed(_) => EX_FAILED,
+        });
+    }
     for spec in specs {
         let code = annex_apply_one(runner, &spec, repo, secrets);
         if code != ExitCode::SUCCESS {
@@ -2401,13 +2415,12 @@ fn plugin_change(repo: &Path, order: &provision::PluginOrder) -> ExitCode {
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let ask = terminal.then_some(&mut asked as &mut dyn FnMut() -> bool);
     let system = provision::create::System;
-    let (why, code) = match change_plugin(&system, repo, order, ask, &mut |l| log(l)) {
+    let words = factory_api::kit_words();
+    let (why, code) = match change_plugin(&system, repo, order, &words, ask, &mut |l| log(l)) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(on)) => {
             log(&format!("plugin {}: changed in industry.toml", order.name));
-            after_a_change(&on, &factory_api::kit_words())
-                .iter()
-                .for_each(|l| log(l));
+            after_a_change(&on, &words).iter().for_each(|l| log(l));
             log("review it with git diff and open a pull request");
             return ExitCode::SUCCESS;
         }
@@ -3566,5 +3579,33 @@ mod tests {
             "an entry naming nothing embedded was refused: {said:#?}"
         );
         eprintln!("the run went on past the guard with {code:?}");
+    }
+
+    /// The container of an annex the settings no longer have is stopped
+    /// before the annexes of the run are applied, so one that fails, here for
+    /// want of its tokens, doesn't keep it running (#3224).
+    #[test]
+    fn an_annex_taken_out_is_stopped_though_another_ones_apply_fails() {
+        use provision::{MachineName, MachineState, Machines, Note, Presence, Target};
+        let root = testing::TestDir::new("industry-apply-gone");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &["roomy"]);
+        std::fs::create_dir_all(l.annex_containers()).unwrap();
+        std::fs::write(l.annex_containers().join("sample"), "").unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let sample = Target::of("sample").unwrap();
+        host.0.machine(&sample, Presence::Running);
+        let name = MachineName::new("sample").unwrap();
+        host.0.set_note(&name, Note::Annex, "sample").unwrap();
+        let code = annex_apply(&host, &[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_ne!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(host.0.state(&sample), Ok(Presence::Stopped), "{said:#?}");
     }
 }

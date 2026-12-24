@@ -11,7 +11,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,7 +23,7 @@ use tehas_ports::fake::{
     FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
 };
 use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
-use testing::{TestDir, free_port, write_exe};
+use testing::{Port, TestDir, write_exe};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
@@ -49,6 +48,19 @@ const GITHUB_WEB: &str = "http://github.test";
 /// these laws is only that a name is said and scrubbed, never its shape.
 const TOKEN: &str = "ghs_faketoken";
 const LOGIN: &str = "signed-in-person";
+/// The logins the code host gives for the codes `code-0`, `code-1` and on:
+/// a managed user's, and some that no page, path or command should carry.
+const ACCOUNTS: [&str; 9] = [
+    "person-1_acme",
+    "",
+    "person 1",
+    "person/1",
+    "..",
+    "-person",
+    "person\n1",
+    "person\u{1b}[2J",
+    "aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd",
+];
 /// The session token the row's credential host answers for the good
 /// code. It rides once, on the press call to the adapter host, and is in
 /// no file, page, log, URL or error.
@@ -93,9 +105,8 @@ fn fixtures() -> PathBuf {
 struct Setup {
     d: TestDir,
     repo: PathBuf,
-    /// The port in `[workshop] listen`. `serve` moves it to another when
-    /// something else took this one first.
-    port: AtomicU16,
+    /// The port in `[workshop] listen`.
+    port: Port,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
     /// The facts the boot reads of the code host, written in by the law.
@@ -130,13 +141,14 @@ fn setup(mcp_url: &str) -> Setup {
     // no test host has: the copy carries one that reads beside it.
     testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     with_a_server(&repo.join("industry.toml"));
-    let port = free_port();
+    let port = Port::hold();
     append(
         &repo.join("industry.toml"),
         &format!(
-            "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
+            "\n[workshop]\nlisten = \"{}\"\nfactories = [\"acme-web\"]\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\n"
+             url = \"http://industry.tehas\"\n",
+            port.at()
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -186,7 +198,7 @@ fn setup(mcp_url: &str) -> Setup {
     Setup {
         d,
         repo,
-        port: AtomicU16::new(port),
+        port,
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
@@ -548,14 +560,10 @@ impl Setup {
     }
 
     fn port(&self) -> u16 {
-        self.port.load(Ordering::SeqCst)
+        self.port.number()
     }
 
-    /// Starts serve and returns once it says it is listening, which it says
-    /// only after it bound the port: before then, whatever answers there is
-    /// another test's server. `free_port` gives a port that was free a moment
-    /// ago, and another test can bind it first, so when serve cannot listen
-    /// there it starts again on another one, as `free_port` asks.
+    /// Starts serve and returns once it says it is listening.
     async fn serve(&self, secrets: &Path) -> Served {
         self.serve_with(secrets, &[]).await
     }
@@ -570,42 +578,23 @@ impl Setup {
         .await
     }
 
-    /// `serve` by the command `made` gives, asked again for each port.
+    /// `serve` by the command `made` gives.
     async fn serve_by(&self, made: impl Fn() -> tokio::process::Command) -> Served {
-        let toml = self.repo.join("industry.toml");
-        for _ in 0..10 {
-            let mut child = made().spawn().unwrap();
-            let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-            let mut said = String::new();
-            let listening = tokio::time::timeout(Duration::from_secs(30), async {
-                while let Some(line) = lines.next_line().await.unwrap() {
-                    said.push_str(&line);
-                    said.push('\n');
-                    if line.starts_with("industry-workshop: listening on ") {
-                        return true;
-                    }
+        let mut child = made().spawn().unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut said = String::new();
+        let listening = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                said.push_str(&line);
+                said.push('\n');
+                if line.starts_with("industry-workshop: listening on ") {
+                    return true;
                 }
-                false
-            })
-            .await
-            .unwrap_or_else(|_| panic!("industry-workshop did not listen: {said}"));
-            if listening {
-                return Served { child, said, lines };
             }
-            assert!(
-                said.contains("Address already in use"),
-                "industry-workshop ended before it listened: {said}"
-            );
-            let _ = child.wait().await;
-            let (old, new) = (self.port(), free_port());
-            let text = std::fs::read_to_string(&toml).unwrap().replace(
-                &format!("listen = \"127.0.0.1:{old}\"\n"),
-                &format!("listen = \"127.0.0.1:{new}\"\n"),
-            );
-            std::fs::write(&toml, text).unwrap();
-            self.port.store(new, Ordering::SeqCst);
-        }
-        panic!("industry-workshop found no free port in ten tries");
+            false
+        });
+        assert_eq!(listening.await, Ok(true), "industry-workshop: {said}");
+        Served { child, said, lines }
     }
 
     /// Signs in once serve listens, and keeps the session cookie for `ask`.
@@ -1353,6 +1342,30 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     assert_eq!(cookie, None);
 }
 
+/// A managed user of an enterprise signs in, on the chat's site and on the
+/// landing site, and the pages name them by their whole login.
+#[tokio::test]
+async fn a_managed_user_signs_in_and_is_shown() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    for host in ["chat.tehas", "industry.tehas"] {
+        let (status, cookie) = s.sign_in_on(host, "code-0").await;
+        assert_eq!(status, 303, "{host}");
+        let cookie = cookie.expect("a session");
+        let (status, _, page) = s.request("GET", host, "/", Some(&cookie), None).await;
+        assert_eq!(status, 200, "{host}");
+        assert!(page.contains(ACCOUNTS[0]), "{host}: {page}");
+    }
+    for (n, login) in ACCOUNTS.iter().enumerate().skip(1) {
+        let (status, cookie) = s.sign_in(&format!("code-{n}")).await;
+        assert_eq!((status, cookie), (400, None), "{login:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
@@ -1652,14 +1665,17 @@ impl tehas_adapter_api::credential::CredentialHost for CredHost {
                     .lock()
                     .unwrap()
                     .push((code.clone(), args.back.clone().unwrap_or_default()));
-                if code != "good" {
+                let whose = code.strip_prefix("code-").and_then(|n| n.parse().ok());
+                let login = match whose.map(|n: usize| ACCOUNTS[n]) {
+                    Some(login) => login,
+                    None if code == "good" => LOGIN,
                     // A code this host never took: refused, as the real
                     // host refuses it before anything is answered.
-                    return Err(tehas_ports::Outcome::Forbidden);
-                }
+                    None => return Err(tehas_ports::Outcome::Forbidden),
+                };
                 let mut account = tehas_ports::Account::new(
                     tehas_ports::Realm::CodeHost,
-                    tehas_ports::Login::new(LOGIN),
+                    tehas_ports::Login::new(login),
                     tehas_ports::AccountKind::Person,
                 );
                 account.id = Some(tehas_ports::AccountId::new("7"));
@@ -1845,11 +1861,8 @@ async fn obeya_boot_door(
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     for (name, value) in [
         ("INDUSTRY_ANNEX_OBEYA_KEY", new),
@@ -1878,9 +1891,8 @@ async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
     append(
         &s.repo.join("industry.toml"),
         &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n{grants}\n\
-             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n{grants}\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         ),
     );
     write_mode(
@@ -2048,11 +2060,8 @@ async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     write_mode(
         &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
@@ -2473,12 +2482,9 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     let s = setup(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
-             listen = \"127.0.0.1:{}\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
+        "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"127.0.0.1:8493\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     let said_by_the_app = |n: u64, labels: Value, body: &str| {
         ports_fake::put(
@@ -2585,4 +2591,103 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     );
     assert_eq!(row(9)["asked"], true, "the millwright's question: {rows}");
     assert_eq!(logins, [bot.clone(), bot], "the next pi's logins: {said}");
+}
+
+/// One of a sender's calls: the status and the JSON.
+async fn sender_asks(s: &Setup, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "chat.tehas")
+        .header("authorization", "Bearer key-of-the-sender")
+        .body(Full::new(Bytes::from(
+            body.map(|b| b.to_string()).unwrap_or_default(),
+        )))
+        .unwrap();
+    let resp = tx.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// The state of the sender's message `id` once it is no longer `waiting`.
+async fn settled(s: &Setup, id: i64) -> Value {
+    let path = format!("/api/acme-web/messages/{id}");
+    for _ in 0..600 {
+        let (status, got) = sender_asks(s, "GET", &path, None).await;
+        assert_eq!(status, 200, "{got}");
+        if got["state"] != "waiting" {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("message {id} waits still");
+}
+
+/// The workshop is killed in the middle of a sender's turn and started again
+/// (#3367): the turn, which may have done a part of its work, is not begun
+/// again, neither by the start nor by the same post under its key, and the
+/// sender reads that no answer comes. What was answered before stays, and a
+/// message posted now is answered.
+#[tokio::test]
+async fn a_turn_cut_by_a_restart_is_not_begun_again() {
+    const PART: &str = "wait-for-go with the second part";
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    append(
+        &s.repo.join("industry.toml"),
+        "\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n",
+    );
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(
+        &secrets.join("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION"),
+        "key-of-the-sender",
+        0o600,
+    );
+    let post = |key: &str, text: &str| {
+        let body = json!({"key": key, "message": text});
+        sender_asks(&s, "POST", "/api/acme-web/messages", Some(body))
+    };
+    let log = |name: &str| std::fs::read_to_string(s.d.path().join("log").join(name));
+
+    let mut served = s.serve(&secrets).await;
+    let first = post("k-1", "hello").await.1["id"].as_i64().unwrap();
+    let answered = json!({"state": "answered", "answer": REPLY});
+    assert_eq!(settled(&s, first).await, answered);
+    let cut = post("k-2", PART).await.1["id"].as_i64().unwrap();
+    for _ in 0..600 {
+        if log("records-1").unwrap_or_default().contains(PART) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log("records-1").unwrap().contains(PART), "no turn began");
+    // The turn goes on only once the workshop is gone. Its log is not read
+    // to the end: the fake pi, which holds it open too, waits for `go`.
+    served.child.kill().await.unwrap();
+    std::fs::write(s.d.path().join("log/go"), "").unwrap();
+
+    let _served = s.serve(&secrets).await;
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+    assert_eq!(settled(&s, first).await, answered);
+    let again = post("k-2", PART).await;
+    assert_eq!(again, (202, json!({"id": cut, "repeated": true})));
+    let new = post("k-3", "reply-quiet").await.1["id"].as_i64().unwrap();
+    assert_eq!(settled(&s, new).await["state"], "answered");
+    assert_eq!(settled(&s, cut).await["state"], "not-answered");
+
+    // The new pi has the message once, quoted among what was said, with the
+    // word that it is not to be taken up again.
+    let read = log("records-2").unwrap();
+    assert_eq!(read.matches(PART).count(), 1, "{read}");
+    let (before, after) = read.split_once(PART).unwrap();
+    assert!(before.contains("Where you left off"), "{read}");
+    let word = "\\n[The workshop started again before this message was answered";
+    assert!(after.starts_with(word), "{read}");
 }

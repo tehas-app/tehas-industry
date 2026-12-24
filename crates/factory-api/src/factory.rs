@@ -1060,10 +1060,7 @@ impl AnswerAsk {
     /// that is not a GitHub account name. tehas trusts `--by` as the host's
     /// caller, so the caller names the person it acts for.
     pub fn new(issue: u64, choice: Choice, by: &str) -> Option<AnswerAsk> {
-        let login = (1..=LOGIN_MAX).contains(&by.len())
-            && !by.starts_with('-')
-            && by.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if !login || !(1..=crate::ISSUE_MAX).contains(&issue) {
+        if !crate::session::login_ok(by) || !(1..=crate::ISSUE_MAX).contains(&issue) {
             return None;
         }
         Some(AnswerAsk {

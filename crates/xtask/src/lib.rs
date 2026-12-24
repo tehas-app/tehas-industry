@@ -212,9 +212,9 @@ pub const ADAPTER_API: &str = "console/adapter-api/";
 
 /// Where tehas's reader of a plugin's manifest is, in tehas's source and in
 /// [`VENDOR`], beside [`PORTS`] and below `api/`, where its relative paths
-/// find the ports crate and `api/plugins-hosts`. Industry builds it as a path
-/// crate, so what a plugin asks for is read by the factory's own rules and
-/// said in its own words (tehas-app/tehas-factory#5829).
+/// find the ports crate and `api/plugins-hosts`. It is taken so that industry
+/// can build it as a path crate and read what a plugin asks for by the
+/// factory's own rules, in its own words (tehas-app/tehas-factory#5829).
 pub const PLUGIN_MANIFEST: &str = "console/plugin-manifest/";
 
 /// Where tehas's update module is, in tehas's source and in [`VENDOR`]:
@@ -242,9 +242,10 @@ pub fn from_source(path: &str) -> bool {
 }
 
 /// The source's files have tehas's ports crate, the adapter's api crate and
-/// the reader of a plugin's manifest, each with its manifest and its lib, the update module's `release.rs`
-/// that the same-tag law reads, and tehas's [`LEGAL`] files: a later tag
-/// that moves one of them fails the pull by these words, not a law far away.
+/// the reader of a plugin's manifest, each with its manifest and its lib, the
+/// update module's `release.rs` that the same-tag law reads, and tehas's
+/// [`LEGAL`] files: a later tag that moves one of them fails the pull by these
+/// words, not a law far away.
 fn check_source(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
     for dir in [PORTS, ADAPTER_API, PLUGIN_MANIFEST] {
         for want in ["Cargo.toml", "src/lib.rs"] {
@@ -1694,8 +1695,8 @@ mod tests {
         );
     }
 
-    /// Industry builds the manifest reader, so a source that has no lib of it
-    /// stops the pull by that name, not a build far away.
+    /// The manifest reader is taken to be built, so a source that has no lib of
+    /// it stops the pull by that name, not a build far away.
     #[test]
     fn a_tag_source_with_no_manifest_reader_is_refused() {
         for gone in ["Cargo.toml", "src/lib.rs"] {

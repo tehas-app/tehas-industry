@@ -1153,16 +1153,17 @@ fn member_kind(kind: u8) -> String {
     }
 }
 
-/// An annex's tarball of `program` for a tag and an architecture: what
-/// industry downloads for `industry annex apply` (#2527 A2). The program's
-/// name is the registry's, so no annex is named here.
-pub fn annex_tarball(program: &str, tag: &str, arch: &str) -> String {
-    format!("{program}-{tag}-linux-{arch}.tar.gz")
+/// An annex's tarball for a tag and an architecture, `named` for its
+/// repository, or for its program in the older form: what industry downloads
+/// for `industry annex apply` (#2527 A2). The word is the registry's, so no
+/// annex is named here.
+pub fn annex_tarball(named: &str, tag: &str, arch: &str) -> String {
+    format!("{named}-{tag}-linux-{arch}.tar.gz")
 }
 
 /// An annex's tarball, its hash and its signature.
-pub fn annex_files(program: &str, tag: &str, arch: &str) -> [String; 3] {
-    let t = annex_tarball(program, tag, arch);
+pub fn annex_files(named: &str, tag: &str, arch: &str) -> [String; 3] {
+    let t = annex_tarball(named, tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
@@ -1170,8 +1171,8 @@ pub fn annex_files(program: &str, tag: &str, arch: &str) -> [String; 3] {
 /// versions the release needs and serves, one file per tag, not per
 /// architecture, signed with the annex's key like the tarball
 /// (docs/specs/2026-12-01-ui-layer.md, section 11.4).
-pub fn annex_requires(program: &str, tag: &str) -> [String; 2] {
-    let r = format!("{program}-{tag}-requires.json");
+pub fn annex_requires(named: &str, tag: &str) -> [String; 2] {
+    let r = format!("{named}-{tag}-requires.json");
     [r.clone(), format!("{r}.minisig")]
 }
 
@@ -1216,8 +1217,9 @@ pub fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
 /// `data` is `product`'s release `file` of `tag`, signed with `key`, its
 /// trusted comment `<product> <tag> <file>`: the signature is good and names
 /// that file of that tag, so a signed file of another release or another
-/// product is refused. An annex's recipe gives `product` its program name,
-/// the word its release workflow signs with (tehas-app/tehas-industry#2527).
+/// product is refused. An annex's recipe gives `product` the word the form of
+/// its release is named for: the repository's name, or in the older form,
+/// which Obeya's alone may have, the program's (tehas-app/tehas-industry#2933).
 pub fn verify_signed(
     key: &str,
     data: &[u8],

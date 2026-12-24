@@ -15,6 +15,7 @@
 //! from a copy of the reader's own, as root's loads read them
 //! (`provision::layout::load_settings`).
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -554,12 +555,21 @@ pub fn plugin_off(
 
 /// The settings as a command shows them to a person, and the text of
 /// `industry.toml` they were read from, for a change that is written after a
-/// yes ([`plugin_put`]).
-pub fn look(repo: &Path) -> Result<(crate::Settings, String), String> {
-    let (folder, name) = checkout::folder(repo, crate::INDUSTRY_FILE)?;
-    let (text, _) = folder.read(&name)?;
+/// yes ([`plugin_put`]). With them the text of each factory's `instance.env`,
+/// by the factory's name.
+pub fn look(repo: &Path) -> Result<(crate::Settings, String, BTreeMap<String, String>), String> {
+    let read = |file: &str| {
+        let (folder, name) = checkout::folder(repo, file)?;
+        Ok::<_, String>(folder.read(&name)?.0)
+    };
     // Read before the load, so a change in between is one the write sees.
-    Ok((load_before(repo)?, text))
+    let text = read(crate::INDUSTRY_FILE)?;
+    let settings = load_before(repo)?;
+    let mut envs = BTreeMap::new();
+    for f in settings.factories.keys() {
+        envs.insert(f.clone(), read(&format!("factories/{f}/instance.env"))?);
+    }
+    Ok((settings, text, envs))
 }
 
 /// Err unless a [`crate::Plugin`] may have the version and a `new` one the

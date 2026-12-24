@@ -177,6 +177,14 @@ impl Layout {
         self.at("etc/industry/init.toml")
     }
 
+    /// One empty file for each annex the settings registered whose container
+    /// is launched on this host, by its name. It is there from before the
+    /// launch until the annex is taken out and its container is stopped.
+    /// Root's: outside the industry user's home, who could take one away.
+    pub fn annex_containers(&self) -> PathBuf {
+        self.at("var/lib/industry-annexes")
+    }
+
     /// There while the secrets hold what the running gateway has not read,
     /// or `deploy/install` put a newer program in its place.
     pub fn gateway_stale(&self) -> PathBuf {

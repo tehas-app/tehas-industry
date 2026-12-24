@@ -1113,7 +1113,7 @@ fn a_factory_joins_the_list_as_it_is_written() {
 #[test]
 fn a_plugin_is_not_written_over_a_change_made_meanwhile() {
     let r = with_plugins();
-    let (_, shown) = look(&r.repo()).unwrap();
+    let (_, shown, _) = look(&r.repo()).unwrap();
     let theirs = r.read("repo/industry.toml") + "# one more line\n";
     r.write("repo/industry.toml", &theirs);
     let want = settings::Plugin {

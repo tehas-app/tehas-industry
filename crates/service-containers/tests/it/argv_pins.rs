@@ -278,6 +278,8 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
                 text: "[Service]\n".to_owned(),
             },
         ],
+        program: None,
+        user_missing: false,
         url: Some("http://industry.lan"),
         start_settings: Vec::new(),
     };

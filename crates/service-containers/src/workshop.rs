@@ -35,6 +35,8 @@
 //! opens no socket of the workshop's projects (DS2 3.6). What pi needs that
 //! holds a secret, the factory's MCP key, it is given a copy of its own.
 
+mod program;
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
@@ -45,6 +47,10 @@ use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
+pub use program::{
+    PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, USERS_APART_SH, program_down_command,
+    program_down_sh, program_is_out_sh, program_out, program_units, workshop_is_down,
+};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
 use provision::{
@@ -309,6 +315,17 @@ fn container_skills() -> String {
 }
 /// The programs pushed in from the host.
 pub const PROGRAMS: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
+/// The step after which a run, whole or cut, finds nothing applied.
+fn forget_applied() -> Built<Step> {
+    exec(
+        "forget what was applied before",
+        &["rm", "-f", "--", APPLIED],
+    )
+}
+/// [`PROGRAMS`], and the Interface's where it has the people's address.
+fn programs(c: &WorkshopMachine<'_>) -> impl Iterator<Item = &'static str> {
+    PROGRAMS.into_iter().chain(c.program.map(|_| PROGRAM))
+}
 /// Whether `bun` meets what pi-rukas's `extension/package.json` asks of bun
 /// in its `engines`. Only `>=x.y.z` is read; anything else is not guessed
 /// at. `rukas` names the pi-rukas taken, for the message.
@@ -409,6 +426,13 @@ pub struct WorkshopMachine<'a> {
     pub sudoers: PathBuf,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
+    /// The port the Interface's program answers people on, where it has their
+    /// address ([`ServedBy::Program`]).
+    pub program: Option<u16>,
+    /// Whether a user the sockets go by is missing: what was applied before is
+    /// forgotten before one is made again, since the workshop knows its uid
+    /// only from a start after that.
+    pub user_missing: bool,
     /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
@@ -563,6 +587,9 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         kind: Kind::Service,
     };
     let mut steps = machine::isolated_steps(ON, spec)?;
+    if c.user_missing {
+        steps.push(forget_applied()?);
+    }
     steps.extend([
         unless(
             exec(
@@ -633,6 +660,9 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         machine::dir_of(ON, USER, AGENT_USER, HANDOVER_DIR, "2750")?,
         dir_of("root", AGENT_DROPIN_DIR, "0755")?,
     ]);
+    if c.program.is_some() {
+        steps.extend(program::user_steps()?);
+    }
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
         steps.push(dir(&format!("{HOME}/{d}"), "0700")?);
     }
@@ -1166,10 +1196,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
     // earlier. An earlier one, from 2.1.0 on, takes what stands at the second
     // place away before its first file: the run of this release after it,
     // whole or cut, finds nothing applied either.
-    steps.push(exec(
-        "forget what was applied before",
-        &["rm", "-f", "--", APPLIED],
-    )?);
+    steps.push(forget_applied()?);
     steps.push(user_rm(
         "forget what an earlier release applied",
         "-f",
@@ -1201,7 +1228,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         )?);
     }
     steps.push(patrol_left_on_host(c.bin));
-    for p in PROGRAMS {
+    for p in programs(c) {
         steps.push(machine::install(ON, c.bin, p, p)?);
     }
     // The adapter hosts' own program, from the host's pinned folder, which
@@ -1470,6 +1497,11 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             "start the workshop at boot",
             &systemd_argv("enable", &[], "industry-workshop.service"),
         )?,
+    ]);
+    if c.program.is_some() {
+        steps.push(program::before_the_restart()?);
+    }
+    steps.extend([
         // Restarted, not only started: a new program or secret is read
         // when serve starts. The sessions resume from the state.
         exec(
@@ -1492,6 +1524,10 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         )?,
     ]);
     steps.extend(hosts);
+    // Before the mark: a run whose program never answered is not applied.
+    if let Some(port) = c.program {
+        steps.push(program::answers(port)?);
+    }
     if f.at_hosts {
         steps.push(put(&Put {
             path: APPLIED.to_owned(),
@@ -1759,7 +1795,7 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
             p.text.as_bytes(),
         );
     }
-    for p in PROGRAMS {
+    for p in programs(c) {
         let path = c.bin.join(p);
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         part(p, &bytes);
@@ -2293,6 +2329,64 @@ pub fn create<R: Runner>(
     skills: Skills<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let host = FromHost {
+        l,
+        loaded,
+        repo,
+        secrets,
+        skills,
+    };
+    create_served_by(SERVED_BY, r, &host, say)
+}
+
+/// What the host gives [`create`]: its layout, the settings as read and
+/// their checkout, the folder of industry's secrets, and the skills.
+pub struct FromHost<'a> {
+    pub l: &'a Layout,
+    pub loaded: &'a provision::layout::Loaded,
+    pub repo: &'a Path,
+    pub secrets: &'a Path,
+    pub skills: Skills<'a>,
+}
+
+/// [`create`], where `served_by` has the people's address. Where the run took
+/// the program away and ends with the workshop stopped, its error says that.
+pub fn create_served_by<R: Runner>(
+    served_by: ServedBy,
+    r: &R,
+    host: &FromHost<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let mut taken = false;
+    create_all(served_by, r, host, &mut taken, say).map_err(|stop| {
+        if !(taken && workshop_is_down(r)) {
+            return stop;
+        }
+        let stopped =
+            "the workshop is stopped until a run of industry workshop create goes through";
+        match stop {
+            Stop::Settings(e) => Stop::Settings(format!("{e}\n{stopped}")),
+            Stop::Failed(e) => Stop::Failed(format!("{e}\n{stopped}")),
+        }
+    })
+}
+
+/// The run of [`create_served_by`]. `taken` is set where it takes the program
+/// away, which stops the workshop.
+fn create_all<R: Runner>(
+    served_by: ServedBy,
+    r: &R,
+    host: &FromHost<'_>,
+    taken: &mut bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let FromHost {
+        l,
+        loaded,
+        repo,
+        secrets,
+        skills,
+    } = *host;
     let Skills {
         dir: skills,
         installed,
@@ -2335,7 +2429,8 @@ pub fn create<R: Runner>(
             .map_err(Stop::Settings)?;
 
     let bin = l.bin();
-    for p in PROGRAMS {
+    let on = served_by == ServedBy::Program;
+    for p in PROGRAMS.into_iter().chain(on.then_some(PROGRAM)) {
         if !bin.join(p).is_file() {
             return Err(Stop::Failed(format!(
                 "{}: missing; the workshop's container runs it. {SHIPPED}",
@@ -2402,6 +2497,8 @@ pub fn create<R: Runner>(
             &settings_dir,
             &chat.factories,
         ),
+        program: on.then_some(chat.listen.port()),
+        user_missing: false,
         url: chat.url.as_deref(),
         start_settings: settings::workshop_files(
             loaded.dir(),
@@ -2420,7 +2517,14 @@ pub fn create<R: Runner>(
         mode: "0644",
         text,
     }));
+    if on {
+        c.puts.extend(program::puts());
+    }
+    if !on {
+        program::clear(r, taken, say)?;
+    }
     names_again(r, l, loaded, say)?;
+    c.user_missing = on && !program::users_there(r);
     run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
     let industry = c.start_settings.first().ok_or_else(|| {
         Stop::Settings(format!(
@@ -2450,6 +2554,10 @@ pub fn create<R: Runner>(
     let digest = digest(&c).map_err(Stop::Failed)?;
     if applied.as_deref() == Some(digest.as_str()) && sign_in_in_secrets(r)? {
         say("workshop's secrets hold a sign-in file that belongs in root's folder");
+        applied = None;
+    }
+    if c.user_missing {
+        say("a user the workshop's sockets go by was not there: the workshop is started again");
         applied = None;
     }
     if checkout.moved {
