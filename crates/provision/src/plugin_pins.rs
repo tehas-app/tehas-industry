@@ -63,15 +63,25 @@ pub fn refused<R: Runner + ?Sized>(
 
 /// Holds the entries that are on for factory `f` to their versions, before
 /// a push of `words` touches anything. The settings are given with their
-/// folder, as to [`refused`]. Err names each entry that may not go.
+/// folder, as to [`refused`]. `releases` are those of tehas that load what is
+/// pushed: the one the factory runs, where its own update reads it, and the
+/// one it is to run. Err names each entry or
+/// line that may not go.
 pub(crate) fn hold<R: Runner + ?Sized>(
     r: &R,
     (s, at): (&settings::Settings, &Path),
     f: &settings::Factory,
     words: &[&str],
+    releases: &[&str],
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    if !words.contains(&factory_api::PLUGIN_FLEET) {
+    // The release first: one that is too old wants no switch either.
+    let fleet = words.contains(&factory_api::PLUGIN_FLEET);
+    let on = if fleet { on_for(s, f) } else { Vec::new() };
+    for release in releases {
+        refuse_before_plugins(f, &on, release)?;
+    }
+    if !fleet {
         return Ok(());
     }
     takes_plugins(s, f)?;
@@ -114,6 +124,67 @@ pub fn unset(domain: Option<&str>, env: &str, grants: &str) -> Vec<&'static str>
     lacks
 }
 
+/// The first tehas release whose settings load with [`SWITCH`] on.
+const SWITCH_SINCE: &str = "v2.1.0-beta.5";
+
+/// The names of the plugins that `s` has on for factory `f`.
+fn on_for<'a>(s: &'a settings::Settings, f: &settings::Factory) -> Vec<&'a str> {
+    s.plugins
+        .iter()
+        .filter(|p| p.factories.contains(&f.name))
+        .map(|p| p.name.as_str())
+        .collect()
+}
+
+/// Refuses factory `f` where tehas `release` reads what is pushed to it and
+/// comes before [`SWITCH_SINCE`], with a line for plugins in its own
+/// `instance.env`, or with plugins `on` for it that a push would write there:
+/// such a line can stop every command of that release. Which names do so
+/// differs between those releases, so every name that starts as the switch
+/// does is taken. A tag that is no release, such as a branch of a checkout, is
+/// its owner's to place.
+fn refuse_before_plugins(f: &settings::Factory, on: &[&str], release: &str) -> Result<(), String> {
+    if !crate::create::before(release, SWITCH_SINCE) {
+        return Ok(());
+    }
+    let file = f.dir.join("instance.env");
+    let env = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut lines: Vec<String> = settings::env_assignments(&env)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with(SWITCH))
+        .filter(|name| {
+            let value = settings::env_value(&env, name).unwrap_or_default();
+            !value.is_empty() && !(name == SWITCH && matches!(value.as_str(), "off" | "0"))
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    if lines.is_empty() && on.is_empty() {
+        return Ok(());
+    }
+    let mut first = Vec::new();
+    if !on.is_empty() {
+        first.push(format!(
+            "take the plugins off for it in industry.toml: {}",
+            on.join(", ")
+        ));
+    }
+    if !lines.is_empty() {
+        first.push(format!(
+            "take these lines out of {}: {}",
+            file.display(),
+            lines.join(", ")
+        ));
+    }
+    Err(format!(
+        "{}: tehas {release} runs no plugins, and a line for them can stop every command of it. \
+         First {}. Put them back once the factory runs tehas 2.1 or later",
+        f.name,
+        first.join(", and ")
+    ))
+}
+
 /// Whether factory `f` can run what the settings `s` have on for it, by its
 /// own `instance.env`. With its switch off every push would end badly for it,
 /// and without what a view needs the factory serves none, and may refuse every
@@ -126,12 +197,11 @@ fn takes_plugins(s: &settings::Settings, f: &settings::Factory) -> Result<(), St
     let file = f.dir.join("instance.env");
     let env = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     if switch(&env) != Some(true) {
-        let on: Vec<&str> = on().map(|p| p.name.as_str()).collect();
         return Err(format!(
             "industry.toml has plugins on for factory {}: {}. The factory runs none until its \
              own settings say {SWITCH}=on: put that line into {}",
             f.name,
-            on.join(", "),
+            on_for(s, f).join(", "),
             file.display()
         ));
     }

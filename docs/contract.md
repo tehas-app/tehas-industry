@@ -898,8 +898,14 @@ generator's `NOT_PUBLIC` as building.
   `~/.config/tehas/env`: put that file right there. A factory that has no
   `instance.env` was never set up, and runs none, as does one whose release has
   no `tehas plugin`. A factory with no plugin on for it in the settings is
-  stopped by none of this. One on a release before 2.1 is moved to 2.1 or later
-  before a plugin is turned on for it: 2.0 refuses the line below. A factory
+  stopped by none of the above. A tehas release before v2.1.0-beta.5 runs no
+  plugins, and a line for them in `instance.env` can stop every command of it.
+  So a create or an upgrade to such a release, and an upgrade from one unless it
+  is from a checkout, is refused (78) before its drain where the factory's own
+  `instance.env` sets `TEHAS_PLUGIN` to another value than `off` or `0`, or gives
+  a value to any other name that starts so, or where a push would write a
+  plugin's lines there. Take those lines out, and the plugins off, move the
+  factory to 2.1 or later, then put them back. A factory
   runs plugins only where its own `instance.env` sets `TEHAS_PLUGIN=on`: with a
   plugin on for it and that line missing, a create or an upgrade is refused
   (78) before its drain. So it is where a plugin has a view or an action and

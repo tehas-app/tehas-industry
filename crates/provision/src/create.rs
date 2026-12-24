@@ -5427,6 +5427,12 @@ pub fn at_or_past(release: &str, since: &str) -> bool {
     }
 }
 
+/// Whether tehas `release` comes before `since`, as [`at_or_past`] reads the
+/// two: a tag that parses as no release answers false here too.
+pub(crate) fn before(release: &str, since: &str) -> bool {
+    queue::milestone::Tag::parse(release).is_some() && !at_or_past(release, since)
+}
+
 /// The first tehas release that reaches its site through the adapter host
 /// alone: the built-in client left its tree with this tag. The eight alphas
 /// before it carry that client still and work without the host.
