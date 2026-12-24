@@ -24,7 +24,7 @@ use interface_model::hello::{Hello, OriginSite};
 use interface_model::{Known as KnownModel, LineRows, activity, reading, status, usage};
 use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
-use testing::{TestDir, free_port};
+use testing::{Port, TestDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
@@ -114,6 +114,7 @@ pub(crate) struct Workshop {
     pub(crate) socket: PathBuf,
     /// What `hello` names as the people's address: free, for the program.
     listen: SocketAddr,
+    _port: Port,
     /// What the agents of the factories heard.
     pub(crate) agent: Arc<Double>,
     /// The people a handle on the socket names, beside those the workshop
@@ -158,7 +159,8 @@ impl Workshop {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(Arc::clone(&app).serve(listener));
         let socket = dir.path().join("ui.sock");
-        let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
+        let port = Port::hold();
+        let listen = port.at();
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let (named, signed_in) = (Arc::clone(&people), app.people());
         if let Some(uid) = uid {
@@ -180,6 +182,7 @@ impl Workshop {
             addr,
             socket,
             listen,
+            _port: port,
             agent,
             people,
             person: None,

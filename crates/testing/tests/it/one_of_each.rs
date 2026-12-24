@@ -1,4 +1,4 @@
-//! The crates' tests use this crate's scratch directory, free port and fake
+//! The crates' tests use this crate's scratch directory, held port and fake
 //! servers, not private copies of them: a copy drifts, and the last one that
 //! forgot to remove its directory filled a runner's `/tmp`.
 
@@ -94,7 +94,7 @@ fn no_test_declares_its_own_free_port() {
         })
         .map(|(path, _)| path.display().to_string())
         .collect();
-    assert!(copies.is_empty(), "use testing::free_port: {copies:?}");
+    assert!(copies.is_empty(), "use testing::Port: {copies:?}");
 }
 
 /// A line that pulls in a test file of another crate, the way the fakes were

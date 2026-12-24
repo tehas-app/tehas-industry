@@ -3,9 +3,10 @@
 //! dependency in it again.
 
 mod fake_host;
-mod free_port;
 mod node;
 mod one_of_each;
+#[cfg(feature = "fakes")]
+mod port;
 mod test_dir;
 mod workspace_members;
 mod write_exe;
