@@ -4,9 +4,10 @@
 //! the gateway, the pages and the wizard read the entry from. The list,
 //! the adapter pin and the vendored world beside this crate say together
 //! which plugin carries the adapter and what it may ask of its origin:
-//! one entry, whose policy is the vendored world's and whose component
-//! is the pin's bytes, holding the label a person sees, the docs a page
-//! links, the origins a request may cross, and the reach that fences it.
+//! one entry, whose policy is of the vendored world's major and no newer
+//! than that world, and whose component is the pin's bytes, holding the
+//! label a person sees, the docs a page links, the origins a request may
+//! cross, and the reach that fences it.
 //! Nothing else is believed: an entry that is not that one is a foreign
 //! plugin, and a list with two candidates or none is held with a reason
 //! that names the plugin, never repaired.
@@ -106,9 +107,10 @@ pub const SHIPPED_WORLD: &str = include_str!("../../../vendor/tehas/api/adapter/
 
 /// The adapter of the release, from the three texts beside this crate:
 /// `list` a vetted plugin list, `pin` an adapter pin, and `world` the
-/// vendored world's WIT, whose package line is the world a candidate's
-/// policy must equal whole. A list that is not the one it writes, a world
-/// that names no adapter package, a pin without its component line, a
+/// vendored world's WIT, whose package line is the newest world a candidate's
+/// policy may name: the same major, and no newer than that line. A list that
+/// is not the one it writes, a world that names no adapter package, a pin
+/// without its component line, a
 /// candidate whose bytes are not the pin's, two candidates or none, two
 /// origins under one id or on one host, and an entry without its label,
 /// origins, reach or operations, or with a label that holds markup or a
@@ -127,17 +129,21 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     let component = pin_component(pin)?;
     let mut found: Vec<(&str, &VettedEntry)> = Vec::new();
     for listed in &read.entries {
-        if listed.entry.policy == named {
+        if serves(&listed.entry.policy, &named) {
             found.push((listed.plugin.as_str(), &listed.entry));
         }
     }
     let (name, entry) = match found.as_slice() {
-        [] => return Err(format!("the vetted list carries no entry of {named}")),
+        [] => {
+            return Err(format!(
+                "the vetted list carries no entry that serves {named}"
+            ));
+        }
         [only] => *only,
         many => {
             let names: Vec<&str> = many.iter().map(|(plugin, _)| *plugin).collect();
             return Err(format!(
-                "the vetted list carries {} entries of {named}: {}",
+                "the vetted list carries {} entries that serve {named}: {}",
                 names.len(),
                 names.join(", ")
             ));
@@ -272,10 +278,36 @@ pub fn adapter(list: &str, pin: &str, world: &str) -> Result<Adapter, String> {
     })
 }
 
-/// The world the vendored WIT speaks: its package line, which a
-/// candidate's policy must equal whole. A WIT of no package line, or of
-/// two, is refused: the vendored caller and the pinned program speak one
-/// world, so the line can be no guess.
+/// Whether an adapter whose policy is `policy` serves the world `named`, both
+/// `<package>@<major>.<minor>.<patch>`: the same package and major, and a
+/// version no newer than the world's. A minor only adds, so an adapter of an
+/// older one may still serve; one of a newer one may need what this world lacks.
+/// Which versions load is the adapter host's to say, and this reader does not
+/// know its list. A version of another shape serves nothing.
+fn serves(policy: &str, named: &str) -> bool {
+    let (Some((package, has)), Some((world, wants))) = (version(policy), version(named)) else {
+        return false;
+    };
+    package == world && has[0] == wants[0] && has <= wants
+}
+
+/// The package and the three numbers of `<package>@<major>.<minor>.<patch>`,
+/// each number written the one way it can be.
+fn version(word: &str) -> Option<(&str, [u64; 3])> {
+    let (package, rest) = word.split_once('@')?;
+    let mut parts = rest.split('.');
+    let mut whole = || {
+        let part = parts.next()?;
+        let n = part.parse::<u64>().ok()?;
+        (n.to_string() == part).then_some(n)
+    };
+    let three = [whole()?, whole()?, whole()?];
+    parts.next().is_none().then_some((package, three))
+}
+
+/// The world the vendored WIT speaks: its package line. A WIT of no package
+/// line, or of two, is refused: every policy is measured against that line, so
+/// it can be no guess.
 fn world_name(world: &str) -> Result<String, String> {
     let lines: Vec<&str> = world
         .lines()
@@ -635,6 +667,68 @@ mod tests {
         let one = list(&[entry("fixture", "tehas:adapter@2.0.0", HASH, &full())]);
         let why = adapter(&one, &pin(HASH), WORLD).expect_err("another world is held");
         assert!(why.contains("no entry"), "{why}");
+    }
+
+    /// The adapter's policy at `version`, and the world whose line names it.
+    fn policy(version: &str) -> String {
+        ADAPTER_3.replace("3.0.0", version)
+    }
+    fn world(version: &str) -> String {
+        WORLD.replace("3.0.0", version)
+    }
+
+    /// The factory's world grows by a minor while the pinned adapter stays
+    /// the one built before it: that one is still the adapter.
+    #[test]
+    fn an_entry_of_an_older_minor_of_the_world_is_the_adapter() {
+        let newer = &world("3.1.0");
+        for policy in ["3.0.0", "3.0.7", "3.1.0"].map(policy) {
+            let one = list(&[entry("fixture", &policy, HASH, &full())]);
+            assert!(adapter(&one, &pin(HASH), newer).is_ok(), "{policy}");
+        }
+        // The numbers are compared as numbers.
+        let ten = &world("3.10.0");
+        let one = list(&[entry("fixture", &policy("3.9.0"), HASH, &full())]);
+        assert!(adapter(&one, &pin(HASH), ten).is_ok());
+        // Its component is the pin's all the same.
+        let foreign = list(&[entry("fixture", ADAPTER_3, &"e".repeat(64), &full())]);
+        let why = adapter(&foreign, &pin(HASH), newer).expect_err("foreign bytes are held");
+        assert!(why.contains("not the pinned bytes"), "{why}");
+        // Two that serve it are still one too many.
+        let two = list(&[
+            entry("fixture", ADAPTER_3, HASH, &full()),
+            entry("other", &policy("3.1.0"), HASH, &full()),
+        ]);
+        let why = adapter(&two, &pin(HASH), newer).expect_err("two are held");
+        assert!(why.contains("2 entries"), "{why}");
+    }
+
+    /// A newer world than the vendored one, another major, another package
+    /// and a version that is not three plain numbers are each no adapter.
+    #[test]
+    fn an_entry_the_world_does_not_cover_is_no_adapter() {
+        let newer = &world("3.1.0");
+        for policy in [
+            policy("3.1.1"),
+            policy("3.2.0"),
+            policy("2.9.9"),
+            policy("4.0.0"),
+            PLUGIN_1.replace("1.0.0", "3.0.0"),
+            policy("3.0"),
+            policy("3.0.0.0"),
+            policy("3.0.0-rc.1"),
+            policy("3.0.0+build"),
+            policy("3.00.0"),
+            policy("+3.0.0"),
+            policy("3.0.0 "),
+            policy("3.0.18446744073709551616"),
+            policy("3.0.0@3.0.0"),
+            ADAPTER_3.replace("@3.0.0", ""),
+        ] {
+            let one = list(&[entry("fixture", &policy, HASH, &full())]);
+            let why = adapter(&one, &pin(HASH), newer).expect_err(&policy);
+            assert!(why.contains("no entry"), "{policy}: {why}");
+        }
     }
 
     /// A candidate whose component is not the pinned bytes is a
