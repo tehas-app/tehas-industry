@@ -387,6 +387,37 @@ async fn a_tag_of_whitespace_does_not_read() {
     }
 }
 
+/// A field the read does not know is passed over, its name and its value: the
+/// row stands as it would without it, and what the loop keeps and prints of the
+/// factory holds nothing of either.
+#[tokio::test]
+async fn nothing_of_a_field_the_read_does_not_know_is_kept_or_printed() {
+    let seen = async |out: Output| {
+        let (fake, s, mut m) = one();
+        fake.adapter("a", out);
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        let snap = industry_loop::status::snapshot(&s, &m, T);
+        assert_eq!(snap.pools[0].factories[0].adapter.read, AdapterRead::Row);
+        let kept = serde_json::to_string(&snap).unwrap();
+        let view = industry_loop::status::View::new(snap, vec![]);
+        let text = industry_loop::status::render(&view, view.at, None);
+        (kept, text)
+    };
+    let hostile = "x\n  fake line: \u{1b}[31mspoof\u{202e}";
+    let with = seen(changed_row(|r| {
+        r[hostile] = json!({"why": hostile, "list": [hostile]});
+    }))
+    .await;
+    let without = seen(changed_row(|_| {})).await;
+    assert_eq!(with, without);
+    for out in [&with.0, &with.1] {
+        assert!(
+            !out.contains("spoof") && !out.contains("fake line"),
+            "{out}"
+        );
+    }
+}
+
 /// A cut at the cap never lands inside an escape: the line holds whole
 /// shown characters, then the ellipsis.
 #[tokio::test]
