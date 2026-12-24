@@ -394,7 +394,9 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use edit::{FactoryChange, adapter_cert_set, add, plugin_off, pool_set, set};
+pub use edit::{
+    FactoryChange, adapter_cert_set, add, look, plugin_off, plugin_put, plugin_words, pool_set, set,
+};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
@@ -1268,7 +1270,7 @@ pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 /// `INDUSTRY_GITHUB_CLIENT_SECRET` is [`GITHUB_CLIENT_SECRET`].
 pub const ADAPTER_APP_ID: &str = "INDUSTRY_ADAPTER_APP_ID";
 pub const ADAPTER_APP_KEY: &str = "INDUSTRY_ADAPTER_APP_KEY";
-pub const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
+const ADAPTER_APP_INSTALLATION: &str = "INDUSTRY_ADAPTER_APP_INSTALLATION";
 pub const ADAPTER_CLIENT_ID: &str = "INDUSTRY_ADAPTER_CLIENT_ID";
 pub const ADAPTER_CLIENT_SECRET: &str = "INDUSTRY_ADAPTER_CLIENT_SECRET";
 
@@ -1456,7 +1458,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
 const NO_ADAPTER_NOTE: &str = "industry.toml has no [adapter]: add [adapter] app_id in the settings repository and let the merge reach this host; until then nothing that acts as the app runs";
 
 /// What a command that acts as the app says when it has no app ID.
-pub const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
+const NO_ADAPTER: &str = "industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host";
 
 /// The settings file's table kept by the carry: read until 2.3 with the
 /// notice the carry table owns. The load takes the new name; when a file
@@ -5007,9 +5009,9 @@ fn plugin_list(files: &[PluginFile], known: impl Fn(&str) -> bool, problems: &mu
                 "{at}: commit is not a full commit, 40 lower-case hex digits; a plugin is pinned to a commit, never a tag"
             ));
         }
-        if !is_ceiling(&f.ceiling) {
+        if !f.ceiling.is_empty() && !is_words(&f.ceiling) {
             problems.push(format!(
-                "{at}: ceiling is not grant words separated by single spaces, each once"
+                "{at}: ceiling is not grant words separated by single spaces, each once, or empty for a plugin that asks for nothing"
             ));
         }
         if f.version.as_deref().is_some_and(|v| !is_plugin_version(v)) {
@@ -5022,7 +5024,11 @@ fn plugin_list(files: &[PluginFile], known: impl Fn(&str) -> bool, problems: &mu
                 "{at}: grants is not grant words separated by single spaces, each once, with at most one model: number, of 1 to 9 digits and no leading zero"
             )),
             // A malformed ceiling has its own problem above.
-            Some(g) if !g.is_empty() && is_ceiling(&f.ceiling) && !is_within(g, &f.ceiling) => {
+            Some(g)
+                if !g.is_empty()
+                    && (f.ceiling.is_empty() || is_words(&f.ceiling))
+                    && !is_within(g, &f.ceiling) =>
+            {
                 problems.push(format!("{at}: grants asks more than the ceiling allows"));
             }
             None if !f.factories.is_empty() => problems.push(format!(
@@ -5059,7 +5065,8 @@ pub struct Plugin {
     /// The full commit, 40 lower-case hex digits: a plugin is pinned to a
     /// commit, never a tag.
     pub commit: String,
-    /// Grant words parted by single spaces, none twice.
+    /// Grant words parted by single spaces, none twice. Empty for a plugin
+    /// that asks for nothing: then it can be granted nothing.
     pub ceiling: String,
     /// The version `commit` was when a person said yes, with no `v`. None
     /// for a plugin pinned by commit alone.
@@ -5199,10 +5206,10 @@ fn is_whole_path(s: &str) -> bool {
         .is_some_and(|path| path.split('/').all(|p| !matches!(p, "" | "." | "..")))
 }
 
-/// Whether `s` is a ceiling as written: grant words parted by single
-/// spaces, none twice. Which words the manifest at the pin asks is not the
+/// Whether `s` is grant words parted by single spaces, one at the least and
+/// none twice, as a ceiling has them. Which words the manifest at the pin asks is not the
 /// load's to know, since the load fetches nothing.
-fn is_ceiling(s: &str) -> bool {
+fn is_words(s: &str) -> bool {
     let words: Vec<&str> = s.split(' ').collect();
     !s.is_empty()
         && words.iter().all(|w| is_grant_word(w))
@@ -5227,7 +5234,7 @@ fn is_grants(s: &str) -> bool {
     let number = numbers.next().is_none_or(|n| {
         n.len() <= 9 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
     });
-    s.is_empty() || is_ceiling(s) && number && numbers.next().is_none()
+    s.is_empty() || is_words(s) && number && numbers.next().is_none()
 }
 
 /// Whether every word of `grants` is one of `ceiling`'s, or `model:` with a

@@ -810,7 +810,7 @@ fn no_git_variable_of_the_caller_reaches_a_strangers_git() {
     assert_eq!(
         saw,
         [
-            "GIT_ASKPASS=/bin/false",
+            "GIT_ASKPASS=",
             "GIT_CONFIG_GLOBAL=/dev/null",
             "GIT_CONFIG_NOSYSTEM=1",
             "GIT_TERMINAL_PROMPT=0",

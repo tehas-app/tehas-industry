@@ -345,7 +345,9 @@ mod tests {
             a: &[String],
             _: &[(String, String)],
         ) -> std::io::Result<provision::Output> {
-            assert_eq!(p, argv_owners::GIT_PROGRAM, "{a:?}");
+            // Within its bounds, which a shell sets before it.
+            assert_eq!(p, "sh", "{a:?}");
+            assert!(a.iter().any(|w| w == argv_owners::GIT_PROGRAM), "{a:?}");
             self.told.set(self.told.get() + 1);
             Ok(provision::Output {
                 status: Some(0),

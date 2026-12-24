@@ -375,6 +375,10 @@ enum Args {
     PluginList {
         repo: PathBuf,
     },
+    PluginChange {
+        repo: PathBuf,
+        order: provision::PluginOrder,
+    },
     Loop {
         repo: PathBuf,
         state: PathBuf,
@@ -675,11 +679,13 @@ fn credentials(flag: Option<PathBuf>) -> Option<PathBuf> {
     industry::secrets_dir(flag, |v| std::env::var(v).ok())
 }
 
-/// The arguments of `plugin list` and `plugin disable`.
+/// The arguments of `plugin list`, `disable`, `enable` and `update`.
 fn plugin_args(mut it: impl Iterator<Item = String>) -> Option<Args> {
     let list = match it.next()?.as_str() {
         "list" => true,
         "disable" => false,
+        "enable" => return plugin_change_args(true, it),
+        "update" => return plugin_change_args(false, it),
         _ => return None,
     };
     let (mut repo, mut name, mut all, mut factories) = (None, None, false, Vec::new());
@@ -707,6 +713,62 @@ fn plugin_args(mut it: impl Iterator<Item = String>) -> Option<Args> {
         },
         repo,
         change: settings::FactoryChange::default(),
+    })
+}
+
+/// The arguments of `plugin enable` and, without `enable`, `plugin update`.
+/// Each value is given once, but for `--factory`.
+fn plugin_change_args(enable: bool, mut it: impl Iterator<Item = String>) -> Option<Args> {
+    use provision::{PluginOrder as Order, PluginWhat as What};
+    let (mut repo, mut name, mut from, mut version, mut yes) = (None, None, None, None, None);
+    let (mut all, mut factories) = (false, Vec::new());
+    while let Some(a) = it.next() {
+        let once = match a.as_str() {
+            "--repo" => &mut repo,
+            "--version" => &mut version,
+            "--yes" => &mut yes,
+            "--from" if enable => &mut from,
+            "--factory" if enable => {
+                factories.push(it.next()?);
+                continue;
+            }
+            "--all" if enable => {
+                all = true;
+                continue;
+            }
+            _ if name.is_none() && !a.starts_with('-') => {
+                name = Some(a);
+                continue;
+            }
+            _ => return None,
+        };
+        if once.replace(it.next()?).is_some() {
+            return None;
+        }
+    }
+    if yes.as_deref().is_some_and(|c| !settings::is_commit(c)) {
+        return None;
+    }
+    let what = if enable {
+        // One of the two, so that where it goes on is always said.
+        if all != factories.is_empty() {
+            return None;
+        }
+        What::Enable {
+            from,
+            version,
+            factories: (!all).then_some(factories),
+        }
+    } else {
+        What::Update { version: version? }
+    };
+    Some(Args::PluginChange {
+        repo: PathBuf::from(repo?),
+        order: Order {
+            name: name?,
+            what,
+            yes,
+        },
     })
 }
 
@@ -886,6 +948,7 @@ async fn main() -> ExitCode {
         } => usage_reconcile(from, tokens, &repo, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::PluginList { repo } => plugin_list(&repo),
+        Args::PluginChange { repo, order } => plugin_change(&repo, &order),
         Args::Factory {
             op,
             name,
@@ -2307,12 +2370,65 @@ fn after_a_disable(off: &[String], words: &[&str]) -> Vec<String> {
         )];
     }
     off.iter()
+        .map(|f| format!("it stays on until {f} is pushed again: {}", push_again(f)))
+        .collect()
+}
+
+/// What brings a change of a plugin to the factories it is on for, by the
+/// kit's `words`.
+fn after_a_change(on: &[String], words: &[&str]) -> Vec<String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return vec![format!("{NO_PLUGINS_YET}, so this has no effect on one")];
+    }
+    on.iter()
         .map(|f| {
             format!(
-                "it stays on until {f} is pushed again: once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+                "what runs on {f} stays as it is until {f} is pushed again: {}",
+                push_again(f)
             )
         })
         .collect()
+}
+
+/// The commands that push factory `f` again.
+fn push_again(f: &str) -> String {
+    format!(
+        "once that is merged and the host has pulled it, `sudo industry factory drain {f}`, `sudo industry factory create {f}`, then `sudo industry factory undrain {f}`"
+    )
+}
+
+/// `plugin enable` and `plugin update`. What a person says yes to is shown on
+/// standard error, so the question is put where that and standard input are
+/// both a terminal, and nowhere else.
+fn plugin_change(repo: &Path, order: &provision::PluginOrder) -> ExitCode {
+    use nix::sys::termios::{FlushArg, tcflush};
+    use provision::{PluginStop as Stop, change_plugin};
+    use std::io::IsTerminal;
+    let mut asked = || {
+        // What was typed before the question answers none.
+        let empty = tcflush(std::io::stdin(), FlushArg::TCIFLUSH);
+        eprint!("industry: write this into industry.toml? Type yes: ");
+        let mut answer = String::new();
+        let read = std::io::stdin().read_line(&mut answer);
+        empty.is_ok() && read.is_ok() && answer.trim_end_matches(['\r', '\n']) == "yes"
+    };
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let ask = terminal.then_some(&mut asked as &mut dyn FnMut() -> bool);
+    let system = provision::create::System;
+    let words = factory_api::kit_words();
+    let (why, code) = match change_plugin(&system, repo, order, &words, ask, &mut |l| log(l)) {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(on)) => {
+            log(&format!("plugin {}: changed in industry.toml", order.name));
+            after_a_change(&on, &words).iter().for_each(|l| log(l));
+            log("review it with git diff and open a pull request");
+            return ExitCode::SUCCESS;
+        }
+        Err(Stop::Settings(why)) => (why, EX_CONFIG),
+        Err(Stop::Refused(why)) => (why, EX_FAILED),
+    };
+    why.lines().for_each(log);
+    ExitCode::from(code)
 }
 
 /// The plugins the settings list, and the factories each is on for.
@@ -2870,6 +2986,19 @@ mod tests {
             after_a_disable(&off, &["adapter-upstream"]),
             [
                 "this release of industry gives no factory a plugin yet, so there is nothing to do on one"
+            ]
+        );
+        assert_eq!(
+            after_a_change(&off, &[factory_api::PLUGIN_FLEET]),
+            ["acme-api", "acme-web"].map(|f| format!(
+                "what runs on {f} stays as it is until {f} is pushed again: {}",
+                push_again(f)
+            ))
+        );
+        assert_eq!(
+            after_a_change(&off, &["adapter-upstream"]),
+            [
+                "this release of industry gives no factory a plugin yet, so this has no effect on one"
             ]
         );
     }

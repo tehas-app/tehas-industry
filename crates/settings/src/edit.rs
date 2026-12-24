@@ -1,5 +1,6 @@
 //! `industry factory add`, `industry factory set`, `industry pool set`
-//! (spec, "Commands") and `industry plugin disable` (#3232): they change this repository's settings files and
+//! (spec, "Commands") and `industry plugin enable`, `update` and `disable`
+//! (#3232): they change this repository's settings files and
 //! nothing else. The change is then reviewed and merged like any other, so
 //! no command here touches a machine.
 //!
@@ -14,6 +15,7 @@
 //! from a copy of the reader's own, as root's loads read them
 //! (`provision::layout::load_settings`).
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -549,6 +551,188 @@ pub fn plugin_off(
     let changed = edit_plugin_off(&text, name, &off)?;
     write_checked(repo, &folder, &file_name, &kept, &text, &changed)?;
     Ok(off)
+}
+
+/// The settings as a command shows them to a person, and the text of
+/// `industry.toml` they were read from, for a change that is written after a
+/// yes ([`plugin_put`]). With them the text of each factory's `instance.env`,
+/// by the factory's name.
+pub fn look(repo: &Path) -> Result<(crate::Settings, String, BTreeMap<String, String>), String> {
+    let read = |file: &str| {
+        let (folder, name) = checkout::folder(repo, file)?;
+        Ok::<_, String>(folder.read(&name)?.0)
+    };
+    // Read before the load, so a change in between is one the write sees.
+    let text = read(crate::INDUSTRY_FILE)?;
+    let settings = load_before(repo)?;
+    let mut envs = BTreeMap::new();
+    for f in settings.factories.keys() {
+        envs.insert(f.clone(), read(&format!("factories/{f}/instance.env"))?);
+    }
+    Ok((settings, text, envs))
+}
+
+/// Err unless a [`crate::Plugin`] may have the version and a `new` one the
+/// name and the address, by the load's own rules. A new address with a
+/// capital in its host is refused too: it leads to the same host, and one
+/// letter can stand for another in it.
+pub fn plugin_words(new: Option<(&str, &str)>, version: &str) -> Result<(), String> {
+    if !crate::is_plugin_version(version) {
+        return Err(
+            "the version is not three numbers with dots between them, such as 1.2.3, and a pre-release part if any; write no v"
+                .to_owned(),
+        );
+    }
+    let Some((name, repo)) = new else {
+        return Ok(());
+    };
+    if crate::PLUGIN_SECRET_WORDS.contains(&name) {
+        return Err(format!(
+            "the factory reads {name} in a setting's name as a credential, so no plugin has it for a name"
+        ));
+    }
+    if !crate::is_plugin_name(name) {
+        return Err(
+            "the name is not a plugin's: a lower-case letter, then up to 11 lower-case letters or digits"
+                .to_owned(),
+        );
+    }
+    if !crate::is_plugin_repo(repo) || !crate::is_whole_path(repo) {
+        return Err(
+            "the address is not https:// with a host and a path, and no user, password, query, fragment or empty, `.` or `..` part"
+                .to_owned(),
+        );
+    }
+    let host = repo.split('/').nth(2).unwrap_or_default();
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(
+            "the address has a capital letter in its host; write it in small ones".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+const CHANGED: &str =
+    "industry.toml changed while this command ran; nothing is written, run it again";
+
+/// `industry.toml` with `want` in its `[[plugin]]` table, a new one at the
+/// end when none has the name. What an entry has already stays as it is written:
+/// its address and its ceiling, and each key whose value is `want`'s.
+fn edit_plugin_put(text: &str, want: &crate::Plugin) -> Result<String, String> {
+    let mut doc = parse(text, "industry.toml")?;
+    let name = &want.name;
+    let all = match doc.get_mut("plugin") {
+        None => None,
+        Some(all) => Some(all.as_array_of_tables_mut().ok_or(
+            "industry.toml: plugin is not a list of [[plugin]] tables; change it by hand",
+        )?),
+    };
+    let is_it = |p: &&mut Table| p.get("name").and_then(Item::as_str) == Some(name);
+    let Some(entry) = all.and_then(|all| all.iter_mut().find(is_it)) else {
+        return Ok(with_new_plugin(text, want));
+    };
+    for (key, v) in [
+        ("version", want.version.as_ref()),
+        ("commit", Some(&want.commit)),
+        ("grants", want.grants.as_ref()),
+    ] {
+        if let Some(v) = v
+            && entry.get(key).and_then(Item::as_str) != Some(v)
+        {
+            put(entry, key, v);
+        }
+    }
+    let on = entry
+        .entry("factories")
+        .or_insert_with(|| Item::Value(Array::new().into()))
+        .as_array_mut()
+        .ok_or_else(|| format!("industry.toml: plugin {name}: factories is not a list"))?;
+    for f in &want.factories {
+        if !on.iter().any(|v| v.as_str() == Some(f)) {
+            put_in(on, f);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// `text` with the entry of `want` behind all of it: a table put among the
+/// others would take the comments below it for its own.
+fn with_new_plugin(text: &str, want: &crate::Plugin) -> String {
+    let mut entry = Table::new();
+    for (key, v) in [
+        ("name", Some(&want.name)),
+        ("repo", Some(&want.repo)),
+        ("ceiling", Some(&want.ceiling)),
+        ("version", want.version.as_ref()),
+        ("commit", Some(&want.commit)),
+        ("grants", want.grants.as_ref()),
+    ] {
+        if let Some(v) = v {
+            entry.insert(key, Item::Value(v.into()));
+        }
+    }
+    let on: Array = want.factories.iter().map(String::as_str).collect();
+    entry.insert("factories", Item::Value(on.into()));
+    let end = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{text}{end}\n[[plugin]]\n{entry}")
+}
+
+/// Adds `value` at the end of `list`, on a line of its own where the last one
+/// is or a comment ends the line. A comment stays behind what it stood
+/// behind.
+fn put_in(list: &mut Array, value: &str) {
+    let said = |r: Option<&RawString>| r.and_then(RawString::as_str).unwrap_or("").to_owned();
+    let trailing = said(Some(list.trailing()));
+    let last = list.len().checked_sub(1).and_then(|at| list.get_mut(at));
+    let mut after = String::new();
+    let mut before = trailing.clone();
+    if let Some(last) = last {
+        before = said(last.decor().prefix());
+        after = said(last.decor().suffix());
+        last.decor_mut().set_suffix("");
+    }
+    after += &trailing;
+    let (behind, below) = after.split_at(after.find('\n').unwrap_or(after.len()));
+    let own_line = before.contains('\n') || below.contains('\n') || behind.contains('#');
+    let mut v = Value::from(value);
+    if own_line {
+        let indent = match before.rsplit_once('\n') {
+            Some((_, indent)) if !list.is_empty() => indent,
+            _ => "    ",
+        };
+        *v.decor_mut() = Decor::new(format!("{}\n{indent}", behind.trim_end()), "");
+        let below = if below.is_empty() { "\n" } else { below }.to_owned();
+        list.push_formatted(v);
+        list.set_trailing(below);
+    } else {
+        let space = if list.is_empty() { "" } else { " " };
+        *v.decor_mut() = Decor::new(space, "");
+        list.push_formatted(v);
+        list.set_trailing(behind);
+    }
+}
+
+/// Writes the plugin `want` into `industry.toml`, whose text was `shown`, all of
+/// it or nothing, when `agreed` is Ok: it is asked once the new text stands.
+/// Err when the file is no longer the text a person was shown.
+pub fn plugin_put(
+    repo: &Path,
+    shown: &str,
+    want: &crate::Plugin,
+    agreed: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let (folder, file_name) = checkout::folder(repo, crate::INDUSTRY_FILE)?;
+    let changed = edit_plugin_put(shown, want)?;
+    agreed()?;
+    let (text, kept) = folder.read(&file_name)?;
+    if text != shown {
+        return Err(CHANGED.to_owned());
+    }
+    write_checked(repo, &folder, &file_name, &kept, &text, &changed)
 }
 
 /// `industry.toml` with the gateway's `adapter_cert` set to `cert`, keeping

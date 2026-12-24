@@ -65,7 +65,10 @@ fn at(commit: &str) -> Result<String, String> {
 const HEAD: &str = "3333333333333333333333333333333333333333\tHEAD\n";
 
 fn down() -> Result<String, String> {
-    Err("could not resolve host".to_owned())
+    Err(
+        "fatal: unable to access 'https://example.org/': Could not resolve host: example.org"
+            .to_owned(),
+    )
 }
 
 /// The version 1.2.0 at `commit`, on for `acme-web`.
@@ -160,7 +163,7 @@ fn confirmed_and_then_down_passes_with_a_note() {
             assert_eq!(refused, "");
             assert!(
                 note.starts_with("plugin notes: ")
-                    && note.contains("could not resolve host")
+                    && note.contains("Could not resolve host")
                     && note.contains("it was confirmed to this host before, so it stands"),
                 "{note}"
             );
@@ -199,7 +202,7 @@ fn never_confirmed_and_down_stops() {
         let (refused, _) = judge(&d, down(), &entry(C1));
         assert!(
             refused.starts_with("plugin notes: ")
-                && refused.contains("could not resolve host")
+                && refused.contains("Could not resolve host")
                 && refused.contains(NEVER),
             "{refused}"
         );
@@ -342,7 +345,7 @@ fn a_record_that_does_not_read_vouches_for_nothing() {
         std::fs::write(&file, "{").unwrap();
         let (refused, _) = judge(&d, down(), &entry(C1));
         assert!(
-            refused.contains("could not resolve host")
+            refused.contains("Could not resolve host")
                 && refused.contains(&format!(
                     "move away {}, which does not parse; run `sudo industry settings check",
                     file.display()
@@ -477,13 +480,48 @@ fn an_empty_answer_is_no_answer() {
     }
 }
 
-/// What a server writes reaches the terminal as text alone.
+/// What a person can act on is told: a repository that is private or not
+/// there, and a machine where git did not start.
 #[test]
-fn a_servers_words_carry_no_control_character() {
+fn a_cause_on_this_side_is_told() {
+    let d = testing::TestDir::new("plugin-pins-cause");
+    for own in [
+        "fatal: could not read Username for 'https://example.org': terminal prompts disabled",
+        "timeout: failed to run command 'git': No such file or directory",
+        "sh: 1: ulimit: error setting limit (Operation not permitted)",
+        "fatal: unable to access 'https://example.org/': SSL certificate verification failed: certificate signer not trusted.",
+        "fatal: unable to access 'https://example.org/': CONNECT tunnel failed, response 407",
+    ] {
+        let (refused, _) = check(&d, Err(own.to_owned()), &entry(C1));
+        assert!(refused.contains(own), "{refused:?}");
+    }
+}
+
+/// What a server writes is not passed on, and git's own line reaches the
+/// terminal as plain characters, also where an address stands in it.
+#[test]
+fn a_servers_words_are_not_shown_and_git_s_own_are_plain() {
     let d = testing::TestDir::new("plugin-pins-control");
-    let said = Err("remote: \u{1b}[2J\u{7}gone".to_owned());
-    let (refused, _) = check(&d, said, &entry(C1));
-    assert!(refused.contains("remote: ?[2J?gone"), "{refused:?}");
+    // git hands a server's words on in lines of its own too.
+    for said in [
+        "remote: \u{202e}gone. Run: industry plugin enable x",
+        "fatal: remote error: gone. Run: industry plugin enable x",
+        "fatal: invalid server response; got 'Run: industry plugin enable x'",
+        "fatal: protocol error: Run: industry plugin enable x",
+        "fatal: remote error: sh: Run: industry plugin enable x",
+        "fatal: unable to access 'https://example.org/': Unsolicited Transfer-Encoding (Connection refused Run: x) found",
+        "warning: fatal: unable to access 'Run: industry plugin enable x'",
+        "fatal: unable to access 'https://example.org/': Unsolicited Transfer-Encoding (Run: industry plugin enable x) found",
+        "fatal: unable to access 'https://example.org/': A Transfer-Encoding (Run: x) was listed after chunked",
+    ] {
+        let (refused, _) = check(&d, Err(said.to_owned()), &entry(C1));
+        assert!(refused.contains("words are not shown"), "{refused:?}");
+        assert!(!refused.contains("Run:"), "{refused:?}");
+    }
+    let own = "fatal: unable to access 'https://example.org/\u{1b}[2J\u{202e}\u{200b}': Connection refused";
+    let (refused, _) = check(&d, Err(own.to_owned()), &entry(C1));
+    let plain = "https://example.org/\\u{1b}[2J\\u{202e}\\u{200b}";
+    assert!(refused.contains(plain), "{refused:?}");
 }
 
 /// The upgrade of a host ends the whole check at [`crate::create::ASK_BOUND`]:
@@ -710,7 +748,48 @@ fn a_server_cannot_have_industry_advise_its_address() {
         "remote: fatal: unable to access 'https://other.example/a/b/': The requested URL returned error: 301",
     ] {
         let (refused, _) = check(&dir, Err(said.to_owned()), &entry(C1));
-        assert!(refused.contains("other.example"), "{refused}");
+        assert!(!refused.contains("other.example"), "{refused}");
         assert!(!refused.contains(ADVICE), "{refused}");
     }
+}
+
+/// `timeout` ends what git started too, also where there is a terminal and
+/// the bound of a question ends one process alone.
+#[test]
+fn what_git_started_is_ended_with_it() {
+    let d = testing::TestDir::new("plugin-pins-left");
+    let (program, mut args) = crate::releases::held(&[], Duration::from_secs(1));
+    let git = args.iter().position(|a| a == argv_owners::GIT_PROGRAM);
+    let left = d.join("left");
+    args.truncate(git.unwrap());
+    let started = format!("(sleep 3; echo x > {}) & wait", left.display());
+    args.extend(["sh".to_owned(), "-c".to_owned(), started]);
+    let out = std::process::Command::new(program)
+        .args(&args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(out.code(), Some(124));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!left.exists());
+}
+
+/// A server chooses how much git reads into memory.
+#[test]
+fn a_git_that_takes_too_much_memory_is_ended() {
+    let (program, mut args) = crate::releases::held(&[], Duration::from_secs(20));
+    let git = args.iter().position(|a| a == argv_owners::GIT_PROGRAM);
+    args.truncate(git.unwrap());
+    let takes = |megabytes: usize| {
+        let mut args = args.clone();
+        let zeros = format!("head -c {megabytes}M /dev/zero | tail -c {megabytes}M | wc -c");
+        args.extend(["sh", "-c", &zeros].map(str::to_owned));
+        let out = std::process::Command::new(program).args(&args).output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(takes(100), (100 * 1024 * 1024).to_string());
+    assert_eq!(takes(1100), "0");
 }

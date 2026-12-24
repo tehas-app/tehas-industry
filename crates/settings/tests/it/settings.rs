@@ -7668,7 +7668,7 @@ fn the_five_secret_pairs_stand_in_one_place() {
             (settings::GITHUB_APP_KEY, settings::ADAPTER_APP_KEY),
             (
                 "INDUSTRY_GITHUB_APP_INSTALLATION",
-                settings::ADAPTER_APP_INSTALLATION
+                "INDUSTRY_ADAPTER_APP_INSTALLATION"
             ),
             (settings::GITHUB_CLIENT_ID, settings::ADAPTER_CLIENT_ID),
             (
@@ -8815,7 +8815,7 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     s.github = None;
     assert_eq!(
         settings::view::acting_app_id(&s, &f),
-        Err(settings::NO_ADAPTER.to_owned())
+        Err("industry.toml has no [adapter]: industry acts as the adapter's app, and its app_id is the setting [adapter] app_id; add it in the settings repository and let the merge reach this host".to_owned())
     );
 }
 
@@ -9998,7 +9998,7 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
             "commit is not a full commit",
         ),
         ("commit", "0123456789abcdef", "commit is not a full commit"),
-        ("ceiling", "", "ceiling is not grant words"),
+        ("ceiling", "", ""),
         ("ceiling", "view  menu", "ceiling is not grant words"),
         ("ceiling", "view menu view", "ceiling is not grant words"),
         ("ceiling", "view\tmenu", "ceiling is not grant words"),
@@ -10991,6 +10991,26 @@ fn a_plugin_that_asks_for_nothing_is_on_with_empty_grants() {
             .unwrap()[1..],
         [("TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(), C1.to_owned())]
     );
+}
+
+/// An empty ceiling lets a plugin be granted nothing.
+#[test]
+fn a_plugin_with_an_empty_ceiling_can_be_granted_nothing() {
+    let repo = Repo::new();
+    repo.factory("shop");
+    for (grants, says) in [
+        ("", None),
+        ("view", Some("grants asks more than the ceiling allows")),
+    ] {
+        let entry = plugin_entry("ceiling", "");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}\ngrants = \"{grants}\"\n", entry.trim_end()),
+        );
+        let said = repo.load().err().unwrap_or_default();
+        assert_eq!(said.len(), usize::from(says.is_some()), "{said:?}");
+        assert!(said.iter().all(|s| s.ends_with(says.unwrap())), "{said:?}");
+    }
 }
 
 /// What the new keys refuse, by the entry's place and the key and never a

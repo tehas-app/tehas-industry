@@ -37,7 +37,11 @@ members = [
     "crates/xtask",
 ]
 # A path dependency under the root would join the members on its own.
-exclude = ["vendor/tehas/console/ports", "vendor/tehas/console/adapter-api"]
+exclude = [
+    "vendor/tehas/console/ports",
+    "vendor/tehas/console/adapter-api",
+    "vendor/tehas/console/plugin-manifest",
+]
 
 [workspace.dependencies]
 # One feature set per dependency, the union of what the crates ask for, so a
@@ -84,9 +88,10 @@ minisign-verify = "0.2"
 # The workshop's drop from root: the user's identity and the calls that
 # shed it (setgroups, setgid, setuid) and the one that stops a core dump
 # (set_dumpable); the real group that bounded starts a program with
-# (getgid); and the agent's wait for its stream's hang-up (poll). Nothing
-# else of nix is used, and no unsafe.
-nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll"] }
+# (getgid); the agent's wait for its stream's hang-up (poll); and what was
+# typed before `industry plugin enable` asks (tcflush), with the terminal its
+# test asks on (openpty). Nothing else of nix is used, and no unsafe.
+nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll", "term"] }
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"
@@ -106,6 +111,8 @@ tehas-adapter-api = { path = "vendor/tehas/console/adapter-api", default-feature
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
 tehas-ports = { path = "vendor/tehas/console/ports" }
+# Its reader of a plugin's manifest, vendored the same way.
+tehas-plugin-manifest = { path = "vendor/tehas/console/plugin-manifest" }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }

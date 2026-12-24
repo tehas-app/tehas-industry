@@ -784,6 +784,41 @@ generator's `NOT_PUBLIC` as building.
   upgrade of a factory that is at its tag pushes nothing, unless one before it failed after its
   drain: then it makes that push. While this release gives no factory a
   plugin, both commands say that it gives none.
+  `industry plugin enable` turns a plugin on for the factories named, or for
+  all there are, and `industry plugin update` moves its version, for the
+  factories it is on for. Both ask the plugin's repository for the commit of
+  the tag `v<version>` and for `tehas-plugin.json` at that commit, as the
+  check asks: https, no account, no redirect. They show the address, the
+  commit, each thing the plugin asks for and what that lets it do, and the
+  factories; `update` also what changed since the commit the entry has. Then
+  they put one question, and only `yes`, typed at a terminal after it, is a
+  yes to it. They write
+  what was shown into the clone's industry.toml, all of it or nothing, and
+  nothing when the file changed meanwhile. A new plugin is added by `enable`
+  with `--from`, its https address with no capital in the host, and
+  `--version`; its `ceiling` is what it asks for. For one that has `grants`,
+  `enable` changes `factories` alone.
+  Refused, with nothing written: a manifest that is another plugin's, does
+  not read or names a version other than the tag's, an ask the tehas
+  release that industry carries can't grant or that needs a grant of its
+  own, and an ask over the entry's `ceiling`, which only a person's edit
+  raises. `enable` also refuses
+  a tag that was moved and an ask the entry's `grants` lack. A `model:`
+  number is written as the lowest of the ask, the entry's and the ceiling's.
+  A factory runs plugins only where its own `instance.env` sets
+  `TEHAS_PLUGIN=on`. It serves a view or an action only with `TEHAS_DOMAIN`
+  and `TEHAS_PLUGIN_ACCESS` there too, and may refuse every command without
+  them. These commands never write that file. They name what is missing in it, from the first release that
+  gives a factory plugins. `enable` refuses to add a factory that has plugins
+  switched off; one that is in already is only named.
+  `--yes <commit>`, all 40 digits, is a yes without a question. It has to be
+  the tag's commit, and covers only what the entry's `grants` have and, for
+  `update`, the manifest before asked for too: no new plugin, no entry nobody
+  granted, no moved tag, no version older than the entry's, and none where
+  the entry has no version. It does cover another factory for what is
+  granted. A private repository is not read, and the refusal names the way
+  by hand. The two exit 0 when the change is written or there
+  is none to make, 1 when it is refused, and 78 when the settings don't load.
   An entry with a `version` is held to its repository's tag `v<version>`,
   which git is asked for over https with no account. The settings check asks
   for every entry, and `industry factory create` and `upgrade` for those that
@@ -797,7 +832,9 @@ generator's `NOT_PUBLIC` as building.
   command that confirms it. The repositories are asked at once and get 10
   seconds; one that has not answered by then gave no answer. A redirect is
   not followed and is no answer either: write the repository's own address,
-  which on GitLab ends in `.git`. An address with an empty, `.` or `..` part
+  which on GitLab ends in `.git`. Nor is an empty one: a repository with no
+  commit on its default branch and no such tag tells git nothing, so a tag
+  deleted there reads as no answer and not as gone. An address with an empty, `.` or `..` part
   is refused by the load; one slash at its end may stay. The check,
   `industry factory create` and `industry factory upgrade` refuse with 78,
   `industry upgrade` with 1. The record is
@@ -819,8 +856,9 @@ generator's `NOT_PUBLIC` as building.
   without a `version` is held by its `commit` alone, which the check says. A
   private repository tells a stranger nothing, so an entry of one is written
   without a `version`.
-  Industry does not yet compare `grants` with what the plugin asks for, so
-  write there only what it asks. The
+  Only `enable` and `update` compare `grants` with what the plugin asks for:
+  in an entry written by hand, write only what it asks. An empty `ceiling` is
+  that of a plugin that asks for nothing, which can be granted nothing. The
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
   value. The push writes plugin lines only when the vendored kit's
@@ -4056,7 +4094,7 @@ at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 command that takes `--repo` load only root's copy when root runs them, but
 the commands that edit the settings. Root still reads the checkout itself
 where a command edits it, as before: `factory add`, `factory set`,
-`pool set` and `plugin disable` write the settings in the checkout they are given and load it
+`pool set`, `plugin enable`, `plugin update` and `plugin disable` write the settings in the checkout they are given and load it
 there before and after the edit (commands for a person's own checkout,
 not the host's), and `factory upgrade --tag` writes the new tag into the
 factory's `factory.toml` there the same way; and `workshop create` asks
