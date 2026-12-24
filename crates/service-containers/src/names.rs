@@ -64,10 +64,12 @@
 
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::machine;
 use crate::service;
 use crate::workshop::{CONTAINER, Stop};
+use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{Machines, Service, Target};
@@ -405,11 +407,50 @@ fn stands<R: Runner>(r: &R, a: &Annex) -> bool {
         && service::found_at(r, service, a.address)
 }
 
+/// How long a run waits for others that write the names. The longest is one
+/// that installs Caddy: when its `apt-get` takes longer than this, the run
+/// that waits gives up and is run again.
+const WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// The lock the names are written under, for as long as the returned value
+/// lives. Two runs at once, an annex's apply and `init` say, could else ask
+/// the host in one order and write in the other, and the older answer would
+/// stand: a way to the workshop for an annex that has lost its address. The
+/// kernel lets go of it when the run ends, however it ends. Its file is
+/// root's alone, as whoever can open it can hold it.
+///
+/// It orders what the host answers, not what the settings say: each run
+/// loaded those before, and the one that writes last writes its own.
+fn alone(l: &Layout, wait: Duration, say: &mut impl FnMut(&str)) -> Result<Held, String> {
+    let path = l.names_lock();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let lock = Lock::new().mode(0o600).refuse_links();
+    let held = match lock.take(&path) {
+        Err(Locked::Held(_)) => {
+            say("another run writes the proxy's names; waiting for it");
+            lock.wait(wait, Duration::from_millis(200)).take(&path)
+        }
+        taken => taken,
+    };
+    held.map_err(|e| match e {
+        Locked::Held(path) => format!(
+            "waited {} minutes for another run that writes the proxy's names, so this run did \
+             not write them. Run this again when that one has ended, and leave its lock {path} \
+             where it is",
+            wait.as_secs() / 60
+        ),
+        Locked::Failed(why) => why,
+    })
+}
+
 /// The names the settings `s` give, written for Caddy: the one way `init`,
 /// `workshop create` and an annex's apply write them, so none opens a door
 /// another would not. Whether an annex's container [`stands`] is asked here
 /// each time: one that lost its filter or its address since loses its way to
-/// the workshop, and that is said.
+/// the workshop, and that is said. One run at a time, from that question to
+/// Caddy's start ([`alone`]).
 pub fn write<R: Runner>(
     r: &R,
     l: &Layout,
@@ -419,6 +460,7 @@ pub fn write<R: Runner>(
 ) -> Result<bool, Stop> {
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = Sites::of(s, bridge.0);
+    let _alone = alone(l, WAIT, say).map_err(Stop::Failed)?;
     let annexes: Vec<(Annex, bool)> = Annex::of(s, bridge.0)
         .into_iter()
         .map(|a| {
@@ -506,4 +548,47 @@ fn systemctl_step(what: &str, words: &[&'static str]) -> Step {
         words[0],
         words[1..].iter().map(|w| (*w).to_owned()).collect(),
     )
+}
+
+#[cfg(test)]
+mod lock_laws {
+    use super::*;
+
+    /// A lock that is never let go ends the wait, says what holds it and
+    /// what to do; a link at its path is not followed.
+    #[test]
+    fn a_wait_ends_and_a_link_is_refused() {
+        let d = testing::TestDir::new("names-lock");
+        let l = Layout::under(&d);
+        let first = alone(&l, Duration::ZERO, &mut |_| ()).unwrap();
+        let mut said = Vec::new();
+        let why = alone(&l, Duration::ZERO, &mut |s| said.push(s.to_owned())).unwrap_err();
+        assert!(why.contains("industry-names.lock"), "{why}");
+        assert!(why.contains("Run this again"), "{why}");
+        assert_eq!(
+            said,
+            ["another run writes the proxy's names; waiting for it"]
+        );
+        drop(first);
+        std::fs::remove_file(l.names_lock()).unwrap();
+        let other = d.join("other");
+        std::fs::write(&other, "").unwrap();
+        std::os::unix::fs::symlink(&other, l.names_lock()).unwrap();
+        let why = alone(&l, Duration::ZERO, &mut |_| ()).unwrap_err();
+        assert!(why.contains("not a file"), "{why}");
+    }
+
+    /// Whoever can open the lock's file can hold it, so only its owner can.
+    #[test]
+    fn the_locks_file_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = testing::TestDir::new("names-lock");
+        let l = Layout::under(&d);
+        let _held = alone(&l, Duration::ZERO, &mut |_| ()).unwrap();
+        let mode = std::fs::metadata(l.names_lock())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }
