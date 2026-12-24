@@ -171,6 +171,7 @@ fn resolved() -> Vec<(String, Vec<IpAddr>)> {
 fn full() -> Stamp {
     Stamp {
         request: Some(ID),
+        port: None,
         scope: Some(SCOPE),
         resolved: resolved(),
     }
@@ -927,6 +928,7 @@ fn each_call_carries_its_own_stamp() {
     g.end();
     let other = Stamp {
         request: Some([9; 16]),
+        port: None,
         scope: Some(Scope::Cycle),
         resolved: Vec::new(),
     };
@@ -998,6 +1000,8 @@ fn each_cause_says_its_10_7_words() {
         Cause::Destination,
         Cause::NotInstalled,
         Cause::NotAllowed,
+        Cause::ScopeNotServed,
+        Cause::ScopeCut,
         Cause::NotServed,
         Cause::Busy,
         Cause::Supplier,
@@ -1037,6 +1041,7 @@ fn past_the_unsent_cap_a_held_upstream_call_tells_no_cause() {
     let keys = FakeKeys {
         stamp: Arc::new(Mutex::new(Stamp {
             request: Some(ID),
+            port: None,
             scope: None,
             resolved: Vec::new(),
         })),

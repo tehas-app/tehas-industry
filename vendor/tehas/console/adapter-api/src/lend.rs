@@ -43,6 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroU64;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -84,6 +85,9 @@ struct Inner {
     person: Mutex<Option<(ThreadId, Token)>>,
     /// The last cause the call in flight failed for on the upstream path.
     cause: Mutex<Option<Cause>>,
+    /// The host's rule of a person's call refused the call in flight
+    /// whole: no route of it is served to a person.
+    unserved: AtomicBool,
     /// The number of the call in flight and the thread serving it: the
     /// holder's questions ride its callback frames.
     current: Mutex<Option<(ThreadId, u64)>>,
@@ -264,7 +268,7 @@ fn now_secs() -> i64 {
 
 /// A handle as a frame carries it: its id, the token's secret and its
 /// expiry. The caller writes it with the call and in a renewal's answer.
-pub(crate) fn handle_item(id: u64, token: &Token) -> Item {
+pub fn handle_item(id: u64, token: &Token) -> Item {
     Item::Map(vec![
         ("id".to_string(), Item::Int(i64::try_from(id).unwrap_or(-1))),
         (
@@ -288,7 +292,7 @@ pub(crate) fn handle_of(item: &Item) -> Option<(u64, Token)> {
 /// expiry, and the account the token was proved with at the sign-in. The
 /// caller writes it for a handle opened as that person's; a frame that
 /// carries it carries no `token`, and a renewal is never asked for it.
-pub(crate) fn person_item(id: u64, token: &Token, who: &tehas_ports::AccountId) -> Item {
+pub fn person_item(id: u64, token: &Token, who: &tehas_ports::AccountId) -> Item {
     Item::Map(vec![
         ("id".to_string(), Item::Int(i64::try_from(id).unwrap_or(-1))),
         (
@@ -323,11 +327,21 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
 /// industry's workshop asks as a person: the person's own identity, the
 /// project's facts, one work item read, what a ticket is and who filed
 /// the recent ones, the ticket writes and change writes the press makes
-/// under the person's own name, and the three ticket writes a person
-/// asks of their own hand: a part added, a target set, a target edited.
+/// under the person's own name, the three ticket writes a person asks of
+/// their own hand: a part added, a target set, a target edited, and what
+/// a person's own session asks of a change as a cycle does: its diff, the
+/// ways the project lets it merge, a draft made or undone, and a merge
+/// that sets its subject or drops its head. The last twenty-two are what the
+/// container of a person's dev session asks through its forge.sock: an
+/// issue read, found, opened, edited, answered and labelled, a change
+/// listed, read, opened, edited and answered, and the workflow runs listed
+/// and read.
 /// Any other method of a person's handle is `Forbidden` before anything
-/// is sent; I-P14 checks this list.
-pub const PERSON_METHODS: [(&str, &str); 13] = [
+/// is sent; I-P14 checks this list. A method here is allowed to be asked,
+/// not promised an answer: the adapter host's own rule of a person's call
+/// refuses whole one whose routes leave the instance or send a stored
+/// document.
+pub const PERSON_METHODS: [(&str, &str); 39] = [
     ("identity", "me"),
     ("code-host", "facts"),
     ("board", "work-item"),
@@ -341,25 +355,74 @@ pub const PERSON_METHODS: [(&str, &str); 13] = [
     ("ticket-writes", "edit-target"),
     ("code-host-writes", "propose"),
     ("code-host-writes", "merge"),
+    ("code-host", "diff"),
+    ("code-host", "merge-ways"),
+    ("code-host-writes", "set-draft"),
+    ("code-host-writes", "merge-as"),
+    ("blueprints", "blueprint"),
+    ("blueprints", "comments"),
+    ("blueprints", "search"),
+    ("tickets", "ticket"),
+    ("tickets", "recent"),
+    ("tickets", "marks"),
+    ("blueprint-writes", "open-blueprint"),
+    ("blueprint-writes", "edit"),
+    ("blueprint-writes", "comment"),
+    ("ticket-writes", "mark"),
+    ("ticket-writes", "unmark"),
+    ("ticket-writes", "ensure-mark"),
+    ("code-host", "change"),
+    ("code-host", "changes"),
+    ("code-host", "reviews"),
+    ("code-host", "conversation"),
+    ("code-host", "checks"),
+    ("code-host-writes", "open-change"),
+    ("code-host-writes", "edit-change"),
+    ("code-host-writes", "comment-change"),
+    ("runs", "list-runs"),
+    ("runs", "run"),
 ];
 
 /// The one method that is no port method's own: a handle's open, which
-/// carries its handle's credential like the calls it makes. The thirteen
-/// stand behind it: a person's handle opens on a port of the list
-/// alone, and then answers the thirteen and nothing else.
+/// carries its handle's credential like the calls it makes. The list
+/// stands behind it: a person's handle opens on a port of the list
+/// alone ([`opens_person`]), and then answers the list's methods and
+/// nothing else.
 pub const PERSON_OPEN: &str = "open";
 
-/// Whether `(port, method)` is one of the thirteen a person's token
-/// serves, or the open of a handle on a port of the list. A method word
-/// is read with its underscores as hyphens too, so the entry word a
-/// table names a route by and the method word a frame carries are one
-/// list's two spellings, not two lists.
+/// The caller name of a forge.sock's supervisor. A handle it opens as a
+/// person is a dev session's own.
+pub const SESSION_CALLER: &str = "forge";
+
+/// Whether a person's handle opens on `port`: a port of the list.
+pub fn opens_person(port: &str) -> bool {
+    PERSON_METHODS.iter().any(|(p, _)| *p == port)
+}
+
+/// The one entry of the adapter's route table that is not named as its
+/// method: a blueprint's open, `blueprint-writes.open` there. It reads
+/// like a handle's open and is not one: it is served because
+/// `open-blueprint` is on the list, and no longer once it is not.
+const ENTRY_OPEN: (&str, &str, &str) = ("blueprint-writes", "open", "open-blueprint");
+
+/// Whether `(port, method)` is one of the methods a person's token
+/// serves. A method word is read with its underscores as hyphens too, and
+/// a blueprint's open by the table's own word for it (`blueprint-writes.open`),
+/// so the entry word a table names a route by and the method word a frame
+/// carries are one list's two spellings, not two lists. The open of a
+/// handle is no method: [`opens_person`] rules it.
 pub fn serves_person(port: &str, method: &str) -> bool {
+    on_list(&PERSON_METHODS, port, method)
+}
+
+fn on_list(list: &[(&str, &str)], port: &str, method: &str) -> bool {
+    let method = if (port, method) == (ENTRY_OPEN.0, ENTRY_OPEN.1) {
+        ENTRY_OPEN.2
+    } else {
+        method
+    };
     let fits = |m: &str| m == method || m == method.replace('_', "-");
-    if method == PERSON_OPEN {
-        return PERSON_METHODS.iter().any(|(p, _)| *p == port);
-    }
-    PERSON_METHODS.iter().any(|(p, m)| *p == port && fits(m))
+    list.iter().any(|(p, m)| *p == port && fits(m))
 }
 
 impl Line {
@@ -564,6 +627,7 @@ impl Desk {
                 stamp: Mutex::new(None),
                 person: Mutex::new(None),
                 cause: Mutex::new(None),
+                unserved: AtomicBool::new(false),
                 current: Mutex::new(None),
             }),
         }
@@ -641,6 +705,7 @@ impl Desk {
         *lock(&self.inner.bot) = bot.map(|id| (std::thread::current().id(), id));
         *lock(&self.inner.stamp) = Some((std::thread::current().id(), stamp));
         *lock(&self.inner.cause) = None;
+        self.inner.unserved.store(false, Ordering::SeqCst);
         *lock(&self.inner.current) = Some((std::thread::current().id(), call));
         let person = person.filter(|token| self.watch(token));
         *lock(&self.inner.person) = person.map(|token| (std::thread::current().id(), token));
@@ -692,6 +757,17 @@ impl Desk {
             Some(())
         });
         cause
+    }
+
+    /// The host's rule of a person's call refused the call in flight whole,
+    /// before anything of it was sent: kept until the next call opens.
+    pub fn refused_person(&self) {
+        self.inner.unserved.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`Desk::refused_person`] was said of the last call opened.
+    pub fn person_refused(&self) -> bool {
+        self.inner.unserved.load(Ordering::SeqCst)
     }
 
     /// The holder question `why` of the call in flight, asked on its own
@@ -1207,17 +1283,47 @@ mod tests {
         }
     }
 
-    /// The thirteen are served and nothing else is: a frame's method
+    /// The methods a person's dev session joined for its forge.sock: each
+    /// for one line of the container's code host command.
+    const OF_A_SESSION: [(&str, &str); 22] = [
+        ("blueprints", "blueprint"),
+        ("blueprints", "comments"),
+        ("blueprints", "search"),
+        ("tickets", "ticket"),
+        ("tickets", "recent"),
+        ("tickets", "marks"),
+        ("blueprint-writes", "open-blueprint"),
+        ("blueprint-writes", "edit"),
+        ("blueprint-writes", "comment"),
+        ("ticket-writes", "mark"),
+        ("ticket-writes", "unmark"),
+        ("ticket-writes", "ensure-mark"),
+        ("code-host", "change"),
+        ("code-host", "changes"),
+        ("code-host", "reviews"),
+        ("code-host", "conversation"),
+        ("code-host", "checks"),
+        ("code-host-writes", "open-change"),
+        ("code-host-writes", "edit-change"),
+        ("code-host-writes", "comment-change"),
+        ("runs", "list-runs"),
+        ("runs", "run"),
+    ];
+
+    /// The list is served and nothing else is: a frame's method
     /// word and a table's entry word name the same method, and no other
     /// port and method pair passes.
     #[test]
-    fn thirteen_methods_are_the_only_ones_a_person_serves() {
+    fn the_listed_methods_are_the_only_ones_a_person_serves() {
         for (port, method) in PERSON_METHODS {
             assert!(serves_person(port, method), "{port}.{method}");
             let entry = method.replace('-', "_");
             assert!(serves_person(port, &entry), "{port}.{entry}");
         }
-        assert_eq!(PERSON_METHODS.len(), 13, "the thirteen, no more");
+        for (port, method) in OF_A_SESSION {
+            assert!(serves_person(port, method), "{port}.{method}");
+        }
+        assert_eq!(PERSON_METHODS.len(), 17 + OF_A_SESSION.len(), "no more");
         for (port, method) in [
             ("tickets", "list"),
             ("tickets", "search"),
@@ -1227,16 +1333,26 @@ mod tests {
             ("tickets", "set-target"),
             ("tickets", "edit-target"),
             ("ticket-writes", "close"),
-            ("ticket-writes", "mark"),
-            ("blueprints", "blueprint"),
+            ("ticket-writes", "note"),
+            ("ticket-writes", "ticket"),
+            ("blueprints", "delta"),
             ("blueprint-writes", "open"),
-            ("code-host", "changes"),
+            ("blueprint-writes", "blueprint"),
+            ("blueprint-writes", "edit-comment"),
+            ("code-host", "file"),
+            ("code-host", "remote"),
+            ("code-host-writes", "change"),
             ("code-host-writes", "mark-change"),
+            ("code-host-writes", "close-change"),
+            ("code-host-writes", "tag"),
             ("identity", "standing"),
             ("board", "open-work"),
             ("board", "open_work"),
+            ("runs", "runs"),
+            ("runs", "take-reports"),
             ("site", "meter"),
             ("credential", "mint"),
+            ("mint", "cycle"),
             ("identity", "me "),
             ("identity ", "me"),
             ("", "open"),
@@ -1244,23 +1360,48 @@ mod tests {
             ("credential", "open"),
             ("mint", "open"),
         ] {
-            assert!(!serves_person(port, method), "{port}.{method}");
+            // The table's word for a blueprint's open, and no handle's.
+            let served = (port, method) == ("blueprint-writes", "open");
+            assert_eq!(serves_person(port, method), served, "{port}.{method}");
         }
-        // A handle's open stands where its port does: the thirteen
-        // behind it, and no port off the list opens at all.
-        assert!(
-            serves_person("tickets", PERSON_OPEN),
-            "a person opens their handle"
-        );
-        assert!(serves_person("ticket-writes", PERSON_OPEN), "and to write");
-        assert!(
-            serves_person("board", PERSON_OPEN),
-            "and on a listed read port"
-        );
-        assert!(
-            !serves_person("blueprints", PERSON_OPEN),
-            "not a port of none"
-        );
+        // A handle's open stands where its port does: no port off the
+        // list opens at all.
+        for port in ["tickets", "ticket-writes", "board", "blueprints", "runs"] {
+            assert!(opens_person(port), "a person opens {port}");
+        }
+        for port in ["site", "mint", "credential", ""] {
+            assert!(!opens_person(port), "a port of none: {port}");
+        }
+    }
+
+    /// The table's `blueprint-writes.open` is a blueprint's open by another
+    /// word: served because `open-blueprint` is on the list, and not once
+    /// it is off it, whatever else of the port stays.
+    #[test]
+    fn the_tables_open_of_a_blueprint_goes_with_the_method_it_names() {
+        assert!(on_list(&PERSON_METHODS, "blueprint-writes", "open"));
+        let without: Vec<(&str, &str)> = PERSON_METHODS
+            .into_iter()
+            .filter(|row| *row != ("blueprint-writes", "open-blueprint"))
+            .collect();
+        assert_eq!(without.len() + 1, PERSON_METHODS.len());
+        for method in ["open", "open-blueprint", "open_blueprint"] {
+            assert!(!on_list(&without, "blueprint-writes", method), "{method}");
+        }
+        assert!(on_list(&without, "blueprint-writes", "comment"));
+    }
+
+    /// What the host's rule refused is kept for the call it was said of
+    /// and for no other.
+    #[test]
+    fn a_refused_person_is_kept_until_the_next_call_opens() {
+        let desk = Desk::new(RENEW);
+        assert!(!desk.person_refused());
+        desk.refused_person();
+        let _ = desk.close();
+        assert!(desk.person_refused(), "read once the call has ended");
+        desk.open(1, None, None, None, Stamp::default(), None);
+        assert!(!desk.person_refused(), "another call's");
     }
 
     /// A person may now ask the three ticket writes of their own hand,
@@ -1280,7 +1421,7 @@ mod tests {
                 "and by the entry word {entry}"
             );
         }
-        for method in ["close", "mark", "assign", "wait-on"] {
+        for method in ["close", "assign", "wait-on"] {
             assert!(
                 !serves_person("ticket-writes", method),
                 "still no {method} of their own"

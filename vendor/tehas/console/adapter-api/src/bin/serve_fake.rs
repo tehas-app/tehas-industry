@@ -414,6 +414,14 @@ impl tehas_ports::Site for ServedSite {
         self.inner.board(by, caller)
     }
 
+    fn runs(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Runs + Send>> {
+        self.inner.runs(by, caller)
+    }
+
     fn meter(&self) -> Vec<tehas_ports::MeterRow> {
         self.inner.meter()
     }

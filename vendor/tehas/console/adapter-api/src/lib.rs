@@ -78,6 +78,7 @@ pub mod http;
 #[cfg(feature = "component")]
 pub mod imports;
 pub mod lend;
+pub mod minor;
 pub mod names;
 pub mod operator;
 pub mod record;
@@ -91,14 +92,24 @@ pub mod stamp;
 pub mod typed;
 pub mod words;
 
+/// What an actor may ask of a handle, as the host rules it on every
+/// socket: a caller that holds the host's rule before it asks (the forge
+/// supervisor) asks it here.
+pub use scopes::may;
 #[cfg(feature = "component")]
 pub use shim::Adapter;
 
 use tehas_ports::{Facts, Got, Named, Outcome, ProjectId, Unread};
 
+/// The version of the adapter's world, `tehas:adapter`, which every import
+/// of its package carries. It stands outside the component half: the
+/// client of a container says it too.
+pub const VERSION: &str = "3.1.0";
+
 /// The refusal of a write whose project's id is not the one on record
-/// (#3437), as the ports' `laws::pin` name it.
-const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
+/// (#3437), as the ports' `laws::pin` name it: a record that could not be
+/// read refuses so too.
+pub const PIN_REFUSED: Outcome = Outcome::Unread(Unread::Inconsistent);
 
 /// What an answer of names a reader keeps: each name's `at + len` stands
 /// inside `text`, at a byte the text splits at, at or after the last
@@ -130,8 +141,9 @@ const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
 
 /// The pin's one rule, held by the shim and by the caller's site alike: a
 /// write, or a push remote, goes only where the project's id `facts` give
-/// is `id`, the one on record.
-fn pin_holds(id: &ProjectId, facts: &Facts) -> Got<()> {
+/// is `id`, the one on record. A caller that asks the facts itself, the
+/// forge supervisor, holds its writes to it here.
+pub fn pin_holds(id: &ProjectId, facts: &Facts) -> Got<()> {
     if facts.id.as_ref() == Some(id) {
         Ok(())
     } else {

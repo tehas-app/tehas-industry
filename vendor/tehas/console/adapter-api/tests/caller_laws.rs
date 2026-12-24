@@ -1030,6 +1030,66 @@ fn a_refused_realm_question_stops_the_site_with_the_hosts_words() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A host that takes the connection and closes it before it reads a
+/// byte, as the adapter host does past one of its bounds: the preflight
+/// stops with the words a caller tells apart, a refusal that sent
+/// nothing, and promptly. A host that refuses the question in words of
+/// its own, and one that answers the head of a frame and then closes,
+/// is no such refusal.
+#[test]
+fn a_host_that_closes_the_preflight_unread_is_told_apart() {
+    use tehas_adapter_api::caller::closed_unread;
+    let (dir, listener) = listening("closed-unread", Socket::Cycle);
+    let host = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        drop(stream);
+    });
+    let asked = Instant::now();
+    let Err(down) = AdapterSite::connect(&dir, Socket::Cycle, Ok(None)) else {
+        panic!("a host that closed unread is no site");
+    };
+    host.join().expect("the host closed");
+    assert!(closed_unread(&down.why), "{}", down.why);
+    assert!(
+        down.why.contains("refused the realm question"),
+        "{}",
+        down.why
+    );
+    assert!(down.why.contains(Socket::Cycle.name()), "{}", down.why);
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "the refusal is no wait: {:?}",
+        asked.elapsed()
+    );
+
+    let (dir, listener) = listening("refused-words", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Cycle, Ok(None)));
+    let mut host = Host::accept(&listener);
+    let frame = host.recv();
+    host.end_outcome(
+        frame.call,
+        vec![("outcome", Item::Text("forbidden".into()))],
+    );
+    let Err(down) = site.join().expect("the preflight returns") else {
+        panic!("a forbidden realm question is no site");
+    };
+    assert!(!closed_unread(&down.why), "{}", down.why);
+
+    let (dir, listener) = listening("half-frame", Socket::Cycle);
+    let site_dir = dir.clone();
+    let site = std::thread::spawn(move || AdapterSite::connect(&site_dir, Socket::Cycle, Ok(None)));
+    let mut host = Host::accept(&listener);
+    let _ = host.recv();
+    host.stream.write_all(&[0, 0]).expect("half a head");
+    drop(host);
+    let Err(down) = site.join().expect("the preflight returns") else {
+        panic!("a host that broke its answer is no site");
+    };
+    assert!(!closed_unread(&down.why), "{}", down.why);
+    drop(dir);
+}
+
 /// The same three stops with the upstream path's lender kept in hand, for
 /// the factory that names its upstream (#4441): the realm question stays
 /// the preflight on the bare connection, and a stamped lender lends it no

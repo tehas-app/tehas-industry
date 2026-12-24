@@ -3690,8 +3690,10 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         .ticket(3, |t| t.title("three").closed(CloseReason::Done))
         .target("target-a", "1.0", None)
         .with_account("alice", AccountKind::Person, Standing::Write)
-        .change(50, "work", |c| c.title("work").closes(2));
+        .change(50, "work", |c| c.title("work").closes(2))
+        .change(52, "more", |c| c.title("more"));
     let head = w.head("work").unwrap();
+    let more = w.head("more").unwrap();
     let w = w
         .tag("v1.0.0", &head)
         // The factory's own comment: `edit_comment` edits no other.
@@ -3976,6 +3978,28 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         },
         done,
     );
+    send(
+        &mut writer,
+        Write::SetDraft {
+            no: cn(52),
+            draft: false,
+        },
+        done,
+    );
+    send(
+        &mut writer,
+        Write::MergeAs {
+            no: cn(52),
+            head: more,
+            base: Branch::new("main").unwrap(),
+            how: MergeHow::Merge,
+            subject: Some("Merge more".into()),
+            drop_head: true,
+        },
+        // Its branch is gone, so the receipt names none.
+        |r| *r == Receipt::Merged(None),
+    );
+    assert_eq!(w.head("more"), None, "merge-as dropped its branch");
     let opened = site
         .code_host(&full(), C)
         .unwrap()
@@ -4008,7 +4032,7 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
     kinds.sort_by_key(|k| format!("{k:?}"));
     kinds.dedup();
     assert_eq!(kinds.len(), sent.len());
-    assert_eq!(sent.len(), 29);
+    assert_eq!(sent.len(), 31);
     assert!(!sent.contains(&WriteKind::Unknown));
 }
 

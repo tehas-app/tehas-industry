@@ -53,7 +53,7 @@ fn names(
 }
 
 #[test]
-fn the_world_is_tehas_adapter_3_0_0() {
+fn the_world_is_tehas_adapter_3_1_0() {
     let (resolve, package, _) = world();
     let name = &resolve.packages[package].name;
     assert_eq!(
@@ -62,7 +62,7 @@ fn the_world_is_tehas_adapter_3_0_0() {
             name.name.as_str(),
             name.version.as_ref().map(|v| v.to_string())
         ),
-        ("tehas", "adapter", Some("3.0.0".to_string()))
+        ("tehas", "adapter", Some("3.1.0".to_string()))
     );
 }
 
@@ -283,6 +283,7 @@ fn the_site_holds_a_resource_for_each_handle_it_makes() {
             "code-host",
             "code-host-writes",
             "identity",
+            "runs",
             "ticket-writes",
             "tickets"
         ]
@@ -901,11 +902,21 @@ fn the_code_host_streams_as_sinks_and_answers_its_remote_as_a_url() {
             &[("access", "access")],
             "result<git-remote, outcome>",
         ),
+        m(
+            r.to_string() + "diff",
+            &[("no", "change-no"), ("limit", "string")],
+            "result<outbound, outcome>",
+        ),
+        m(
+            r.to_string() + "merge-ways",
+            &[],
+            "result<merge-ways, outcome>",
+        ),
     ] {
         assert!(held.contains(&want), "{want:?} is not in {held:#?}");
     }
     let site = site(&resolve);
-    for sink in ["download", "archive"] {
+    for sink in ["download", "archive", "diff"] {
         let f = &site.functions[&format!("{r}{sink}")];
         let Some(Type::Id(answer)) = f.result else {
             panic!("{sink} answers a result")
@@ -930,9 +941,9 @@ fn the_code_host_streams_as_sinks_and_answers_its_remote_as_a_url() {
     assert_eq!(cases, ["fetch", "push"]);
 }
 
-/// The code host's write resource holds its own trait's nine methods
-/// alone, in design 2.2's order, names, argument order and answers, and
-/// none of the reads (Q-12). `propose` keeps the ports' answer of how far
+/// The code host's write resource holds its own trait's methods alone:
+/// the nine of design 2.2, in its order, names, argument order and
+/// answers, then the two 3.1.0 added, and none of the reads (Q-12). `propose` keeps the ports' answer of how far
 /// it got and takes no files: those are read through `blobs`.
 #[test]
 fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
@@ -987,6 +998,66 @@ fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
                 &[("name", "tag-name"), ("at", "commit-id")],
                 o
             ),
+            m(w.to_string() + "set-draft", &[no, ("draft", "bool")], o),
+            m(
+                w.to_string() + "merge-as",
+                &[
+                    no,
+                    ("head", "commit-id"),
+                    ("base", "branch"),
+                    ("how", "merge-how"),
+                    ("subject", "option<string>"),
+                    ("drop-head", "bool")
+                ],
+                "result<option<branch>, outcome>"
+            ),
+        ]
+    );
+}
+
+/// The runs resource holds the read-only runs handle: a first-n page of
+/// the newest runs and one run, nothing that starts, cancels or reruns a
+/// run. The port's own name waits for the next major: the host reads a
+/// component's reports with `port-name`'s cases exact, so a case added in
+/// a minor would stop a component of 3.0.0 from loading.
+#[test]
+fn the_runs_resource_holds_a_page_of_runs_and_one_run() {
+    let (resolve, _, _) = world();
+    let r = "[method]runs.";
+    assert_eq!(
+        held(&resolve, "runs"),
+        [
+            m(
+                "[static]runs.open",
+                &[("by", "actor"), ("caller", "caller")],
+                "result<runs, outcome>"
+            ),
+            m(r.to_string() + "take-reports", &[], "list<report>"),
+            m(
+                r.to_string() + "list-runs",
+                &[("filter", "run-filter"), ("first", "u32")],
+                "result<took-run, outcome>"
+            ),
+            m(
+                r.to_string() + "run",
+                &[("id", "run-id")],
+                "result<run, outcome>"
+            ),
+        ]
+    );
+    let TypeDefKind::Enum(port) = owner_type(&resolve, "port-name") else {
+        panic!("port-name is not an enum")
+    };
+    let cases: Vec<&str> = port.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        cases,
+        [
+            "tickets",
+            "blueprints",
+            "code-host",
+            "identity",
+            "board",
+            "unknown"
         ]
     );
 }

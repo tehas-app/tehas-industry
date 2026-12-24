@@ -493,6 +493,7 @@ fn meter_port_word(port: p::PortName) -> &'static str {
         p::PortName::CodeHost => "code-host",
         p::PortName::Identity => "identity",
         p::PortName::Board => "board",
+        p::PortName::Runs => "runs",
         _ => "unknown",
     }
 }
@@ -505,6 +506,7 @@ fn meter_port_of(word: &str) -> Option<p::PortName> {
         "code-host" => p::PortName::CodeHost,
         "identity" => p::PortName::Identity,
         "board" => p::PortName::Board,
+        "runs" => p::PortName::Runs,
         "unknown" => p::PortName::Unknown,
         _ => return None,
     })
@@ -788,30 +790,30 @@ impl AdapterSite {
                     turned_away: false,
                 })
             }
-            Ok(End::Outcome(outcome, _)) => {
+            // The host took the connection and closed it before a byte
+            // of an answer: its refusal past a bound (10.9), or of a
+            // caller it does not admit, which read nothing and which this
+            // end cannot tell apart. Said in the words a caller tells
+            // apart, for nothing of its own work went out.
+            Err(p::Outcome::Unavailable { why, .. })
+                if why != p::Passing::Timeout && !conn.heard() =>
+            {
+                return Err(Down {
+                    why: format!(
+                        "the adapter host refused the realm question: {} ({})",
+                        crate::caller::CLOSED_UNREAD,
+                        socket.name()
+                    ),
+                    turned_away: true,
+                })
+            }
+            Ok(End::Outcome(outcome, _)) | Err(outcome) => {
                 return Err(Down {
                     why: format!(
                         "the adapter host refused the realm question: {}",
                         outcome.line()
                     ),
                     turned_away: false,
-                })
-            }
-            // No end frame came: the host closed the connection before it
-            // answered, as one that holds all its places does.
-            Err(outcome) => {
-                return Err(Down {
-                    why: format!(
-                        "the adapter host refused the realm question: {}",
-                        outcome.line()
-                    ),
-                    turned_away: matches!(
-                        outcome,
-                        p::Outcome::Unavailable {
-                            why: p::Passing::Broken,
-                            ..
-                        }
-                    ),
                 })
             }
         };
@@ -837,6 +839,16 @@ impl AdapterSite {
                 names: Names::default(),
             }),
         })
+    }
+
+    /// Let go of the host link the calls ride, where one stands: the
+    /// connection closes now and the host's place comes back, and the next
+    /// call connects anew and opens its handles again on the new link, as
+    /// after a link given up idle. A caller that starts a run of its own
+    /// on the same host lets go first, so it holds no place while the run
+    /// goes.
+    pub fn let_go_of_link(&self) {
+        self.view.link().conn = None;
     }
 
     /// One `open` call for a handle: the table of 10.5 is mirrored here
@@ -976,6 +988,10 @@ impl p::Site for AdapterSite {
 
     fn board(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
         Ok(self.open(Port::Board, by, caller)?)
+    }
+
+    fn runs(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        Ok(self.open(Port::Runs, by, caller)?)
     }
 
     fn meter(&self) -> Vec<p::MeterRow> {
@@ -1824,6 +1840,12 @@ impl p::CodeHost for Remote {
         self.asked::<_, p::Got<p::GitRemote>>(push, "remote", &(access,))?
             .map(p::Remote::new)
     }
+    fn diff(&mut self, no: p::ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("diff", &(no, limit), limit, into)
+    }
+    fn merge_ways(&mut self) -> p::Got<p::MergeWays> {
+        self.got("merge-ways", &())
+    }
 }
 
 impl p::CodeHostWrites for Remote {
@@ -1879,6 +1901,20 @@ impl p::CodeHostWrites for Remote {
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
     }
+    fn set_draft(&mut self, no: p::ChangeNo, draft: bool) -> p::Did {
+        self.put("set-draft", &(no, draft))
+    }
+    fn merge_as(
+        &mut self,
+        no: p::ChangeNo,
+        head: &p::CommitId,
+        base: &p::Branch,
+        how: p::MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> p::Got<Option<p::Branch>> {
+        self.put("merge-as", &(no, head, base, how, subject, drop_head))
+    }
 }
 
 impl p::Identity for Remote {
@@ -1896,6 +1932,15 @@ impl p::Identity for Remote {
     }
     fn public(&mut self) -> p::Got<bool> {
         self.got("public", &())
+    }
+}
+
+impl p::Runs for Remote {
+    fn runs(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
+        self.got("list-runs", &(filter, first))
+    }
+    fn run(&mut self, id: p::RunId) -> p::Got<p::Run> {
+        self.got("run", &(id,))
     }
 }
 
@@ -1938,6 +1983,27 @@ impl p::Board for Remote {
 mod tests {
     use super::*;
     use crate::sockets::Socket;
+
+    #[test]
+    fn each_port_of_the_meter_reads_back_the_runs_port_among_them() {
+        let ports = [
+            p::PortName::Tickets,
+            p::PortName::Blueprints,
+            p::PortName::CodeHost,
+            p::PortName::Identity,
+            p::PortName::Board,
+            p::PortName::Runs,
+            p::PortName::Unknown,
+        ];
+        let rows: Vec<p::MeterRow> = ports
+            .iter()
+            .map(|port| p::MeterRow::new(p::Caller::new("test.meter"), *port, p::Pool::Calls))
+            .collect();
+        let back = read_meter_rows(&meter_rows(&rows)).expect("the rows read back");
+        let read: Vec<p::PortName> = back.iter().map(|r| r.port).collect();
+        assert_eq!(read, ports);
+        assert_eq!(meter_port_word(p::PortName::Runs), "runs");
+    }
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.

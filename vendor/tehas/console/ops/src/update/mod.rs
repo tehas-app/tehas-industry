@@ -93,7 +93,7 @@ mod judge;
 #[cfg(test)]
 mod kit;
 mod leftovers;
-mod lock;
+pub(crate) mod lock;
 #[cfg(test)]
 mod pages;
 mod pi;

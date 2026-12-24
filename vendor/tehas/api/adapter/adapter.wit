@@ -3,7 +3,7 @@
 // 10.2). Written by `cargo xtask adapter-wit --root .` from console/ports.
 // Do not edit: change the ports and run it again.
 
-package tehas:adapter@3.0.0;
+package tehas:adapter@3.1.0;
 
 /// The ports' types, each written once, for both ways across. The
 /// world's one type owner: it holds no function.
@@ -1371,6 +1371,17 @@ interface outcome {
     unknown,
   }
 
+  /// The ways the project's settings let a change merge: what
+  /// `merge-ways` answers. A way the settings turn off is false.
+  record merge-ways {
+    /// With a merge commit.
+    merge: bool,
+    /// Its commits as one commit.
+    squash: bool,
+    /// Its commits on top of the base.
+    rebase: bool,
+  }
+
   /// Whether a change can merge now. A conflict wins: a change whose
   /// branch conflicts with its base is `no` of `conflict`, whatever else
   /// holds it. While the site has not worked out whether it conflicts, the
@@ -1981,6 +1992,42 @@ interface outcome {
   /// What an item looked like when read; a conditional write names it.
   type revision = string;
 
+  /// One run. Its status is a check's: queued, running, or done with a
+  /// conclusion, so a run that has not finished has none. A site's own
+  /// word for a conclusion is folded as a check's is, and one it does not
+  /// fold is `unknown`, never a pass.
+  record run {
+    /// The site's number for it.
+    id: run-id,
+    /// How far it is, and how it ended.
+    status: check-status,
+    /// The commit it ran on.
+    head-commit: commit-id,
+    /// The branch it ran for; None for a run of no branch, such as one of
+    /// a tag.
+    branch: option<branch>,
+    /// The name of its workflow, as the site names it; empty where the
+    /// site names none.
+    workflow: string,
+    /// Where a person opens it; None where the site gives no page.
+    url: option<web-link>,
+  }
+
+  /// Which runs a list takes. Every field narrows; the empty filter takes
+  /// every run.
+  record run-filter {
+    /// Runs of this commit.
+    head-commit: option<commit-id>,
+    /// Runs of this branch.
+    branch: option<branch>,
+    /// Runs of the workflow of this name, as the site names it.
+    workflow: option<string>,
+  }
+
+  /// A run of the code host's automation: the site's own number for it,
+  /// in a number space of its own.
+  type run-id = string;
+
   /// What the factory's account is narrowed to.
   enum scope {
     /// Everything the factory writes.
@@ -2474,6 +2521,17 @@ interface outcome {
   /// whole. `more` is true exactly when the site holds more than n; a site
   /// that cannot tell answers `unread` of `inconsistent`, never a guess. Read
   /// with the whole window or depth all, `more` is false.
+  record took-run {
+    /// The items taken.
+    items: list<run>,
+    /// The site holds more than were taken.
+    more: bool,
+  }
+
+  /// The first n of a list in the site's order, or the newest n, each item
+  /// whole. `more` is true exactly when the site holds more than n; a site
+  /// that cannot tell answers `unread` of `inconsistent`, never a guess. Read
+  /// with the whole window or depth all, `more` is false.
   record took-tag {
     /// The items taken.
     items: list<tag>,
@@ -2661,7 +2719,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, merge-ways, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, run, run-filter, run-id, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-run, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
 
   /// The words of the one project this copy serves, named by the host
@@ -2906,8 +2964,11 @@ interface site {
     /// caller that needs the marks reads the ticket back or puts them.
     file: func(new: new-ticket) -> result<posted-ticket-key, outcome>;
     /// The ticket's own title and text. `since`: write only if the ticket is
-    /// still at this revision, else `conflict` of `changed`. Markers not named
-    /// in `markers` are kept.
+    /// still at this revision, else `conflict` of `changed`. The adapter
+    /// reads and compares just before it writes. Where the site has no
+    /// conditional write, a change made between the two is replaced, and the
+    /// answer says the edit was made. Markers not named in `markers` are
+    /// kept.
     edit: func(key: ticket-key, title: option<string>, text: option<string>, markers: marker-edit, since: revision) -> result<web-link, outcome>;
     /// Set the ticket's type, or take it off.
     set-kind: func(key: ticket-key, kind: option<kind>) -> result<_, outcome>;
@@ -3008,7 +3069,10 @@ interface site {
     /// Open a new blueprint.
     open-blueprint: func(new: new-blueprint) -> result<posted-blueprint-no, outcome>;
     /// The title and body. `conflict` of `changed` if no longer at `since`.
-    /// Markers not named in `markers` are kept.
+    /// The adapter reads and compares just before it writes. Where the site
+    /// has no conditional write, a change made between the two is replaced,
+    /// and the answer says the edit was made. Markers not named in `markers`
+    /// are kept.
     edit: func(no: blueprint-no, title: option<string>, body: option<string>, markers: marker-edit, since: revision) -> result<web-link, outcome>;
     /// Write a comment, its markers beside it.
     comment: func(no: blueprint-no, body: string, markers: list<marker>) -> result<posted-comment-id, outcome>;
@@ -3155,6 +3219,18 @@ interface site {
     delta: func(%from: option<cursor>, bound: bound) -> result<change-delta, outcome>;
     /// The remote for git, with a credential for this handle's actor.
     remote: func(access: access) -> result<git-remote, outcome>;
+    /// A change's diff, as the site renders it, into `into`, within a size
+    /// and time limit: past `limit`, `unread` of `too-large`, and what
+    /// `into` holds is no whole diff. A host that gives no diff answers
+    /// `refused` of `unsupported`. Added 2026-12-21.
+    ///
+    /// A sink: the adapter answers the request that fetches the bytes, and the
+    /// host sends it through the gate on the call's route and streams the
+    /// answer to the caller (10.2). The component never holds the bytes.
+    diff: func(no: change-no, limit: string) -> result<outbound, outcome>;
+    /// The ways the project's settings let a change merge. A host that
+    /// cannot tell answers `refused` of `unsupported`. Added 2026-12-21.
+    merge-ways: func() -> result<merge-ways, outcome>;
   }
 
   /// The code host port's writes.
@@ -3177,7 +3253,8 @@ interface site {
     /// Close a change unmerged.
     close-change: func(no: change-no) -> result<_, outcome>;
     /// Merge only if the head is still `head`: `conflict` of `head-moved` if
-    /// not.
+    /// not. A change already merged at `head` is done: nothing more is
+    /// merged. It is not held to a base: `merge-as` is.
     merge: func(no: change-no, head: commit-id, how: merge-how) -> result<_, outcome>;
     /// The whole bump, idempotent by its inputs while its change is open
     /// or merged (see `proposal`). A branch already there is handled by
@@ -3189,6 +3266,38 @@ interface site {
     /// Same tag on the same commit is done; elsewhere `conflict` of
     /// `elsewhere`.
     tag: func(name: tag-name, at: commit-id) -> result<_, outcome>;
+    /// Make an open change a draft (`draft` true) or ready for review
+    /// (false). A change already so is done. A change not open is
+    /// `refused` of `invalid`. A host that has no drafts answers `refused`
+    /// of `unsupported`. Added 2026-12-21.
+    set-draft: func(no: change-no, draft: bool) -> result<_, outcome>;
+    /// `merge`, held to a base, with two more asks. `base` is the branch the
+    /// caller checked the change against. A change that merges into another
+    /// branch, open or merged at `head`, is `conflict` of `changed`, and
+    /// nothing is merged or deleted. An adapter for a site that cannot hold
+    /// the merge to a base reads the change first; a change of base between
+    /// that read and the merge is not excluded. `subject` is the subject of
+    /// the commit the merge makes, where the site lets it be set: where it
+    /// cannot, as for a rebase, the merge is `refused` of `unsupported`
+    /// before any request; an empty subject, or one of more than a line, is
+    /// `refused` of `invalid`. `drop-head` asks that the change's branch be
+    /// deleted too, only after the merge succeeded, only while it points at
+    /// `head`, and only a branch of this project. Asked with `drop-head` for
+    /// a change whose branch is the project's default branch, or whose head
+    /// is in another project, the call is `refused` of `invalid` and merges
+    /// nothing. The answer names the change's branch where it was to be
+    /// deleted and still stands, or may still stand; none otherwise. The
+    /// merge is done all the same: a caller never merges again for it. A
+    /// site that cannot hold the delete to `head` deletes nothing and names
+    /// the branch. The head pin is `merge`'s, and is compared first: at a
+    /// head that moved, `conflict` of `head-moved`, nothing merged and
+    /// nothing deleted. A change already merged at `head` into `base` is
+    /// done again: nothing more is merged, and `drop-head` is served and
+    /// answered as the first time. A change merged at another head, or
+    /// closed unmerged, is `refused` of `not-mergeable`. A host that cannot
+    /// merge this way at all answers `refused` of `unsupported`. Added
+    /// 2026-12-21.
+    merge-as: func(no: change-no, head: commit-id, base: branch, how: merge-how, subject: option<string>, drop-head: bool) -> result<option<branch>, outcome>;
   }
 
   /// The joined reads. A site that serves all three ports answers them with
@@ -3238,6 +3347,24 @@ interface site {
     /// number `refused` of `unsupported`; one that can answers the read itself,
     /// in one question where the site allows.
     as-blockers: func(numbers: list<string>) -> list<tuple<string, result<blocker, outcome>>>;
+  }
+
+  /// The runs of one project, read only.
+  resource runs {
+    /// A runs read handle: the runs of the code host's automation. There
+    /// is no runs write handle. A site that does not serve runs answers
+    /// `refused` of `unsupported`, before any request.
+    open: static func(by: actor, caller: caller) -> result<runs, outcome>;
+    /// The reports since the last take, each kind once with its count.
+    take-reports: func() -> list<report>;
+    /// The newest `first` runs the filter takes, newest first by when the
+    /// site made each, with `more` when it holds more: one page, as a
+    /// site's own list of runs reads it. A caller that wants older runs
+    /// asks a larger `first`.
+    list-runs: func(filter: run-filter, first: u32) -> result<took-run, outcome>;
+    /// One run, by its number. `not-found` when the project has none of
+    /// that number.
+    run: func(id: run-id) -> result<run, outcome>;
   }
 }
 

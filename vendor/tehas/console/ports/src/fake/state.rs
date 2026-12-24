@@ -8,9 +8,9 @@ use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
     Edit, EventId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker, Mergeable,
-    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
-    SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
-    WebLink,
+    PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath, Review, Run,
+    Scope, SignInCode, StableId, Standing, Tag, TagName, Target, TargetId, TicketEvent, TicketKey,
+    Token, WebLink,
 };
 
 use super::world::Status;
@@ -244,6 +244,8 @@ pub(crate) struct State {
     /// Each check run, with the App that ran it.
     pub checks: Vec<(CommitId, String, Check)>,
     pub statuses: Vec<(CommitId, Status)>,
+    /// The runs of the code host's automation, oldest first.
+    pub runs: Vec<Run>,
     pub links: Vec<(TicketKey, BlueprintNo)>,
     pub proposals: Vec<ProposalRec>,
     pub persons: Vec<(PersonKey, String)>,
@@ -264,6 +266,9 @@ pub(crate) struct State {
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
+    /// The ways the project lets a change merge: every way, unless a test
+    /// turned some off.
+    pub merge_ways: crate::MergeWays,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -538,6 +543,7 @@ impl State {
             marked_latest: None,
             checks: Vec::new(),
             statuses: Vec::new(),
+            runs: Vec::new(),
             links: Vec::new(),
             proposals: Vec::new(),
             persons: Vec::new(),
@@ -549,6 +555,11 @@ impl State {
             count_any_on: true,
             count_any_unavailable: false,
             checks_collapse_apps: false,
+            merge_ways: crate::MergeWays {
+                merge: true,
+                squash: true,
+                rebase: true,
+            },
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),

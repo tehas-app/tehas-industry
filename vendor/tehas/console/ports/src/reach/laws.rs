@@ -2326,3 +2326,59 @@ fn a_bound_word_stands_only_on_a_row_whose_kind_it_is() {
         "a scope becomes the object of permissions, never a path part"
     );
 }
+
+/// The supervisor's lend is a grant word of its own: the cycle's writes
+/// and the CI reads that full holds and needs does not demand are taken,
+/// while a third level (H22), a permission full does not hold (H20) and
+/// a word of no scope are refused.
+#[test]
+fn the_lend_grant_is_held_within_full_and_below_the_third_level() {
+    let lend = || {
+        text(&[
+            ("contents", "write"),
+            ("issues", "read"),
+            ("pull_requests", "write"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ])
+    };
+    let mut r = credential_rows();
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("cycle-lend".to_string(), lend());
+    r.check()
+        .expect("the lend's CI reads are within full, beyond needs");
+    // Full holds the third word here, so H22 alone refuses the lend's.
+    let mut r = credential_rows();
+    let mut wide = lend();
+    wide.insert("contents".to_string(), "admin".to_string());
+    let g = r.exact[2].grants.as_mut().unwrap();
+    g.get_mut("full")
+        .unwrap()
+        .insert("contents".to_string(), "admin".to_string());
+    g.insert("cycle-lend".to_string(), wide);
+    let why = r.check().expect_err("the lend holds no third word");
+    assert!(why.contains("(H22)"), "{why}");
+    let mut r = credential_rows();
+    let mut wide = lend();
+    wide.insert("reactions".to_string(), "read".to_string());
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("cycle-lend".to_string(), wide);
+    assert!(
+        r.check().is_err(),
+        "the lend asks nothing full does not (H20)"
+    );
+    let mut r = credential_rows();
+    r.exact[2]
+        .grants
+        .as_mut()
+        .unwrap()
+        .insert("cycle-borrow".to_string(), lend());
+    assert!(r.check().is_err(), "a grant word of no scope is refused");
+}

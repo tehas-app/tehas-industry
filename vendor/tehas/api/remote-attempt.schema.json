@@ -109,7 +109,7 @@
           "minimum": 1
         },
         "workGraceMs": {
-          "description": "How long it is given to end once told to stop.",
+          "description": "How much longer than workTimeoutMs it may take to end by itself before it is stopped. The same time is given after a stop signal.",
           "type": "integer",
           "minimum": 0
         },

@@ -911,8 +911,11 @@ pub trait TicketWrites: Tickets {
     /// caller that needs the marks reads the ticket back or puts them.
     fn file(&mut self, new: &NewTicket) -> Got<Posted<TicketKey>>;
     /// The ticket's own title and text. `since`: write only if the ticket is
-    /// still at this revision, else `conflict` of `changed`. Markers not named
-    /// in `markers` are kept.
+    /// still at this revision, else `conflict` of `changed`. The adapter
+    /// reads and compares just before it writes. Where the site has no
+    /// conditional write, a change made between the two is replaced, and the
+    /// answer says the edit was made. Markers not named in `markers` are
+    /// kept.
     fn edit(
         &mut self,
         key: &TicketKey,

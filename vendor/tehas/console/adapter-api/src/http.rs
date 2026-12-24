@@ -169,6 +169,12 @@ struct InFlight {
     /// no end of the call says that nothing was sent
     /// (tehas-app/tehas-factory#5533).
     out: bool,
+    /// Whether the upstream may have taken a request of this call: one left
+    /// and was not refused for the call's scope word.
+    taken: bool,
+    /// Whether the upstream refused a request of this call for its scope
+    /// word.
+    unknown: bool,
     /// The holder's assertion of the credential call in flight: asked
     /// of the holder once a call and held for the rows that follow it,
     /// the way the armed call itself is held. Outside a credential
@@ -178,6 +184,26 @@ struct InFlight {
     /// Whether the assertion of the call has been asked already: the
     /// holder answers its assertion once a call.
     app_asked: bool,
+}
+
+impl InFlight {
+    /// The cause to keep of a request that `left` or not and failed for
+    /// `cause`, if it did. [`Cause::ScopeNotServed`] says that nothing of
+    /// the call was done, so it is kept only while the upstream refused
+    /// every request of the call for its word: with one it may have taken,
+    /// before or after, the cause is [`Cause::ScopeCut`].
+    fn kept(&mut self, left: bool, cause: Option<Cause>) -> Option<Cause> {
+        if cause == Some(Cause::ScopeNotServed) {
+            self.unknown = true;
+        } else {
+            self.taken |= left;
+        }
+        match cause {
+            Some(Cause::ScopeNotServed) if self.taken => Some(Cause::ScopeCut),
+            None if left && self.unknown => Some(Cause::ScopeCut),
+            cause => cause,
+        }
+    }
 }
 
 /// The credential call in flight: the values of one project's call,
@@ -1090,6 +1116,8 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             unread: false,
             refused: false,
             out: false,
+            taken: false,
+            unknown: false,
             app: None,
             app_asked: false,
         });
@@ -1762,14 +1790,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 return Err(e);
             }
             // The scope word is the frame's; the list the header carries
-            // is the one table beside the stamp, read here, so the wire
-            // never makes a header from frame text.
+            // is the one table beside the stamp, read here by the scope and
+            // the call's port, so the wire never makes a header from frame
+            // text.
             let bound: Option<Vec<(String, String)>> = f
                 .stamp
                 .scope
                 .filter(|_| kind == Credential::Factory)
                 .map(|scope| {
-                    crate::stamp::permissions(scope, false)
+                    crate::stamp::bound(scope, f.stamp.port)
                         .iter()
                         .map(|(name, level)| (name.to_string(), level.to_string()))
                         .collect()
@@ -1913,16 +1942,21 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             }
             let mut incoming = match got {
                 Err(fault) => {
+                    let hit = check.as_ref().is_some_and(|check| check.hit);
+                    let cause = match fault {
+                        Fault::Upstream(_, c) if !hit => Some(c),
+                        _ => None,
+                    };
+                    if let Some(c) = f.kept(left, cause) {
+                        self.keys.failed(c);
+                    }
                     // A stream the checker stopped is a secret, whatever
                     // the wire says the write's end was: the file is not
                     // to be used.
-                    if check.as_ref().is_some_and(|check| check.hit) {
+                    if hit {
                         self.note(req, &path, Decision::Answered, started);
                         self.refuse_last(Rule::Secret);
                         return Err(Error::RefusedAfterSend(Rule::Secret));
-                    }
-                    if let Fault::Upstream(_, c) = fault {
-                        self.keys.failed(c);
                     }
                     self.note(req, &path, Decision::Failed(fault), started);
                     return Err(match fault {
@@ -1939,8 +1973,15 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // it may have gone on. It is never followed, and never read as
             // the supplier's. On the direct path the header means nothing.
             let told = upstream
-                .then(|| upstream_fault(&incoming.headers))
+                .then(|| upstream_fault(&incoming.headers, &f.stamp))
                 .flatten();
+            let cause = match told {
+                Some(Fault::Upstream(_, c)) => Some(c),
+                _ => None,
+            };
+            if let Some(c) = f.kept(left, cause) {
+                self.keys.failed(c);
+            }
             let decision = told.map_or(Decision::Answered, Decision::Failed);
             self.note(req, &path, decision, started);
             // A sink hop's body has left the wire already, into the
@@ -1955,7 +1996,6 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             match told {
                 None => {}
                 Some(Fault::Upstream(s, c)) => {
-                    self.keys.failed(c);
                     // The site's two refusals are refusals, not
                     // failures of the way out: the record above keeps
                     // which it was, its bytes are the wire's own, and
@@ -2517,6 +2557,8 @@ fn answered(cause: Cause) -> bool {
         Cause::Destination
         | Cause::NotInstalled
         | Cause::NotAllowed
+        | Cause::ScopeNotServed
+        | Cause::ScopeCut
         | Cause::NotServed
         | Cause::Busy
         | Cause::Supplier
@@ -2535,8 +2577,8 @@ fn answered(cause: Cause) -> bool {
 /// The fault an upstream's answer names in its error header, always
 /// `Sent::Maybe`: the word `deadline` is the deadline passing, any other
 /// word the cause it names. None where the answer names no error.
-fn upstream_fault(headers: &[(String, String)]) -> Option<Fault> {
-    let cause = Cause::named(headers)?;
+fn upstream_fault(headers: &[(String, String)], stamp: &Stamp) -> Option<Fault> {
+    let cause = Cause::named_for(headers, stamp)?;
     let late = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("tehas-upstream-error"))
@@ -2773,6 +2815,8 @@ mod tests {
             unread: false,
             refused: false,
             out: false,
+            taken: false,
+            unknown: false,
             app: None,
             app_asked: false,
             stamp: Stamp::default(),

@@ -75,6 +75,45 @@
       },
       "state": "refused",
       "vetted": null
+    },
+    {
+      "name": "whiteboard",
+      "about": "A third-party board: built outside tehas with componentize-js, never rebuilt.",
+      "repo": "https://github.com/example/tehas-plugin-whiteboard",
+      "asks": [
+        "view"
+      ],
+      "model": false,
+      "needs": {
+        "tehas": "2.1"
+      },
+      "state": "vetted",
+      "vetted": {
+        "repo": "example/tehas-plugin-whiteboard",
+        "commit": "2222222222222222222222222222222222222222",
+        "version": "0.3.1",
+        "dist_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "vendor": {},
+        "wasm": {},
+        "external": {
+          "wasm": {
+            "dist/wasm/whiteboard.wasm": {
+              "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            }
+          },
+          "source": "example/tehas-plugin-whiteboard@2222222222222222222222222222222222222222"
+        },
+        "grants": [
+          "view"
+        ],
+        "policy": "tehas:plugin@2.0.0",
+        "tests": "passed",
+        "blessed": false,
+        "state": "vetted",
+        "at": "2026-12-16T00:00:00Z",
+        "by": "vet.yml"
+      }
     }
   ]
 }
