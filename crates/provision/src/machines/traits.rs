@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
     Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootUsage, Run, Secret, Size, Status, Target, UserName, Version,
+    PutFile, Ran, Reach, RootUsage, Run, Secret, Service, Size, Status, Target, UserName, Version,
 };
 
 /// Reads only. The doctor and the upgrade read through this.
@@ -42,6 +42,18 @@ pub trait Machines: MachineState {
     /// Makes the device the machine's own when it is still its profile's,
     /// then sets it to `nic`.
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
+    /// Stops the machine whether it wants to or not: asked to shut down, and
+    /// ended by force when it doesn't within the bound. Not for one that may
+    /// run a cycle.
+    fn stop_hard(&self, t: &Target) -> Did;
+    /// Takes the network card out of a stopped machine: its address is free
+    /// for another at once, and started again it has no network. Taking the
+    /// fixed address off is not enough, as the host leases it the same one
+    /// again. False when it has no card already.
+    fn unplug(&self, t: &Target) -> Got<bool>;
+    /// The containers on the host that were launched for an annex, running or
+    /// stopped, whether the settings still have it or not.
+    fn annexes(&self) -> Got<Vec<Service>>;
     /// None when the note is not set.
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>>;
     fn set_note(&self, m: &MachineName, n: Note, text: &str) -> Did;
@@ -127,6 +139,15 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         (**self).set_nic(t, nic)
+    }
+    fn stop_hard(&self, t: &Target) -> Did {
+        (**self).stop_hard(t)
+    }
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        (**self).unplug(t)
+    }
+    fn annexes(&self) -> Got<Vec<Service>> {
+        (**self).annexes()
     }
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {
         (**self).note(m, n)

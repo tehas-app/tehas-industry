@@ -79,8 +79,9 @@ pub enum Service {
 }
 
 /// The name of an annex the settings register, made by [`Service::annex`]
-/// alone, from an entry of the registry. The settings check the name, and
-/// refuse one that a factory has.
+/// from an entry of the registry, or by [`Service::launched_for`] from the
+/// mark on a container that was launched for one. The settings check the
+/// name, and refuse one that a factory has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RegisteredAnnex(&'static str);
 
@@ -96,6 +97,18 @@ impl Service {
             (None, Plant::Own) => Some(Service::Annex(RegisteredAnnex(spec.name))),
             _ => None,
         }
+    }
+
+    /// The container `name` that carries `mark`, when it is one that was
+    /// launched for an annex: its own name is its mark. The settings need not
+    /// have the annex any more. None for one of industry's own names.
+    pub(crate) fn launched_for(name: &str, mark: &str) -> Option<Service> {
+        if name != mark || Service::named(name).is_some() || MachineName::new(name).is_err() {
+            return None;
+        }
+        // A command asks this once or twice in its life, of a few names.
+        let kept: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        Some(Service::Annex(RegisteredAnnex(kept)))
     }
 
     /// The service whose container is named `name`, of the two industry's code
