@@ -769,7 +769,7 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
     let (at, saw) = (d.path().join("git"), d.path().join("saw"));
     std::fs::write(
         &at,
-        format!("#!/bin/sh\nenv | grep '^GIT_' | sort > \"${SAW}\"\n{git}\n"),
+        format!("#!/bin/sh\nenv > \"${SAW}\" || exit 1\n{git}\n"),
     )
     .unwrap();
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -788,8 +788,13 @@ fn told_by(git: &str, env: &[(&str, &str)]) -> (String, Vec<String>) {
         .lines()
         .find_map(|l| l.strip_prefix("answer: "))
         .unwrap_or_else(|| panic!("{said}"));
+    // Chosen and put in order here: what the script starts has git's bound on
+    // memory, and a tool with a thread for each core may not start under it.
     let saw = std::fs::read_to_string(saw).unwrap();
-    (answer.to_owned(), saw.lines().map(str::to_owned).collect())
+    let its = saw.lines().filter(|l| l.starts_with("GIT_"));
+    let mut its: Vec<String> = its.map(str::to_owned).collect();
+    its.sort();
+    (answer.to_owned(), its)
 }
 
 /// The git that tells a stranger a tag has the `GIT_` variables industry
