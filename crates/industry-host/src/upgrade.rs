@@ -1253,9 +1253,9 @@ fn finish<R: HostRunner>(
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
             let brought = workshop(r, l, s, dir, without_the_program, say).map_err(|e| {
-                // The take-away stops the workshop, and only that create
-                // starts it again.
-                let down = if without_the_program && workshop_is_down(r) {
+                // Taking the program away stops the workshop, here or in the
+                // release's own create, and only that create starts it again.
+                let down = if workshop_is_down(r) {
                     "; the workshop is stopped until then"
                 } else {
                     ""

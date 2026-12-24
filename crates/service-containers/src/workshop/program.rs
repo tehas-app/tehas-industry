@@ -5,9 +5,9 @@
 //! All of it is made only where [`SERVED_BY`] says [`ServedBy::Program`]. Else
 //! `workshop create` makes none of it and takes away what it finds.
 
-use super::{AGENT_ROOT, AGENT_USER, APPLIED, KEYS, ON, Put, RELAY_HOME, STATE, USER, exec};
+use super::{AGENT_ROOT, AGENT_USER, APPLIED, KEYS, ON, Put, RELAY_HOME, STATE, Stop, USER, exec};
 use crate::machine::{self, Built, root, step, unless};
-use provision::create::{Runner, Step};
+use provision::create::{Runner, Step, run_steps};
 use provision::{Machines, STEP_BOUND, Target};
 
 /// Who answers people at `[workshop] listen`.
@@ -242,7 +242,7 @@ pub fn program_down_command() -> String {
 /// in the container, taken away ([`program_down_sh`]). The user stays: it has no
 /// shell and owns nothing. The workshop is left stopped when anything was
 /// there, so its start has to follow.
-pub(super) fn program_down() -> Built<Step> {
+fn program_down() -> Built<Step> {
     machine::in_root(
         "take away what hands the people's address to the Interface's program",
         ON,
@@ -264,6 +264,50 @@ pub fn program_out() -> Built<Vec<Step>> {
     let mut steps = machine::started_steps(ON, "start the workshop's container")?;
     steps.push(program_down()?);
     Ok(steps)
+}
+
+/// In systemd's folder `$1`, with the program at `$2`: whether nothing is there
+/// that [`program_down_sh`] takes away.
+pub fn program_is_out_sh() -> String {
+    let files: Vec<&str> = FILES.iter().map(|(name, _)| *name).collect();
+    format!(
+        "cd -- \"$1\" || exit 1; for f in {} \"$2\"; do \
+         if [ -e \"$f\" ] || [ -L \"$f\" ]; then exit 1; fi; done",
+        files.join(" ")
+    )
+}
+
+/// The program taken out, before `workshop create` writes the proxy's names.
+/// Without a container there is nothing to take away. A run that ends after
+/// this is put right by the next: the applied mark is gone, so that one starts
+/// the workshop. `taken` is set where something was there.
+pub(super) fn clear<R: Runner>(
+    r: &R,
+    taken: &mut bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let there = super::has_container(r).map_err(|e| {
+        Stop::Failed(format!(
+            "cannot tell whether the workshop's container is there: {e}"
+        ))
+    })?;
+    if !there {
+        return Ok(());
+    }
+    machine::started_steps(ON, "start it")
+        .and_then(|steps| run_steps(r, &steps, say))
+        .map_err(Stop::Failed)?;
+    let program = format!("/usr/local/bin/{PROGRAM}");
+    let ask = root(&["sh", "-c", &program_is_out_sh(), "is-out", UNITS, &program])
+        .map_err(Stop::Failed)?;
+    let out = r.machines().exec(&Target::Service(ON), &ask);
+    if out.is_ok_and(|out| out.ended.ok()) {
+        return Ok(());
+    }
+    *taken = true;
+    program_down()
+        .and_then(|step| run_steps(r, &[step], say))
+        .map_err(Stop::Failed)
 }
 
 /// Whether the workshop's container says that the workshop does not run.

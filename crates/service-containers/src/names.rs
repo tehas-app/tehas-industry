@@ -629,16 +629,21 @@ fn put_names<R: Runner>(
         .ask("sh", &["-c".to_owned(), "command -v caddy".to_owned()])
         .is_ok_and(|o| o.ok());
     run_steps(r, &[install], say)?;
+    // There from before the write until Caddy runs with it, so a run that ends
+    // in between leaves the reload and the restart to the next one.
+    let owed = l.names_lock().with_extension("restart");
+    let late = owed.exists();
+    put(&owed, "")?;
     let file = put(&l.root.join("etc/caddy/Caddyfile"), text)?;
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();
-    if unit {
+    if unit || late {
         steps.push(systemctl_step(
             "systemd: read Caddy's drop-in",
             &argv_owners::systemd_argv_no_unit("daemon-reload", &[]),
         ));
     }
-    if file || unit {
+    if file || unit || late {
         steps.push(systemctl_step(
             "Caddy: the factories' names",
             &argv_owners::systemd_argv("restart", &[], "caddy"),
@@ -653,7 +658,8 @@ fn put_names<R: Runner>(
         .unless_cmd(enabled[0], &enabled[1..]),
     );
     run_steps(r, &steps, say)?;
-    Ok(installed || file || unit)
+    std::fs::remove_file(&owed).map_err(|e| format!("{}: {e}", owed.display()))?;
+    Ok(installed || file || unit || late)
 }
 
 /// A host step that runs the systemctl words its owner wrote: the first
