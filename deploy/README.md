@@ -1481,7 +1481,9 @@ checks them, and puts `.prev` back when the check fails. The release's
 programs are the ones this program knows and every other `industry-*` program
 the release carries (not `industry-fleet`, the laptop's, nor the stub
 `industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
-skills the host did not have before are taken away again. It moves to no
+skills the host did not have before are taken away again. On the way back to an
+older release, a program that release does not have is left out, and taken off
+the host once the check has passed. It moves to no
 release older than v1.0.0, back or forward. On the way back to 2.1, 2.1's own
 `workshop create` installs `gh` in the workshop's container again, and its
 workshop writes the agent's login anew. A release before 2.2 reads the

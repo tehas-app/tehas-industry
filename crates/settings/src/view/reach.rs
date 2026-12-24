@@ -56,12 +56,28 @@ pub fn credential_row() -> RowId {
     RowId(sha256sum_of(b"credential").chars().take(8).collect())
 }
 
+/// What a row is for, as [`rows`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A factory's repository, or the one the workshop's reports go to.
+    Project,
+    /// The settings repository, whatever else it is.
+    Settings,
+    /// A backlog or a component of a factory, for the chat's verbs.
+    Verbs,
+    /// A repository whose files alone the host reads.
+    Files,
+}
+
 /// One repository that needs a host of its own at one place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: RowId,
     pub place: Place,
     pub repository: String,
+    /// What the row is for. A repository that is several things has one row,
+    /// and [`rows`] says which of them the row is for.
+    pub purpose: Purpose,
     /// Whether the adapter host of the row may ask the token that reads this
     /// repository's files alone: the settings repository's at either place,
     /// and on the host also each repository whose files it reads. Any other
@@ -117,53 +133,61 @@ fn file_repos(s: &Settings) -> Vec<&str> {
 ///   repository, the annex that takes the debug reports, and the backlog
 ///   and the components `file-issue` names.
 ///
+/// A repository named more than once is one row, for the first [`Purpose`] in
+/// the order above, except that the settings repository's row is always
+/// [`Purpose::Settings`]: root on the host loads what is in it.
+///
 /// A repository name that is no `owner/name` is refused, and so are two
 /// different repositories whose rows share one identifier.
 pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, String> {
-    let mut repos: Vec<String> = Vec::new();
-    let mut push = |name: &str| {
+    let mut repos: Vec<(String, Purpose)> = Vec::new();
+    let mut push = |name: &str, purpose: Purpose| {
         // as the identifier does: one repository spelled two ways is one row.
-        if !name.is_empty() && !repos.iter().any(|r| r.eq_ignore_ascii_case(name)) {
-            repos.push(name.to_owned());
+        let stands = repos.iter_mut().find(|(r, _)| r.eq_ignore_ascii_case(name));
+        match stands {
+            Some((_, first)) if purpose == Purpose::Settings => *first = purpose,
+            Some(_) => {}
+            None if name.is_empty() => {}
+            None => repos.push((name.to_owned(), purpose)),
         }
     };
     match place {
         Place::Host => {
             for f in s.factories.values() {
-                push(&f.repo);
+                push(&f.repo, Purpose::Project);
             }
             // The files token of a repository that is not public is minted
             // over the row of that repository.
             for repo in file_repos(s) {
-                push(repo);
+                push(repo, Purpose::Files);
             }
-            push(named.settings);
+            push(named.settings, Purpose::Settings);
         }
         Place::Workshop => {
             if let Some(w) = &s.workshop {
                 for name in &w.factories {
                     if let Some(f) = s.factories.get(name) {
-                        push(&f.repo);
+                        push(&f.repo, Purpose::Project);
                     }
                 }
             }
-            push(named.settings);
+            push(named.settings, Purpose::Settings);
             // Debug reports are filed in the annex registry's repository
             // of the annex industry runs in the container.
             if crate::view::annex::registered(s, crate::view::annex::NAME).is_some()
                 && let Some(spec) = s.registry.spec(crate::view::annex::NAME)
             {
-                push(spec.repo);
+                push(spec.repo, Purpose::Project);
             }
             if let Some(b) = named.backlog {
-                push(b);
+                push(b, Purpose::Verbs);
             }
             for c in named.components {
-                push(c);
+                push(c, Purpose::Verbs);
             }
         }
     }
-    for r in &repos {
+    for (r, _) in &repos {
         if !queue::login::is_repo(r) {
             return Err(format!("{r:?} is not a repository name of owner/name"));
         }
@@ -174,7 +198,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
     };
     reads.push(named.settings);
     let mut out: Vec<Row> = Vec::new();
-    for repository in repos {
+    for (repository, purpose) in repos {
         let id = row_id(place, &repository);
         let files = reads
             .iter()
@@ -191,6 +215,7 @@ pub fn rows(s: &Settings, place: Place, named: &Named) -> Result<Vec<Row>, Strin
             id,
             place,
             repository,
+            purpose,
             files,
         });
     }

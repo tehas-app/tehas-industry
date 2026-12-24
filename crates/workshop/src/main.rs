@@ -32,6 +32,7 @@ mod agent;
 mod queue_command;
 
 use queue_command::LISTEN_ENV;
+use workshop::ServedBy;
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -299,13 +300,13 @@ fn main() -> ExitCode {
         Command::Serve(s) => {
             // First of all, while no program was started that could inherit
             // a descriptor systemd handed over.
-            let sockets = workshop::handed_sockets(
+            let sockets = workshop::sockets_to_serve(
                 workshop::PROGRAM_USER,
                 workshop::AGENT_USER,
                 s.user.as_deref(),
             );
-            let sockets = match sockets {
-                Ok(h) => h,
+            let (served_by, sockets) = match sockets {
+                Ok(got) => got,
                 Err(why) => {
                     eprintln!("industry-workshop: {why}");
                     return ExitCode::from(78);
@@ -318,7 +319,7 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            run(|| serve(s, handed, sockets))
+            run(|| serve(s, handed, served_by, sockets))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Relay(r) => run(|| relay_command(r)),
@@ -756,7 +757,32 @@ fn people_of(app: &Arc<App>, auth: &Arc<auth::Auth>) -> Arc<dyn tehas_adapter_ap
     web::people_lender(Arc::clone(auth), app.people())
 }
 
-async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSockets) -> ExitCode {
+/// The listener on the people's address `at`, or none where the Interface's
+/// program has it: then the workshop does not touch it.
+async fn people_s_listener(
+    by: ServedBy,
+    at: SocketAddr,
+) -> std::io::Result<Option<tokio::net::TcpListener>> {
+    match by {
+        ServedBy::Workshop => tokio::net::TcpListener::bind(at).await.map(Some),
+        ServedBy::Program => Ok(None),
+    }
+}
+
+/// Answers people on `listener` for ever; with none, waits for ever.
+async fn answer_people(app: Arc<App>, listener: Option<tokio::net::TcpListener>) {
+    match listener {
+        Some(listener) => app.serve(listener).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn serve(
+    s: Serve,
+    handed: Option<SignIn>,
+    served_by: ServedBy,
+    sockets: workshop::HandedSockets,
+) -> ExitCode {
     // The root start read the three as root before the drop; the plain
     // start reads them here, as the user it was started as.
     let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
@@ -790,7 +816,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
         }
     }
     // Bound before any pi starts: a chat no one can reach runs no session.
-    let listener = match tokio::net::TcpListener::bind(r.workshop.listen).await {
+    let listener = match people_s_listener(served_by, r.workshop.listen).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("industry-workshop: listen {}: {e}", r.workshop.listen);
@@ -1177,9 +1203,15 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
     answer_sockets(&app, sockets, r.workshop.listen);
-    eprintln!("industry-workshop: listening on {}", r.workshop.listen);
+    match served_by {
+        ServedBy::Workshop => eprintln!("industry-workshop: listening on {}", r.workshop.listen),
+        ServedBy::Program => eprintln!(
+            "industry-workshop: answering the Interface's program, which has {}",
+            r.workshop.listen
+        ),
+    }
     tokio::select! {
-        () = app.serve(listener) => {}
+        () = answer_people(app, listener) => {}
         why = stop_signal() => {
             // systemd stops the service with SIGTERM. Each pi is stopped in
             // order before the process ends: a pi whose reader is gone dies
@@ -1386,7 +1418,10 @@ async fn stop_signal() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{answer_sockets, gone_flag_notices, people_of, serve_refusal};
+    use super::{
+        ServedBy, answer_people, answer_sockets, gone_flag_notices, people_of, people_s_listener,
+        serve_refusal,
+    };
     use std::collections::BTreeMap;
 
     /// A socket that was handed over is answered, each as its own. The whole
@@ -1438,6 +1473,42 @@ mod tests {
         people.end(handle.expose());
         let got = inside.factories(&call).await;
         assert!(matches!(got, Err(Error::SignedOut { .. })));
+    }
+
+    /// Handed no socket the workshop has the people's address and answers
+    /// there. Where the program has it the workshop leaves it alone, taken or
+    /// not, and goes on running.
+    #[tokio::test]
+    async fn the_workshop_leaves_the_people_s_address_to_the_program() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = testing::TestDir::new("main-address");
+        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
+        let any = ([127, 0, 0, 1], 0).into();
+
+        let own = people_s_listener(ServedBy::Workshop, any).await.unwrap();
+        let own = own.expect("a listener");
+        let at = own.local_addr().unwrap();
+        tokio::spawn(answer_people(std::sync::Arc::clone(&app), Some(own)));
+        let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+        let ask = b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        stream.write_all(ask).await.unwrap();
+        let mut got = String::new();
+        let limit = std::time::Duration::from_secs(10);
+        let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
+        end.await.expect("an answer").unwrap();
+        assert!(got.starts_with("HTTP/1.1 "), "{got}");
+
+        // The address is taken now. A workshop that is to have it says so,
+        // and one with the program does not ask for it.
+        assert!(people_s_listener(ServedBy::Workshop, at).await.is_err());
+        let none = people_s_listener(ServedBy::Program, at).await.unwrap();
+        assert!(none.is_none());
+        let limit = std::time::Duration::from_millis(200);
+        let ended = tokio::time::timeout(limit, answer_people(app, none)).await;
+        assert!(ended.is_err(), "it ended with nobody to answer");
     }
 
     fn a_person(ends: i64) -> workshop_auth::Person {

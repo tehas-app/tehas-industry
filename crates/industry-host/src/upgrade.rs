@@ -107,6 +107,49 @@ fn added_programs(progs: &Path, back: bool) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
+/// Those of `added` that an older release does not have in `progs`, which
+/// came after it. The way back leaves them out of the swap, and
+/// [`take_away_left_out`] takes them off the host once the check has passed.
+fn left_out(added: &mut Vec<String>, progs: &Path) -> Vec<String> {
+    let (has, out) = std::mem::take(added)
+        .into_iter()
+        .partition(|p| progs.join(p).is_file());
+    *added = has;
+    out
+}
+
+/// Takes the programs `out`, which `tag` does not have, off the host, with
+/// the copies kept of them. The release is in place by now, so one that
+/// stays is said and stops nothing.
+fn take_away_left_out<R: Runner>(
+    r: &R,
+    l: &Layout,
+    tag: &str,
+    out: &[String],
+    say: &mut impl FnMut(&str),
+) {
+    for p in out {
+        let at = l.bin().join(p);
+        if !at.is_file() && !prev(&at).is_file() {
+            continue;
+        }
+        let (at, kept) = (path(&at), path(&prev(&at)));
+        let failed = match r.ask("rm", &["-f".to_owned(), at.clone(), kept.clone()]) {
+            Ok(o) if o.ok() => None,
+            Ok(o) => Some(o.failure()),
+            Err(e) => Some(e.to_string()),
+        };
+        say(&match failed {
+            None => format!("{at}: taken away, since {tag} does not have {p}"),
+            Some(e) => {
+                format!(
+                    "{at}: {tag} does not have {p}, take it away with sudo rm -f {at} {kept}: {e}"
+                )
+            }
+        });
+    }
+}
+
 /// The programs of a release a host does not run: the laptop's, and the
 /// stubs of those that are gone. On the way `back` such a name is put in
 /// place: in 2.0 it is the program itself, and where it is a stub the
@@ -1085,8 +1128,15 @@ fn finish<R: HostRunner>(
         fetched
     };
     let older = version(tag)? < version(current)?;
-    let added =
+    let mut added =
         added_programs(&at.programs, older).map_err(|e| format!("{e}; nothing was changed"))?;
+    // Forward a release has every program named here, so one that is
+    // missing there stops the swap.
+    let out = if older {
+        left_out(&mut added, &at.programs)
+    } else {
+        Vec::new()
+    };
     let kept = Kept {
         added: added_known()
             .map_err(|e| format!("{e}; nothing was changed"))?
@@ -1162,6 +1212,7 @@ fn finish<R: HostRunner>(
                 );
             }
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
+            take_away_left_out(r, l, tag, &out, say);
             say(&format!("upgraded to {tag}"));
             if fetched.is_empty() {
                 if !skill_repos::installed(&l.skills()).is_empty() {

@@ -51,7 +51,7 @@ use serde::Serialize;
 
 pub use handed::{
     AGENT_USER, HandedSockets, MILL_SOCKET, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
-    ProgramSocket, handed_sockets,
+    ProgramSocket, ServedBy, sockets_to_serve,
 };
 pub use mill::{MILL_PATH, mill_queue, serve_mill};
 pub use who::{Handles, handles_of};
