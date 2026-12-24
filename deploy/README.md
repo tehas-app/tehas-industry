@@ -2841,6 +2841,13 @@ not match, is not signed as Obeya's, or holds anything besides its program
 and its plugins under `plugin/`, within the caps, stops the run before any
 container is touched.
 
+A release that has `tehas-annex-obeya-<tag>-requires.json` in place of
+`tehas-obeya-<tag>-requires.json` is read in the form of the plugin standard,
+§11a: each file is named and signed for `tehas-annex-obeya`, and the tarball has
+one top folder with `VERSION`, `COMMIT`, `LICENSE`, `bin/tehas-obeya` and
+`plugin/`. The checks and the caps above hold for it too. A release that has both
+declarations is read in the older form.
+
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `annex
 apply` refuses anything else before it touches a machine.
