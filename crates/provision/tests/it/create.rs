@@ -7759,7 +7759,13 @@ async fn a_create_at_a_2_1_release_refuses_the_client_pair_before_anything_is_as
         let r = command_create(&fake, &factory, &d, &s).await;
         (r, fake.calls(), factory.asked())
     };
-    for tag in ["v2.1.0-beta.2", "v2.1.0-beta.3", "v2.1.7", "v2.3.0-alpha.2"] {
+    for tag in [
+        "v2.1.0-beta.2",
+        "v2.1.0-beta.3",
+        "v2.1.7",
+        "v2.3.0-alpha.1",
+        "v2.3.0-alpha.2",
+    ] {
         for (cert, key) in [(true, true), (true, false), (false, true)] {
             let (r, calls, asked) = create(tag, cert, key).await;
             let Err(provision::lifecycle::Stop::Settings(e)) = r else {
@@ -7768,8 +7774,8 @@ async fn a_create_at_a_2_1_release_refuses_the_client_pair_before_anything_is_as
             for part in [
                 "acme-web: ",
                 &format!("tehas {tag} cannot run behind the gateway"),
-                "adapter_client_cert and adapter_client_key out of factories/acme-web/factory.toml",
-                "v2.2.0 or later",
+                "adapter_client_cert, adapter_client_key and adapter_spki out of factories/acme-web/factory.toml",
+                "v2.2.0 or later, but not v2.3.0-alpha.1 or v2.3.0-alpha.2",
             ] {
                 assert!(e.contains(part), "{tag}: no {part:?} in {e}");
             }

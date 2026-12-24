@@ -34,6 +34,8 @@ use testing::fake_mcp;
 use crate::ports_fake;
 use crate::support::app_key_pem;
 
+mod presses;
+
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -1205,6 +1207,47 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     // Signed in, the same page is the page.
     let (status, body) = s.ask("GET", "/api/factories", None).await;
     assert_eq!(status, 200, "{body}");
+}
+
+/// A factory of the settings that `[workshop]` does not name shows its page
+/// to the labellers of its own `instance.env`, and the log names the one
+/// whose list is empty.
+#[tokio::test]
+async fn a_factory_without_a_chat_shows_its_page_to_its_labellers() {
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let s = setup(&mcp.url);
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/factories/acme-web");
+    for (name, labeller) in [("acme-api", LOGIN), ("acme-ops", "alice"), ("acme-dry", "")] {
+        let dir = s.repo.join("factories").join(name);
+        copy_tree(&example, &dir);
+        let env = dir.join("instance.env");
+        let text = std::fs::read_to_string(&env).unwrap();
+        let text = text.replace("acme-web", name).replace("alice", labeller);
+        std::fs::write(&env, text).unwrap();
+    }
+    s.fakes();
+    let secrets = s.secrets();
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    let (code, cookie) = s.sign_in_on("industry.tehas", "good").await;
+    assert!(cookie.is_some(), "{code}");
+    for (name, status) in [("acme-api", 200), ("acme-ops", 403), ("acme-dry", 403)] {
+        let path = format!("/factory/{name}");
+        let got = s
+            .request("GET", "industry.tehas", &path, cookie.as_deref(), None)
+            .await;
+        assert_eq!(got.0, status, "{name}: {}", got.2);
+    }
+    let said = served.stop().await;
+    let shut: Vec<&str> = said
+        .lines()
+        .filter(|l| l.contains("answers nobody"))
+        .collect();
+    assert_eq!(
+        shut,
+        ["industry-workshop: acme-dry: its page answers nobody: \
+             factories/acme-dry/instance.env: TEHAS_ALLOWED_LABELERS names nobody"]
+    );
 }
 
 #[tokio::test]

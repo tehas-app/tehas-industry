@@ -22,6 +22,10 @@ Wants=network-online.target industry-workshop-relay.service industry-agent.socke
 # would for a unit naming its user.
 Environment=HOME=/home/millwright USER=millwright LOGNAME=millwright
 ExecStart=/usr/local/bin/industry-workshop serve --repo @SETTINGS@ --state @STATE@ --secrets @STATE@/secrets --keys @KEYS@ --user millwright --pi /usr/local/bin/pi --gate gate --relay http://@RELAY_LISTEN@ --agent @AGENT_SOCKET@ --memory @AGENT_MEMORY@
+# The default of 1024 gives the web server 256 connections. Its 384, of three
+# files each, and the 256 kept for the rest of its work need 1408; this leaves
+# 640 more.
+LimitNOFILE=2048
 Restart=always
 RestartSec=30
 # SIGTERM goes to industry-workshop alone, which stops each pi in order and

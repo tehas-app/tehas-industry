@@ -11,7 +11,7 @@
 //! the pin compiled into this program. The rows file is written whole and
 //! renamed into place; keys it does not know are refused, never kept.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use provision::create::{Runner, Step};
@@ -66,14 +66,49 @@ pub fn cert_dir(l: &Layout, id: &str) -> PathBuf {
     etc(l).join(id)
 }
 
-/// The client pair industry made for one factory.
+/// The folder the operator keeps one factory's client certificate and key
+/// in. Industry reads the pair there and does nothing else: no file in it
+/// is industry's to make, change or remove ([`unnamed_pairs`]).
 pub fn upstream_dir(l: &Layout, factory: &str) -> PathBuf {
     upstream_base(l).join(factory)
 }
 
-/// The folder holding each factory pair industry made.
+/// The operator's folder of each factory's client files.
 pub fn upstream_base(l: &Layout) -> PathBuf {
     at(l, "etc/industry/upstream")
+}
+
+/// The folders of the operator's client files that hold something while the
+/// settings `s` name no `adapter_client_cert` for their factory, by the
+/// factory's name; with no settings, every one that holds something. What is
+/// in one is a pair that a release from v2.2.0-alpha.5 up to v2.2.1, or a
+/// candidate of v2.2.2, made, or the operator's, and no mark tells the two
+/// apart: those releases made a certificate of their own over an operator's
+/// key too.
+pub fn unnamed_pairs(l: &Layout, s: Option<&Settings>) -> Result<Vec<(String, PathBuf)>, String> {
+    let base = upstream_base(l);
+    let unread = |e: std::io::Error| format!("{}: {e}", base.display());
+    let folders = match std::fs::read_dir(&base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        folders => folders.map_err(unread)?,
+    };
+    let mut out = Vec::new();
+    for folder in folders {
+        let at = folder.map_err(unread)?.path();
+        let Some(factory) = at.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let named = s
+            .and_then(|s| s.factories.get(&factory))
+            .is_some_and(|f| f.adapter_client_cert.is_some());
+        // A folder that cannot be listed may hold a key: it is named too.
+        let empty = std::fs::read_dir(&at).is_ok_and(|mut inside| inside.next().is_none());
+        if !named && !empty {
+            out.push((factory, at));
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The folder holding each row's socket folder.
@@ -534,9 +569,9 @@ pub fn sweep_sources(l: &Layout, pin: &Pin, own_tag: Option<&str>) -> bool {
 
 /// Stand the adapter hosts of these settings up, on the program's folder
 /// that `init` placed before ([`place_program`]): the users, the
-/// certificates and the factories' pairs, the directories and records, the
-/// rows file, the units, and then systemd's word on each row. A row that
-/// fails is said and does not stop the others.
+/// certificates, the directories and records, the rows file, the units, and
+/// then systemd's word on each row. A row that fails is said and does not
+/// stop the others.
 pub fn sync<R: Runner>(
     r: &R,
     l: &Layout,
@@ -562,6 +597,10 @@ pub fn sync<R: Runner>(
         format!("{name}:{port}")
     };
     let login_uid = uid_of(r, l)?;
+    match provision::stand_rows_folder(l) {
+        Ok(line) => line.iter().for_each(|line| say(line)),
+        Err(e) => out.failures.push(e),
+    }
     let had = read_rows(l)?;
 
     // One user per row, named as the factory's own bootstrap names it. The
@@ -593,7 +632,7 @@ pub fn sync<R: Runner>(
         }
     }
 
-    // Certificates, the factories' pairs with them.
+    // Certificates.
     let listener_dir = etc(l);
     let operator_cert = s
         .gateway
@@ -673,74 +712,13 @@ pub fn sync<R: Runner>(
         row_spki.insert(id.to_owned(), now);
         out.changed |= renewed;
     }
-    let mut factory_spki: BTreeMap<String, Vec<String>> = had
-        .as_ref()
-        .map(|h| {
-            h.factories
-                .iter()
-                .map(|f| (f.factory.clone(), f.spki.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    for (factory, f) in &s.factories {
-        if !crosses_2_2(&f.tag) || f.app.is_some() || f.adapter_client_cert.is_some() {
-            continue;
-        }
-        let dir = upstream_dir(l, factory);
-        let renewed = match ensure_cert(r, &dir, &CertSpec::client(factory), say) {
-            Ok(renewed) => renewed,
-            Err(e) => {
-                out.failures.push(e);
-                continue;
-            }
-        };
-        let pin_now = match spki(r, &dir.join("client.pem")) {
-            Ok(p) => p,
-            Err(e) => {
-                out.failures.push(e);
-                continue;
-            }
-        };
-        let have = factory_spki.get(factory).cloned().unwrap_or_default();
-        let Some(pin_now) = pin_now else {
-            factory_spki.insert(factory.clone(), have);
-            out.changed |= renewed;
-            continue;
-        };
-        factory_spki.insert(factory.clone(), shift_pins(&have, &pin_now));
-        out.changed |= renewed;
-    }
-    // A factory gone from the settings, or gone back below 2.2, or given an
-    // App of its own again, loses its pin here and the files with it.
-    let keep: BTreeSet<&str> = s
-        .factories
-        .iter()
-        .filter(|(_, f)| crosses_2_2(&f.tag) && f.app.is_none() && f.adapter_client_cert.is_none())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    for gone in had
-        .as_ref()
-        .map(|h| {
-            h.factories
-                .iter()
-                .map(|f| f.factory.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    {
-        if !keep.contains(gone.as_str()) {
-            factory_spki.remove(&gone);
-            out.changed = true;
-            // A factory that names a pair of its own keeps the two files in
-            // this very folder, the one place the settings take them from.
-            if s.factories
-                .get(&gone)
-                .is_none_or(|f| f.adapter_client_cert.is_none())
-            {
-                out.cleanup.push(upstream_dir(l, &gone));
-            }
-        }
-    }
+    // The releases from v2.2.0-alpha.5 up to v2.2.1, and the candidates of
+    // v2.2.2, kept a client pair for each factory of 2.2 that names none, in
+    // the operator's own folder, and could not tell it from a pair of the operator's
+    // (tehas-app/tehas-industry#3271). Nothing used it, so industry makes
+    // none: the pins those releases wrote leave the rows file, and every
+    // file stays, since nothing says whose it is.
+    let dropped: Vec<FactoryPin> = had.iter().flat_map(|h| h.factories.clone()).collect();
 
     // Directories and records.
     for id in &ids {
@@ -818,13 +796,7 @@ pub fn sync<R: Runner>(
                 spki: row_spki.get(x.id.as_str()).cloned().unwrap_or_default(),
             })
             .collect(),
-        factories: factory_spki
-            .iter()
-            .map(|(factory, spki)| FactoryPin {
-                factory: factory.clone(),
-                spki: spki.clone(),
-            })
-            .collect(),
+        factories: Vec::new(),
     };
     // The workshop's rows are `workshop create`'s to write, and their pins
     // are in the container: each one that still stands is kept, from the
@@ -878,6 +850,37 @@ pub fn sync<R: Runner>(
     })?;
     out.changed |= !left.is_empty();
     left.iter().for_each(|line| say(line));
+    // Said once the file is written, so a run cut before it says it again.
+    out.changed |= !dropped.is_empty();
+    for FactoryPin { factory, spki } in &dropped {
+        let stands = s.factories.get(factory);
+        if stands.is_some_and(|f| f.adapter_client_cert.is_some()) {
+            continue;
+        }
+        let at = upstream_dir(l, factory);
+        // A factory that shows the gateway the key of a pin that goes here,
+        // and not one the settings name, is refused from now on.
+        let cut = stands.is_some_and(|f| {
+            let named: Vec<String> = f.adapter_spki.iter().map(hex32).collect();
+            spki.iter().any(|pin| !named.contains(pin))
+        });
+        let then = if cut {
+            format!(
+                ". If {factory} still goes through the gateway with a key its settings named \
+                 before, the gateway refuses it from now on. Bring it onto the key of the \
+                 adapter's app: where its tag moved, run sudo industry factory upgrade \
+                 {factory}; else drain it, wait until no cycle runs, run sudo industry factory \
+                 create {factory}, and undrain it"
+            )
+        } else {
+            String::new()
+        };
+        say(&format!(
+            "{factory}: industry does not use the files in {}, which no adapter_client_cert names, \
+             and leaves them as they are{then}",
+            at.display()
+        ));
+    }
 
     // The units, one per row, each with its drop-in. The credential host is
     // gone: a machine that still carries its unit loses it below, beside

@@ -318,7 +318,7 @@ pub fn hold_of(item: &WorkItem) -> Option<Hold> {
 }
 
 /// Whether an action needs an account the factory takes work from: each
-/// one tehas reads as a person's say on the work.
+/// one tehas reads as a person's say on the work, and a move in its order.
 pub fn needs_allowed(a: &Action) -> bool {
     matches!(
         a,
@@ -327,6 +327,7 @@ pub fn needs_allowed(a: &Action) -> bool {
             | Action::Plan
             | Action::Refine
             | Action::Release
+            | Action::Top
             | Action::Answer { .. }
             | Action::Reply { .. }
     )

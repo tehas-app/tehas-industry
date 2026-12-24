@@ -207,7 +207,7 @@ if (panel) {
 // Millwright's activity, one view at a time: the whole industry's or one
 // factory's. The server draws every view, so with no script they all show,
 // one under the other.
-const activity = document.getElementById("activity");
+let activity = document.getElementById("activity");
 
 function chooseView() {
   const on = radioOn(activity, "activity") ?? "";
@@ -216,16 +216,19 @@ function chooseView() {
   }
 }
 
-if (activity?.querySelector(".act-switch")) {
-  activity.classList.add("is-switched");
-  activity.addEventListener("change", chooseView);
-  chooseView();
+function setUpActivity() {
+  if (activity?.querySelector(".act-switch")) {
+    activity.classList.add("is-switched");
+    activity.addEventListener("change", chooseView);
+    chooseView();
+  }
 }
+setUpActivity();
 
 // The achievements: one factory's cards at a time, as the activity panel's
 // views are. The server draws every tab, so with no script they all show. On a
 // factory's page the block is redrawn from usage.json beside the page.
-const achievements = document.getElementById("achievements");
+let achievements = document.getElementById("achievements");
 
 // The achievements block the page holds, so a poll that answers the same cards
 // does not tear down and rebuild a grid that cannot have changed. The panel's
@@ -286,8 +289,84 @@ function chooseFactory() {
   }
 }
 
-if (achievements?.querySelector(".ach-switch")) {
-  achievements.classList.add("is-switched");
-  achievements.addEventListener("change", chooseFactory);
-  chooseFactory();
+function setUpAchievements() {
+  if (achievements?.querySelector(".ach-switch")) {
+    achievements.classList.add("is-switched");
+    achievements.addEventListener("change", chooseFactory);
+    chooseFactory();
+  }
+}
+setUpAchievements();
+
+// While the page says that it is still finding out what the person may read,
+// it is asked for again, and what came takes its place: the panels of what
+// may be read by then. The token panel stays, with its stream and its poll.
+const FIRST_LOOK_MS = 3000;
+
+function choose(root, name, value) {
+  const inputs = /** @type {HTMLInputElement[]} */ ([...(root?.querySelectorAll("input") ?? [])]);
+  const input = inputs.find((i) => i.name === name && i.value === value);
+  if (input) {
+    input.checked = true;
+  }
+}
+
+function takePage(fresh) {
+  const now = document.querySelector("main.landing");
+  const next = fresh.querySelector("main.landing");
+  if (!now || !next) {
+    // The sign-in has ended: the page as it is now says so.
+    location.reload();
+    return;
+  }
+  const seen = {
+    activity: activity && radioOn(activity, "activity"),
+    achievements: achievements && radioOn(achievements, "achievements"),
+  };
+  // The token panel is not moved: a node taken out loses the focus.
+  const nodes = [...next.childNodes];
+  const at = nodes.findIndex((n) => /** @type {Element} */ (n).id === "usage");
+  for (const node of [...now.childNodes]) {
+    if (node !== panel) {
+      node.remove();
+    }
+  }
+  if (panel) {
+    panel.before(...nodes.slice(0, Math.max(at, 0)));
+    panel.after(...nodes.slice(at + 1));
+  } else {
+    now.append(...nodes);
+  }
+  const tabs = document.querySelector("nav.tabs");
+  const tabsNow = fresh.querySelector("nav.tabs");
+  if (tabs && tabsNow) {
+    tabs.replaceChildren(...tabsNow.childNodes);
+  }
+  activity = document.getElementById("activity");
+  achievements = document.getElementById("achievements");
+  choose(activity, "activity", seen.activity);
+  choose(achievements, "achievements", seen.achievements);
+  setUpActivity();
+  setUpAchievements();
+}
+
+async function lookAgain() {
+  try {
+    const response = await fetch(location.pathname, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(WAIT_MS),
+    });
+    if (response.ok) {
+      takePage(new DOMParser().parseFromString(await response.text(), "text/html"));
+    }
+  } catch {
+    // The next look asks again.
+  }
+  if (document.getElementById("asking")) {
+    setTimeout(lookAgain, EVERY_MS);
+  }
+}
+
+if (document.getElementById("asking")) {
+  setTimeout(lookAgain, FIRST_LOOK_MS);
 }

@@ -19,7 +19,7 @@ use net::now;
 use queue::milestone::{self as ms, Version};
 use queue::ticket;
 use queue::ticket::{label_of, mark_of};
-use queue::{Epic, State, View};
+use queue::{Epic, Pin, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -47,6 +47,8 @@ use workshop_sync::ticket_chat::{Fut, Setup};
 use crate::ports_forward::PassWrites;
 use crate::samples;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
+
+mod moves;
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = crate::ports_fake::USER_TOKEN;
@@ -1176,7 +1178,7 @@ impl Report {
 }
 
 struct Rig {
-    _dir: TestDir,
+    dir: TestDir,
     /// The person every rig session signs in as, with the key their
     /// sessions are known to the Worlds by.
     jules: Person,
@@ -1354,7 +1356,7 @@ async fn rig_reporting(
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
-        _dir: dir,
+        dir,
         jules,
         bumps,
         milestones: (milestone_setup, milestone_sites),
@@ -4602,6 +4604,53 @@ async fn a_look_with_no_answer_files_nothing_and_says_so() {
         assert_eq!((status, &body["number"]), (200, &json!(52)), "{silent:?}");
         assert_eq!(posted(&r).len(), 1, "{silent:?}");
     }
+}
+
+/// The factory's app is refused at a read made for a person: the ticket, what
+/// a number names, and the look for a lost press. The person reads a sentence
+/// and stays signed in: the same session's next call is answered.
+#[tokio::test]
+async fn a_read_the_app_is_refused_leaves_the_person_signed_in() {
+    let mut wrong = Vec::new();
+    for (what, does) in [
+        ("the ticket", "read the issue"),
+        ("the number", "read the issue"),
+        ("the look", "look for the issue"),
+    ] {
+        let r = rig_filing_now().await;
+        let session = r.session().await;
+        let state = &r.tracker.shaped.state;
+        let slot = match what {
+            "the ticket" => &state.fail_board,
+            _ => &state.fail_look,
+        };
+        let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+        let look = || r.obeya(&session, "POST", "file", Some(filing.clone()));
+        if what == "the look" {
+            *state.lose_file.lock().unwrap() = Some(Outcome::Unread(Unread::Malformed));
+            assert_eq!(look().await.0, 502);
+        }
+        *slot.lock().unwrap() = Some(Outcome::SignedOut);
+        let (status, body) = match what {
+            "the look" => look().await,
+            _ => {
+                let n = if what == "the ticket" { 398 } else { 9999 };
+                let who = format!("who?factory={FACTORY}&number={n}");
+                r.annex(Some(&session), "GET", &who).await
+            }
+        };
+        assert!(slot.lock().unwrap().is_none(), "{what} is read");
+        let said = body["title"].as_str().unwrap_or_default();
+        let says = "no longer takes the adapter's app's token";
+        if status != 502 || !said.contains(does) || !said.contains(says) {
+            wrong.push(format!("{what}: {status} {body}"));
+        }
+        let (status, _) = r.annex(Some(&session), "GET", "who").await;
+        if status != 200 {
+            wrong.push(format!("{what}: the session is gone, {status}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The outcomes of a create that may have made the ticket.

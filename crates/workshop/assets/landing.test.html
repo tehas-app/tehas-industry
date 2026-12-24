@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>landing.js tests</title>
+<!-- Open in a browser (headless Chrome is enough). The page is a landing page
+     that says it is still finding out what may be read; landing.js runs on it
+     against a stand-in server. The title ends as PASS or FAIL and the body
+     lists every check. Not served by industry-workshop.
+     tests/it/browser.rs runs it in the gate. -->
+</head>
+<body>
+<nav class="tabs"><a href="#usage">Use</a></nav>
+<main class="landing">
+  <p id="asking">Asking.</p>
+  <section id="usage"><p id="usage-offline" hidden></p><div id="usage-body"><input id="chosen" name="usage-span" type="radio" value="h"></div></section>
+</main>
+<pre id="report"></pre>
+<script type="module">
+const report = document.getElementById("report");
+const waits = [];
+const asked = [];
+let answer;
+window.setTimeout = (fn, ms) => waits.push({ fn, ms });
+window.setInterval = () => 0;
+window.EventSource = undefined;
+window.fetch = async (url) => {
+  asked.push(url);
+  if (!answer) throw new Error("no answer");
+  return new Response(answer, { status: 200, headers: { "content-type": "text/html" } });
+};
+
+const page = (asking, card) => `<!doctype html><nav class="tabs"><a href="#pools">Pools</a><a href="#usage">Use</a></nav>
+<main class="landing">${asking ? '<p id="asking">Asking.</p>' : ""}<section id="pools">${card}</section>
+<section id="usage"><p id="usage-offline"></p><div id="usage-body">fresh</div></section>
+<section id="activity"><div class="act-switch"><input type="radio" name="activity" value="" checked><input type="radio" name="activity" value="a"></div>
+<div class="act-tab" data-tab="">all</div><div class="act-tab" data-tab="a">a</div></section></main>`;
+
+const check = (cond, what) => {
+  if (!cond) throw new Error(what);
+};
+const look = async (ms) => {
+  check(waits.length === 1 && waits[0].ms === ms, "the next look: " + JSON.stringify(waits));
+  await waits.pop().fn();
+};
+
+try {
+  const usage = document.getElementById("usage");
+  await import("./landing.js");
+  // An answer that does not come leaves the page, and it looks again.
+  await look(3000);
+  check(document.getElementById("asking") && !document.getElementById("pools"), "the page went");
+  // What came stands, the token panel with what the person chose in it.
+  document.getElementById("chosen").focus();
+  check(document.activeElement.id === "chosen", "no focus to keep");
+  answer = page(true, "one");
+  await look(30000);
+  check(document.getElementById("pools").textContent === "one", "the card did not come");
+  check(document.getElementById("usage") === usage, "the token panel was replaced");
+  check(document.activeElement?.id === "chosen", "the focus went to " + document.activeElement?.tagName);
+  check(document.querySelector("nav.tabs").children.length === 2, "the tabs are the old ones");
+  const views = () => [...document.querySelectorAll(".act-tab")].map((v) => v.hidden).join();
+  check(views() === "false,true", "the views are not switched: " + views());
+  const a = document.querySelector("input[name=activity][value=a]");
+  a.checked = true;
+  a.dispatchEvent(new Event("change", { bubbles: true }));
+  check(views() === "true,false", "the switch does nothing: " + views());
+  // Settled: the sentence is gone, the choice stays, and it looks no more.
+  answer = page(false, "two");
+  await look(30000);
+  check(document.getElementById("pools").textContent === "two", "the last card did not come");
+  check(!document.getElementById("asking"), "the sentence stands");
+  check(views() === "true,false", "the choice went: " + views());
+  check(waits.length === 0, "it still looks");
+  check(asked.length === 3 && asked.every((u) => u === location.pathname), "asked: " + asked.join());
+  report.textContent = "ok\nPASS\n";
+  document.title = "PASS";
+} catch (e) {
+  report.textContent = "FAIL " + e.message + "\n";
+  document.title = "FAIL";
+}
+</script>
+</body>
+</html>

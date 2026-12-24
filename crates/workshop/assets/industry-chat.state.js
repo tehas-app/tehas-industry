@@ -150,6 +150,17 @@ export const useChat = pageStore("chat", {
           append(d, localNote(d.notes, text));
         });
       },
+      // Takes the notes that say `text` away: what they said is over.
+      unnote(text) {
+        set((d) => {
+          for (const page of d.log.pages) {
+            const left = page.rows.filter((row) => row.cls !== "note local" || row.text !== text);
+            if (left.length === page.rows.length) continue;
+            d.log.count -= page.rows.length - left.length;
+            page.rows = left;
+          }
+        });
+      },
       queue(q) {
         set((d) => {
           d.q = q;

@@ -35,6 +35,8 @@ fn gateway_reads_credentials_not_env_files() {
     assert!(g.contains("\nLoadCredentialEncrypted=industry.env\n"));
     assert!(g.contains("--secrets ${CREDENTIALS_DIRECTORY}"));
     assert!(g.contains("--records /var/lib/industry/state/gateway/records.jsonl"));
+    // Enough for the model listener's own most, whatever the host gives.
+    assert!(g.contains("\nLimitNOFILE=8192\n"));
 }
 
 #[test]

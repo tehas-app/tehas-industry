@@ -1,0 +1,223 @@
+//! Who moves a factory's work: the people it takes work from, whatever the
+//! road the move comes by, and nothing of a move is kept that was not made.
+
+use super::*;
+
+const NOT_YOURS: &str = "Only the people this factory takes work from may change the order of its \
+     work. Ask someone who may assign work here.";
+
+/// What a move changes: the order kept, what the session heard, and what was
+/// written on the tracker.
+fn left(r: &Rig) -> (queue::Order, Vec<String>, usize) {
+    let order = r.store.order(FACTORY).unwrap();
+    (order, r.heard(), r.tracker.world.wrote().len())
+}
+
+/// The moves of the order and of the releases, each one that is good.
+async fn moves(r: &Rig, session: &str) -> [(&'static str, Value); 4] {
+    let (status, plan) = r
+        .obeya(session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    assert_eq!(status, 200, "{plan}");
+    [
+        ("queue", json!({"kind": "loose", "issue": 432, "at": 0})),
+        (
+            "releases/move",
+            json!({"pin": {"issue": 431}, "to": "current", "at": 0}),
+        ),
+        (
+            "releases/move",
+            json!({"pin": {"issue": 431}, "to": "next", "at": 0}),
+        ),
+        ("releases/apply", json!({"basis": plan["plan"]["basis"]})),
+    ]
+}
+
+/// A person who may read the factory's repository, and even write to it, makes
+/// the move `n` of [`moves`] nowhere the factory takes no work from them. They
+/// are told so before a word of the move is read, and the session hears
+/// nothing.
+async fn is_not_theirs(n: usize) {
+    let r = rig().await;
+    r.tracker.writer("teammate");
+    let session = r.signed_in("teammate", TOKEN).await;
+    let before = left(&r);
+    let (rest, body) = moves(&r, &session).await[n].clone();
+    for body in [body, json!("no move")] {
+        let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+        assert_eq!(left(&r), before, "{rest}");
+        assert_eq!((status, &said["title"]), (403, &json!(NOT_YOURS)), "{rest}");
+    }
+}
+
+#[tokio::test]
+async fn the_order_is_moved_by_people_the_factory_takes_work_from() {
+    is_not_theirs(0).await;
+}
+
+#[tokio::test]
+async fn a_place_in_a_release_is_given_by_people_the_factory_takes_work_from() {
+    is_not_theirs(1).await;
+}
+
+#[tokio::test]
+async fn another_release_is_given_by_people_the_factory_takes_work_from() {
+    is_not_theirs(2).await;
+}
+
+#[tokio::test]
+async fn auto_release_is_applied_by_people_the_factory_takes_work_from() {
+    is_not_theirs(3).await;
+}
+
+/// The same moves of somebody the factory takes work from are made.
+#[tokio::test]
+async fn each_move_is_made_for_a_person_the_factory_takes_work_from() {
+    for n in 0..4 {
+        let r = rig().await;
+        let session = r.session().await;
+        let (rest, body) = moves(&r, &session).await[n].clone();
+        let (status, said) = r.obeya(&session, "POST", rest, Some(body)).await;
+        assert_eq!(status, 200, "{rest}: {said}");
+        assert_eq!(r.heard().len(), 1, "{rest}");
+    }
+}
+
+/// "To the top" is a move too: another person's press writes no note and
+/// leaves the order, and their page shows the press greyed out with the why.
+#[tokio::test]
+async fn to_the_top_is_of_the_people_the_factory_takes_work_from() {
+    let r = rig().await;
+    r.tracker.writer("teammate");
+    let session = r.signed_in("teammate", TOKEN).await;
+    let before = left(&r);
+    let (status, said) = top(&r, &session).await;
+    let why = json!(workshop_sync::ticket_chat::NOT_ALLOWED);
+    assert_eq!((status, &said["title"]), (409, &why));
+    assert_eq!(left(&r), before);
+    let (_, page) = r.obeya(&session, "GET", "ticket/432", None).await;
+    let press = page["actions"].as_array().unwrap().iter();
+    let press = press.clone().find(|a| a["kind"] == "top").unwrap();
+    assert_eq!((&press["enabled"], &press["why"]), (&json!(false), &why));
+}
+
+/// A refused move is told in the shape Obeya reads: the person stays signed
+/// in and in the factory, and hears the sentence.
+#[tokio::test]
+async fn a_refused_move_is_an_answer_obeya_reads() {
+    let r = rig().await;
+    r.tracker.writer("teammate");
+    let session = r.signed_in("teammate", TOKEN).await;
+    let mut asked: Vec<_> = moves(&r, &session).await.map(|m| (m, 403)).to_vec();
+    asked.push((("ticket/432/act", json!({"kind": "top"})), 409));
+    let headers = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    for ((rest, body), status) in asked {
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let resp = r.request("POST", &path, &headers, Some(body)).await;
+        assert_eq!(resp.status(), status, "{rest}");
+        assert!(resp.headers().contains_key("x-industry-apis"), "{rest}");
+        let said = resp.into_body().collect().await.unwrap().to_bytes();
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        let kind = said["type"].as_str().unwrap();
+        assert!(kind.starts_with("urn:tehas:industry:"), "{rest}: {said}");
+        let title = said["title"].as_str().unwrap();
+        let why = [NOT_YOURS, workshop_sync::ticket_chat::NOT_ALLOWED];
+        assert!(why.contains(&title), "{rest}: {said}");
+    }
+    let (status, said) = r.obeya(&session, "GET", "ticket/432", None).await;
+    assert_eq!(status, 200, "the person is still in: {said}");
+}
+
+async fn top(r: &Rig, session: &str) -> (u16, Value) {
+    let press = json!({"kind": "top"});
+    r.obeya(session, "POST", "ticket/432/act", Some(press))
+        .await
+}
+
+/// The order changes once the note is written: a press the tracker refused
+/// leaves it, and one it may have taken is finished by the next, which moves
+/// the ticket and writes no second note.
+#[tokio::test]
+async fn to_the_top_moves_the_ticket_once_its_note_is_written() {
+    let r = rig().await;
+    let session = r.session().await;
+    let before = left(&r);
+    let maybe = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    for refusal in [Outcome::Forbidden, maybe] {
+        *r.tracker.refuse.lock().unwrap() = Some(refusal);
+        let (status, said) = top(&r, &session).await;
+        assert_eq!(status, 502, "{said}");
+        assert_eq!(left(&r), before);
+    }
+    *r.tracker.refuse.lock().unwrap() = None;
+    let (status, said) = top(&r, &session).await;
+    assert_eq!(status, 200, "{said}");
+    let first = r.store.order(FACTORY).unwrap().priority;
+    assert_eq!(first, [Pin::Issue(432)]);
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// Where the note is written and the order cannot be kept, the person is told
+/// both: what is on the ticket, and that its place is as it was.
+#[tokio::test]
+async fn to_the_top_says_when_the_order_was_not_kept_after_the_note() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (before, _, _) = left(&r);
+    rusqlite::Connection::open(r.dir.path().join("chat.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.key = 'order' \
+             BEGIN SELECT raise(ABORT, 'the disk is full'); END;",
+        )
+        .unwrap();
+    let (status, said) = top(&r, &session).await;
+    assert_eq!(status, 409, "{said}");
+    let why = "Your note is on the ticket, but the order of the work is as it was: it could not \
+               be saved. Pressing again adds a second note.";
+    assert_eq!(said["title"], why);
+    assert_eq!(left(&r).0, before);
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// Whether `r`'s milestones pass was asked for since the last look.
+async fn a_pass_is_wanted(r: &Rig) -> bool {
+    let wanted = r.app.milestones_wanted(FACTORY).unwrap();
+    tokio::time::timeout(Duration::ZERO, wanted.notified())
+        .await
+        .is_ok()
+}
+
+/// A release is of a person who may write to the repository. Another one's
+/// presses are refused with that, write nothing and ask for no pass.
+#[tokio::test]
+async fn a_release_press_of_a_person_who_may_not_write_asks_for_no_pass() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let world = r.tracker.world.clone();
+    world.with_account("teammate", AccountKind::Person, Standing::Read);
+    let theirs = r.signed_in("teammate", TOKEN).await;
+    let session = r.session().await;
+    let minor = || Some(json!({"kind": "minor"}));
+    for step in ["releases/prepare", "releases/release"] {
+        let wrote = r.tracker.world.wrote().len();
+        let (refused, said) = r.obeya(&theirs, "POST", step, minor()).await;
+        let why = json!("Your account cannot merge in this repository.");
+        assert_eq!((refused, &said["title"]), (409, &why), "{step}");
+        assert_eq!(r.tracker.world.wrote().len(), wrote, "{step}");
+        assert!(!a_pass_is_wanted(&r).await, "{step}");
+        let (made, said) = r.obeya(&session, "POST", step, minor()).await;
+        assert_eq!(made, 200, "{step}: {said}");
+        assert!(a_pass_is_wanted(&r).await, "{step}");
+        if step == "releases/prepare" {
+            read_prepared(&r, "clean");
+        }
+    }
+}

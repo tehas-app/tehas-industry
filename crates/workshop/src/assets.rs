@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.c4943ef1.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.3b3c3b72.js";
+pub const CHAT_JS: &str = "/chat.ccf39936.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-chat-bar.js` as the pages name it.
@@ -38,9 +38,9 @@ pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.9ec4f04
 /// `industry-chat-talk.render.js` as the pages name it.
 pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.34cb511c.js";
 /// `industry-chat.state.js` as the pages name it.
-pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.c3d17255.js";
+pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.2333bd31.js";
 /// `industry-chat.wire.js` as the pages name it.
-pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.4afd40d4.js";
+pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.c7cff06b.js";
 /// `industry-ticket.model.js` as the pages name it.
 pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.5b81d57c.js";
 /// `industry-ticket.render.js` as the pages name it.
@@ -54,7 +54,7 @@ pub const KIT_CSS: &str = "/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.444b2e6b.js";
 /// `landing.js` as the pages name it.
-pub const LANDING_JS: &str = "/landing.ad217b42.js";
+pub const LANDING_JS: &str = "/landing.244efe03.js";
 /// `landing.wire.js` as the pages name it.
 pub const LANDING_WIRE_JS: &str = "/landing.wire.d1d8dd76.js";
 /// `milestones.js` as the pages name it.

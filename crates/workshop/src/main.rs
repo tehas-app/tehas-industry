@@ -472,6 +472,7 @@ async fn bot_id(
 struct Ready {
     workshop: settings::Workshop,
     known: Known,
+    chatless: Vec<web::Chatless>,
     factories: Vec<ReadyFactory>,
     shift: Shift,
     gate: Gate,
@@ -609,6 +610,21 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         repos: BTreeMap::new(),
         endpoints: settings::view::endpoints(&settings),
     };
+    // The factories without a chat, whose pages answer their labellers.
+    let others = settings.factories.iter();
+    let chatless = others
+        .filter(|(name, _)| !workshop.factories.contains(name))
+        .map(|(name, f)| web::Chatless {
+            setup: workshop_sync::ticket_chat::Setup {
+                factory: name.clone(),
+                repo: String::new(),
+                tickets: settings.tickets(name),
+                markers: Default::default(),
+                machine: Default::default(),
+            },
+            instance: f.dir.join("instance.env"),
+        })
+        .collect();
     let mut factories = Vec::new();
     let mut milestones = Vec::new();
     let mut lines = BTreeMap::new();
@@ -766,6 +782,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         shift,
         workshop,
         known,
+        chatless,
         factories,
         gate,
         archive: settings.archive.is_some(),
@@ -1160,6 +1177,8 @@ async fn serve(s: Serve, handed: Option<SignIn>) -> ExitCode {
         );
     }
     app.set_known(r.known);
+    app.read_labellers(&r.chatless);
+    tokio::spawn(Arc::clone(&app).keep_labellers(r.chatless));
     app.keep_milestones(r.milestones.clone(), milestone_sites.clone());
     for setup in r.milestones {
         let Some(sites) = milestone_sites.get(&setup.factory).cloned() else {
@@ -1269,6 +1288,10 @@ struct HomeCredentials {
     repo: Option<String>,
 }
 
+/// How long a sign-in waits for the row's sockets: as long as a pass to the
+/// code host does. A person asks again sooner than a host starts.
+const SIGN_IN_OPEN: Duration = Duration::from_secs(5);
+
 impl web::CredentialOpener for HomeCredentials {
     fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
         let Some(repo) = &self.repo else {
@@ -1279,7 +1302,11 @@ impl web::CredentialOpener for HomeCredentials {
             port_site::entry::SHIPPED_PIN,
             port_site::entry::SHIPPED_WORLD,
         )?;
-        Ok(Box::new(self.sites.credentials(repo, &adapter)?))
+        Ok(Box::new(self.sites.credentials_for(
+            repo,
+            &adapter,
+            SIGN_IN_OPEN,
+        )?))
     }
 }
 

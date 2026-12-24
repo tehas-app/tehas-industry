@@ -1539,14 +1539,9 @@ fn pressed_view() -> workshop_sync::milestones::View {
     v
 }
 
-#[tokio::test]
-async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
-    let (s, _, cookie, jules) = signed_server().await;
-    s.app
-        .keep_milestones(vec![managed(true)], Default::default());
-    s.app.milestones_read(FACTORY, Ok(pressed_view()));
-    // The rule of tehas-app/tehas-industry#2943 reads the repository: the
-    // workshop knows acme-web, and GitHub says its repository is public.
+/// The rule of tehas-app/tehas-industry#2943 reads the repository: the
+/// workshop knows acme-web, and GitHub says its repository is public.
+fn in_public(s: &Server, jules: &Person) {
     let world = tehas_ports::fake::World::new()
         .with_account(
             "jules",
@@ -1572,6 +1567,15 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
             Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
         )]),
     );
+}
+
+#[tokio::test]
+async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
+    let (s, _, cookie, jules) = signed_server().await;
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
+    s.app.milestones_read(FACTORY, Ok(pressed_view()));
+    in_public(&s, &jules);
     // Public stays public: no cookie, and the framed view answers.
     let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;
     assert_eq!(status, 200, "{page}");
@@ -1754,6 +1758,7 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
     let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
     });
+    in_public(&s, &jules);
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1784,6 +1789,44 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
     assert_eq!(placed, [by(40), by(41), by(42)]);
 }
 
+/// A release pressed in the Milestones view is of a person who may write to
+/// the repository. Another one's is refused with that, writes nothing and
+/// asks for no pass, as a press that was made does.
+#[tokio::test]
+async fn a_release_pressed_by_a_person_who_may_not_write_asks_for_no_pass() {
+    use tehas_ports::{AccountKind, Standing};
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
+        Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
+    });
+    in_public(&s, &jules);
+    s.app.keep_milestones(
+        vec![managed(true)],
+        BTreeMap::from([(FACTORY.to_owned(), sites)]),
+    );
+    let pass = s.app.milestones_wanted(FACTORY).unwrap();
+    let wanted = || async {
+        let asked = tokio::time::timeout(Duration::ZERO, pass.notified());
+        asked.await.is_ok()
+    };
+    let pull = json!({"action": "pull", "epic": 40, "into": "next"});
+    let (status, body) = milestones_press(&s, &cookie, pull).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(wanted().await);
+    let wrote = world.wrote().len();
+    world
+        .clone()
+        .with_account(&jules.login, AccountKind::Person, Standing::Read);
+    for action in ["patch", "release"] {
+        let (status, body) = milestones_press(&s, &cookie, json!({"action": action})).await;
+        assert_eq!(status, 409, "{action}: {body}");
+        let why = "Your account cannot merge in this repository.";
+        assert!(body.contains(why), "{action}: {body}");
+        assert_eq!(world.wrote().len(), wrote, "{action}");
+        assert!(!wanted().await, "{action}");
+    }
+}
+
 /// GitHub no longer taking jules's sign-in on a Milestones press is read
 /// from the outcome: 401 `sign in first`, and the session ends.
 #[tokio::test]
@@ -1796,6 +1839,7 @@ async fn a_signed_out_milestones_press_ends_the_session() {
                 .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
         ) as _
     });
+    in_public(&s, &jules);
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2386,6 +2430,219 @@ async fn a_sign_in_trades_the_code_on_the_rows_credential_port_and_opens_the_ses
     );
 }
 
+/// The credential port of [`CredPort`] behind a gate: a trade is held until
+/// the gate opens, or ends in a panic where `breaks` says so.
+struct GatedOpener {
+    port: CredPort,
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    breaks: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl workshop::web::CredentialOpener for GatedOpener {
+    fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.held.fetch_add(1, SeqCst);
+        let open = self.open.0.lock().unwrap();
+        drop(self.open.1.wait_while(open, |open| !*open).unwrap());
+        self.held.fetch_sub(1, SeqCst);
+        assert!(!self.breaks.load(SeqCst), "the test's own panic");
+        Ok(Box::new(self.port.clone()))
+    }
+}
+
+/// [`signin_server`] whose trades wait at a gate.
+struct Gated {
+    s: Server,
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    open: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    breaks: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Gated {
+    async fn new() -> Gated {
+        let s = server().await;
+        let sites = Sites {
+            origin: format!("http://{LANDING}"),
+        };
+        s.app.sign_in_with(Arc::new(
+            Auth::new(sites).with_factories([FACTORY.to_owned()]),
+        ));
+        s.app.sign_in_via("client-id".into());
+        let opener = GatedOpener {
+            port: CredPort::default(),
+            held: Arc::default(),
+            open: Arc::default(),
+            breaks: Arc::default(),
+        };
+        let (held, open) = (Arc::clone(&opener.held), Arc::clone(&opener.open));
+        let breaks = Arc::clone(&opener.breaks);
+        s.app.credential_via(Arc::new(opener));
+        Gated {
+            s,
+            held,
+            open,
+            breaks,
+        }
+    }
+
+    fn gate(&self, open: bool) {
+        *self.open.0.lock().unwrap() = open;
+        self.open.1.notify_all();
+    }
+
+    fn held(&self) -> usize {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A sign-in started: the path GitHub sends the browser back to, and its
+    /// cookie.
+    async fn start(&self) -> (String, String) {
+        let (status, headers, _) = raw(&self.s, "GET", "/auth/signin?back=%2F", &[], None).await;
+        assert_eq!(status, 303);
+        let to = headers["location"].to_str().unwrap();
+        let state = to.split("state=").nth(1).unwrap().split('&').next();
+        let set = headers["set-cookie"].to_str().unwrap();
+        (
+            format!("/auth/callback?code=good&state={}", state.unwrap()),
+            set.split(';').next().unwrap().to_owned(),
+        )
+    }
+
+    /// The browser comes back and is gone before its answer.
+    async fn leaves(&self) {
+        use tokio::io::AsyncWriteExt as _;
+        let (path, cookie) = self.start().await;
+        let mut stream = TcpStream::connect(self.s.addr).await.unwrap();
+        let ask = format!("GET {path} HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {cookie}\r\n\r\n");
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    /// Until `many` trades wait at the gate.
+    async fn waits_for(&self, many: usize) {
+        for _ in 0..500 {
+            if self.held() == many {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} trades wait, not {many}", self.held());
+    }
+
+    async fn comes_back(&self, path: &str, cookie: &str) -> (u16, String) {
+        let (status, _, body) = raw(&self.s, "GET", path, &[("cookie", cookie)], None).await;
+        (status, body)
+    }
+}
+
+/// The gate opens when a law ends in a panic too: a thread that waits would
+/// hold the test's runtime open for ever.
+impl Drop for Gated {
+    fn drop(&mut self) {
+        self.gate(true);
+    }
+}
+
+/// Whether the pool that the passes to the code host run on takes one more.
+async fn a_pass_runs() -> bool {
+    let pass = tokio::task::spawn_blocking(|| ());
+    tokio::time::timeout(Duration::from_secs(2), pass)
+        .await
+        .is_ok()
+}
+
+/// The browsers are gone, so no connection counts their trades.
+#[tokio::test]
+async fn the_rest_of_the_workshop_answers_while_many_sign_ins_wait() {
+    let g = Gated::new().await;
+    for _ in 0..600 {
+        g.leaves().await;
+    }
+    assert!(a_pass_runs().await, "{} trades wait", g.held());
+    assert_eq!(g.held(), workshop_auth::TRADES_MAX);
+    let (status, _, _) = raw(&g.s, "GET", "/health", &[], None).await;
+    assert_eq!(status, 200);
+}
+
+/// Every place taken, a sign-in is refused at once in the words the page
+/// has, and the same page asked again finishes it once a place is free.
+#[tokio::test]
+async fn a_sign_in_past_the_places_is_refused_at_once_and_served_when_one_is_free() {
+    let g = Gated::new().await;
+    for _ in 0..workshop_auth::TRADES_MAX {
+        g.leaves().await;
+    }
+    g.waits_for(workshop_auth::TRADES_MAX).await;
+    let (path, cookie) = g.start().await;
+    let asked = tokio::time::timeout(Duration::from_secs(2), g.comes_back(&path, &cookie));
+    let (status, body) = asked.await.expect("no wait for a place");
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("The sign-in did not finish. Try again."),
+        "{body}"
+    );
+    g.gate(true);
+    g.waits_for(0).await;
+    // The last thread may still hold its place for a moment.
+    let mut last = g.comes_back(&path, &cookie).await;
+    for _ in 0..100 {
+        if last.0 == 303 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        last = g.comes_back(&path, &cookie).await;
+    }
+    assert_eq!(last.0, 303, "{}", last.1);
+}
+
+/// More sign-ins than there are places, one after another, for each end a
+/// trade has.
+#[tokio::test]
+async fn a_place_comes_back_however_the_trade_ends() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let g = Gated::new().await;
+    g.gate(true);
+    let more = 2 * workshop_auth::TRADES_MAX;
+    for (end, panics, code, want) in [
+        ("served", false, "good", 303),
+        ("refused", false, "bad", 400),
+        ("a panic", true, "good", 400),
+        ("no code", false, "", 400),
+    ] {
+        g.breaks.store(panics, SeqCst);
+        for _ in 0..more {
+            let (path, cookie) = g.start().await;
+            let path = path.replace("code=good", &format!("code={code}"));
+            assert_eq!(g.comes_back(&path, &cookie).await.0, want, "{end}");
+        }
+        g.breaks.store(false, SeqCst);
+        let (path, cookie) = g.start().await;
+        assert_eq!(g.comes_back(&path, &cookie).await.0, 303, "after {end}");
+    }
+}
+
+/// The trade has a thread of its own: with the pool of the passes full, a
+/// sign-in is served.
+#[tokio::test]
+async fn a_sign_in_is_served_while_the_passes_wait() {
+    let g = Gated::new().await;
+    g.gate(true);
+    let (path, cookie) = g.start().await;
+    let (free, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(std::sync::Mutex::new(wait));
+    for _ in 0..600 {
+        let wait = Arc::clone(&wait);
+        tokio::task::spawn_blocking(move || {
+            let _ = wait.lock().unwrap().recv();
+        });
+    }
+    assert!(!a_pass_runs().await, "the pool is full");
+    let asked = tokio::time::timeout(Duration::from_secs(5), g.comes_back(&path, &cookie)).await;
+    drop(free);
+    assert_eq!(asked.expect("the sign-in is served").0, 303);
+}
+
 /// A code the port refuses answers the plain sentence, in our words, and
 /// opens no session.
 #[tokio::test]
@@ -2556,4 +2813,192 @@ async fn the_chat_site_answers_its_tab_addresses() {
     }
     let (status, _, _) = shell_get(&s, CHAT, "/chat/nope", "").await;
     assert_eq!(status, 404);
+}
+
+/// The web server serves within the limits of `net::serve`: a head has its
+/// time, on the first request and on a later one of a connection that
+/// somebody signed in keeps open, and the chat's stream has none.
+#[tokio::test(start_paused = true)]
+async fn the_web_server_serves_within_its_limits() {
+    use net::{HEAD_TIME, IDLE_TIME};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (s, _, cookie, _) = signed_server().await;
+    let soon = Duration::from_secs(3);
+    let mut stream = TcpStream::connect(s.addr).await.unwrap();
+    let ask = format!(
+        "GET /api/{FACTORY}/events?viewer=v HTTP/1.1\r\nhost: {CHAT}\r\ncookie: {cookie}\r\n\r\n"
+    );
+    stream.write_all(ask.as_bytes()).await.unwrap();
+    let mut buf = [0; 4096];
+    let n = stream.read(&mut buf).await.unwrap();
+    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+    assert!(head.contains("text/event-stream"), "{head}");
+    let one = format!("GET /health HTTP/1.1\r\nhost: {LANDING}\r\ncookie: {cookie}\r\n\r\n");
+    for (before, time) in [("", HEAD_TIME), (&*one, IDLE_TIME)] {
+        let mut c = TcpStream::connect(s.addr).await.unwrap();
+        c.write_all(before.as_bytes()).await.unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        let mut got = Vec::new();
+        let end = tokio::time::timeout(time + soon, c.read_to_end(&mut got)).await;
+        assert!(end.is_ok(), "open past its time");
+        assert_eq!(got.is_empty(), before.is_empty());
+    }
+    // The stream is older than each time by now, and still open.
+    tokio::time::sleep(10 * IDLE_TIME).await;
+    loop {
+        match tokio::time::timeout(soon, stream.read(&mut buf)).await {
+            Err(_) => break,
+            Ok(n) => assert!(n.unwrap() > 0, "the stream was ended"),
+        }
+    }
+}
+
+/// A stream that `path` of `host` answers, asked with `cookie`: the
+/// connection and the start of the answer.
+async fn stream(s: &Server, host: &str, path: &str, cookie: &str) -> (TcpStream, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut c = TcpStream::connect(s.addr).await.unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
+    c.write_all(ask.as_bytes()).await.unwrap();
+    let mut buf = [0; 1024];
+    let n = c.read(&mut buf).await.unwrap();
+    (c, String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+const OK: &str = "HTTP/1.1 200 OK\r\n";
+
+/// Streams of callers with no session have a number of their own. With as
+/// many asked for as the web server takes connections, the pages, the
+/// sign-in and the health go on, and somebody signed in has a stream.
+#[tokio::test]
+async fn streams_with_no_session_leave_the_others_their_places() {
+    let (s, auth, cookie, jules) = signed_server().await;
+    in_public(&s, &jules);
+    s.app.sign_in_via("client-id".into());
+    let live = format!("/factory/{FACTORY}/live");
+    let events = format!("/api/{FACTORY}/events?viewer=v");
+    let mut held = Vec::new();
+    let mut past = String::new();
+    for n in 0..net::WORKSHOP_MOST {
+        // Both kinds of stream count together.
+        let (host, path) = [(LANDING, &live), (CHAT, &events)][n % 2];
+        let (c, got) = stream(&s, host, path, "").await;
+        if got.starts_with(OK) {
+            held.push(c);
+        } else {
+            past = got;
+        }
+    }
+    assert_eq!(held.len(), 64, "{past}");
+    assert!(past.starts_with("HTTP/1.1 503 "), "{past}");
+    assert!(past.contains("\r\nretry-after: 5\r\n"), "{past}");
+    // The page opens, and what it reads again every half minute.
+    let page = format!("/factory/{FACTORY}");
+    let usage = format!("/factory/{FACTORY}/usage.json");
+    for (path, status) in [
+        ("/health", 200),
+        ("/", 200),
+        ("/auth/signin", 303),
+        (&page, 200),
+        (&usage, 200),
+    ] {
+        assert_eq!(raw(&s, "GET", path, &[], None).await.0, status, "{path}");
+    }
+    // A session that is made up or over is none.
+    let over = format!("industry_session={}", auth.session_for(jules, 0).unwrap());
+    for none in ["industry_session=made-up", &over] {
+        let got = stream(&s, LANDING, &live, none).await.1;
+        assert!(got.starts_with("HTTP/1.1 503 "), "{got}");
+    }
+    let mut signed_in = Vec::new();
+    for path in [&live, "/live"] {
+        let (c, got) = stream(&s, LANDING, path, &cookie).await;
+        assert!(got.starts_with(OK), "{path}: {got}");
+        signed_in.push(c);
+    }
+    // Each stream that ends gives its place back.
+    drop(held);
+    let mut again = Vec::new();
+    for _ in 0..1000 {
+        let (c, got) = stream(&s, LANDING, &live, "").await;
+        if got.starts_with(OK) {
+            again.push(c);
+        } else {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if again.len() == 64 {
+            return;
+        }
+    }
+    panic!("only {} places came back", again.len());
+}
+
+/// A script of the pages, about as large as their files get.
+fn script() -> (&'static str, Vec<u8>) {
+    let at = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vendor/tehas/host/fun/kit/vendor/solid.js"
+    );
+    (workshop::SOLID_JS, std::fs::read(at).unwrap())
+}
+
+/// More callers than there are places ask for a file and read nothing. Each
+/// answer is written whole and its connection ended, so the health answers
+/// throughout.
+#[tokio::test]
+async fn answers_nobody_reads_hold_no_place() {
+    let (s, _, _, _) = signed_server().await;
+    let mut unread = Vec::new();
+    for n in 0..net::WORKSHOP_MOST + 16 {
+        // A made-up cookie is no session.
+        let (c, got) = stream(&s, LANDING, script().0, "industry_session=made-up").await;
+        assert!(got.starts_with(OK), "{n}: {got}");
+        unread.push(c);
+        if n % 20 == 0 || n >= net::WORKSHOP_MOST {
+            assert_eq!(raw(&s, "GET", "/health", &[], None).await.0, 200, "{n}");
+        }
+    }
+}
+
+/// A slow reader has the whole file after the connection was ended.
+#[tokio::test]
+async fn a_slow_reader_with_no_session_has_the_whole_file() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (s, _, _, _) = signed_server().await;
+    let (path, want) = script();
+    let mut c = TcpStream::connect(s.addr).await.unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nhost: {LANDING}\r\n\r\n");
+    c.write_all(ask.as_bytes()).await.unwrap();
+    let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+    loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        match c.read(&mut buf).await.expect("a plain end") {
+            0 => break,
+            n => got.extend(&buf[..n]),
+        }
+    }
+    let head = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let said = String::from_utf8_lossy(&got[..head]).to_lowercase();
+    assert!(said.contains("\r\nconnection: close\r\n"), "{said}");
+    assert!(got[head..] == want, "{} bytes", got.len() - head);
+}
+
+/// Somebody signed in keeps the connection for the next request, and so
+/// does millwright, which reads the queue from this machine.
+#[tokio::test]
+async fn the_connections_of_a_session_and_of_millwright_are_kept() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (s, _, cookie, _) = signed_server().await;
+    let queue = format!("/api/{FACTORY}/queue");
+    for (host, path, cookie) in [(LANDING, "/health", &*cookie), (CHAT, &queue, "")] {
+        let (mut c, first) = stream(&s, host, path, cookie).await;
+        let ask = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n\r\n");
+        c.write_all(ask.as_bytes()).await.unwrap();
+        let mut buf = [0; 4096];
+        let n = c.read(&mut buf).await.unwrap();
+        for got in [first, String::from_utf8_lossy(&buf[..n]).into_owned()] {
+            assert!(got.starts_with(OK), "{path}: {got}");
+            assert!(!got.contains("connection: close"), "{path}: {got}");
+        }
+    }
 }

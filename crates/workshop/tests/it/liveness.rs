@@ -122,6 +122,7 @@ fn the_landing_page_carries_the_panel() {
         obeya: None,
         now: T,
         domain: None,
+        reading: Default::default(),
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),

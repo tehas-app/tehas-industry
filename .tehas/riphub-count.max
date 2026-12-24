@@ -24,10 +24,10 @@
   "crates/site": 7,
   "crates/testing": 21,
   "crates/ticket-text": 54,
-  "crates/workshop": 791,
-  "crates/workshop-auth": 37,
+  "crates/workshop": 810,
+  "crates/workshop-auth": 40,
   "crates/workshop-sessions": 131,
-  "crates/workshop-sync": 544,
+  "crates/workshop-sync": 548,
   "crates/xtask": 61,
   "deploy": 73,
   "docs": 424,
@@ -42,13 +42,13 @@
  },
  "total": {
   "api_path": 110,
-  "gh_call": 385,
+  "gh_call": 389,
   "gh_ident": 271,
-  "graphql": 635,
+  "graphql": 637,
   "host": 909,
-  "name": 3759,
+  "name": 3770,
   "path": 2,
-  "token": 265,
-  "total": 5076
+  "token": 274,
+  "total": 5102
  }
 }

@@ -5478,9 +5478,10 @@ pub(crate) fn refuse_pair(
         return Ok(());
     }
     Err(format!(
-        "{}: tehas {release} cannot run behind the gateway in the machine industry makes; v2.2.0 is the first release that can. Take adapter_client_cert and adapter_client_key out of {} and commit that, and the factory runs on the key of the adapter's app; or give it another tag, v2.2.0 or later. Nothing was changed",
+        "{}: tehas {release} cannot run behind the gateway in the machine industry makes; v2.2.0 is the first release that can. Take adapter_client_cert, adapter_client_key and adapter_spki out of {} and commit that, and the factory runs on the key of the adapter's app; if it runs behind the gateway now, take adapter_spki out only after the upgrade. Or give it another tag, v2.2.0 or later, but not {}. Nothing was changed",
         f.name,
-        settings::factory_file(&f.name)
+        settings::factory_file(&f.name),
+        BEHIND_GATEWAY_NOT_YET.join(" or ")
     ))
 }
 

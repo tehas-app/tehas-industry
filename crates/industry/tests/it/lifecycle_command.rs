@@ -327,7 +327,7 @@ fn a_2_1_tag_with_the_client_pair_named_exits_78_and_writes_nothing() {
     let (code, err) = command(&d, "v2.1.7");
     assert_eq!(code, 78, "{err}");
     assert!(
-        err.contains("adapter_client_cert and adapter_client_key out of factories/a/factory.toml"),
+        err.contains("adapter_client_cert, adapter_client_key and adapter_spki out of factories/a/factory.toml"),
         "{err}"
     );
     assert_eq!(

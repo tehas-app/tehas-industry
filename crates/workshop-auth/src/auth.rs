@@ -46,6 +46,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -74,6 +75,10 @@ pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
+/// The most sign-ins whose codes are traded at once. Each is a connection to
+/// the adapter host of the home row, which takes 16 callers at once: this is
+/// half of them, so the other half is left to the rest of the workshop.
+pub const TRADES_MAX: usize = 8;
 /// A signed-in person: their GitHub login and account id, the kept end of
 /// their user token, and the Secret of it, which the pages write to GitHub
 /// with. The token lives in this process's memory alone: nothing of it goes
@@ -222,6 +227,8 @@ pub struct Auth {
     handoffs: Mutex<HashMap<String, Handoff>>,
     frame_codes: Mutex<HashMap<String, FrameCode>>,
     frames: Mutex<HashMap<String, Frame>>,
+    /// How many codes are being traded now.
+    trades: Arc<AtomicUsize>,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
     /// Whether each factory's ticket pages are on its host site, and its
@@ -290,7 +297,27 @@ impl IdSource for SystemIds {
     }
 }
 
+/// One of the [`TRADES_MAX`] places, given back when it is dropped, however
+/// the trade ends.
+#[derive(Debug)]
+pub struct Trade(Arc<AtomicUsize>);
+
+impl Drop for Trade {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Auth {
+    /// A place to trade a code in, or None when each is taken.
+    pub fn trade(&self) -> Option<Trade> {
+        let one_more = |n| (n < TRADES_MAX).then_some(n + 1);
+        self.trades
+            .try_update(Ordering::AcqRel, Ordering::Acquire, one_more)
+            .ok()
+            .map(|_| Trade(Arc::clone(&self.trades)))
+    }
+
     pub fn new(sites: Sites) -> Auth {
         Auth {
             sites,
@@ -299,6 +326,7 @@ impl Auth {
             handoffs: Mutex::new(HashMap::new()),
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
+            trades: Arc::default(),
             factories: BTreeSet::new(),
             host_sites: false,
             ids: Arc::new(SystemIds),
@@ -684,6 +712,16 @@ impl Auth {
     pub fn end_login(&self, login: &str) {
         lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
         self.end_frames(login);
+    }
+
+    /// Ends every session and frame made of the sign-in of `person`, by its
+    /// key: GitHub no longer takes the token they share. Another sign-in of
+    /// the same login has a token of its own, and stays.
+    pub fn end_sign_in(&self, person: &Person) {
+        let other = |p: &Person| p.key() != person.key();
+        lock(&self.sessions).retain(|_, k| other(&k.person));
+        lock(&self.frame_codes).retain(|_, c| other(&c.person));
+        lock(&self.frames).retain(|_, f| other(&f.person));
     }
 
     /// Ends `login`'s frame sessions and the frame codes made for it.

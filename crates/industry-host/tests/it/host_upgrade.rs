@@ -5180,6 +5180,88 @@ fn a_move_within_2_2_leaves_the_adapter_hosts_alone() {
     }
 }
 
+/// Every release whose adapter step makes a client pair in the operator's
+/// folder of a factory, as its own source has it (`ensure_cert` of the
+/// factory in industry-host/src/adapter.rs). v2.2.0-alpha.4 has no such step
+/// yet, and v2.2.2 makes no pair any more: its two candidates still did.
+const MAKE_PAIRS: [&str; 22] = [
+    "v2.2.0-alpha.5",
+    "v2.2.0-alpha.6",
+    "v2.2.0-alpha.7",
+    "v2.2.0-alpha.8",
+    "v2.2.0-alpha.9",
+    "v2.2.0-alpha.10",
+    "v2.2.0-alpha.11",
+    "v2.2.0-alpha.12",
+    "v2.2.0-beta.1",
+    "v2.2.0-beta.2",
+    "v2.2.0-beta.3",
+    "v2.2.0-beta.4",
+    "v2.2.0-beta.5",
+    "v2.2.0-beta.6",
+    "v2.2.0-beta.7",
+    "v2.2.0-rc.1",
+    "v2.2.0-rc.2",
+    "v2.2.0",
+    "v2.2.1-rc.1",
+    "v2.2.1",
+    "v2.2.2-rc.1",
+    "v2.2.2-rc.2",
+];
+
+/// The way back to a release that can replace or delete a factory's client
+/// files names each folder no setting names, with the command that moves it
+/// away, and goes on. A move to any other release says nothing of them, and
+/// a pair the settings name is not spoken of (tehas-app/tehas-industry#3271).
+#[test]
+fn the_way_back_names_client_files_the_older_release_can_delete() {
+    let said_of = |from: &str, to: &str, named: bool| {
+        let (_r, l, h) = host();
+        with_adapter_hosts(&l, &h);
+        released(&h, to);
+        let at = industry_host::adapter::upstream_dir(&l, "acme-web");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("client.key"), "the operator's").unwrap();
+        let toml = l.settings().join("factories/acme-web/factory.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let other = |line: &&str| !line.starts_with("adapter_client_");
+        let mut lines: Vec<&str> = text.lines().filter(other).collect();
+        if named {
+            lines.insert(
+                0,
+                "adapter_client_cert = \"/etc/industry/upstream/acme-web/client.pem\"",
+            );
+        }
+        std::fs::write(&toml, lines.join("\n")).unwrap();
+        let mut said = Vec::new();
+        run(&h, &l, from, Some(to), true, signed, &mut |e| {
+            said.push(e.to_owned())
+        })
+        .unwrap();
+        assert!(at.join("client.key").exists(), "{from} to {to}");
+        let moves = format!(
+            "sudo mv {} /root/acme-web-client-files. While they stay there and adapter_spki is \
+             still named, each settings pull of {to} fails",
+            at.display()
+        );
+        said.iter().filter(|e| e.contains(&moves)).count()
+    };
+    let silent = |to: &&&str| said_of("2.2.3", to, false) != 1;
+    let silent: Vec<_> = MAKE_PAIRS.iter().filter(silent).collect();
+    assert!(silent.is_empty(), "not a word before {silent:?}");
+    for (to, why) in [
+        ("v2.2.0-alpha.4", "before it"),
+        ("v2.2.2", "the first after"),
+    ] {
+        assert_eq!(said_of("2.2.3", to, false), 0, "{to}: {why}");
+    }
+    assert_eq!(said_of("2.2.2", "v2.2.2-rc.2", false), 1);
+    assert_eq!(said_of("2.2.2-rc.1", "v2.2.1", false), 1);
+    assert_eq!(said_of("2.2.2", "v2.2.1", true), 0, "the settings name it");
+    assert_eq!(said_of("2.2.2", BACK_TO, false), 0, "2.1 has no such pair");
+    assert_eq!(said_of("2.2.1", "v2.2.2", false), 0, "forward");
+}
+
 /// In the workshop's container the adapter hosts stop once 2.1's own
 /// workshop create has taken the container: they are 2.2's workshop's
 /// until then.

@@ -40,8 +40,8 @@ pub use achievements::{
 };
 pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, latest, memory_path, read};
 pub use board::{
-    Board, Book, Change as BoardChange, Known, Lines as BoardLines, SLOTS, Tab, USAGE_DAYS, Usage,
-    read_live,
+    Board, Book, Change as BoardChange, Known, Lines as BoardLines, OTHERS, SLOTS, Tab, USAGE_DAYS,
+    Usage, read_live,
 };
 pub use fields::{
     Org, Report, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org, place, plan,

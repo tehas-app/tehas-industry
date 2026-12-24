@@ -57,6 +57,7 @@ fn landing(s: &View) -> String {
             login: None,
             now: NOW,
             domain: Some("example.org".to_owned()),
+            reading: Default::default(),
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
