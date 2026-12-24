@@ -1,13 +1,22 @@
 //! The network's rules every client shares, each with one definition: the
 //! connector, which sends plain http only to a local address ([`https`]
 //! and the others beside it), where a key may travel ([`safe_hosts`]), the
-//! clock ([`now`]) until the clocks are injected, and the runner ([`blocking`])
-//! that takes a future to its end for a program that is not async.
+//! limits a listener serves within ([`serve`]), the clock ([`now`]) until
+//! the clocks are injected, and the runner ([`blocking`]) that takes a
+//! future to its end for a program that is not async.
 
 mod connect;
+mod listen;
 pub mod safe_hosts;
+mod unread;
 
 pub use connect::{Addrs, Https, Resolver, Tuning, https, https_only, https_tuned};
+pub use listen::{
+    CONNECTIONS_LEAST, HEAD_TIME, IDLE_TIME, Limits, MODEL_EACH, MODEL_MOST, REFUSAL_TIME,
+    REFUSALS_MOST, RELAY_KEPT, RELAY_MOST, TOO_MANY, WORKSHOP_KEPT, WORKSHOP_MOST, refusal, serve,
+};
+
+pub use unread::{LEAST, PERIOD, Unread, small_send_buffer};
 
 /// Runs `work` to its end, for a program that is not async: on a thread and a
 /// runtime of its own, so it may be called from inside another runtime too.

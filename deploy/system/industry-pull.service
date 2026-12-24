@@ -1,6 +1,10 @@
 # Bring the settings checkout to its merged default branch. Fast-forward
 # only: a checkout that cannot be moved is left as it is, and the loop keeps
 # reading it. The checkout's own core.sshCommand names the deploy key.
+# git also stops at a change here that is the very one that comes in, such
+# as a tag industry factory upgrade wrote, once it is merged: finish-pull
+# then passes over it, compared by content, and stops at any other change.
+# An industry without that command leaves the pull failed, as git left it.
 # Then the units are written from the settings pulled, so a change to
 # [millwright] factories reaches millwright's credential lines; systemd
 # reads them only when one changed. The + runs that as root: industry
@@ -15,6 +19,6 @@ Description=industry: pull the settings checkout
 Type=oneshot
 User=industry
 SupplementaryGroups=incus-admin
-ExecStart=/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet
+ExecStart=/bin/sh -c '/usr/bin/git -C @CHECKOUT@ pull --ff-only --quiet || exec @BIN@/industry settings finish-pull --checkout @CHECKOUT@'
 ExecStartPost=+@BIN@/industry init --units-only
 ExecStartPost=@BIN@/industry factory grow --repo @SETTINGS@

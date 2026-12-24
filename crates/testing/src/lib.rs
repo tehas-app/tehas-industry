@@ -4,7 +4,8 @@
 //! scripts' Node tests, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
-//! plain server that answers each path what the test gives it. One of each,
+//! plain server that answers each path what the test gives it, and a paused
+//! clock that stands while real sockets are at work. One of each,
 //! so a test of any crate stands them in the same way. The fake GitHub is
 //! the adapter's own, `github_client::fake` behind its `fake` feature (I4
 //! slice 23); the host's commands meet tehas's fake site over a `World`
@@ -22,6 +23,8 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
+#[cfg(feature = "fakes")]
+mod clock;
 pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;
@@ -38,6 +41,8 @@ pub use port::Port;
 #[cfg(feature = "schema")]
 pub use schema::check;
 
+#[cfg(feature = "fakes")]
+pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
 
 use std::path::{Path, PathBuf};

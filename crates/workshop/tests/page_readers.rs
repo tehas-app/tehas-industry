@@ -22,7 +22,7 @@ use tehas_ports::{AccountKind, Actor, Outcome, Passing, PortName, Sent, Site, St
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::App;
+use workshop::web::{App, Chatless, NOT_A_LABELLER};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::milestones::Setup as MilestoneSetup;
@@ -32,6 +32,8 @@ use workshop_sync::{Known, Store};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
+/// A factory without a chat.
+const ALONE: &str = "acme-api";
 const LANDING: &str = "industry.example.org";
 struct Quiet;
 impl Sink for Quiet {
@@ -129,10 +131,10 @@ impl GateSite {
 }
 
 struct Rig {
-    _dir: TestDir,
+    dir: TestDir,
     _world: World,
     addr: SocketAddr,
-    _app: Arc<App>,
+    app: Arc<App>,
     person: GateSite,
     gate: GateSite,
     cookie: String,
@@ -197,10 +199,10 @@ async fn rig(public: bool) -> Rig {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
-        _dir: dir,
+        dir,
         _world: world,
         addr,
-        _app: app,
+        app,
         person,
         gate,
         cookie: format!("industry_session={id}"),
@@ -208,7 +210,27 @@ async fn rig(public: bool) -> Rig {
 }
 
 impl Rig {
+    /// The labellers of [`ALONE`] are `names` from now on.
+    fn labellers(&self, names: &str) {
+        let instance = self.dir.path().join("instance.env");
+        std::fs::write(&instance, format!("TEHAS_ALLOWED_LABELERS=\"{names}\"\n")).unwrap();
+        self.app.read_labellers(&[Chatless {
+            setup: TicketSetup {
+                factory: ALONE.into(),
+                repo: String::new(),
+                tickets: settings::Tickets::Managed,
+                markers: Default::default(),
+                machine: Default::default(),
+            },
+            instance,
+        }]);
+    }
+
     async fn request(&self, path: &str, cookie: Option<&str>) -> Response<Incoming> {
+        self.request_on(LANDING, path, cookie).await
+    }
+
+    async fn request_on(&self, host: &str, path: &str, cookie: Option<&str>) -> Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -217,7 +239,7 @@ impl Rig {
         let mut req = Request::builder()
             .method("GET")
             .uri(path)
-            .header("host", LANDING);
+            .header("host", host);
         if let Some(c) = cookie {
             req = req.header("cookie", c);
         }
@@ -403,4 +425,68 @@ async fn an_unclear_answer_is_not_kept() {
         assert!(is_sign_in(&body), "the page answered on a guess: {body}");
     }
     assert_eq!(r.gate.page_facts_asks(), 2, "an unclear answer was kept");
+}
+
+// --- A factory without a chat ---------------------------------------------------
+
+const CHAT: &str = "chat.example.org";
+
+/// A factory of the settings that has no chat here answers its pages and
+/// files to its labellers, however their login is spelled, and to nobody
+/// else.
+#[tokio::test]
+async fn a_factory_without_a_chat_answers_its_pages_to_its_labellers() {
+    let r = rig(false).await;
+    let known = |repos: &[(&str, &str)]| Known {
+        factories: [FACTORY, ALONE].map(str::to_owned).into(),
+        repos: repos
+            .iter()
+            .map(|(f, repo)| ((*f).to_owned(), (*repo).to_owned()))
+            .collect(),
+        endpoints: Vec::new(),
+    };
+    r.app.set_known(known(&[(FACTORY, REPO)]));
+    let own = ["", "/usage.json", "/live"].map(|page| format!("/factory/{ALONE}{page}"));
+    let mut paths: Vec<(&str, String)> = own.iter().map(|p| (LANDING, p.clone())).collect();
+    paths.extend(pages().map(|p| (LANDING, p.replace(FACTORY, ALONE))));
+    paths.extend(
+        ["chat/", "api/"]
+            .iter()
+            .zip(["", "/ticket/1"])
+            .map(|(at, page)| (LANDING, format!("/{at}{ALONE}{page}"))),
+    );
+    paths.extend(["lines", "events", "waits"].map(|p| (CHAT, format!("/api/{ALONE}/{p}"))));
+    let refused = async |why: &str| {
+        for (host, path) in &paths {
+            let resp = r.request_on(host, path, Some(&r.cookie)).await;
+            assert_eq!(resp.status(), 403, "{why}: {host}{path}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["title"], NOT_A_LABELLER, "{why}: {path}");
+        }
+    };
+    refused("no list").await;
+    r.labellers("");
+    refused("nobody").await;
+    r.labellers("mona jules-two");
+    refused("others").await;
+    let (status, body) = r.send("/factory/acme-web", Some(&r.cookie)).await;
+    assert_eq!(status, 200, "the factory beside it: {body}");
+
+    r.labellers("mona Jules");
+    for (host, path) in &paths {
+        let status = r.request_on(host, path, Some(&r.cookie)).await.status();
+        assert_ne!(status, 403, "{path}");
+        assert!(status == 200 || !own.contains(path), "{path}: {status}");
+    }
+    // Nobody signed in meets the sign-in.
+    let (status, body) = r.send(&own[0], None).await;
+    assert!(status == 200 && is_sign_in(&body), "{status}: {body}");
+    let (status, _) = r.send(&own[1], None).await;
+    assert_eq!(status, 401);
+    // With a chat its pages follow its repository, whoever labels.
+    r.app
+        .set_known(known(&[(FACTORY, REPO), (ALONE, "acme/acme-api")]));
+    let status = r.request(&own[0], Some(&r.cookie)).await.status();
+    assert!(!status.is_success(), "{status}");
 }

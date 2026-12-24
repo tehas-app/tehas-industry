@@ -269,6 +269,26 @@ pub struct Kept {
     adding: tokio::sync::Mutex<()>,
 }
 
+#[cfg(test)]
+impl Kept {
+    /// What GitHub said of each person and each repository, `secs` older.
+    pub(crate) fn age(&self, secs: i64) {
+        for (at, _) in self.who.lock().unwrap().values_mut() {
+            *at -= secs;
+        }
+        for (at, _) in self.public.lock().unwrap().values_mut() {
+            *at -= secs;
+        }
+    }
+}
+
+impl Kept {
+    /// Drops what GitHub said of every person, as [`KEEP`] does with time.
+    pub(crate) fn forget_who(&self) {
+        self.who.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// What a request is served with.
 pub struct Env<'a> {
     pub kept: &'a Kept,
@@ -425,6 +445,23 @@ fn refused(o: &Outcome, what: &str) -> Reply {
     }
 }
 
+/// What an outcome of a call `what` made as the App means to the person: the
+/// App's sign-in is not theirs, so no such outcome ends their sessions, and
+/// one GitHub no longer takes leaves the question open, as an outage does.
+fn app_refused(o: &Outcome, what: &str) -> Reply {
+    match o {
+        Outcome::SignedOut => fail(
+            502,
+            &format!(
+                "{} was asked to {what}: {}",
+                entry::label(),
+                outcome_clause(o, Speaker::Operator)
+            ),
+        ),
+        o => refused(o, what),
+    }
+}
+
 /// What GitHub says the person may do with the repository, kept five
 /// minutes: the repository's facts and the person's account as the person,
 /// then their standing as the App. A repository GitHub hides from them is
@@ -454,16 +491,17 @@ async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Stand
             .me()?
             .id
             .ok_or(Outcome::Unread(Unread::Malformed))?;
-        let rank = match h.identity(&READER)?.standing(&id) {
-            Ok(r) => r,
-            Err(Outcome::NotFound) => Rank::None,
-            Err(o) => return Err(o),
-        };
+        // The App's own answer, kept apart from the person's above.
+        let rank = h.identity(&READER).and_then(|mut i| match i.standing(&id) {
+            Err(Outcome::NotFound) => Ok(Rank::None),
+            r => r,
+        });
         Ok(Some((facts, id, rank)))
     })
     .await;
     let s = match got {
-        Ok(Some((facts, id, rank))) => Standing {
+        Ok(Some((_, _, Err(o)))) => return Err(app_refused(&o, "read the repository")),
+        Ok(Some((facts, id, Ok(rank)))) => Standing {
             can_read: true,
             can_file: facts.tracker_on && !facts.archived,
             private: !facts.public,
@@ -524,10 +562,10 @@ async fn seen(env: &Env<'_>, factory: &str, n: u64) -> Result<Seen, Reply> {
             return Err(match what {
                 Ok(Item::Change(_)) => fail(404, "that is a pull request, not an issue"),
                 Ok(_) | Err(Outcome::NotFound) => refused(&Outcome::NotFound, "read the issue"),
-                Err(o) => refused(&o, "read the issue"),
+                Err(o) => app_refused(&o, "read the issue"),
             });
         }
-        Err(o) => return Err(refused(&o, "read the issue")),
+        Err(o) => return Err(app_refused(&o, "read the issue")),
     };
     Ok(seen_of(&item))
 }
@@ -724,6 +762,19 @@ fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
     })
 }
 
+/// Whether a filing answered with `o` may have made the issue all the same:
+/// no answer came once the request may have gone out, or one came that does
+/// not read.
+pub(crate) fn may_have_filed(o: &Outcome) -> bool {
+    matches!(
+        o,
+        Outcome::Unavailable {
+            sent: Sent::Maybe,
+            ..
+        } | Outcome::Unread(_)
+    )
+}
+
 /// Each issue of an Obeya filing: one issue as the person, once per draft.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
@@ -822,14 +873,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         // GitHub may have made the issue, where no answer came and where one
         // came that does not read: the row stays pending and a retry looks
         // first.
-        Err(
-            o @ (Outcome::Unavailable {
-                sent: Sent::Maybe, ..
-            }
-            | Outcome::Unread(_)),
-        ) => {
-            return refused(&o, "open the issue");
-        }
+        Err(o) if may_have_filed(&o) => return refused(&o, "open the issue"),
         // GitHub made nothing.
         Err(o) => {
             if let Err(e) = env.store.forget_filed(factory, login, draft) {
@@ -892,7 +936,7 @@ async fn found(
         )
     })
     .await
-    .map_err(|o| refused(&o, "look for the issue"))?;
+    .map_err(|o| app_refused(&o, "look for the issue"))?;
     let first = body.lines().next().unwrap_or("");
     let others = env
         .store

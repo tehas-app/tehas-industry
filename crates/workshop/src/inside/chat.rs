@@ -10,9 +10,13 @@ use axum::response::Response;
 use super::who::VIEWER;
 use super::{Inside, said};
 
-/// The tabs, each with what waits in it: for anybody signed in.
+/// The tabs of the factories the person may read, each with what waits in
+/// it, and 202 while some of that is still being asked.
 pub(super) async fn h_factories(State(s): State<Arc<Inside>>, headers: HeaderMap) -> Response {
-    said(s.person(&headers).map(|_| s.app.factories()))
+    said(match s.person(&headers) {
+        Ok(person) => Ok(s.app.factories(&s.app.readable(Some(person)).await)),
+        Err(refused) => Err(refused),
+    })
 }
 
 /// The lines after `?since=`, or from the first.
@@ -61,6 +65,6 @@ pub(super) async fn h_events(
         let one = headers.get_all(VIEWER).iter().count() == 1;
         let viewer = headers.get(VIEWER).filter(|_| one);
         let viewer = viewer.and_then(|v| v.to_str().ok());
-        Arc::clone(&s.app).events(&f, viewer, &query, &headers)
+        Arc::clone(&s.app).events(&f, viewer, &query, &headers, None)
     }))
 }

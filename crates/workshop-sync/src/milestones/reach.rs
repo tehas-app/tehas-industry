@@ -48,7 +48,8 @@ use tehas_ports::{
     Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo, ChangeState,
     ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable, NewChange, Outcome,
     Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope, Sent, Sha256, Site,
-    Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window, WorkItem,
+    Standing, Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey, TicketState, Window,
+    WorkItem,
 };
 
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, sort_of};
@@ -379,6 +380,32 @@ impl Reach {
             .map_err(|o| by.failed(what, o))
     }
 
+    /// Whether the person of `key` may write to the repository, asked now:
+    /// their own account as the person, then its standing as the factory. None
+    /// where the site has a word for the standing that does not read: what the
+    /// person writes themselves is then the site's to judge. No answer is a
+    /// failure, and only a refused sign-in of the person's own is one of
+    /// theirs.
+    pub(super) async fn may_write(&self, key: &PersonKey) -> Result<Option<bool>, Failed> {
+        let what = "whether the person may write to the repository";
+        let by = By::Person(key.clone());
+        let me = move |h: &Handles, a: &Actor| h.identity(a)?.me();
+        let me = self.write(&by, what, me).await?;
+        let Some(id) = me.id else {
+            return Ok(Some(false));
+        };
+        let (site, _) = self.writes(&by)?;
+        let standing = blocking(&site, WORKSHOP_MILESTONES, move |h| {
+            h.identity(&READER)?.standing(&id)
+        });
+        match standing.await {
+            Ok(standing) => Ok(Some(standing >= Standing::Write)),
+            Err(Outcome::NotFound) => Ok(Some(false)),
+            Err(Outcome::Unread(_)) => Ok(None),
+            Err(o) => Err(Failed::said(outcome_says(what, &o))),
+        }
+    }
+
     /// Makes an open milestone titled `title`, as `by`.
     pub(super) async fn make(&self, by: &By, title: &str) -> Result<(), Failed> {
         let title = title.to_owned();
@@ -650,9 +677,7 @@ fn merged(by: &By, got: tehas_ports::Did) -> Result<Merge, Failed> {
         Err(Outcome::Refused(Refusal::NotMergeable)) => {
             refused("The version bump cannot be merged now.")
         }
-        Err(Outcome::Forbidden | Outcome::NotFound) => {
-            refused("Your account cannot merge in this repository.")
-        }
+        Err(Outcome::Forbidden | Outcome::NotFound) => refused(super::MAY_NOT_WRITE),
         Err(o) => Err(by.failed("the merge", o)),
     }
 }

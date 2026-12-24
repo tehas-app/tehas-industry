@@ -158,7 +158,8 @@ impl Said {
     pub(crate) fn of((status, headers, body): (u16, HeaderMap, Bytes)) -> Said {
         let mut headers: Vec<_> = headers
             .iter()
-            .filter(|(k, _)| !["date", "content-length"].contains(&k.as_str()))
+            // `connection` is of the one connection, not of the answer.
+            .filter(|(k, _)| !["date", "content-length", "connection"].contains(&k.as_str()))
             .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
             .collect();
         headers.sort();

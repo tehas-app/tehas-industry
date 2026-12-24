@@ -139,6 +139,8 @@ test_step() { # name [filterset]
 # The tests: nextest where it is installed, over the filterset in $1 when
 # one is given. A run of no test fails: the selection names packages that
 # hold tests, and the whole workspace holds many.
+# The run's file lists every test with its time, for who reads it while the
+# run lasts: it goes with $tmp.
 tests() { # [filterset]
   local out=$tmp/tests rc=0 keep_on=(--no-fail-fast)
   # The light check stops at the first failed test while no red list of the
@@ -148,7 +150,7 @@ tests() { # [filterset]
   [ "$changed" = 0 ] || [ -f "$red_list" ] || keep_on=()
   if cargo nextest --version >/dev/null 2>&1; then
     cargo nextest run --workspace --all-targets --locked --cargo-quiet \
-      --show-progress none --status-level fail --final-status-level fail \
+      --show-progress none --status-level pass --final-status-level fail \
       --failure-output final --no-tests fail "${keep_on[@]}" ${1:+-E "$1"} >"$out" 2>&1 || rc=$?
     grep -q '^ *Summary \[' "$out" || [ "$rc" != 0 ] || rc=1
   else
@@ -159,7 +161,9 @@ tests() { # [filterset]
   if [ "$rc" != 0 ]; then
     sed -n '/^ *Summary \[/,$p' "$out" | grep -E '^ +[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] ' | grep -v Summary | head -n 20
     grep -E '^test .* FAILED$' "$out" | head -n 20
-    tail -n 20 "$out"
+    # Without the tests that passed: a run that ends before its summary has
+    # its failures among them.
+    grep -vE '^ +(PASS|SLOW|LEAK) +\[' "$out" | tail -n 20
   fi
   return "$rc"
 }

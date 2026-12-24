@@ -268,6 +268,24 @@ impl Workshop {
         (self, cookie)
     }
 
+    /// Lets the person read every factory of the status, so that the landing
+    /// page shows all that the workshop has.
+    fn reads_all(&self) {
+        let person = self.person.as_ref().unwrap();
+        let world = tehas_ports::fake::World::new().private();
+        world.clone().person(person.key(), PERSON);
+        let site = Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>;
+        let all = [FACTORY, OFF, "acme-docs"].map(str::to_owned);
+        self.app.keep_tickets(
+            Vec::new(),
+            all.clone().map(|f| (f, Arc::clone(&site))).into(),
+        );
+        let mut known = self.app.board().known.lock().unwrap().clone();
+        known.factories = all.clone().into();
+        known.repos = all.map(|f| (f, REPO.to_owned())).into();
+        self.app.set_known(known);
+    }
+
     /// One call on the socket: the status and the body.
     pub(crate) async fn call(&self, method: &str, path: &str) -> (u16, Bytes) {
         let (status, _, body) = self.call_with_headers(method, path).await;
@@ -663,6 +681,7 @@ async fn no_text_of_an_error_reaches_either_page() {
             assert!(said.contains(WORD), "{said}: it shows nothing");
         }
         let (w, cookie) = Workshop::at(State::UsageUnread).await;
+        w.reads_all();
         let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
         let activity = keep_activity(Arc::clone(&w.app), memory.clone());
         let passes = [tokio::spawn(usage), tokio::spawn(activity)];
@@ -943,13 +962,6 @@ pub(crate) fn menu_links() -> [String; 2] {
 }
 
 impl Side {
-    /// Takes `piece` out of the page, and says whether it was there.
-    fn cut_whole(&mut self, piece: &str) -> bool {
-        let from = self.html.find(piece);
-        from.map(|at| self.html.drain(at..at + piece.len()))
-            .is_some()
-    }
-
     /// Takes the first piece of the page from `start` to the `end` after it
     /// out, and gives it back.
     fn cut(&mut self, [start, end]: [&str; 2]) -> Option<String> {
@@ -997,20 +1009,6 @@ const KNOWN: &[Known] = &[
             ours.cut(link).is_some() && theirs.cut(link).is_none()
         },
     },
-    Known {
-        name: "the factories in the menu",
-        why: "the program names a person the factories they may read, and the \
-              socket has no call for that question yet",
-        mends: "tehas-app/tehas-interface#115",
-        states: State::ALL,
-        undo: |ours, theirs| {
-            let links = menu_links();
-            links.iter().all(|link| ours.cut_whole(link)) && {
-                let mut left = links.iter().map(|link| theirs.cut_whole(link));
-                left.all(|there| !there)
-            }
-        },
-    },
 ];
 
 #[tokio::test]
@@ -1022,6 +1020,7 @@ async fn the_landing_page_is_the_same_from_both_but_for_the_list() {
 
 async fn the_same_but_for_the_list(state: State) {
     let (w, cookie) = Workshop::at(state).await;
+    w.reads_all();
     let program = Program::start(&w).await;
     let mut ours = side(w.addr, &cookie).await;
     let mut theirs = side(program.addr, &program.sign_in().await).await;

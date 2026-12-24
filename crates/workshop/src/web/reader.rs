@@ -168,6 +168,8 @@ impl App {
     /// the sign-in's page, or the sign-in's answer of a call. The page of
     /// the repository never answers on a guess: with no word from GitHub
     /// the check fails closed, and the page stays shut.
+    /// The page of a factory without a chat answers its labellers alone
+    /// ([`labellers`]).
     /// The parts it reads are those the door's layer holds before the
     /// first wait, given over as owned values: the gate's future carries
     /// the method, the path and the headers across the call to GitHub,
@@ -200,22 +202,21 @@ impl App {
         if site == Site::Industry && obeya_door(path) {
             return None;
         }
-        // The rule is about reading. A press keeps the sign-in's gate and
-        // the standing of its own person, checked where it is taken.
+        // The rule is about reading a page. A press asks its own gate
+        // where it is taken, before its body is read (`press_asker`).
         if method != Method::GET {
             return None;
         }
         let f = page_factory(&site, &site::segments(path))?;
         let f = f.as_str();
-        let repos = lock(&self.board.known).repos.clone();
-        if !repos.contains_key(f) {
-            // No repository of the workshop's for that name: the arm
-            // itself answers it, as it answers a name it has no factory
-            // for.
+        let Known {
+            repos, factories, ..
+        } = lock(&self.board.known).clone();
+        let chatless = !repos.contains_key(f);
+        if chatless && !factories.contains(f) {
+            // The arm itself answers a name it has no factory for.
             return None;
         }
-        let on = OnFor(lock(&self.board.known).factories.clone());
-        let env = self.read_env(&repos, &on);
         let here = self.tail_here(auth, &site);
         let cookie = headers.get(header::COOKIE).and_then(|c| c.to_str().ok());
         let Some(person) = here
@@ -228,6 +229,8 @@ impl App {
             // answer stands as it did before the rule: the sign-in's page,
             // or the sign-in's answer of a call. No page of the repository
             // answers on a guess.
+            let on = OnFor(factories);
+            let env = self.read_env(&repos, &on);
             return match repo_public(&env, f).await {
                 Some(true) => None,
                 Some(false) | None => Some(
@@ -236,13 +239,11 @@ impl App {
                 ),
             };
         };
-        // Signed in: the page answers the person who may read the
-        // repository, and refuses one who may not as Obeya's gate refuses.
-        // The question is the one Obeya's door asks, by the same call: a
-        // person it answers None for may not read, and its error of what
-        // GitHub cannot tells is no page either, fail closed, as the
-        // Obeya gate's.
-        self.reader_only(auth, &env, &person, f).await
+        if chatless {
+            return (!self.shows_labeller(f, &person.login))
+                .then(|| error(StatusCode::FORBIDDEN, NOT_A_LABELLER));
+        }
+        self.reads_page(f, &person).await.err().map(|r| *r)
     }
 
     /// What the gate's questions of the code host are asked with.
@@ -261,22 +262,87 @@ impl App {
         }
     }
 
-    /// Why `person` may not read `f`'s repository, or None when they may.
-    async fn reader_only(
+    /// What the code host says of the right of `person` to `f`'s repository.
+    /// One question is asked at a time for each sign-in and factory: whoever
+    /// comes meanwhile waits for it and takes how it ended.
+    async fn right_of(
         &self,
-        auth: &Auth,
         env: &ticket_acts::Env<'_>,
         person: &auth::Person,
         f: &str,
-    ) -> Option<Response<Out>> {
-        match ticket_acts::triage(env, person, f).await {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
+    ) -> Result<Option<bool>, ticket_acts::Reply> {
+        let came = tokio::time::Instant::now();
+        let _turn = self.rights.turn(f, person).await;
+        if let Some(r) = self.rights.unsure(f, person, came.elapsed()) {
+            return Err(r);
+        }
+        let got = ticket_acts::triage(env, person, f).await;
+        self.rights.ended(f, person, got.as_ref().map(|_| ()));
+        got
+    }
+
+    /// The door of a press on a page of `f`: the person of the live session
+    /// `req` carries, who presses from the site itself and may read the
+    /// factory's repository, or the answer that refuses them. It is asked
+    /// before the body is read and before the page's ticket or milestone is
+    /// looked for, so a refusal says nothing of either. One who may not read,
+    /// and one GitHub does not tell of, get the answer of the page itself. A
+    /// factory whose repository the workshop does not know takes a press of
+    /// its labellers, and is none here to everybody else.
+    /// Only what `req` says in its head is read, and before the first wait:
+    /// the future holds none of the request.
+    pub(super) fn press_asker<'a, B>(
+        &'a self,
+        f: &'a str,
+        req: &Request<B>,
+    ) -> impl Future<Output = Result<auth::Person, Box<Response<Out>>>> + Send + use<'a, B> {
+        let person = self
+            .person(req)
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))
+            .and_then(|p| self.check_origin(req).map(|()| p));
+        async move {
+            let person = person?;
+            self.reads_page(f, &person).await?;
+            Ok(person)
+        }
+    }
+
+    /// Whether `person` may read the repository of `f`: the one question a
+    /// page and a press ask of somebody signed in. The page answers the
+    /// person who may read the repository, and refuses one who may not as
+    /// Obeya's gate refuses. The question is the one Obeya's door asks, by
+    /// the same call: a person it answers None for may not read, and its
+    /// error of what GitHub cannot tell is no page either, fail closed, as
+    /// the Obeya gate's. What GitHub said is kept for [`ticket_acts::KEEP`].
+    pub(super) async fn reads_page(
+        &self,
+        f: &str,
+        person: &auth::Person,
+    ) -> Result<(), Box<Response<Out>>> {
+        let (repos, on) = {
+            let known = lock(&self.board.known);
+            (known.repos.clone(), OnFor(known.factories.clone()))
+        };
+        if !repos.contains_key(f) {
+            return if on.serves(f) && self.shows_labeller(f, &person.login) {
+                Ok(())
+            } else {
+                Err(Box::new(not_found()))
+            };
+        }
+        let env = self.read_env(&repos, &on);
+        match self.right_of(&env, person, f).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(refuse(StatusCode::FORBIDDEN, NOT_A_READER)),
             Err(r) => {
                 if r.signed_out {
-                    self.refused_by_provider(auth, person);
+                    self.end_asker(person);
                 }
-                Some(replied(r.status, StatusCode::BAD_GATEWAY, &r.body))
+                Err(Box::new(replied(
+                    r.status,
+                    StatusCode::BAD_GATEWAY,
+                    &r.body,
+                )))
             }
         }
     }
@@ -347,8 +413,12 @@ impl App {
         tokio::spawn(async move {
             let (app, f) = (&question.app, question.about.1.as_str());
             let asked = app.ask_reads(person.as_ref(), f);
-            if let Ok(said) = tokio::time::timeout(READS_ASKING, asked).await {
-                tell.send_replace(Some(said));
+            match (tokio::time::timeout(READS_ASKING, asked).await, &person) {
+                (Ok(said), _) => {
+                    tell.send_replace(Some(said));
+                }
+                (Err(_), Some(person)) => app.rights.ran_out(f, person),
+                (Err(_), None) => {}
             }
         });
         answer
@@ -364,32 +434,44 @@ impl App {
         let known = lock(&self.board.known).clone();
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
-        match ticket_acts::triage(&env, person, f).await {
+        match self.right_of(&env, person, f).await {
             Ok(Some(_)) => Reads::Yes,
             Ok(None) => Reads::No,
             Err(r) if r.signed_out => {
-                if let Some(auth) = self.auth.get() {
-                    self.refused_by_provider(auth, person);
-                }
+                self.end_asker(person);
                 Reads::SignedOut
             }
             Err(_) => Reads::Unsure,
         }
     }
 
-    /// [`App::page_gate`]'s rule for a person whose page is known already,
-    /// as a press whose answer shows a ticket of `f` has it, or a call of
-    /// the Interface's program: the refusal of a person who may not read its
-    /// repository.
-    pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
-        let auth = self.auth.get()?;
-        let known = lock(&self.board.known).clone();
-        if !known.repos.contains_key(f) {
-            return None;
+    /// Ends the sign-in of `person`, whose token the code host takes no more,
+    /// with all that was made of it. Another one of the same person has a
+    /// token of its own, and stays.
+    fn end_asker(&self, person: &auth::Person) {
+        if person.by_handle() {
+            self.people.end_by_key(person.key(), Moment::now());
+        } else if let Some(auth) = self.auth.get() {
+            auth.end_sign_in(person);
         }
-        let on = OnFor(known.factories);
-        let env = self.read_env(&known.repos, &on);
-        self.reader_only(auth, &env, person, f).await
+    }
+
+    /// [`App::page_gate`]'s rule for a person who is known already, as a press
+    /// whose answer shows a ticket of `f` has it, or a call of the Interface's
+    /// program: the refusal of a person who may not read its repository.
+    pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+        self.auth.get()?;
+        let refused = self.reads_page(f, person).await.err()?;
+        Some(as_problem(*refused))
+    }
+
+    /// Whether the word kept of `f`'s repository says it is public. Nothing
+    /// is asked.
+    pub(super) fn known_public(&self, f: &str) -> bool {
+        let kept = self.obeya_kept.public.lock();
+        let kept = kept.unwrap_or_else(|e| e.into_inner());
+        kept.get(f)
+            .is_some_and(|(at, public)| *public && now() - at < ticket_acts::KEEP)
     }
 }
 
@@ -477,5 +559,120 @@ mod tests {
                 .await;
             assert_eq!(got, said, "{on:?}");
         }
+    }
+
+    /// The workshop of the one factory acme-web, reached through `site`.
+    fn shop(d: &testing::TestDir, site: impl tehas_ports::Site + 'static) -> (Arc<App>, Arc<Auth>) {
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let app = App::new(store, broadcast::channel(16).0, Vec::new());
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        app.set_known(Known {
+            factories: BTreeSet::from(["acme-web".to_owned()]),
+            repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
+            endpoints: Vec::new(),
+        });
+        app.keep_tickets(
+            vec![TicketSetup {
+                factory: "acme-web".into(),
+                repo: "acme/acme-web".into(),
+                tickets: settings::Tickets::Labels,
+                markers: Default::default(),
+                machine: Default::default(),
+            }],
+            BTreeMap::from([(
+                "acme-web".to_owned(),
+                Arc::new(site) as Arc<dyn tehas_ports::Site>,
+            )]),
+        );
+        (app, auth)
+    }
+
+    /// What GitHub said of a person counts for [`ticket_acts::KEEP`]: a
+    /// right taken away between two messages is heard when that is over, and
+    /// not before.
+    #[tokio::test]
+    async fn a_right_taken_away_counts_when_the_kept_word_is_over() {
+        let d = testing::TestDir::new("workshop-press-gate");
+        let jules = auth::Person::new("jules".into(), "gho_secret".into());
+        let world = World::new().private().person(jules.key(), "jules");
+        let facts = Op::CodeHost(CodeHostOp::Facts);
+        let site = Faulty::new(FakeSite::new(&world))
+            .on(facts, Fault::Forbidden)
+            .after(1);
+        let (app, auth) = shop(&d, site);
+        let id = auth.session_for(jules, now()).unwrap();
+        let press = Request::builder()
+            .method(Method::POST)
+            .header(header::HOST, "industry.tehas")
+            .header(header::ORIGIN, "http://industry.tehas")
+            .header(header::COOKIE, format!("{}={id}", auth::COOKIE))
+            .body(())
+            .unwrap();
+        let ask = || async {
+            let got = app.press_asker("acme-web", &press).await;
+            got.map(|p| p.login).map_err(|r| r.status())
+        };
+        assert_eq!(ask().await, Ok("jules".to_owned()));
+        app.obeya_kept.age(ticket_acts::KEEP - 10);
+        assert_eq!(ask().await, Ok("jules".to_owned()));
+        app.obeya_kept.age(10);
+        assert_eq!(ask().await, Err(StatusCode::FORBIDDEN));
+    }
+
+    /// The word that a repository is public counts for
+    /// [`ticket_acts::KEEP`]: once it is over, a repository made private
+    /// shows on the landing page and at its own page to its readers alone.
+    #[tokio::test]
+    async fn the_word_of_a_public_repository_runs_out() {
+        let d = testing::TestDir::new("workshop-public-word");
+        let kim = auth::Person::new("kim".into(), "gho_secret".into());
+        let me = tehas_ports::Actor::Person(tehas_ports::PersonKey::new(kim.key()));
+        let world = World::new().person(kim.key(), "kim");
+        // Kim may not read it once it is private.
+        let site = Faulty::new(FakeSite::new(&world))
+            .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
+            .by(me);
+        let (app, auth) = shop(&d, site);
+        app.board().set_activity(
+            vec![workshop_sync::Act {
+                seq: 1,
+                at: now(),
+                factory: "acme-web".to_owned(),
+                issue: 7,
+                verb: "file".to_owned(),
+                detail: "marmalade".to_owned(),
+            }],
+            now(),
+        );
+        let id = auth.session_for(kim.clone(), now()).unwrap();
+        let landing = || async {
+            let may = app.readable(Some(kim.clone())).await;
+            let page = app.landing(None, Some("kim".to_owned()), &may).into_body();
+            let page = axum::body::to_bytes(axum::body::Body::new(page), usize::MAX).await;
+            String::from_utf8_lossy(&page.unwrap()).contains("marmalade")
+        };
+        let page = |cookie: Option<String>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, "industry.tehas".parse().unwrap());
+            if let Some(c) = cookie {
+                headers.insert(header::COOKIE, c.parse().unwrap());
+            }
+            app.page_gate(headers, "/factory/acme-web".to_owned(), Method::GET)
+        };
+        let kims = format!("{}={id}", auth::COOKIE);
+        assert!(page(None).await.is_none(), "public answers anyone");
+        assert!(landing().await, "public shows to anyone");
+        let _ = world.clone().private();
+        app.obeya_kept.age(ticket_acts::KEEP - 10);
+        assert!(page(None).await.is_none(), "the word still counts");
+        assert!(landing().await, "the word still counts");
+        app.obeya_kept.age(10);
+        assert!(!landing().await, "the landing page after the word");
+        assert!(page(None).await.is_some(), "its page after the word");
+        let answer = page(Some(kims)).await.map(|r| r.status());
+        assert_eq!(answer, Some(StatusCode::FORBIDDEN));
     }
 }

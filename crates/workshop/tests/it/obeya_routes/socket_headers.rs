@@ -135,7 +135,7 @@ impl Rig {
     /// The program's socket of this same workshop, where the two handles are
     /// good.
     fn socket(&self) -> std::path::PathBuf {
-        let path = self._dir.path().join("ui.sock");
+        let path = self.dir.path().join("ui.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
         let (jules, teammate) = (self.jules.clone(), teammate());

@@ -13,6 +13,9 @@ SupplementaryGroups=incus-admin
 LoadCredentialEncrypted=industry.env
 StateDirectory=industry/state/gateway
 ExecStart=@BIN@/industry-gateway --repo @SETTINGS@ --secrets ${CREDENTIALS_DIRECTORY} --records @STATE@/gateway/records.jsonl
+# The default of 1024 gives the model listener about 190 connections with two
+# model servers, too few for many factories; this gives it its own most.
+LimitNOFILE=8192
 Restart=on-failure
 RestartSec=10
 

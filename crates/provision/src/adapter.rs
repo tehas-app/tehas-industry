@@ -359,8 +359,10 @@ pub struct RowEntry {
     pub spki: Vec<String>,
 }
 
-/// The factory pins industry made itself: a factory that names no client
-/// pair and has no App of its own reaches the gateway as its factory.
+/// The pins of a factory's client pair that a release from v2.2.0-alpha.5
+/// up to v2.2.1, or a candidate of v2.2.2, made. No later release makes one
+/// (tehas-app/tehas-industry#3271): the list is read, for the files that
+/// stand, and written empty, since those releases refuse a file without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactoryPin {
     pub factory: String,
@@ -624,6 +626,67 @@ pub fn workshop_rows(
 /// pause between two tries. The lock is held for one read and one write,
 /// never while a command runs.
 const ROWS_WAIT: (Duration, Duration) = (Duration::from_secs(30), Duration::from_millis(50));
+
+/// Who owns the folder of the rows file, user and group, and its mode, as
+/// `init` makes it and each settings pull sets it back
+/// ([`stand_rows_folder`]). The gateway's user has to look into it. A key in
+/// it is closed by its own mode.
+pub const ROWS_FOLDER: (&str, u32) = ("root", 0o755);
+
+/// The folder of the rows file, made where it is not there, with the owner
+/// and the mode of [`ROWS_FOLDER`]. Nothing in it is touched. Where the
+/// folder is a link it stays as it is, since root does not change what a
+/// link names. The answer is what there is to say. Root is the owner of the
+/// folder the layout is put under.
+pub fn stand_rows_folder(l: &Layout) -> Result<Option<String>, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let file = rows_file(l);
+    let at = file.parent().ok_or("the rows file has no folder")?;
+    let said = |e: std::io::Error| format!("{}: {e}", at.display());
+    let is_link = || std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink());
+    if !is_link() {
+        std::fs::create_dir_all(at).map_err(said)?;
+    }
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(at);
+    let folder = match opened {
+        Ok(folder) => folder,
+        Err(_) if is_link() => {
+            return Ok(Some(format!(
+                "{} is a link: its owner and mode stay as they are, and the user {} has to be \
+                 able to look into it",
+                at.display(),
+                crate::layout::USER
+            )));
+        }
+        Err(e) => return Err(said(e)),
+    };
+    let root = std::fs::metadata(&l.root).map_err(said)?;
+    let has = folder.metadata().map_err(said)?;
+    let (_, mode) = ROWS_FOLDER;
+    let owned = (has.uid(), has.gid()) == (root.uid(), root.gid());
+    if owned && has.mode() & 0o7777 == mode {
+        return Ok(None);
+    }
+    if !owned {
+        std::os::unix::fs::fchown(&folder, Some(root.uid()), Some(root.gid())).map_err(said)?;
+    }
+    folder
+        .set_permissions(std::fs::Permissions::from_mode(mode))
+        .map_err(said)?;
+    Ok(Some(format!(
+        "{}: owner and mode set back from {}:{} {:04o} to {}:{} {mode:04o}, so that the gateway \
+         can look into it",
+        at.display(),
+        has.uid(),
+        has.gid(),
+        has.mode() & 0o7777,
+        root.uid(),
+        root.gid()
+    )))
+}
 
 /// The one way the rows file changes: under a lock beside it, `change` is
 /// given the file as it stands now and answers the whole new one, which is

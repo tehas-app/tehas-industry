@@ -3008,6 +3008,9 @@ pub(super) fn add_factory(conf: &Path, name: &str, repo: &str) {
         let entry = entry.expect("one of its files");
         let text = std::fs::read_to_string(entry.path()).expect("it reads");
         let text = text.replace("acme/web", repo).replace("acme-web", name);
+        // A pin is one factory's alone.
+        let lines = text.lines().filter(|l| !l.starts_with("adapter_spki"));
+        let text: String = lines.map(|l| format!("{l}\n")).collect();
         std::fs::write(to.join(entry.file_name()), text).expect("it is written");
     }
 }
@@ -3084,17 +3087,16 @@ pub(super) async fn start_shipped_shown(
     let conf = dir.path().join("settings");
     shipped_settings(&conf);
     say(&conf);
+    // In the folder too: the listener reads it again while it runs.
+    super::rows_laws::settle(&conf, &[pin_of("a")], list.as_ref());
     let mut settings = settings::load(&conf).expect("the settings of the law read");
     let gateway = settings.gateway.as_mut().expect("the example gateway");
     gateway.adapter_listen = Some("127.0.0.1:0".parse().unwrap());
     gateway.adapter_cert = Some(fixture("server.pem"));
     gateway.adapter_cert_key = Some(fixture("server.key"));
-    let factory = settings
-        .factories
-        .get_mut("acme-web")
-        .expect("the example's acme-web");
-    factory.adapter_spki = vec![pin_of("a")];
-    factory.adapter_origins = list;
+    let factory = &settings.factories["acme-web"];
+    assert_eq!(factory.adapter_spki, [pin_of("a")]);
+    assert_eq!(factory.adapter_origins, list);
     let secret = |name: &str| match name {
         settings::ADAPTER_CLIENT_ID => web.map(|_| CLIENT_ID.to_owned()),
         settings::ADAPTER_CLIENT_SECRET => web.map(|_| CLIENT_SECRET.to_owned()),

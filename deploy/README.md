@@ -1146,6 +1146,28 @@ runs on when no server of its pool takes it. A change reaches a
 factory with `sudo industry factory create <project>` and the gateway with
 `sudo systemctl restart industry-gateway`.
 
+The gateway keeps up to 1536 connections open at once, 384 of them from one
+address: a factory's machine, the workshop's container, or the host itself,
+which is where the calls of every person with a key come from. That is room
+for the 64 cycles a factory may have, with six streams each. The unit asks for
+the descriptors this needs with `LimitNOFILE=8192`. With a lower limit it
+takes fewer connections, and half of them at most for one address: about 190
+and 95 with two model servers at systemd's default of 1024, which a gateway
+started by hand or by an older unit has. A factory with more than about 23
+cycles of four streams then has calls refused, so give such a gateway more
+descriptors. It never takes fewer than 16. When it takes fewer than 1536, it
+says so once at its start, with both numbers and the descriptors it has.
+
+The workshop's web server keeps up to 384 connections open in the same way,
+and its unit asks for `LimitNOFILE=2048`. `incus exec workshop -- journalctl
+-u industry-workshop` says when it takes fewer.
+
+A caller past a limit reads a 503, or finds its connection closed with no
+answer, and may send its request again; `journalctl -u industry-gateway` names
+the address, at most once a minute. A connection kept open with no request for
+150 seconds is closed. So is one whose caller does not read its answer, after
+a few minutes.
+
 A product whose gates need a tool the sandbox image lacks puts it in
 `factories/<project>/sandbox.Dockerfile`, which tehas builds on top of its
 image (tehas `host/docs/new-project.md`). `create` and `upgrade` push it into
@@ -1167,9 +1189,10 @@ the path pushes the client files and writes the four lines. A factory on
 the adapter upstream's path (the word listed, the
 factory's release tehas v2.2.0 or later, the first that runs on it in
 the machine industry makes,
-and the factory's `factory.toml` naming its client pair; a host whose
-factories run an older tehas keeps them on the App key path, and so does
-every factory that names neither part of the pair, then and after it)
+and the factory's `factory.toml` naming its client pair; a
+factory on tehas 2.0 stays on the App key path, one on 2.1 that names the
+pair is refused, and every factory that names neither part of the pair
+keeps the App key, then and after it)
 reaches the gateway's
 adapter listener with mutual TLS, and needs a client certificate and its
 key. The operator makes them and keeps them on the industry host; industry
@@ -1196,28 +1219,58 @@ reads that file at, 16384 bytes for the key and 65536 for the
 certificate, and a longer file is refused naming the bound too; a file
 of exactly the bound is taken. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file.
-The normal `sudo industry factory create <project>`, and `upgrade`, read
-the two files as the user `industry`, so both files are that user's, in
-folders that are root's:
+
+Who reads the two files depends on the command:
+
+| The command | Reads as | Takes files of |
+| --- | --- | --- |
+| `sudo industry factory create <project>` and `upgrade`, without `--repo` | `industry` | any owner, when `industry` can read them |
+| the same commands run as root with `--repo` | root | root or `industry` |
+
+One layout serves both: the two files are the user `industry`'s, in
+folders that are root's. Make the folders and place the files, from the
+folder that holds them:
 
 ```
+sudo install -d -o root -g root -m 755 /etc/industry/upstream /etc/industry/upstream/<factory>
+sudo install -o industry -g industry -m 600 client.pem client.key /etc/industry/upstream/<factory>/
+```
+
+Where the files are already there as root's, in folders that were always
+root's, change them in place, the key's mode first:
+
+```
+sudo chmod 600 /etc/industry/upstream/<factory>/client.key
 sudo chown industry:industry /etc/industry/upstream/<factory>/client.pem /etc/industry/upstream/<factory>/client.key
 sudo chmod 755 /etc/industry/upstream /etc/industry/upstream/<factory>
 ```
 
-With files that only root can read, the command stops with 78 and
-"permission denied" before it touches anything. A command you run as root
-with `--repo` takes only files that are root's, and refuses these.
+Do not do that in a folder that another user ever owned or could write:
+`chmod` and `chown` follow a link that somebody left there, and would
+change the file it points at. Move such a folder away, and make it anew
+with the two `install` commands above, from your own copies of the files
+and not from that folder.
+
+An older layout, with files that only root can read, still works for a
+command run as root with `--repo`, and for that one alone: without
+`--repo` the command stops with 78 and "permission denied" before it
+touches anything. Keep the folders root's: who owns a folder can put
+another file in the place of yours, so a run as root refuses a folder that
+is `industry`'s.
 
 When the command runs as root (with an explicit `--repo`), the two files
 sit under the factory's own folder,
 `/etc/industry/upstream/<factory>/`, the one the example above uses: the
 open walks the path one part at a time from `/`, follows no link, and
-takes the file only when the path stays under that folder and every part
-of it, `/` included, is owned by root and not writable by group or
-others. The path is held to that folder by its own text, split on `/`
-and normalised nowhere: the value must begin `/`, and after it every
-part must be UTF-8 text and plain (not empty, not `.` nor `..`), so a
+takes the file only when the path stays under that folder, every folder
+on the way, `/` included, is owned by root, the file is owned by root or
+by the user `industry`, and none of them is writable by group or others.
+The file must be root's where `/etc/passwd` cannot be read, does not name
+the user `industry`, or gives it the uid or the group 0. A file of a third
+user is refused, naming its owner and the owners that are taken. The path
+is held to that folder by its own text, split on `/` and normalised
+nowhere: the value must begin `/`, and after it every part must be UTF-8
+text and plain (not empty, not `.` nor `..`), so a
 path outside the folder, one holding a `.` or a `..` part, one holding
 a doubled slash, and one ending in a slash or in `/.` are each refused
 before anything opens, naming the setting, the value as written and the
@@ -1233,8 +1286,8 @@ is not root, which is every test and the settings check run by a user,
 walks the path the same way, one part at a time from `/` with no link
 followed, so a link anywhere on the way is refused by name with the same
 words: the part that is a link is named. The two rules that answer only
-for root stay root's: the folder rule above, and the rule that the file
-and every folder on the way be owned by root and written by root alone. A
+for root stay root's: the folder rule above, and the rule of who owns
+the file and every folder on the way, and who can write them. A
 process that is not root has no owner rule, and none is added: it reads
 files under folders of its own, and keeps the checks of the paragraph
 above. The paths
@@ -1317,10 +1370,12 @@ cycles, create it, then undrain it with `sudo industry factory undrain
 one in a state industry does not know, is never drained by the create: it
 stops as `factory drain` does, and the limit stays. A create that restarts
 nothing, and a machine with no instance yet, are not asked about a drain.
-Nor is a machine that was stopped with `incus stop`, whose cycles the
-restart can end: start it and drain the factory first
-(tehas-app/tehas-industry#3219). `factory upgrade --no-drain` runs no root
-step, and so restarts no manager. An upgrade from a release
+A machine that is stopped cannot say whether its factory is drained, so the
+create starts it and asks then, before it installs anything. After `sudo
+industry factory stop` the drain still stands and the create goes on. After
+`incus stop` with no drain it stops there and says that the machine runs now,
+and its factory with it: drain it, create it and undrain it, as above.
+`factory upgrade --no-drain` runs no root step, and so restarts no manager. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1381,6 +1436,12 @@ no installer of the release: what root runs of it is the root step,
 working from the tarball this run fetched and checked before its bump
 and drain, and pushed into its work directory under root's own home.
 
+Take the two settings out before a factory goes to a 2.1 release of tehas,
+and commit that. No 2.1 release runs behind the gateway in the machine
+industry makes, so `factory create` and `factory upgrade` stop with 78 for
+such a tag while one of the two settings is named, before they touch
+anything.
+
 When the two settings stop being named, the factory's next upgrade brings
 it whole back from the path: the App key is pushed again, where the
 install gives it, before `tehas update` reads the machine on the App key
@@ -1402,45 +1463,130 @@ upstream it goes with the direct word and the factory's repository, and
 it carries no pin, client file or upstream line of the path with it.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki` beside
-the old one (at most two), wait for the settings pull, and run `sudo systemctl
-restart industry-gateway`, since the gateway reads these pins only when it
-starts. Then point the two settings at the new files, which belong to
-`industry`, the key with mode 600, wait for the pull, push the factory again,
-drop the old pin, wait for the pull, and restart the gateway once more. To push it, run `sudo industry factory upgrade <project>`
-when its tag moves; at the tag it runs, an upgrade does nothing, so drain it,
-run `sudo industry factory create <project>`, then undrain it. Industry does
-not push the files again on its own when they change.
+the old one (at most two) and wait for the settings pull. Then point the two
+settings at the new files, which belong to `industry`, the key with mode 600,
+wait for the pull, push the factory again, and drop the old pin. The gateway
+takes a changed `adapter_spki` a few seconds after each pull that ends well,
+with no restart. While it cannot read the settings it keeps the pins it read
+last and tries again every ten seconds; `journalctl -u industry-gateway` says
+so once, with the reason, and once more when it is over. To push the factory,
+run `sudo industry factory upgrade <project>` when its tag moves. At the tag it
+runs an upgrade pushes nothing once its install is on record as done, so drain
+it, wait until no cycle runs, run `sudo industry factory create <project>`, then
+undrain it. Industry does not push the files again on its own when they change.
 
 ### Taking a factory off the gateway
 
-A factory leaves the gateway for the app's key in this order. If all three
-settings of step 2 are out already and the two files still lie in the folder,
-do step 4 first, then steps 1, 3 and 5.
+A factory leaves the gateway for the app's key in this order. Its three
+settings are `adapter_client_cert`, `adapter_client_key` and `adapter_spki`.
 
-1. Move `client.pem` and `client.key` out of
-   `/etc/industry/upstream/<project>/` to a safe place. Files left there count
-   as industry's own once the settings no longer name them: industry can
-   replace the certificate, and it deletes the whole folder, the key with it,
-   at the first settings pull after the factory's tag goes below v2.2.0, or
-   after the factory leaves the settings or gets an app of its own.
-2. Take `adapter_client_cert`, `adapter_client_key` and `adapter_spki` out of
-   its `factory.toml`, all three in one commit. With `adapter_spki` left
-   behind, every settings pull fails with `a pin stands in one place`.
-3. Wait for two settings pulls that end well. One comes every five minutes:
-   `journalctl -u industry-pull`.
-4. Bring the factory onto the app's key. When its tag moves, `sudo industry
+1. Take `adapter_client_cert` and `adapter_client_key` out of its
+   `factory.toml`, commit that, and wait for a settings pull that ends well.
+   One comes every five minutes: `journalctl -u industry-pull`. Leave
+   `adapter_spki` for step 3: until step 2 is done the factory still reaches
+   the code host with that key.
+2. Bring the factory onto the app's key. When its tag moves, `sudo industry
    factory upgrade <project>` does it. At the tag it runs, an upgrade does
-   nothing: drain it with `sudo industry factory drain <project>`, wait until
-   no cycle runs, run `sudo industry factory create <project>`, and undrain it
-   with `sudo industry factory undrain <project>`. Do not leave out the drain:
-   create does not always stop for a factory at work.
-5. Run `sudo systemctl restart industry-gateway`. The gateway reads the pins
-   of the settings only when it starts, so this takes the old key out of use.
-   `sudo industry upgrade` restarts it too. A factory still behind the gateway
-   with the old key cannot reach the code host from then on, so do step 4
-   before either.
+   nothing once its install is on record as done: drain it with `sudo industry
+   factory drain <project>`, wait until no cycle runs, run `sudo industry
+   factory create <project>`, and undrain it with `sudo industry factory
+   undrain <project>`. Do not leave out the drain: create does not always stop
+   for a factory at work.
+3. Take `adapter_spki` out too and wait for one more pull that ends well. A few
+   seconds later the gateway no longer takes the old key for a new request. A
+   request that it forwarded already runs to its end. Look at `journalctl -u
+   industry-gateway`: where its last line on the settings says that the
+   factories' pins stay, the gateway could not read them. See "The gateway
+   cannot read the settings" below.
+
+To be sure at once that the old key is out, do this in this order:
+
+1. See that the settings are right and that a pull ended well: `systemctl
+   status industry-pull.service` shows no failure. This has to print nothing:
+
+   ```
+   sudo grep -rn <old pin> /var/lib/industry/settings/factories /etc/industry/adapter/rows.json
+   ```
+
+2. Run `sudo systemctl restart industry-gateway`. The gateway reads the
+   settings when it starts. The restart ends the requests that are open. Do not
+   do it while the settings do not load: the gateway then does not start, and
+   every factory and every model call waits until they do.
+3. The command's own result does not say whether the gateway started. Look for
+   a new line `adapter listener: <name> on <address>` in `journalctl -u
+   industry-gateway`.
+4. Whoever still has the old pair can prove it:
+
+   ```
+   sudo curl -k --cert <old client.pem> --key <old client.key> https://<that address>/
+   ```
+
+   `access denied` says that the key is out. Any HTTP status says that it is
+   still taken. No connection proves nothing.
+
+A factory that does not run behind the gateway yet has nothing to lose: take
+all three out in one commit.
+
+To see which factory goes through the gateway, read
+`/var/lib/industry/state/gateway/adapter.jsonl`. The gateway writes a line there
+for each request, with the time and the project in `factory`. A factory with no
+new line while it works does not go through the gateway.
+
+If all three are out already and the factory was neither upgraded nor created
+since, it still goes through the gateway. Do step 2 before you upgrade industry
+to v2.2.2 or later: that upgrade cuts the factory off from the code host. It
+says so once it has, and step 2 then brings the factory back.
+
+The two files stay in `/etc/industry/upstream/<project>/`. Industry never
+changes or deletes a file there; `sudo industry doctor` names each folder no
+setting names. Remove the files yourself when you need them no more. Before
+you take the host back to a release before v2.2.2, move them to a safe place:
+an older release can replace or delete them. While they stay there and
+`adapter_spki` is still named, each settings pull of that release fails.
+`sudo industry upgrade` names the folders and the command.
 
 To keep a factory behind the gateway, change its key instead, as above.
+
+### The gateway cannot read the settings
+
+The gateway reads the settings as the user `industry`. That user has to be able
+to read each file and folder of the checkout, and the certificates that
+`industry.toml` names in `adapter_cert` and `adapter_cert_next`. Root can close
+one of them, for example by a `sudo git` in the checkout or a copy made with
+umask 077. Root still reads the settings then, but the gateway does not, and a
+key you took out of them is still taken.
+
+You see it in two places. `industry-pull.service` fails at each run, since its
+last step reads the settings as `industry` too: `journalctl -u industry-pull`
+names the file. `journalctl -u industry-gateway` says once that the factories'
+pins stay, with the reason.
+
+It takes root on the host to mend it. These list what `industry` cannot read.
+Run them from `/`, since `find` also needs to read the folder it starts in:
+
+```
+cd /
+sudo -u industry test -x /var/lib/industry/settings || echo "industry cannot get to the checkout"
+sudo -u industry find /var/lib/industry/settings ! -readable
+```
+
+Where `industry` cannot get to the checkout, a folder above it may be closed:
+`namei -l /var/lib/industry/settings` shows the owner and mode of each. Open
+that folder first. The `chown` below does not reach it.
+
+Then give the checkout back with `sudo chown -R industry:industry
+/var/lib/industry/settings`, and where a file is still listed, let its owner
+read it with `chmod u+r` (`u+rx` for a folder). Try a certificate outside the
+checkout with `sudo -u industry cat <file> > /dev/null`. The gateway reads the
+settings again within some fifteen seconds and says so. If you cannot mend it
+now, do not restart the gateway: it does not start on settings it cannot read.
+
+The gateway also looks into `/etc/industry/adapter`. Each settings pull sets
+that folder back to root's, mode 0755, and touches no file in it. A key you
+keep there needs a mode of its own that closes it. Where the gateway cannot
+look into the folder, for example because `/etc/industry` above it is closed,
+its journal says that the rows file cannot be looked at. Until it can, a key
+that left the settings is refused and a new one waits.
 
 ## Upgrading Incus
 
@@ -1508,7 +1654,13 @@ the release carries (not `industry-fleet`, the laptop's, nor the stub
 skills the host did not have before are taken away again. On the way back to an
 older release, a program that release does not have is left out, and taken off
 the host once the check has passed. It moves to no
-release older than v1.0.0, back or forward. On the way back to 2.1, 2.1's own
+release older than v1.0.0, back or forward. 2.1 does not read the table
+`[adapter]`, which 2.2 writes for the app: before the way back rename it to
+`[github]` in `industry.toml` and in each `factories/<project>/factory.toml`
+that has it, taking out an old `[github]` table that still stands beside it,
+merge, and wait for the settings pull. 2.2 and later read `[github]` too, so the
+host goes on as it is until then. A way back asked for before that names each such
+file and changes nothing. On the way back to 2.1, 2.1's own
 `workshop create` installs `gh` in the workshop's container again, and its
 workshop writes the agent's login anew. A release before 2.2 reads the
 adapter's app's key, client id and client secret under the old names
@@ -1677,7 +1829,8 @@ app's page: each factory on the app key's path holds its own copy of the
 key it was given, and takes the new one only when industry pushes to it
 again. A `sudo industry factory upgrade <project>` that moves the
 factory's tag pushes it, but one with `--no-drain` pushes no key. At the
-tag it runs, an upgrade does nothing, so run
+tag it runs an upgrade pushes nothing once its install is on record as
+done, so run
 `sudo industry factory drain <project>`, then
 `sudo industry factory create <project>`, then
 `sudo industry factory undrain <project>`. Once every factory on the path
@@ -1816,11 +1969,51 @@ release.
 
 **A factory upgrade failed.** The factory stays drained, and so does one that
 was drained before the upgrade. `industry status` shows it held until
-cleared. Read the output, fix the cause, and run `industry factory upgrade
-<project>` again. A factory that reached the new tag before it failed (a
-`tehas setup` that stopped) is set up again by that run, which then
-undrains it. If the factory is right as it is, run `industry factory
-undrain <project>`.
+cleared. Read the output, fix the cause, and run `sudo industry factory
+upgrade <project>` again. A factory that reached the new tag before it
+failed (a `tehas setup` that stopped) is set up again by that run, which
+then undrains it. A drain of your own stays: clear it with `sudo industry
+factory undrain <project>` once the upgrade is done.
+
+Industry keeps on the factory's machine whether its last install ended
+(`user.industry.install`), whoever drained the factory, so an upgrade that
+stopped is finished by the next run even when you drained or undrained the
+factory in between. `sudo industry factory undrain <project>` starts the
+factory as it is, and says when an install did not finish.
+
+Such a run is a whole install at the release the factory runs. End your
+development sessions on the factory first. It pushes the settings as they
+are now, so an edit made by hand on the machine is lost, restarts the
+factory's MCP server and starts its enabled timers.
+
+An industry before v2.2.2 kept no such record. A factory it left half way
+under a drain of your own is at the new tag and drained: run `sudo industry
+factory upgrade <project> --tag <its tag>` once more. It does the install at
+the same release, as above, and leaves the drain. It does so once too for a
+drained factory whose install was done. Without `--tag` the command takes a
+newer release when one is out. Where you have undrained the factory since, the
+command says `already at <tag>` and that industry keeps no record of the end
+of its install: drain it with `sudo industry factory drain <project>`, run the
+upgrade, then undrain it.
+
+**A factory's way back to 2.1 stopped.** `sudo industry factory upgrade
+<project> --tag <its 2.1 tag>` wrote the tag into the factory's
+`factory.toml`. Commit that change, then run the same command again, with
+the same `--tag`: without it the command may take the newest release, which
+is the way up again.
+
+**A `drain`, `stop` or `destroy` says that the machine holds no tehas
+program.** The factory's instance is there, but not its `~/tehas/bin/tehas`.
+A first create that was cut before `tehas setup` leaves a machine like that,
+and so does a program that was lost later. Industry then asks the systemd
+manager of the factory's user which cycles run. When none does, the drain
+says so, and the stop and the destroy go on. When one runs they name it and
+change nothing: run the command again once it has ended. They change nothing
+either when the machine gives no answer: run it again, or put the program
+back with `sudo industry factory create <project>`. Where both fail and the
+machine is to go, stop it with `sudo incus stop <project>`, which ends any
+cycle it runs, then run `sudo industry factory destroy <project>
+--delete-disk`.
 
 **The upgrade stops on a component that `install.sh --check` reports as
 DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's
@@ -2110,20 +2303,31 @@ Look at the checkout as its owner, with `sudo -u industry git -C
 ownership. Do not add a `safe.directory` exception.
 
 When it says `Your local changes to the following files would be overwritten
-by merge`, an upgrade has written a factory's new tag into the checkout. Once
-that tag is merged in the settings repository, and not before, look at the
-change:
+by merge`, read the line of `industry` below it. An upgrade writes a factory's
+new tag into the checkout, and leaves it there for you to merge from a clone of
+your own. Once the merged file is the same as the one on the host, the pull
+passes over it and says `the settings checkout is brought forward`: there is
+nothing to do.
+
+When it says `the settings checkout is left as it is` and names a file, that
+file holds a change that is not the one that was merged: another tag, or a line
+more on one of the two sides. Look at it against what the settings repository
+has:
 
 ```
-sudo -u industry git -C /var/lib/industry/settings diff
+sudo -u industry git -C /var/lib/industry/settings diff @{upstream} -- factories/<project>/factory.toml
 ```
 
-When it shows the one tag line and nothing else, put the file back and pull:
+Merge what is missing there, or, when nothing of the host's file is still
+wanted, take the file back and pull:
 
 ```
-sudo -u industry git -C /var/lib/industry/settings checkout -- factories/<project>/factory.toml
+sudo -u industry git -C /var/lib/industry/settings checkout HEAD -- factories/<project>/factory.toml
 sudo systemctl start industry-pull.service
 ```
+
+Do not take back a tag that is not merged yet: an upgrade that runs again reads
+it.
 
 `industry doctor` checks everything again and changes nothing.
 
@@ -2184,7 +2388,12 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
    needs a sign-in and read access to that repository. What is not a
-   page of one repository stays behind the sign-in. The sign-in needs two
+   page of one repository stays behind the sign-in. The landing page, its
+   usage and the chat's list show a person the factories whose repository
+   they may read; the names of all factories stand in the menu for whoever is
+   signed in. The pages of a factory whose repository the workshop does not
+   know, one that `[workshop] factories` does not name, answer the people on
+   its `TEHAS_ALLOWED_LABELERS`. The sign-in needs two
    callback URLs on the App: `<url>/auth/callback` and the
    same on the chat's name (`http://industry.tehas` gives
    `http://industry.tehas/auth/callback` and
@@ -2482,7 +2691,9 @@ own `models.json` that points straight at a server has no rows.
 
 The page is for the tailnet only. It follows the factory's repository: a page
 of a public repository answers without a sign-in, and a page of a private one
-needs a sign-in and read access to that repository. No page of the site
+needs a sign-in and read access to that repository. The page of a factory
+that `[workshop] factories` does not name needs a sign-in too, and answers the
+people on that factory's `TEHAS_ALLOWED_LABELERS`. No page of the site
 may be framed.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
@@ -2658,7 +2869,8 @@ Running the command again replaces the key. Every call needs a key: being on
 the tailnet is not enough.
 
 What they use shows on the landing page and on the project's page, said apart
-as local work. It counts against no budget, the factory's or the pool's. With
+as local work. On the landing page the person is named to those who may read
+the repository of the factory the work was on. It counts against no budget, the factory's or the pool's. With
 `[workshop] url`, the landing page lists the endpoints and their models, at the bottom.
 
 `industry doctor` says when a person has no key yet, when a

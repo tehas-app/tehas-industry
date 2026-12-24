@@ -3289,10 +3289,9 @@ fn ask_pair(path: &str) -> (String, String) {
     (plain, upgrade)
 }
 
-/// The serving takes the connection's upgrade road, but no arm answers an
-/// upgrade ask, and hyper hands a connection to an upgrade only when an
-/// answer is a `101`, which no arm sends: the ask gets the very same
-/// answer the same request gets without it, refusal for refusal (#2182).
+/// The serving hands no connection to an upgrade and no arm answers an ask
+/// for one: it gets the very same answer the same request gets without it,
+/// refusal for refusal (#2182).
 #[tokio::test]
 async fn an_upgrade_ask_answers_as_the_same_request_without_it() {
     let up = upstream().await;

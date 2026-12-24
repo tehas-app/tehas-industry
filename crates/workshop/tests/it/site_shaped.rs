@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex};
 use tehas_ports::fake::World;
 use tehas_ports::{
     AccountId, Actor, Applied, At, Body, Bound, Cite, Cites, CloseReason, Comment, CommentId,
-    Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part, Passing, Posted,
-    Report, Reports, Revision, Sent, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
-    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
-    WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Item, KeyText, Kind, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part,
+    Passing, Posted, Report, Reports, Revision, Sent, Site, Step, StepPart, Target, TargetEdit,
+    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
+    Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
 /// What GitHub did with a press's note whose answer says nothing, once.
@@ -41,9 +41,15 @@ pub struct State {
     /// While it holds one, the next filing is made and answered with it:
     /// The code host took the ticket, and its answer was lost or did not read.
     pub lose_file: Mutex<Option<Outcome>>,
+    /// While it is set, a filing made is answered with a key that is no
+    /// number, as another tracker's tickets have.
+    pub key_file: AtomicBool,
     /// While it holds one, the next read of tickets for a page, which the
     /// look for a lost filing is, is answered with it.
     pub fail_look: Mutex<Option<Outcome>>,
+    /// While it holds one, the next read of the board for a page is answered
+    /// with it.
+    pub fail_board: Mutex<Option<Outcome>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
     /// GitHub's address of the project, `https://github.example/<repo>`.
@@ -89,7 +95,9 @@ impl Shaped {
             filed: Mutex::default(),
             fail_file: Mutex::default(),
             lose_file: Mutex::default(),
+            key_file: AtomicBool::new(false),
             fail_look: Mutex::default(),
+            fail_board: Mutex::default(),
             debug: Mutex::default(),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
@@ -128,6 +136,11 @@ impl Shaped {
         {
             let state = Arc::clone(&state);
             hooks.board = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if c == port_site::callers::WORKSHOP_PAGE
+                    && let Some(o) = state.fail_board.lock().unwrap().take()
+                {
+                    return Err(o);
+                }
                 let inner = site.board(by, c)?;
                 if state.unread.load(Ordering::SeqCst) {
                     return Err(Outcome::Unavailable {
@@ -403,7 +416,12 @@ impl TicketWrites for ShapedWrites {
         if let Some(o) = self.state.lose_file.lock().unwrap().take() {
             return Err(o);
         }
-        Ok(Posted::new(self.world.key(n), self.state.link(n)))
+        let key = if self.state.key_file.load(Ordering::SeqCst) {
+            TicketKey::Key(KeyText::new(format!("OBEYA-{n}")).unwrap())
+        } else {
+            self.world.key(n)
+        };
+        Ok(Posted::new(key, self.state.link(n)))
     }
     fn edit(
         &mut self,

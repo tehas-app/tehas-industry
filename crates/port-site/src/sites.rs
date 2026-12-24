@@ -392,8 +392,19 @@ impl Sites {
     /// a new run changes nothing there and nobody has seen the units
     /// stand.
     pub fn credentials(&self, repo: &str, adapter: &Adapter) -> Result<AdapterCredentials, String> {
+        self.credentials_for(repo, adapter, tehas_adapter_api::child::START)
+    }
+
+    /// [`Self::credentials`] for a caller that waits at most `bound` for
+    /// the row's sockets.
+    pub fn credentials_for(
+        &self,
+        repo: &str,
+        adapter: &Adapter,
+        bound: Duration,
+    ) -> Result<AdapterCredentials, String> {
         let start = Instant::now();
-        self.credentials_within(repo, adapter, tehas_adapter_api::child::START, &mut || {
+        self.credentials_within(repo, adapter, bound, &mut || {
             std::thread::sleep(RETRY_FIRST);
             start.elapsed()
         })
@@ -1620,6 +1631,18 @@ mod tests {
             Ok(_) => panic!("{repo} must be refused"),
             Err(e) => e,
         }
+    }
+
+    /// A caller with a shorter time than a host's start is refused at it.
+    #[test]
+    fn a_caller_waits_for_the_sockets_no_longer_than_it_says() {
+        let sites = Folder::of(&[("acme/web", "1234abcd")]);
+        let sites = sites.sites();
+        let began = std::time::Instant::now();
+        let bound = Duration::from_millis(200);
+        let port = sites.credentials_for("acme/web", &shipped(), bound);
+        assert!(port.is_err_and(|e| e.starts_with(super::UNITS)));
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     /// Each fail-closed line of its own: no row names the repository, the

@@ -443,13 +443,37 @@ impl Rig {
                     markers: Default::default(),
                     machine: Default::default(),
                 }],
-                BTreeMap::from([(
-                    WEB.to_owned(),
-                    Arc::new(tehas_ports::fake::FakeSite::new(&world))
-                        as Arc<dyn tehas_ports::Site>,
-                )]),
+                [
+                    WEB,
+                    API,
+                    ODD,
+                    "plans",
+                    "broken",
+                    "gone",
+                    "stuck",
+                    "stuck-too",
+                ]
+                .map(|f| {
+                    let site = tehas_ports::fake::FakeSite::new(&world);
+                    (f.to_owned(), Arc::new(site) as Arc<dyn tehas_ports::Site>)
+                })
+                .into(),
             );
         }
+        // The workshop knows no repository of this one: its pages are its
+        // labellers'.
+        let instance = dir.path().join("instance.env");
+        std::fs::write(&instance, "TEHAS_ALLOWED_LABELERS=jules\n").unwrap();
+        app.read_labellers(&[workshop::web::Chatless {
+            setup: workshop_sync::ticket_chat::Setup {
+                factory: API.into(),
+                repo: String::new(),
+                tickets: settings::Tickets::Labels,
+                markers: Default::default(),
+                machine: Default::default(),
+            },
+            instance,
+        }]);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(app.clone().serve(listener));
@@ -589,6 +613,20 @@ async fn signed_in(d: &mut Drawn) {
         ("chat", CHAT, "/"),
         ("ticket on the chat's site", CHAT, "/acme-web/ticket/42"),
     ] {
+        // Its page is there for who may read its repository, which is known
+        // for this page alone.
+        let mut now = known();
+        if path == "/factory/acme-api" {
+            now.repos.insert(API.to_owned(), REPO.to_owned());
+        }
+        // The landing page shows what the settings name and no more.
+        if path == "/" && host == INDUSTRY {
+            for f in ["broken", "gone", "stuck", "stuck-too"] {
+                now.factories.insert(f.to_owned());
+                now.repos.insert(f.to_owned(), REPO.to_owned());
+            }
+        }
+        app.set_known(now);
         r.page(d, name, host, path).await;
     }
     r.panels(d, "everything read", "/usage.json").await;

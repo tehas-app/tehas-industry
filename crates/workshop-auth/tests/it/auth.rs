@@ -963,6 +963,35 @@ fn a_key_of_no_session_lends_nothing() {
 }
 
 #[test]
+fn a_sign_in_ends_with_its_sessions_and_frames_alone() {
+    // Two sessions, a frame and a frame code of one sign-in share its token; the next
+    // sign-in of the login has its own.
+    let a = Auth::new(sites());
+    let old = signed_in("jules", "gho_first", i64::MAX);
+    let new = signed_in("jules", "gho_second", i64::MAX);
+    let open = |p: &Person| {
+        let id = a.open_session(p.clone(), 1_000).unwrap();
+        format!("{COOKIE}={id}")
+    };
+    let (one, two, next) = (open(&old), open(&old), open(&new));
+    let framed = |p: &Person| {
+        let take = |code: String| a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000).unwrap();
+        let code = || a.frame_code(Seat::Obeya, p, &challenge(VERIFIER), 1_000);
+        (take(code().unwrap()), code().unwrap())
+    };
+    let (gone, kept) = (framed(&old), framed(&new));
+    a.end_sign_in(&old);
+    assert!(a.person(Some(&one), 1_001).is_none());
+    assert!(a.person(Some(&two), 1_001).is_none());
+    assert!(a.person(Some(&next), 1_001).is_some());
+    for ((frame, code), stays) in [(gone, false), (kept, true)] {
+        assert_eq!(a.frame_alive(Seat::Obeya, &frame, 1_001), stays);
+        let taken = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001);
+        assert_eq!(taken.is_some(), stays);
+    }
+}
+
+#[test]
 fn the_kept_end_ends_every_session_of_the_login() {
     // The kept end is end_login's second reason: a token that ends in the
     // middle of the day takes the whole login's sessions with it, and

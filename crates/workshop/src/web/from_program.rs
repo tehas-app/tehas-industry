@@ -4,15 +4,16 @@
 //! its site and the login its page names, and the socket who the person is.
 //! What the person may do is asked here.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use hyper::Response;
 use serde::Deserialize;
+use tokio::sync::Notify;
 
-use super::{App, Asker, BODY_MAX, Out, Tab, Who, auth, logbook, not_found, refuse};
+use super::{App, Asker, BODY_MAX, Out, Tab, Who, auth, lock, logbook, not_found, refuse};
 
 /// What a press is told that left no word of what came of it.
 pub(crate) const LOOK_FIRST: &str =
@@ -32,6 +33,59 @@ async fn to_program(r: Response<Out>) -> Response<Out> {
         _ => return r,
     };
     *logbook::with_status(r, status, LOOK_FIRST).await
+}
+
+/// A call of the program, as the press it brought sees it. The press is no
+/// part of the call, so that it runs to its end without it, and learns here
+/// that the call is over while it only waits for its turn.
+#[derive(Default)]
+pub(crate) struct Call {
+    stand: Mutex<Stand>,
+    over: Notify,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Stand {
+    /// The press does not wait for a turn.
+    #[default]
+    Free,
+    /// It does.
+    Waits,
+    /// The call is over.
+    Over,
+}
+
+impl Call {
+    /// The call is over. True when its press was waiting for its turn: it is
+    /// not made then, and answers at once.
+    pub(crate) fn ends(&self) -> bool {
+        let was = std::mem::replace(&mut *lock(&self.stand), Stand::Over);
+        self.over.notify_one();
+        was == Stand::Waits
+    }
+
+    /// Waits for `turn` as long as the call lasts. None when that is over
+    /// first: the press must not be made then.
+    pub(super) async fn waits<T>(&self, turn: impl Future<Output = T>) -> Option<T> {
+        self.stands(Stand::Waits)?;
+        let turn = tokio::select! {
+            biased;
+            () = self.over.notified() => return None,
+            turn = turn => turn,
+        };
+        self.stands(Stand::Free)?;
+        Some(turn)
+    }
+
+    /// Sets how the press stands, or None when the call is over.
+    fn stands(&self, now: Stand) -> Option<()> {
+        let mut stand = lock(&self.stand);
+        if *stand == Stand::Over {
+            return None;
+        }
+        *stand = now;
+        Some(())
+    }
 }
 
 /// Which press of a factory it is.
@@ -63,8 +117,8 @@ impl Pressed {
         !matches!(self, Pressed::Milestone | Pressed::Ticket(_))
     }
 
-    /// Whether its answer shows what the repository holds and the press does
-    /// not ask who may read that by itself, as the logbook's does.
+    /// Whether it needs the right to read the repository, for its answer or for
+    /// what it does, and does not ask for that by itself, as the logbook's does.
     fn shows_the_repository(&self, body: &[u8]) -> bool {
         #[derive(Deserialize)]
         struct Kind {
@@ -75,7 +129,7 @@ impl Pressed {
                 let read = serde_json::from_slice::<Kind>(body);
                 !read.is_ok_and(|k| k.kind.as_deref() == Some("log"))
             }
-            Pressed::Move => true,
+            Pressed::Milestone | Pressed::Move => true,
             _ => false,
         }
     }
@@ -134,7 +188,8 @@ impl App {
     }
 
     /// The press `body` of `person`, from the window `viewer` where it has
-    /// one. What [`App::may_press`] says is asked again, just before it.
+    /// one, brought by `call`. What [`App::may_press`] says is asked again, just
+    /// before it.
     pub(crate) async fn press(
         self: Arc<Self>,
         f: &str,
@@ -142,6 +197,7 @@ impl App {
         person: auth::Person,
         viewer: &str,
         body: &[u8],
+        call: &Call,
     ) -> Result<Response<Out>, Box<Response<Out>>> {
         self.may_press(f, what, &person)?;
         let done = match what {
@@ -158,7 +214,8 @@ impl App {
             Pressed::Ticket(n) => {
                 let (_, _, number) = self.ticket_of(f, n)?;
                 let a = Asker { person };
-                Arc::clone(&self).ticket_act_as(f, n, number, a, body).await
+                let app = Arc::clone(&self);
+                app.ticket_act_as(f, n, number, a, body, Some(call)).await
             }
             Pressed::Word => {
                 let login = Some(person.login);
@@ -172,5 +229,49 @@ impl App {
             Pressed::Control => self.control_as(f, self.tab(f)?, viewer),
         };
         Ok(to_program(done).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use interface_inside::{Inside, PersonHandle, PressError};
+
+    use super::*;
+
+    /// A call that ends in the instant its press gets the turn was told that
+    /// the press is not made, so it must not be.
+    #[tokio::test]
+    async fn a_turn_that_comes_as_the_call_ends_is_not_taken() {
+        let call = Call::default();
+        let turn = async { assert!(call.ends(), "it waits") };
+        assert!(call.waits(turn).await.is_none());
+    }
+
+    /// Who waits longest for a press is who asked first: the page, then its
+    /// program, then the workshop, whose whole time holds the wait for the
+    /// turn on a ticket. So each is told by the next one how it ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_press_ends_here_before_its_program_and_its_page_give_up() {
+        let dir = testing::TestDir::new("press-times");
+        let socket = dir.path().join("ui.sock");
+        let _silent = tokio::net::UnixListener::bind(&socket).unwrap();
+        let call = interface_inside::Call::none().person(PersonHandle::new("made-up"));
+        let began = tokio::time::Instant::now();
+        let got = Inside::new(&socket)
+            .act_on_ticket("acme-web", 9, "{}".into(), &call)
+            .await;
+        assert!(matches!(got, Err(PressError::NotKnown { .. })), "{got:?}");
+        let program = began.elapsed().as_millis() as u64;
+
+        let mut files = interface_pages::assets::FILES.iter();
+        let page = files.find(|a| a.path == interface_pages::assets::PAGE_PRESS_WIRE_JS);
+        let page = str::from_utf8(page.unwrap().bytes).unwrap();
+        let (_, page) = page.split_once("export const PRESS_MS = ").unwrap();
+        let page: u64 = page.split_once(';').unwrap().0.parse().unwrap();
+
+        assert!(
+            PRESS_WAIT < program && program < page,
+            "{PRESS_WAIT} {program} {page}"
+        );
     }
 }

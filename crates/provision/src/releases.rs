@@ -688,6 +688,27 @@ fn account_from(passwd: &str, name: &str) -> Option<(u32, u32)> {
     Some((uid, gid))
 }
 
+/// The text of this host's own account file, None where it does not read.
+pub(crate) fn accounts() -> Option<String> {
+    accounts_at(Path::new(ACCOUNT_FILE))
+}
+
+/// The text of the account file at `path`. A byte that is not UTF-8, in
+/// the full name of some account, takes no other account's line with it.
+fn accounts_at(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The uid of the user `industry` in `accounts`, the text of a host's
+/// account file, whom a read as root takes a factory's client files from
+/// beside root itself. None where no such account stands and where the
+/// account is root's by its uid or its group: the read takes root's files
+/// alone then.
+pub(crate) fn industry_uid(accounts: &str) -> Option<u32> {
+    account_from(accounts, crate::layout::USER).map(|(uid, _)| uid)
+}
+
 /// The account to start the adapter child as, chosen before it stands.
 /// The child refuses uid 0, so a caller that is root hands it an
 /// account of its own: the industry account where this host stands it,
@@ -890,16 +911,15 @@ fn start_child(
     let what = format!("the adapter child of {}", pin.tag);
     // The account is chosen before the child stands, not after it dies:
     // a root caller with no account to hand ends here, by one clear
-    // line, with nothing made. The account file is read at this one
-    // caller, and only where the answer can change the choice.
-    let passwd = || std::fs::read_to_string(ACCOUNT_FILE).ok();
+    // line, with nothing made. The account file is read only where the
+    // answer can change the choice.
     let as_user = child_account_from(
         std::fs::read_to_string("/proc/self/status")
             .ok()
             .as_deref()
             .and_then(crate::layout::effective_uid),
-        || passwd().and_then(|text| account_from(&text, crate::layout::USER)),
-        || passwd().and_then(|text| account_from(&text, NOBODY)),
+        || account_from(&accounts()?, crate::layout::USER),
+        || account_from(&accounts()?, NOBODY),
     )?;
     let child = Child::start(&dir.join(PROGRAM), Socket::Console, &project, as_user)
         .map_err(|d| format!("{what}: {}", d.why))?;
@@ -2251,8 +2271,8 @@ pub fn prepare_labels<R: Runner + ?Sized>(r: &R, repo: &str, table: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCOUNT_FILE, Lent, NOBODY, account_from, child_account_from, files_actor, files_site_with,
-        shown_to_stranger,
+        ACCOUNT_FILE, Lent, NOBODY, account_from, accounts_at, child_account_from, files_actor,
+        files_site_with, shown_to_stranger,
     };
     use std::sync::Arc;
     use tehas_adapter_api::site::Lender;
@@ -2266,6 +2286,22 @@ mod tests {
         let passwd = "root:x:0:0:root:/root:/bin/sh\n\
                       industry:x:998:997:the industry account:/srv/industry:/usr/sbin/nologin\n";
         assert_eq!(account_from(passwd, "industry"), Some((998, 997)));
+    }
+
+    /// A byte that is not UTF-8 in another account's full name hides no
+    /// account, and a file that does not read gives no text.
+    #[test]
+    fn a_byte_that_is_not_utf_8_hides_no_other_account() {
+        let dir = testing::TestDir::new("provision-accounts");
+        let file = dir.path().join("passwd");
+        assert_eq!(accounts_at(&file), None);
+        std::fs::write(
+            &file,
+            b"ren\xe9:x:1001:1001:Ren\xe9:/:/bin/sh\nindustry:x:998:997::/:/bin/sh\n",
+        )
+        .unwrap();
+        let text = accounts_at(&file).unwrap();
+        assert_eq!(account_from(&text, "industry"), Some((998, 997)));
     }
 
     /// A name that is only the beginning of another account's name is
