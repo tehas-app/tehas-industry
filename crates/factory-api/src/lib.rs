@@ -1404,9 +1404,9 @@ impl AdapterState {
 /// The factory's adapter row: the plugin of kind `adapter` in the answer
 /// of `tehas plugin --json`, the adapter this release pins, with its tag,
 /// its commit and the two digests of its package (tehas
-/// `api/plugin.schema.json`, shipped by the vendored kit). The shape
-/// is closed as that schema is, so a field tehas adds must be added here
-/// too; the row is read whole or it does not read.
+/// `api/plugin.schema.json`, shipped by the vendored kit). A field
+/// kept here that is missing or of another form is a row that does not
+/// read; a field tehas adds is passed over.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdapterRow {
     /// The marker tehas prints on the row. Kept to the crate: the row is
@@ -1474,8 +1474,7 @@ impl AdapterRow {
     /// and the words that say what does not read. The row of an unknown
     /// state, with an empty tag or one of whitespace alone, with a null or
     /// absent tag (a pin the factory cannot read), with a pin or a digest
-    /// that is no lower hex, or with a field the closed type does not
-    /// know, is a row that does not read. A plugin that is not of the
+    /// that is no lower hex, is a row that does not read. A plugin that is not of the
     /// adapter kind is not the row.
     /// The exit is the handle's to say: see
     /// [`factory::Factory::plugin_read`].
