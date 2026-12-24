@@ -6,7 +6,9 @@
 #                        error), the public item checks
 #                        (scripts/architecture_checks_test.py), the RipHub
 #                        counter's cases (scripts/riphub_count_test.py), the
-#                        gate's own cases (scripts/verify_test.sh), every
+#                        lean roster's cases
+#                        (scripts/lean_roster_test.py), the gate's own
+#                        cases (scripts/verify_test.sh), every
 #                        test of the workspace, the
 #                        millwright scripts' cases
 #                        (skills/millwright/scripts/test.sh) and the
@@ -234,6 +236,8 @@ step "the public item checks (scripts/architecture_checks_test.py)" \
   python3 -I scripts/architecture_checks_test.py
 step "the RipHub counter's cases (scripts/riphub_count_test.py)" \
   python3 -I scripts/riphub_count_test.py
+step "the lean roster's cases (scripts/lean_roster_test.py)" \
+  python3 -I scripts/lean_roster_test.py
 step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
 # The selection of the change builds xtask, so it comes after the cheap
 # checks, and not at all once one of them has failed.

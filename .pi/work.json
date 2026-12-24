@@ -3,6 +3,39 @@
   "autoMerge": false,
   "verify": {
     "full": "bash scripts/verify.sh",
-    "test": "bash .pi/lean-test.sh {file}"
+    "test": "bash .pi/lean-test.sh {file}",
+    "roster": "python3 -I .pi/lean-roster.py {dir} {report}",
+    "testDirs": [
+      "crates/bounded/tests",
+      "crates/decision/tests",
+      "crates/factory-api/tests",
+      "crates/fleet/tests",
+      "crates/gate-client/tests",
+      "crates/gateway/tests",
+      "crates/industry-host/tests",
+      "crates/industry-loop/tests",
+      "crates/industry/tests",
+      "crates/interface/tests",
+      "crates/mcp/tests",
+      "crates/millwright/tests",
+      "crates/model-client/tests",
+      "crates/net/tests",
+      "crates/provision/tests",
+      "crates/queue/tests",
+      "crates/redact/tests",
+      "crates/sandbox/tests",
+      "crates/service-containers/tests",
+      "crates/settings/tests",
+      "crates/site/tests",
+      "crates/testing/tests",
+      "crates/ticket-text/tests",
+      "crates/wire/tests",
+      "crates/workshop-auth/tests",
+      "crates/workshop-sessions/tests",
+      "crates/workshop-sync/tests",
+      "crates/workshop/tests",
+      "crates/xtask/tests"
+    ],
+    "testGlob": "*.rs"
   }
 }
