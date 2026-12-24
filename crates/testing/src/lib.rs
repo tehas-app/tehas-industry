@@ -1,5 +1,5 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, a free port, a fake
+//! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
 //! scripts' Node tests, and the reading of a directory's files for a pure
 //! crate. With
@@ -29,8 +29,12 @@ pub mod fake_http;
 pub mod fake_mcp;
 mod keep_rules;
 pub mod node;
+#[cfg(feature = "fakes")]
+mod port;
 #[cfg(feature = "schema")]
 mod schema;
+#[cfg(feature = "fakes")]
+pub use port::Port;
 #[cfg(feature = "schema")]
 pub use schema::check;
 
@@ -162,17 +166,6 @@ pub fn copy_example(
     }
     copy(example, repo);
     give_example_listener_cert(repo, set);
-}
-
-/// A port on 127.0.0.1 that was free a moment ago, for a program under test
-/// to listen on. Another process can take it before the program binds it, so
-/// a test that starts a server on it retries on a new port when the start
-/// fails.
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("free_port: cannot bind 127.0.0.1:0")
-        .port()
 }
 
 /// `body` at `path`, mode 0755, ready to run.

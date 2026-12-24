@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use testing::fake_mcp;
+use testing::{Port, fake_mcp};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::fake_github as fake;
@@ -267,7 +267,9 @@ struct Factories {
 struct Host {
     dir: PathBuf,
     github: String,
-    port: u16,
+    port: Port,
+    /// The gateway's and the annex's, where nobody answers.
+    silent: [Port; 2],
 }
 
 impl Host {
@@ -282,21 +284,22 @@ impl Host {
         let host = Host {
             dir: dir.to_owned(),
             github: github.to_owned(),
-            port: free_port()?,
+            port: Port::hold(),
+            silent: [Port::hold(), Port::hold()],
         };
         copy(&root.join(FIXTURE), &host.settings())?;
         let toml = host.settings().join(settings::INDUSTRY_FILE);
         let mut text = read(&toml)?.replace("\"/hop/", &format!("\"{}/", dir.display()));
         for (port, to) in [
-            ("8490", host.port),
-            ("8480", free_port()?),
-            ("8493", free_port()?),
+            ("8490", &host.port),
+            ("8480", &host.silent[0]),
+            ("8493", &host.silent[1]),
         ] {
             let port = format!("127.0.0.1:{port}");
             if !text.contains(&port) {
                 return Err(format!("{FIXTURE}: no {port} to change"));
             }
-            text = text.replace(&port, &format!("127.0.0.1:{to}"));
+            text = text.replace(&port, &to.at().to_string());
         }
         std::fs::write(&toml, text).map_err(|e| format!("{}: {e}", toml.display()))?;
 
@@ -587,7 +590,7 @@ impl Host {
     /// session and pins an issue. What it answered is kept.
     async fn workshop_wrote(&self, old: &Programs) -> Result<Before, String> {
         let served = self.serve(old).await?;
-        let mut b = Browser::new(self.port);
+        let mut b = Browser::new(self.port.number());
         b.sign_in().await?;
         // The queue is read from GitHub before a move is taken.
         b.until("the queue", "/api/acme-web/queue", |q: &Queue| {
@@ -620,7 +623,7 @@ impl Host {
     /// with the Interface's files.
     async fn workshop_read(&self, new: &Programs, before: &Before) -> Result<(), String> {
         let served = self.serve(new).await?;
-        let mut b = Browser::new(self.port);
+        let mut b = Browser::new(self.port.number());
         b.sign_in().await?;
         let cookies: BTreeSet<String> = b.jar.keys().cloned().collect();
         if cookies != before.cookies {
@@ -694,14 +697,6 @@ impl Host {
         ));
         served.stop(new).await
     }
-}
-
-/// A port of 127.0.0.1 that was free a moment ago.
-fn free_port() -> Result<u16, String> {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| format!("no free port on 127.0.0.1: {e}"))
 }
 
 /// A running workshop, killed when dropped.

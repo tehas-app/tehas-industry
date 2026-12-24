@@ -11,7 +11,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,7 +23,7 @@ use tehas_ports::fake::{
     FACTORY, FACTORY_ID, FakeSite, Fault, Faulty, Gate, IdentityOp, Op, World,
 };
 use tehas_ports::{AccountKind, Actor, Caller, Item, Marker, Ref, Scope, Site, Standing, Write};
-use testing::{TestDir, free_port, write_exe};
+use testing::{Port, TestDir, write_exe};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
@@ -93,9 +92,8 @@ fn fixtures() -> PathBuf {
 struct Setup {
     d: TestDir,
     repo: PathBuf,
-    /// The port in `[workshop] listen`. `serve` moves it to another when
-    /// something else took this one first.
-    port: AtomicU16,
+    /// The port in `[workshop] listen`.
+    port: Port,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
     /// The facts the boot reads of the code host, written in by the law.
@@ -130,13 +128,14 @@ fn setup(mcp_url: &str) -> Setup {
     // no test host has: the copy carries one that reads beside it.
     testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     with_a_server(&repo.join("industry.toml"));
-    let port = free_port();
+    let port = Port::hold();
     append(
         &repo.join("industry.toml"),
         &format!(
-            "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
+            "\n[workshop]\nlisten = \"{}\"\nfactories = [\"acme-web\"]\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\n"
+             url = \"http://industry.tehas\"\n",
+            port.at()
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -186,7 +185,7 @@ fn setup(mcp_url: &str) -> Setup {
     Setup {
         d,
         repo,
-        port: AtomicU16::new(port),
+        port,
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
@@ -548,14 +547,10 @@ impl Setup {
     }
 
     fn port(&self) -> u16 {
-        self.port.load(Ordering::SeqCst)
+        self.port.number()
     }
 
-    /// Starts serve and returns once it says it is listening, which it says
-    /// only after it bound the port: before then, whatever answers there is
-    /// another test's server. `free_port` gives a port that was free a moment
-    /// ago, and another test can bind it first, so when serve cannot listen
-    /// there it starts again on another one, as `free_port` asks.
+    /// Starts serve and returns once it says it is listening.
     async fn serve(&self, secrets: &Path) -> Served {
         self.serve_with(secrets, &[]).await
     }
@@ -570,42 +565,23 @@ impl Setup {
         .await
     }
 
-    /// `serve` by the command `made` gives, asked again for each port.
+    /// `serve` by the command `made` gives.
     async fn serve_by(&self, made: impl Fn() -> tokio::process::Command) -> Served {
-        let toml = self.repo.join("industry.toml");
-        for _ in 0..10 {
-            let mut child = made().spawn().unwrap();
-            let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-            let mut said = String::new();
-            let listening = tokio::time::timeout(Duration::from_secs(30), async {
-                while let Some(line) = lines.next_line().await.unwrap() {
-                    said.push_str(&line);
-                    said.push('\n');
-                    if line.starts_with("industry-workshop: listening on ") {
-                        return true;
-                    }
+        let mut child = made().spawn().unwrap();
+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut said = String::new();
+        let listening = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                said.push_str(&line);
+                said.push('\n');
+                if line.starts_with("industry-workshop: listening on ") {
+                    return true;
                 }
-                false
-            })
-            .await
-            .unwrap_or_else(|_| panic!("industry-workshop did not listen: {said}"));
-            if listening {
-                return Served { child, said, lines };
             }
-            assert!(
-                said.contains("Address already in use"),
-                "industry-workshop ended before it listened: {said}"
-            );
-            let _ = child.wait().await;
-            let (old, new) = (self.port(), free_port());
-            let text = std::fs::read_to_string(&toml).unwrap().replace(
-                &format!("listen = \"127.0.0.1:{old}\"\n"),
-                &format!("listen = \"127.0.0.1:{new}\"\n"),
-            );
-            std::fs::write(&toml, text).unwrap();
-            self.port.store(new, Ordering::SeqCst);
-        }
-        panic!("industry-workshop found no free port in ten tries");
+            false
+        });
+        assert_eq!(listening.await, Ok(true), "industry-workshop: {said}");
+        Served { child, said, lines }
     }
 
     /// Signs in once serve listens, and keeps the session cookie for `ask`.
@@ -1845,11 +1821,8 @@ async fn obeya_boot_door(
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     for (name, value) in [
         ("INDUSTRY_ANNEX_OBEYA_KEY", new),
@@ -1878,9 +1851,8 @@ async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
     append(
         &s.repo.join("industry.toml"),
         &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n{grants}\n\
-             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n{grants}\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         ),
     );
     write_mode(
@@ -2048,11 +2020,8 @@ async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     write_mode(
         &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
@@ -2473,12 +2442,9 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
     let s = setup(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
-        &format!(
-            "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
-             listen = \"127.0.0.1:{}\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
+        "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"127.0.0.1:8493\"\ngrants = [\"factory.read\", \"tickets.read\"]\n\
              \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
-            free_port()
-        ),
     );
     let said_by_the_app = |n: u64, labels: Value, body: &str| {
         ports_fake::put(
