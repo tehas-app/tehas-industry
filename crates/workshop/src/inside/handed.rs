@@ -39,7 +39,8 @@ pub struct MillSocket {
     pub uid: u32,
 }
 
-/// What systemd handed this process: either socket, both or none.
+/// What systemd handed this process. The workshop starts with both sockets or
+/// with none ([`HandedSockets::served_by`]).
 #[derive(Default)]
 pub struct HandedSockets {
     pub program: Option<ProgramSocket>,

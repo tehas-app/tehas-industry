@@ -32,6 +32,7 @@ mod agent;
 mod queue_command;
 
 use queue_command::LISTEN_ENV;
+use tokio::task::JoinSet;
 use workshop::ServedBy;
 
 const USAGE: &str =
@@ -729,24 +730,40 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
 }
 
 /// Answers the Interface's program and the agent from now on, each where
-/// systemd handed its socket over; else nothing asks there.
-fn answer_sockets(app: &Arc<App>, sockets: workshop::HandedSockets, listen: SocketAddr) {
+/// systemd handed its socket over; else nothing asks there. Each is answered
+/// for ever: one that ends gives its reason to [`a_socket_ended`].
+fn answer_sockets(
+    app: &Arc<App>,
+    sockets: workshop::HandedSockets,
+    listen: SocketAddr,
+) -> JoinSet<String> {
+    let why = |socket: &str, ended: std::io::Result<()>| match ended {
+        Ok(()) => format!("{socket} is answered no more"),
+        Err(e) => format!("{socket}: {e}"),
+    };
+    let mut answering = JoinSet::new();
     if let Some(program) = sockets.program {
         let app = Arc::clone(app);
-        tokio::spawn(async move {
+        answering.spawn(async move {
             let handles = workshop::handles_of(app.people());
-            if let Err(e) = workshop::serve_program(app, program, listen, handles).await {
-                eprintln!("industry-workshop: the program's socket: {e}");
-            }
+            let ended = workshop::serve_program(app, program, listen, handles).await;
+            why("the program's socket", ended)
         });
     }
     if let Some(mill) = sockets.mill {
         let serving = workshop::serve_mill(Arc::clone(app), mill);
-        tokio::spawn(async move {
-            if let Err(e) = serving.await {
-                eprintln!("industry-workshop: the queue's socket: {e}");
-            }
-        });
+        answering.spawn(async move { why("the queue's socket", serving.await) });
+    }
+    answering
+}
+
+/// Waits until one of the sockets is answered no more, and says why; with
+/// none, waits for ever.
+async fn a_socket_ended(answering: &mut JoinSet<String>) -> String {
+    match answering.join_next().await {
+        Some(Ok(why)) => why,
+        Some(Err(e)) => format!("a socket is answered no more: {e}"),
+        None => std::future::pending().await,
     }
 }
 
@@ -1202,7 +1219,7 @@ async fn serve(
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
-    answer_sockets(&app, sockets, r.workshop.listen);
+    let mut answering = answer_sockets(&app, sockets, r.workshop.listen);
     match served_by {
         ServedBy::Workshop => eprintln!("industry-workshop: listening on {}", r.workshop.listen),
         ServedBy::Program => eprintln!(
@@ -1210,23 +1227,46 @@ async fn serve(
             r.workshop.listen
         ),
     }
-    tokio::select! {
-        () = answer_people(app, listener) => {}
-        why = stop_signal() => {
-            // systemd stops the service with SIGTERM. Each pi is stopped in
-            // order before the process ends: a pi whose reader is gone dies
-            // on a write into a closed pipe, mid-action.
-            eprintln!("industry-workshop: {why}: stopping each millwright");
-            let stopping: Vec<_> = sessions
-                .into_iter()
-                .map(|s| tokio::spawn(async move { s.shutdown().await }))
-                .collect();
-            for s in stopping {
-                let _ = s.await;
-            }
+    let shut_down = async {
+        let stopping: Vec<_> = sessions
+            .into_iter()
+            .map(|s| tokio::spawn(async move { s.shutdown().await }))
+            .collect();
+        for s in stopping {
+            let _ = s.await;
         }
-    }
-    ExitCode::SUCCESS
+    };
+    until_the_end(
+        answer_people(app, listener),
+        stop_signal(),
+        &mut answering,
+        shut_down,
+    )
+    .await
+}
+
+/// Waits for the end of `people`, the people's address, of systemd's word to
+/// `stop`, or of one of the sockets that are `answering`, and ends the sessions
+/// by `shut_down`. The exit code: a failure where a socket was lost.
+async fn until_the_end(
+    people: impl Future<Output = ()>,
+    stop: impl Future<Output = &'static str>,
+    answering: &mut JoinSet<String>,
+    shut_down: impl Future<Output = ()>,
+) -> ExitCode {
+    let (why, code) = tokio::select! {
+        () = people => return ExitCode::SUCCESS,
+        // systemd stops the service with SIGTERM.
+        why = stop => (why.to_owned(), ExitCode::SUCCESS),
+        // Whoever asks there would wait for ever, and with the program at the
+        // people's address that is everybody: systemd starts it all again.
+        why = a_socket_ended(answering) => (why, ExitCode::FAILURE),
+    };
+    // Each pi is stopped in order before the process ends: a pi whose reader
+    // is gone dies on a write into a closed pipe, mid-action.
+    eprintln!("industry-workshop: {why}: stopping each millwright");
+    shut_down.await;
+    code
 }
 
 /// What the workshop reads from the sign-in folder: the App's key, and
@@ -1419,8 +1459,8 @@ async fn stop_signal() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        ServedBy, answer_people, answer_sockets, gone_flag_notices, people_of, people_s_listener,
-        serve_refusal,
+        ServedBy, a_socket_ended, answer_people, answer_sockets, gone_flag_notices, people_of,
+        people_s_listener, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
 
@@ -1447,7 +1487,7 @@ mod tests {
                 uid,
             }),
         };
-        answer_sockets(&app, sockets, ([127, 0, 0, 1], 1).into());
+        let mut answering = answer_sockets(&app, sockets, ([127, 0, 0, 1], 1).into());
         // No factory is here, which the queue's socket says in its own words.
         for (name, path, says) in [
             ("ui.sock", "/v1/known", "HTTP/1.1 200 "),
@@ -1473,6 +1513,90 @@ mod tests {
         people.end(handle.expose());
         let got = inside.factories(&call).await;
         assert!(matches!(got, Err(Error::SignedOut { .. })));
+        assert!(answering.try_join_next().is_none(), "a socket ended");
+    }
+
+    /// The workshop runs on while its sockets are answered. When one is lost it
+    /// stops its sessions and ends with 1, and a stop that systemd asks for ends
+    /// it with 0 in the same order.
+    #[tokio::test]
+    async fn a_lost_socket_ends_the_workshop_with_1_after_its_sessions() {
+        use std::process::ExitCode;
+        use std::time::Duration;
+
+        for (lost, told, code) in [
+            (true, false, Some(ExitCode::FAILURE)),
+            (false, true, Some(ExitCode::SUCCESS)),
+            (false, false, None),
+        ] {
+            let mut answering = tokio::task::JoinSet::new();
+            answering.spawn(async move {
+                if !lost {
+                    std::future::pending::<()>().await;
+                }
+                "the queue's socket is answered no more".to_owned()
+            });
+            let stop = async {
+                if !told {
+                    std::future::pending::<()>().await;
+                }
+                "SIGTERM"
+            };
+            let sessions_stopped = std::cell::Cell::new(false);
+            let shut_down = async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                sessions_stopped.set(true);
+            };
+            let end = until_the_end(std::future::pending(), stop, &mut answering, shut_down);
+            let limit = Duration::from_millis(if code.is_some() { 10_000 } else { 200 });
+            let ended = tokio::time::timeout(limit, end).await;
+            assert_eq!(ended.ok(), code, "lost {lost}, told {told}");
+            assert_eq!(sessions_stopped.get(), code.is_some());
+        }
+    }
+
+    /// A socket that cannot be answered is said, and which: a file stands in
+    /// for one here. With none handed over nothing ends.
+    #[tokio::test]
+    async fn a_socket_that_is_answered_no_more_is_said() {
+        let dir = testing::TestDir::new("main-socket-ends");
+        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
+        let file = || {
+            let file = std::fs::File::create(dir.path().join("no-socket")).unwrap();
+            std::os::unix::net::UnixListener::from(std::os::fd::OwnedFd::from(file))
+        };
+        let at = ([127, 0, 0, 1], 1).into();
+        let program = workshop::HandedSockets {
+            program: Some(workshop::ProgramSocket {
+                listener: file(),
+                uid: 1,
+            }),
+            mill: None,
+        };
+        let mill = workshop::HandedSockets {
+            program: None,
+            mill: Some(workshop::MillSocket {
+                listener: file(),
+                uid: 1,
+            }),
+        };
+        let limit = std::time::Duration::from_secs(10);
+        for (sockets, says) in [
+            (program, "the program's socket: "),
+            (mill, "the queue's socket: "),
+        ] {
+            let mut answering = answer_sockets(&app, sockets, at);
+            let why = tokio::time::timeout(limit, a_socket_ended(&mut answering)).await;
+            let why = why.expect("it goes on with nobody answering");
+            assert!(why.starts_with(says), "{why}");
+        }
+
+        let mut none = answer_sockets(&app, workshop::HandedSockets::default(), at);
+        let limit = std::time::Duration::from_millis(200);
+        let ended = tokio::time::timeout(limit, a_socket_ended(&mut none)).await;
+        assert!(ended.is_err(), "{ended:?}");
     }
 
     /// Handed no socket the workshop has the people's address and answers

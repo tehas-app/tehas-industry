@@ -114,7 +114,7 @@ const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustr
 
 /// A host of the example's shape: no container yet, its answers each test
 /// completes.
-fn fake() -> Fake {
+pub(crate) fn fake() -> Fake {
     Fake::new(None)
 }
 
@@ -122,12 +122,12 @@ const ON: Service = Service::Workshop;
 
 /// The workshop's container as a first run leaves it: running, on its own
 /// isolated device.
-fn made(f: &Fake) {
+pub(crate) fn made(f: &Fake) {
     f.made(ON, provision::create::ISOLATED);
 }
 
 /// The digest the container says it has applied, as a whole run leaves it.
-fn applied_is(f: &Fake, digest: &str) {
+pub(crate) fn applied_is(f: &Fake, digest: &str) {
     f.seed(ON, APPLIED, digest);
     f.seed(ON, APPLIED_BEFORE, MOVED);
 }
@@ -152,15 +152,15 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 
 /// A host under a directory of its own: the example settings with a
 /// `[workshop]`, the programs, the skills, its host key and industry's secrets.
-struct World {
+pub(crate) struct World {
     root: testing::TestDir,
-    l: Layout,
-    repo: PathBuf,
-    secrets: PathBuf,
-    skills: PathBuf,
+    pub(crate) l: Layout,
+    pub(crate) repo: PathBuf,
+    pub(crate) secrets: PathBuf,
+    pub(crate) skills: PathBuf,
     /// The skills repositories main.rs would pass in, read from the host's
     /// record; none until [`with_repo_skill`] puts one there.
-    installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
+    pub(crate) installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -228,14 +228,14 @@ fn all_secrets() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn full_world() -> World {
+pub(crate) fn full_world() -> World {
     let s = all_secrets();
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     world(true, &pairs)
 }
 
 /// What a container made from scratch answers: nothing is there yet.
-fn fresh(f: &Fake) {
+pub(crate) fn fresh(f: &Fake) {
     f.answer(&["exec workshop"], 1, "");
     f.answer(&["sh -c test"], 1, "");
     f.answer(&["test -d"], 1, "");
@@ -250,7 +250,7 @@ fn fresh(f: &Fake) {
 }
 
 /// What the host and the container answer on every run.
-fn host_answers(f: &Fake) {
+pub(crate) fn host_answers(f: &Fake) {
     f.answer(
         &["getent passwd industry-gate"],
         0,
@@ -270,7 +270,7 @@ fn host_answers(f: &Fake) {
     f.answer(&[RUKAS_TAGS_ASK], 0, RUKAS_TAGS);
 }
 
-fn fix_repo_answers(f: &Fake, w: &World) {
+pub(crate) fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
     f.answer(
         &[&format!(
@@ -340,7 +340,7 @@ fn create(
     workshop::create(f, &w.l, s, &w.repo, &w.secrets, skills, say)
 }
 
-fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
     let s = provision::layout::load_settings(&w.l, &w.repo);
     let s = match s {
@@ -350,7 +350,7 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
 }
 
-fn position(lines: &[String], contains: &str) -> usize {
+pub(crate) fn position(lines: &[String], contains: &str) -> usize {
     lines
         .iter()
         .position(|l| l.contains(contains))
@@ -2322,6 +2322,8 @@ fn the_unit_runs_serve_as_millwright() {
         "{serve}"
     );
     assert!(serve.contains("\nRestart=always\n"), "{serve}");
+    // The pause keeps a workshop that ends at once from starting in a loop.
+    assert!(serve.contains("\nRestartSec=30\n"), "{serve}");
     assert!(
         serve.contains(
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
@@ -3155,7 +3157,7 @@ fn a_factory_file_that_cannot_be_read_stops_the_verb() {
 
 /// What the first run wrote on the host, as the host would have it: the
 /// fake runs nothing, so a second run would find nothing.
-fn written_on_the_host(first: &Fake, w: &World) {
+pub(crate) fn written_on_the_host(first: &Fake, w: &World) {
     let keys = w.l.gate_home().join(".ssh/authorized_keys");
     let text = first
         .input_of(&format!("put {} root:root", keys.display()))

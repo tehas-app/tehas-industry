@@ -4704,9 +4704,13 @@ impl Standing<'_> {
     /// The upgrade from the release in place to `tag`, as `industry
     /// upgrade --force` runs it.
     fn upgrade(&self, tag: &str) -> Result<(), String> {
+        self.upgrade_saying(tag, &mut quiet())
+    }
+
+    fn upgrade_saying(&self, tag: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
         let from = in_place(self.l);
         let from = from.trim_start_matches('v');
-        run(self, self.l, from, Some(tag), true, signed, &mut quiet())
+        run(self, self.l, from, Some(tag), true, signed, say)
     }
 }
 
@@ -4872,15 +4876,34 @@ fn a_host_of_2_1_3_goes_two_releases_on_and_two_back_with_nothing_put_back() {
 /// A program this release names and the older one does not have yet.
 const NOT_YET: &str = "industry-millwright";
 
-/// A host on the second of [`two_releases`], where the first has no
-/// [`NOT_YET`], or, with `forward`, one on the first where the second has
-/// none. Then a run to the other release: what it returned, with the text of
-/// the host's `NOT_YET` and of its `.prev` after it.
-fn a_move_to_one_without_it(
-    forward: bool,
-    check_fails: bool,
-) -> (Result<(), String>, String, [Option<String>; 2]) {
-    let (_r, l, h) = host();
+/// What a move of [`a_move_to_one_without_it`] left.
+struct Moved {
+    done: Result<(), String>,
+    said: Vec<String>,
+    /// The text of the host's [`NOT_YET`], and of its `.prev`.
+    program: Option<String>,
+    kept: Option<String>,
+    /// The text of each other program of a host.
+    others: Vec<(&'static str, Option<String>)>,
+    /// The host's folders, there while this is.
+    _root: testing::TestDir,
+}
+
+impl Moved {
+    /// Every other program of the host is `tag`'s.
+    fn others_are(&self, tag: &str) {
+        assert!(self.others.len() > 2, "{:?}", self.others);
+        for (name, text) in &self.others {
+            assert_eq!(text.as_deref(), Some(tag), "{name}");
+        }
+    }
+}
+
+/// A host on the second of [`two_releases`] goes to the first, which has no
+/// [`NOT_YET`]; or, with `forward`, one on the first to the second, which has
+/// none then. `first_do` is done to the host before that move.
+fn a_move_to_one_without_it(forward: bool, first_do: impl FnOnce(&Host, &Layout)) -> Moved {
+    let (root, l, h) = host();
     let releases = two_releases(true);
     let [first, next] = &releases;
     let s = Standing {
@@ -4897,46 +4920,284 @@ fn a_move_to_one_without_it(
         first
     };
     release_package_bytes(&h, to.tag, &to.package_without(NOT_YET));
-    if check_fails {
-        h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    first_do(&h, &l);
+    let mut said = Vec::new();
+    let done = s.upgrade_saying(to.tag, &mut |line: &str| said.push(line.to_owned()));
+    let text = |name: &str| std::fs::read_to_string(l.bin().join(name)).ok();
+    Moved {
+        done,
+        said,
+        program: text(NOT_YET),
+        kept: text(&format!("{NOT_YET}.prev")),
+        others: industry_host::host_programs()
+            .unwrap()
+            .into_iter()
+            .filter(|p| *p != NOT_YET)
+            .map(|p| (p, text(p)))
+            .collect(),
+        _root: root,
     }
-    let done = s.upgrade(to.tag);
-    let text = |name: String| std::fs::read_to_string(l.bin().join(name)).ok();
-    let left = [text(NOT_YET.to_owned()), text(format!("{NOT_YET}.prev"))];
-    (done, in_place(&l), left)
+}
+
+/// The host's check fails once the release is in place.
+fn check_fails(h: &Host, _: &Layout) {
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
 }
 
 /// An older release has every program of its own and none that came later:
-/// the way back to it goes through, and the host is left none of those.
+/// the way back to it goes through, and the host is left none of those and
+/// each of its own.
 #[test]
 fn the_way_back_leaves_no_program_the_older_release_does_not_have() {
-    let (done, stands, left) = a_move_to_one_without_it(false, false);
-    done.unwrap();
-    assert_eq!(stands, "v2.2.0-alpha.11");
-    assert_eq!(left, [None, None]);
+    let moved = a_move_to_one_without_it(false, |_, _| ());
+    moved.done.as_ref().unwrap();
+    moved.others_are("v2.2.0-alpha.11");
+    assert_eq!((&moved.program, &moved.kept), (&None, &None));
+    let taken = format!("{NOT_YET}: taken away, since v2.2.0-alpha.11 does not have {NOT_YET}");
+    assert!(
+        moved.said.iter().any(|l| l.ends_with(&taken)),
+        "{:#?}",
+        moved.said
+    );
+}
+
+/// One that cannot be taken away stops nothing: the line names it, the
+/// command and what went wrong. A folder at the kept copy's place does it.
+#[test]
+fn a_program_that_cannot_be_taken_away_is_said() {
+    let moved = a_move_to_one_without_it(false, |_, l| {
+        let kept = l.bin().join(format!("{NOT_YET}.prev"));
+        let _ = std::fs::remove_file(&kept);
+        std::fs::create_dir(&kept).unwrap();
+    });
+    moved.done.as_ref().unwrap();
+    moved.others_are("v2.2.0-alpha.11");
+    let line = moved
+        .said
+        .iter()
+        .find(|l| l.contains("take it away with sudo rm -f "))
+        .unwrap_or_else(|| panic!("{:#?}", moved.said));
+    assert!(line.contains(&format!("does not have {NOT_YET}")), "{line}");
+    assert!(line.contains("directory"), "{line}");
+}
+
+/// A way back that was cut off goes through when it is run again, wherever
+/// it stood: it ends as a whole one does, and says of the program only what
+/// it did.
+#[test]
+fn a_way_back_that_was_cut_off_ends_like_a_whole_one() {
+    let taken = "taken away, since v2.2.0-alpha.11";
+    // What the cut left: which of the two files, and whether the other
+    // programs were in place already.
+    for (program, kept, swapped) in [
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let case = format!("program {program}, kept {kept}, others in place {swapped}");
+        let moved = a_move_to_one_without_it(false, |_, l| {
+            let bin = l.bin();
+            for (name, there) in [
+                (NOT_YET.to_owned(), program),
+                (format!("{NOT_YET}.prev"), kept),
+            ] {
+                let _ = std::fs::remove_file(bin.join(&name));
+                if there {
+                    std::fs::write(bin.join(&name), "v2.2.0-alpha.12").unwrap();
+                }
+            }
+            for name in industry_host::host_programs().unwrap() {
+                if swapped && name != NOT_YET && name != "industry" {
+                    std::fs::write(bin.join(name), "v2.2.0-alpha.11").unwrap();
+                }
+            }
+        });
+        moved
+            .done
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        moved.others_are("v2.2.0-alpha.11");
+        assert_eq!((&moved.program, &moved.kept), (&None, &None), "{case}");
+        let said = moved.said.iter().any(|l| l.contains(taken));
+        assert_eq!(said, program || kept, "{case}: {:#?}", moved.said);
+    }
+}
+
+/// Where the program on the host is a link, the link goes and the file it
+/// names stays as it is.
+#[test]
+fn a_program_that_is_a_link_leaves_what_it_names() {
+    let mut names = None;
+    let moved = a_move_to_one_without_it(false, |_, l| {
+        let (at, file) = (l.bin().join(NOT_YET), l.home().join("somebody-s-file"));
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&file, "somebody's").unwrap();
+        std::os::unix::fs::symlink(&file, &at).unwrap();
+        names = Some((at, file));
+    });
+    moved.done.as_ref().unwrap();
+    let (at, file) = names.unwrap();
+    assert!(at.symlink_metadata().is_err(), "the link is there");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "somebody's");
+    assert_eq!(moved.kept, None);
 }
 
 /// Such a program goes only once the check has passed: a way back whose
 /// check fails puts the release back with all its programs.
 #[test]
 fn a_way_back_whose_check_fails_keeps_the_program_the_older_release_lacks() {
-    let (done, stands, [program, _]) = a_move_to_one_without_it(false, true);
-    let e = done.unwrap_err();
+    let moved = a_move_to_one_without_it(false, check_fails);
+    let e = moved.done.as_ref().unwrap_err();
     assert!(e.contains("industry-loop.service"), "{e}");
-    assert_eq!(stands, "v2.2.0-alpha.12");
-    assert_eq!(program.as_deref(), Some("v2.2.0-alpha.12"));
+    moved.others_are("v2.2.0-alpha.12");
+    assert_eq!(moved.program.as_deref(), Some("v2.2.0-alpha.12"));
 }
 
 /// On the way forward a release has every program this one names, so one
 /// that is missing stops the upgrade, and the release that ran is back.
 #[test]
 fn an_upgrade_to_a_release_that_lacks_a_program_stops() {
-    let (done, stands, [program, _]) = a_move_to_one_without_it(true, false);
-    let e = done.unwrap_err();
+    let moved = a_move_to_one_without_it(true, |_, _| ());
+    let e = moved.done.as_ref().unwrap_err();
     assert!(e.contains(NOT_YET), "{e}");
     assert!(e.contains("v2.2.0-alpha.11 is back in place"), "{e}");
-    assert_eq!(stands, "v2.2.0-alpha.11");
-    assert_eq!(program.as_deref(), Some("v2.2.0-alpha.11"));
+    moved.others_are("v2.2.0-alpha.11");
+    assert_eq!(moved.program.as_deref(), Some("v2.2.0-alpha.11"));
+}
+
+/// How often the workshop's container was told to take the Interface's
+/// program away.
+fn program_taken_down(h: &Host) -> usize {
+    let calls = h.port().calls();
+    let told = calls.iter().filter(|c| {
+        matches!(c, Call::Exec(t, run, _) if *t == workshop()
+            && run.cmd.args().iter().any(|a| a == "take-down"))
+    });
+    told.count()
+}
+
+/// An older release's `workshop create` knows nothing of the Interface's
+/// program: on the way back to one without it, it is taken out of the
+/// container first. Forward, and where there is no container, nothing is.
+#[test]
+fn the_way_back_takes_the_program_out_of_the_container() {
+    for (tag, there, times) in [
+        ("v1.0.0", &["workshop"][..], 1),
+        ("v1.0.0", &[][..], 0),
+        ("v9.0.0", &["workshop"][..], 0),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, there);
+        run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap();
+        assert_eq!(program_taken_down(&h), times, "{tag} {there:?}");
+        let made = workshop_create_line(&h).is_some();
+        assert_eq!(made, !there.is_empty(), "{tag} {there:?}");
+    }
+}
+
+/// A release that has the program takes it away or keeps it by itself.
+#[test]
+fn the_way_back_to_a_release_with_the_program_leaves_it_to_that_release() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    let mut members = release_members("v1.0.0");
+    members.push(("industry-interface".to_owned(), b"new".to_vec(), 0o755));
+    let members: Vec<(&str, &[u8], u32)> = members
+        .iter()
+        .map(|(n, b, m)| (n.as_str(), b.as_slice(), *m))
+        .collect();
+    release_package_bytes(&h, "v1.0.0", &common::release_tar(&members));
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    assert_eq!(program_taken_down(&h), 0);
+    assert!(workshop_create_line(&h).is_some());
+}
+
+/// Where it cannot be taken out, the older release's create does not run,
+/// and the words give the command to run first.
+#[test]
+fn a_program_that_stays_in_the_container_stops_before_the_create() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.port().fail(
+        MachineOp::Exec,
+        Times::Always,
+        MachineFault::Unreachable(Said::new("cannot reach the machine host")),
+    );
+    let e = run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("cannot reach the machine host"), "{e}");
+    let first = "\nfirst see that the container runs, then run sudo incus";
+    assert!(e.contains(first), "{e}");
+    // Nobody can tell whether the workshop runs, so the words do not.
+    assert!(!e.contains("the workshop is stopped"), "{e}");
+    assert!(e.contains(" exec workshop -- sh -c 'set -eu; "), "{e}");
+    assert!(
+        e.contains(
+            "' take-down /etc/systemd/system /usr/local/bin/industry-interface \
+             /var/lib/industry-workshop.applied\n"
+        ),
+        "{e}"
+    );
+    assert!(workshop_create_line(&h).is_none());
+}
+
+/// A container that is stopped starts and has booted before the program is
+/// taken out of it, and the older create brings the workshop up.
+#[test]
+fn a_stopped_container_is_brought_up_on_the_way_back() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    h.port().machine(&workshop(), Presence::Stopped);
+    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
+    assert_eq!(program_taken_down(&h), 1);
+    assert!(workshop_create_line(&h).is_some());
+    let calls = h.port().calls();
+    let at = |what: &str, is: &dyn Fn(&Call) -> bool| {
+        calls
+            .iter()
+            .position(is)
+            .unwrap_or_else(|| panic!("no {what} in {calls:#?}"))
+    };
+    let start = at("start", &|c| matches!(c, Call::Start(..)));
+    let boot = at("boot", &|c| matches!(c, Call::WaitBooted(..)));
+    let out = at(
+        "take-away",
+        &|c| matches!(c, Call::Exec(_, run, _) if run.cmd.args().iter().any(|a| a == "take-down")),
+    );
+    assert!(start < boot && boot < out, "{calls:#?}");
+}
+
+/// The program is out and the older create fails: the words give the command
+/// that brings the workshop up, and say that it is stopped where it is.
+#[test]
+fn a_create_that_fails_after_the_program_is_out_says_the_workshop_is_stopped() {
+    for (active, stopped) in [(3, true), (0, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        h.answer_containing(" workshop create --repo", 5, "");
+        let ask = ["is-active", "--quiet", "industry-workshop.service"];
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("systemctl", &ask).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(active),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let e = run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap_err();
+        assert_eq!(program_taken_down(&h), 1);
+        let end = "then sudo industry workshop create brings it up to date again";
+        assert!(e.contains(end), "{e}");
+        let says = e.contains(&format!("{end}; the workshop is stopped until then"));
+        assert_eq!(says, stopped, "{e}");
+    }
 }
 
 /// An upgrade past the old tar whose check fails for another reason puts
