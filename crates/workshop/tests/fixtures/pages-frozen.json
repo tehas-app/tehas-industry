@@ -450,7 +450,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -512,7 +512,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -3238,7 +3238,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -3294,7 +3294,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -3350,7 +3350,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -3578,7 +3578,7 @@
         "<link rel=\"modulepreload\" href=\"/page-press.wire.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/press.js\">",
         "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/request.js\">",
-        "<script type=\"module\" src=\"/milestones.67ebb65a.js\"></script>",
+        "<script type=\"module\" src=\"/milestones.6f172266.js\"></script>",
         "</head>",
         "<body data-adapter=\"GitHub\">",
         "",
@@ -4170,10 +4170,10 @@
         "landing"
       ]
     },
-    "/industry-ticket.model.64dc3970.js": {
+    "/industry-ticket.model.72a563ea.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "64dc397058c9ad01a191ebce370f4beb0418510145b8538d0badd79b70457da2",
+      "sha256": "72a563ea382005c56004fbc7ef52f7545f56f407c5a4ef044e801bb6dadf1f7c",
       "sites": [
         "chat",
         "landing"
@@ -4182,17 +4182,17 @@
     "/industry-ticket.model.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "no-cache",
-      "sha256": "64dc397058c9ad01a191ebce370f4beb0418510145b8538d0badd79b70457da2",
+      "sha256": "72a563ea382005c56004fbc7ef52f7545f56f407c5a4ef044e801bb6dadf1f7c",
       "sites": [
         "chat",
         "landing",
         "host"
       ]
     },
-    "/industry-ticket.render.b054e816.js": {
+    "/industry-ticket.render.7f028f73.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "b054e816db9a078697ac9352fa4a799d041e55a7b943c63fa2f789193202ea96",
+      "sha256": "7f028f73db1e250916fd8fe6d3874d36d329b831cd9d6870f86270ddf67c3e37",
       "sites": [
         "chat",
         "landing"
@@ -4201,17 +4201,17 @@
     "/industry-ticket.render.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "no-cache",
-      "sha256": "b054e816db9a078697ac9352fa4a799d041e55a7b943c63fa2f789193202ea96",
+      "sha256": "7f028f73db1e250916fd8fe6d3874d36d329b831cd9d6870f86270ddf67c3e37",
       "sites": [
         "chat",
         "landing",
         "host"
       ]
     },
-    "/industry-ticket.wire.a2cf834e.js": {
+    "/industry-ticket.wire.84f2a2ed.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "a2cf834e5c36a877e42881d37b8dc3c219bd44f25e30477d550ebd654b389154",
+      "sha256": "84f2a2ed5d3c832c7c132849476f30ada53a4f7db4713df2466482ed3d2e19ac",
       "sites": [
         "chat",
         "landing"
@@ -4220,7 +4220,7 @@
     "/industry-ticket.wire.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "no-cache",
-      "sha256": "a2cf834e5c36a877e42881d37b8dc3c219bd44f25e30477d550ebd654b389154",
+      "sha256": "84f2a2ed5d3c832c7c132849476f30ada53a4f7db4713df2466482ed3d2e19ac",
       "sites": [
         "chat",
         "landing",
@@ -4291,19 +4291,19 @@
         "landing"
       ]
     },
-    "/milestones.67ebb65a.js": {
+    "/milestones.6f172266.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "67ebb65a11b2146681be43d9cf510d5da21fa940f94b7d88166c65880af33dc6",
+      "sha256": "6f17226620eee2a61b1a0dceb8cbcf6b5a99a275a5d175b8c2db9dd50e102b1d",
       "sites": [
         "chat",
         "landing"
       ]
     },
-    "/page-press.wire.2287bd3d.js": {
+    "/page-press.wire.4bc12acc.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "public, max-age=31536000, immutable",
-      "sha256": "2287bd3d75da69be98d54b3e17b38fd583b3d4b7e5d302241b6ac3d6764e758c",
+      "sha256": "4bc12acc9ff9411730fe979c41882035ad4fadf08af9dc0d8ac4aa2021d3bac5",
       "sites": [
         "chat",
         "landing"
@@ -4312,7 +4312,7 @@
     "/page-press.wire.js": {
       "type": "text/javascript; charset=utf-8",
       "cache": "no-cache",
-      "sha256": "2287bd3d75da69be98d54b3e17b38fd583b3d4b7e5d302241b6ac3d6764e758c",
+      "sha256": "4bc12acc9ff9411730fe979c41882035ad4fadf08af9dc0d8ac4aa2021d3bac5",
       "sites": [
         "chat",
         "landing",

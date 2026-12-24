@@ -918,6 +918,19 @@ async fn side(addr: SocketAddr, cookie: &str) -> Side {
     }
 }
 
+/// Takes the name of the program's run out of a page of its own, and says
+/// whether one was there. Its pages' presses go by it.
+pub(crate) fn cut_run(html: &mut String) -> bool {
+    let marked = |html: &str| {
+        let from = html.find("<html data-run=\"")? + "<html".len();
+        let id = &html[from + " data-run=\"".len()..];
+        let id = &id[..id.find('"')?];
+        let hex = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        hex.then(|| from..from + " data-run=\"\"".len() + id.len())
+    };
+    marked(html).map(|at| html.drain(at)).is_some()
+}
+
 /// The menu's entries of [`FACTORY`], each a line of the page.
 pub(crate) fn menu_links() -> [String; 2] {
     let link = |at: &str, says: &str| {
@@ -960,6 +973,15 @@ struct Known {
 /// difference that is not here fails the test, and so does one here that is
 /// gone.
 const KNOWN: &[Known] = &[
+    Known {
+        name: "the program's run",
+        why: "the program makes one call of a press that a browser sends \
+              twice, and knows by its run, which its pages name, whether it \
+              still has the first; the workshop's own pages have no such name",
+        mends: "tehas-app/tehas-interface#116",
+        states: State::ALL,
+        undo: |ours, theirs| !cut_run(&mut ours.html) && cut_run(&mut theirs.html),
+    },
     Known {
         name: "Obeya's links",
         why: "the workshop links Obeya's page beside each factory it is on \

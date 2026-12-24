@@ -669,6 +669,38 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
     assert_eq!(got.status, 202, "{got:?}");
 }
 
+/// The id by which the program knows a press again is its own: a call that it
+/// passes on goes without it, and one that comes with it all the same is
+/// answered as without.
+#[tokio::test]
+async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
+    let (mut w, _) = workshop().await;
+    let (tap, sent) = tapped(&w.socket);
+    let socket = std::mem::replace(&mut w.socket, tap);
+    let program = Program::start(&w).await;
+    w.socket = socket;
+    let bearer = format!("Bearer {SENDER_KEY}");
+    let with = [
+        ("authorization", bearer.as_str()),
+        ("x-industry-press", "made-up-id"),
+    ];
+    let post = ("POST", CHAT, "/api/acme-web/messages");
+    let text = r#"{"text":"hold #9"}"#;
+    sent.lock().unwrap().clear();
+    let got = at(program.addr, post, &with, text).await;
+    assert_eq!(got.status, 202, "{got:?}");
+    let bytes = sent.lock().unwrap().clone();
+    let went = String::from_utf8_lossy(&bytes).to_lowercase();
+    assert!(went.contains("post /v1/public/api/acme-web/messages "));
+    assert!(went.contains("authorization: "), "{went}");
+    assert!(!went.contains("x-industry-press"), "{went}");
+    assert!(!went.contains("made-up-id"), "{went}");
+    program.stop().await;
+    let ask = ("GET", FACTORY_SITE, "/host/bridge.json");
+    let named = passed(&w, ask, &with[1..], "").await;
+    assert_eq!(named, passed(&w, ask, &[], "").await);
+}
+
 /// A body that is as long as somebody holds its other end.
 pub(crate) struct Pieces(pub(crate) tokio::sync::mpsc::UnboundedReceiver<Bytes>);
 

@@ -958,8 +958,17 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     assert!(!chat.contains("data-open=\"withdraw\""), "{chat}");
 }
 
-/// `chat` with the question's answers and its note left out.
+/// `chat` with the question's answers and its note left out, and the id of
+/// the question that a reply names, which comes with them.
 fn without_answers(chat: &str) -> String {
+    let id = " data-question=\"";
+    let chat = &match chat.split_once(id) {
+        Some((before, after)) => {
+            let (_, after) = after.split_once('"').expect("the end of the id");
+            format!("{before}{id}\"{after}")
+        }
+        None => chat.to_owned(),
+    };
     let Some(at) = chat.find("<div class=\"tk-question\">") else {
         return chat.to_owned();
     };
@@ -1003,7 +1012,13 @@ async fn the_first_and_the_full_view_agree_on_state() {
             );
             assert_eq!(first, full, "#{n}: {part}");
         }
+        // Which question it is comes with its answers: the first view names none.
+        let named = |chat: &str| chat.matches(" data-question=\"").count();
+        let none = first_parts["chat"].matches(" data-question=\"\"").count();
+        assert_eq!(named(&first_parts["chat"]), none, "#{n}");
         if n == 423 {
+            assert_eq!(none, 1, "#{n}");
+            assert!(!full_parts["chat"].contains(" data-question=\"\""), "#{n}");
             assert!(!first_parts["chat"].contains("&quot;choice&quot;"), "#{n}");
             // Not asked is not a failed read.
             assert!(
@@ -1300,7 +1315,7 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
     let chat = workshop::chat(&mine);
-    let press = json!({"issue": 398, "choice": "update", "by": "jules"}).to_string();
+    let press = json!({"issue": 398, "choice": "update", "by": "jules", "question": 1}).to_string();
     let escaped = press.replace('"', "&quot;");
     assert!(chat.contains(&escaped), "{chat}");
     let (status, v) = s
@@ -1351,7 +1366,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
         ], "why": null})
     );
     let chat = workshop::chat(&v);
-    let press = json!({"issue": 398, "choice": "park", "by": "jules"})
+    let press = json!({"issue": 398, "choice": "park", "by": "jules", "question": 2})
         .to_string()
         .replace('"', "&quot;");
     assert!(chat.contains(&press), "{chat}");

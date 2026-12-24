@@ -40,7 +40,8 @@ pub use adapter_app_setup::{
     setup as adapter_app_setup, waiting_for_app_id,
 };
 pub use bootstrap::{
-    download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
+    download, init_command, install_steps as bootstrap_install_steps,
+    programs_of as bootstrap_programs, remote_preseed,
 };
 pub use check::{doctor, extra_milestones, fits, run as check_run, sizes, workshop_held};
 pub use front::{Pin, dir, install, install_from, parse, pinned, refused};

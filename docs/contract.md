@@ -4523,6 +4523,7 @@ address.
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `industry-workshop queue` asks on the socket where it is there | behaviour | The millwright's skill; a person who runs the command by hand on a workshop with the socket is refused unless they are the agent's user |
+| `industry-interface`, the Interface's program, is in the release and on the host; nothing starts it | host | None yet |
 | `[workshop] listen` is answered by the Interface's program where the workshop was handed both sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over neither; the setting's name and values stay as they are |
 | A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
 

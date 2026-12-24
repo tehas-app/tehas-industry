@@ -10,6 +10,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, QuestionOutcome};
 use http_body_util::{BodyExt, Full};
+use interface_inside::{Call, Inside, PersonHandle, PressError};
 use serde_json::{Value, json};
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Gate, Op, TicketsOp, World};
 use tehas_ports::{AccountKind, PersonKey, Site, Standing};
@@ -641,6 +642,121 @@ async fn a_press_is_done_whole_when_its_caller_goes_away() {
     tokio::time::timeout(SOON, done).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(r.targets(), 3);
+}
+
+/// `p` as the Interface's own client sends it for the person of `handle`.
+async fn by_the_client(i: &Inside, handle: &str, p: &Press) -> Result<Bytes, PressError> {
+    let mut call = Call::none().person(PersonHandle::new(handle));
+    if let Some(window) = p.window {
+        call = call.window(window);
+    }
+    let body = Bytes::from(p.text());
+    let made = async {
+        match p.n {
+            18 => i.press_milestone(FACTORY, body, &call).await,
+            20 => i.act_on_ticket(FACTORY, 9, body, &call).await,
+            21 => i.say(FACTORY, body, &call).await,
+            22 => i.press_wait(FACTORY, body, &call).await,
+            23 => i.move_queue(FACTORY, body, &call).await,
+            24 => i.take_control(FACTORY, &call).await,
+            n => panic!("no press {n}"),
+        }
+    };
+    tokio::time::timeout(SOON, made).await.unwrap()
+}
+
+/// The pinned client reads each of these answers as what it is: a press that
+/// was done, one that was refused with its sentence, one whose person is signed
+/// out, and one that never reached the workshop.
+#[tokio::test]
+async fn the_pinned_client_reads_what_a_press_was_answered() {
+    let r = rig().await;
+    let i = Inside::new(&r.w.socket);
+    let before = r.all();
+    for p in presses() {
+        let e = by_the_client(&i, "made-up", &p).await.unwrap_err();
+        assert!(matches!(e, PressError::SignedOut(_)), "{}: {e}", p.n);
+    }
+    for n in [21, 22, 23, 24] {
+        let got = by_the_client(&i, r.handle(READER), &press(n)).await;
+        let Err(PressError::Refused(a)) = got else {
+            panic!("{n}: {got:?}");
+        };
+        assert_eq!(a.status(), 403, "{n}");
+        assert_eq!(a.title(), Some(workshop::web::NOT_AN_OPERATOR), "{n}");
+        assert!(a.shown().is_some(), "{n}");
+    }
+    let mut p = press(23);
+    p.window = Some(OTHER);
+    let got = by_the_client(&i, r.handle(PERSON), &p).await;
+    let Err(PressError::Refused(a)) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(a.status(), 423);
+    let title = format!("{} has control of this chat.", a.holder().unwrap());
+    assert_eq!(a.title(), Some(title.as_str()));
+    let nobody = Inside::new(r.w.socket.with_file_name("no.sock"));
+    let e = by_the_client(&nobody, r.handle(PERSON), &press(18)).await;
+    assert!(matches!(e, Err(PressError::NotReached { .. })), "{e:?}");
+    assert_eq!(r.all(), before);
+    for p in presses() {
+        let got = by_the_client(&i, r.handle(PERSON), &p).await;
+        let v: Value = serde_json::from_slice(&got.unwrap()).unwrap();
+        assert!(v.is_object(), "{}: {v}", p.n);
+    }
+    let after = r.effects();
+    for (n, change) in rig().await.effects() {
+        assert_ne!(after[&n], change, "{n} did nothing");
+    }
+}
+
+/// The pinned client takes a press that surely did nothing for refused, and
+/// one that may have been done for not known, each with the workshop's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pinned_client_keeps_not_done_and_not_known_apart() {
+    let apply = Op::Tickets(TicketsOp::Apply);
+    let r = rig_on(false, |site| {
+        Arc::new(Faulty::new(site).on(apply, Fault::Timeout))
+    })
+    .await;
+    let i = Inside::new(&r.w.socket);
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    let got = by_the_client(&i, r.handle(PERSON), &hold).await;
+    let Err(PressError::Refused(a)) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(a.status(), 503);
+    assert!(a.title().is_some());
+    // The ticket is on top of the queue by now, and its note is not written.
+    let top = press(20).with(json!({"kind": "top"}));
+    let got = by_the_client(&i, r.handle(PERSON), &top).await;
+    let Err(PressError::NotKnown {
+        answer: Some(a), ..
+    }) = got
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(a.status(), 502);
+    assert!(a.title().is_some());
+
+    let gate = Opened(Gate::new());
+    let held = gate.0;
+    let set = Op::Tickets(TicketsOp::SetTarget);
+    let r = rig_on(false, |site| {
+        Arc::new(Faulty::new(site).on(set, Fault::Held(held)))
+    })
+    .await;
+    r.w.app.presses_wait(300);
+    let i = Inside::new(&r.w.socket);
+    let got = by_the_client(&i, r.handle(PERSON), &press(18)).await;
+    let Err(PressError::NotKnown {
+        answer: Some(a), ..
+    }) = got
+    else {
+        panic!("{got:?}");
+    };
+    assert_eq!(a.status(), 504);
+    assert!(a.title().unwrap().contains("not known"));
 }
 
 /// A press that takes longer than its call is kept for is not known, and is

@@ -23,6 +23,9 @@
 #                                               industry-workshop,
 #                                               industry-mcp,
 #                                               industry-millwright,
+#                                               industry-interface (the
+#                                               Interface's, built from the
+#                                               tag Cargo.toml pins),
 #                                               industry-fleet (the
 #                                               laptop's) and the
 #                                               workshop's
@@ -308,7 +311,7 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet -p interface
             bin=$target/$arch-unknown-linux-musl/release
             # The factory's tarball is x86_64's: the pin names one file, and
             # aarch64 hosts are built without the adapter files.
@@ -318,7 +321,7 @@ jobs:
             esac
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-fleet" "$tehas" "$front"
+              "$bin/industry-fleet" "$bin/industry-interface" "$tehas" "$front"
           done
           cp deploy/install "$DIST/install"
           # The published installer carries its own release: the tag is written
