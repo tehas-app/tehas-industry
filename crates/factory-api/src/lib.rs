@@ -1439,43 +1439,17 @@ struct PluginAnswer {
     plugins: Vec<serde_json::Value>,
 }
 
-/// One answer's adapter row, held to the kit's closed schema: every field
-/// `api/plugin.schema.json` requires of the plugin of kind `adapter` is
-/// here, and a field tehas adds must be added here too. Only the fields
-/// [`AdapterRow`] keeps are read: a row of another shape does not read.
+/// One answer's adapter row, the fields of it that [`AdapterRow`] keeps. What
+/// else the row holds is passed over: a later tehas may add a field, and the
+/// row says the same without it.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AdapterEntry {
-    #[serde(rename = "name")]
-    _name: String,
     kind: String,
-    #[serde(rename = "url")]
-    _url: Option<String>,
-    #[serde(default, rename = "annex")]
-    _annex: Option<String>,
     commit: Option<String>,
     tag: Option<String>,
     asset_sha256: Option<String>,
     component_sha256: Option<String>,
-    #[serde(rename = "grants")]
-    _grants: Vec<String>,
     state: AdapterState,
-    #[serde(rename = "refusal")]
-    _refusal: Option<String>,
-    #[serde(rename = "manifest_sha256")]
-    _manifest_sha256: Option<String>,
-    #[serde(rename = "package_sha256")]
-    _package_sha256: Option<String>,
-    #[serde(rename = "vetted_serial")]
-    _vetted_serial: Option<u64>,
-    #[serde(rename = "standing")]
-    _standing: String,
-    #[serde(rename = "standing_why")]
-    _standing_why: Option<String>,
-    #[serde(rename = "last_run")]
-    _last_run: Option<serde_json::Value>,
-    #[serde(rename = "tokens_today")]
-    _tokens_today: u64,
 }
 
 /// Whether `s` is exactly `n` lower hex characters: the shape tehas's own

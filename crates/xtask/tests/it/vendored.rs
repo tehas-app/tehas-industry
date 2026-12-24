@@ -44,6 +44,9 @@ fn the_vendored_folder_matches_its_manifest() {
         "console/adapter-api/src/lib.rs",
         "console/adapter-api/src/caller.rs",
         "console/adapter-api/src/words.rs",
+        "console/plugin-manifest/Cargo.toml",
+        "console/plugin-manifest/src/lib.rs",
+        "api/plugins-hosts",
     ] {
         assert!(manifest.files.contains_key(want), "{want}");
     }
@@ -221,6 +224,10 @@ fn the_step_takes_only_the_files_it_names() {
     assert!(!from_source("console/adapter-api/"));
     assert!(!from_source("console/adapter-api-x/src/lib.rs"));
     assert!(!from_source("console/adapter/src/host.rs"));
+    assert!(from_source("console/plugin-manifest/Cargo.toml"));
+    assert!(from_source("console/plugin-manifest/src/face.rs"));
+    assert!(!from_source("console/plugin-manifest/"));
+    assert!(!from_source("console/plugin-manifest-x/src/lib.rs"));
     assert!(!from_source("console/core/src/lib.rs"));
     assert!(from_source("console/ops/src/update/release.rs"));
     assert!(from_source("console/ops/src/update/mod.rs"));
@@ -787,6 +794,10 @@ fn a_commit_source_with_every_file_and_the_trusted_key_is_taken() {
         "console/adapter-api/src/caller.rs".into(),
         b"// caller".to_vec(),
     );
+    for file in ["Cargo.toml", "src/lib.rs"] {
+        let path = format!("console/plugin-manifest/{file}");
+        source.insert(path, b"the reader".to_vec());
+    }
     source.insert(
         "console/ops/src/update/release.rs".into(),
         b"//! release".to_vec(),
