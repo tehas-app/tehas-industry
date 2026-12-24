@@ -6802,6 +6802,11 @@ mod tests {
             assert_eq!(has_plugins_part(tag), has(parts, "plugins"), "{tag}");
             assert_eq!(takes_upstream(tag), has(options, "--upstream"), "{tag}");
             assert_eq!(takes_repo(tag), has(options, "--repo"), "{tag}");
+            assert_eq!(
+                super::at_or_past(tag, crate::plugin_pins::COMPONENT_MAX_SINCE),
+                has(options, "--component-max"),
+                "{tag}"
+            );
             rows += 1;
         }
         assert!(rows > 2, "the table holds the releases");

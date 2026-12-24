@@ -5,4 +5,4 @@
 
 ### Known issues
 
-- A factory whose `instance.env` sets `TEHAS_PLUGIN_COMPONENT_MAX` to another number than the default cannot be upgraded by industry past tehas v2.3.0-alpha.3: leave the line out (tehas-app/tehas-industry#3380).
+- A factory whose `instance.env` sets `TEHAS_PLUGIN_COMPONENT_MAX` to another number than 33554432 is refused at a create and an upgrade to tehas v2.3.0-alpha.3 or later, before anything of it is touched. Take the line out. If `bootstrap.sh plugins` was run on the machine with `--component-max`, run it there again first, with `--component-max 33554432` (tehas-app/tehas-industry#3380).
