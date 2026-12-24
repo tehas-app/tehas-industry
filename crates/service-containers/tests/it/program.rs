@@ -272,24 +272,6 @@ fn the_units_hand_each_socket_to_its_one_user() {
         "Sockets=industry-workshop-ui.socket industry-workshop-mill.socket",
     );
     let service = "industry-interface.service";
-    for line in [
-        "PartOf=industry-workshop.service",
-        "After=industry-workshop.service",
-        "User=interface",
-        "Group=interface",
-        "ExecStart=/usr/local/bin/industry-interface",
-        "Restart=always",
-        "RestartSec=30",
-        "RestartPreventExitStatus=78",
-        "NoNewPrivileges=yes",
-        "CapabilityBoundingSet=",
-        "ProtectSystem=strict",
-        "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
-         -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
-         -/var/lib/industry-workshop-relay",
-    ] {
-        has(&units, service, line);
-    }
     // The image's generator undoes these, so the drop-in says them again.
     let again = "industry-interface.service.d/zzzz-interface.conf";
     let (_, again) = units.iter().find(|(n, _)| n == again).unwrap();
@@ -311,6 +293,87 @@ fn the_units_hand_each_socket_to_its_one_user() {
             "{name}"
         );
     }
+}
+
+/// The lines of a unit file that systemd goes by, in their order. Plain text
+/// alone: systemd ends a line at a carriage return too, and `lines` does not.
+fn unit_lines(text: &str) -> Vec<&str> {
+    let plain = |c: char| c == '\n' || (' '..='~').contains(&c);
+    assert!(text.chars().all(plain), "not plain text: {text:?}");
+    let lines = text.lines().map(str::trim);
+    lines
+        .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
+        .collect()
+}
+
+/// The program's unit and its drop-in, whole: a line more could hand it a file
+/// of secrets, a group or a folder that the workshop keeps from it, and a
+/// line that stands twice could undo the first. Each change is made here too.
+#[test]
+fn the_programs_unit_has_these_lines_and_no_other() {
+    let units = program_units();
+    let names: Vec<&str> = units.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "industry-workshop-ui.socket",
+            "industry-workshop-mill.socket",
+            "industry-interface.service",
+            "industry-interface.service.d/zzzz-interface.conf",
+            "industry-workshop.service.d/interface.conf",
+        ]
+    );
+    assert_eq!(
+        unit_lines(&units[2].1),
+        [
+            "[Unit]",
+            "Description=industry-interface: the pages people meet",
+            "PartOf=industry-workshop.service",
+            "After=industry-workshop.service",
+            "[Service]",
+            "User=interface",
+            "Group=interface",
+            "ExecStart=/usr/local/bin/industry-interface",
+            "Restart=always",
+            "RestartSec=30",
+            "RestartPreventExitStatus=78",
+            "UMask=0077",
+            "LimitCORE=0",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
+             -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
+             -/var/lib/industry-workshop-relay",
+            "PrivateTmp=yes",
+            "PrivateDevices=yes",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+            "AmbientCapabilities=",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectKernelLogs=yes",
+            "ProtectControlGroups=yes",
+            "ProtectClock=yes",
+            "ProtectHostname=yes",
+            "ProtectProc=invisible",
+            "RestrictNamespaces=yes",
+            "RestrictRealtime=yes",
+            "RestrictSUIDSGID=yes",
+            "LockPersonality=yes",
+            "SystemCallArchitectures=native",
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        ]
+    );
+    assert_eq!(
+        unit_lines(&units[3].1),
+        [
+            "[Service]",
+            "NoNewPrivileges=yes",
+            "ProtectProc=invisible",
+            "ProtectKernelTunables=yes",
+            "ProtectControlGroups=yes",
+        ]
+    );
 }
 
 /// A folder of stand-ins for commands, each a shell script, and the PATH
