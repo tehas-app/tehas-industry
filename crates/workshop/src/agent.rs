@@ -25,7 +25,9 @@
 //! Before all of it, it reads its own process's fence, as the unit's
 //! `NoNewPrivileges=` and its user give it, from `/proc/self/status`
 //! (DS2 3.5): no privilege to be gained by an exec, and no capability held.
-//! A unit's text proves nothing, and an image's drop-in may undo the line.
+//! It also tries to make a user namespace, in which a program of the session
+//! would hold every capability, and which `RestrictNamespaces=` refuses.
+//! A unit's text proves nothing, and an image's drop-in may undo the lines.
 //! Where a fence is missing it starts nothing: it says which and ends with
 //! 78.
 //!
@@ -210,11 +212,30 @@ fn fenced() -> Result<(), String> {
     }
 }
 
+/// Ok when this process is refused a user namespace. It tries to make one, as
+/// no file tells what a filter of system calls refuses. Where that works this
+/// process is in the new one, so the caller is to end and start nothing. Any
+/// other answer than the filter's EPERM leaves the fence unproved. To be asked
+/// before the runtime: a process with threads can make no user namespace.
+fn makes_no_namespace() -> Result<(), String> {
+    use nix::sched::{CloneFlags, unshare};
+    let found = match unshare(CloneFlags::CLONE_NEWUSER) {
+        Err(nix::errno::Errno::EPERM) => return Ok(()),
+        Ok(()) => "one was made".to_owned(),
+        Err(e) => format!("trying it: {e}"),
+    };
+    Err(format!(
+        "this process may be able to make a user namespace ({found}), so RestrictNamespaces= of \
+         industry-agent@.service does not hold, and pi is not started: sudo incus exec workshop \
+         -- systemctl cat industry-agent@.service shows each file that sets it, and the last counts"
+    ))
+}
+
 /// `industry-workshop agent`, the code it ends with: pi's own when pi ran,
 /// 78 when this process is not fenced, 64 when the line does not read, 1
 /// when pi could not be started.
 pub fn command(a: Args) -> u8 {
-    if let Err(why) = fenced() {
+    if let Err(why) = fenced().and_then(|()| makes_no_namespace()) {
         eprintln!("industry-workshop: agent: {why}");
         return 78;
     }

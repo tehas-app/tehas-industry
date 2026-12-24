@@ -2531,8 +2531,16 @@ container gets a new industry release or a changed secret:
   session is given, and its own `models.json`. `industry-agent.socket`, which
   only the workshop's user may open, starts `industry-agent@.service` for
   each session the workshop asks for, as `workshop-agent`, with
-  `NoNewPrivileges=yes` and `ProtectProc=invisible` said again in its
-  drop-in `zzzz-agent.conf`. A session reaches the projects through the
+  `NoNewPrivileges=yes`, `ProtectProc=invisible` and
+  `RestrictNamespaces=yes` said again in its drop-in `zzzz-agent.conf`. The
+  agent tries to make a user namespace before it starts pi, and where it can
+  it starts none and says so in the journal. `sudo incus exec workshop --
+  systemctl cat industry-agent@.service` then shows each file that sets the
+  line, and the last counts. While `sudo industry workshop create` says
+  "already applied", it leaves a unit or a drop-in changed by hand as it is.
+  To have both written again, remove `/var/lib/industry-workshop.applied` in
+  the container and run it once more; it restarts the workshop, and a drop-in
+  of another name stays. A session reaches the projects through the
   `agent.sock` of each project's adapter host, at the scope `agent` for
   writes and `read` for reads, and opens none of the workshop's sockets.
   Its unit hides `/home/millwright` (`ProtectHome=tmpfs`) and shows of it
