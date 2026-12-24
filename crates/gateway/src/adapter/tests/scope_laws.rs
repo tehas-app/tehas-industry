@@ -489,7 +489,7 @@ async fn the_two_words_open_no_road_that_session_does_not() {
                 "a query of its own",
                 stored("acme/web", word, "query Repository { viewer { login } }"),
                 403,
-                "board",
+                "unknown-query",
             ),
             (
                 "a query on another project",

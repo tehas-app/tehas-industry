@@ -68,6 +68,7 @@ fn idle() -> Reach {
         key_missing: None,
         entry_origins: None,
         operations: None,
+        released: None,
     }
 }
 
@@ -128,6 +129,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -495,6 +497,7 @@ async fn early_data_is_never_taken() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     }
@@ -550,6 +553,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -1124,6 +1128,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     }
@@ -1510,6 +1515,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -3072,6 +3078,7 @@ async fn a_token_ask_on_a_keyless_start_is_refused_naming_the_missing_key() {
         key_missing: setup.key_missing,
         entry_origins: None,
         operations: None,
+        released: None,
     };
     let core = Request::builder()
         .method("POST")
@@ -3413,6 +3420,7 @@ async fn a_made_pin_is_bound_as_its_factory_and_never_as_a_row() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -3451,6 +3459,7 @@ fn a_pin_in_two_places_is_refused_at_start() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };

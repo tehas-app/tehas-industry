@@ -77,6 +77,7 @@
 //! row's repository, signed by the App, and the App's bot account, asked
 //! without a credential, say what the App is and how far it reaches, and
 //! a suspension answers not-installed with its cause on the record line.
+//! The answer names the release whose stored queries the board knows too.
 //! The `open` class and the fetch route await the
 //! entry reader and the credential host, and are answered `503` and
 //! `not-served` too; their grammar is the gate's.
@@ -143,7 +144,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use port_site::entry::Origin;
+use port_site::entry::{Origin, Released};
 use serde::Serialize;
 use tehas_ports::{Asked, Class as ReachClass, Exact, Fit as ReachFit, Reach as ReachTable};
 use tokio::io::AsyncWriteExt;
@@ -228,6 +229,9 @@ pub(crate) struct Setup {
     /// The reader brings them with the table; a listener without them
     /// serves the persisted document to no one.
     operations: Option<Arc<BTreeMap<String, String>>>,
+    /// The release those queries are of and the checksum of its list, which
+    /// the App answer names. None names neither.
+    released: Option<Arc<Released>>,
     /// The settings repository, `owner/name`: its rows may mint the files
     /// reads. None where its checkout names none.
     settings_repo: Option<String>,
@@ -292,6 +296,8 @@ impl Setup {
     ) -> Result<Setup, String> {
         let vetted = port_site::entry::adapter(list, pin, world)
             .map_err(|why| format!("the adapter listener cannot plan without its entry: {why}"))?;
+        let released = port_site::entry::released(pin)
+            .map_err(|why| format!("the adapter listener cannot plan without its pin: {why}"))?;
         let entry_origins = origin_hosts(&vetted.origins);
         let g = settings.gateway.as_ref();
         let (name, port, address) = listener_of(settings);
@@ -354,6 +360,7 @@ impl Setup {
             table: Some(Arc::new(vetted.reach)),
             entry_origins: Some(Arc::new(entry_origins)),
             operations: Some(Arc::new(vetted.operations)),
+            released: Some(Arc::new(released)),
             settings_repo: None,
             settings_at: None,
         })
@@ -399,6 +406,7 @@ impl Setup {
             table: self.table,
             entry_origins: self.entry_origins,
             operations: self.operations,
+            released: self.released,
         })
     }
 }
@@ -479,6 +487,7 @@ pub(crate) struct Ready {
     table: Option<Arc<ReachTable>>,
     entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
+    released: Option<Arc<Released>>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -532,6 +541,7 @@ async fn serve_with(
             key_missing: ready.key_missing,
             entry_origins: ready.entry_origins.clone(),
             operations: ready.operations.clone(),
+            released: ready.released.clone(),
         };
         tokio::spawn(
             async move { connection(acceptor, &live, &limits, door, queue, reach, tcp).await },
@@ -550,6 +560,7 @@ struct Reach {
     key_missing: Option<Failure>,
     entry_origins: Option<Arc<BTreeMap<String, Origin>>>,
     operations: Option<Arc<BTreeMap<String, String>>>,
+    released: Option<Arc<Released>>,
 }
 
 /// The listener's caps on open connections (#2487): the door, and the two
@@ -965,7 +976,7 @@ async fn handle(
                     if facts.suspended {
                         held.cause(mint::SUSPENDED);
                     }
-                    app_answer(&facts, &bound.repo).map(boxed_body)
+                    app_answer(&facts, &bound.repo, reach.released.as_deref()).map(boxed_body)
                 }
                 Err(refused) => {
                     held.supplier_request_id(refused.supplier_request_id);
@@ -1066,16 +1077,21 @@ const INSTALLED: &str = "installed";
 /// of the App: a state, never a refusal.
 const NOT_INSTALLED: &str = "not-installed";
 
-/// The answer of `GET /v2/app`: exactly four keys, in this order, built
-/// field by field from the three look ups and never GitHub's answer passed
-/// through: `repository` the row's own and nothing else, `account` the
-/// App's own id and bot login, `grants` every permission the
-/// installation holds at the level GitHub wrote it (an unknown level
-/// dropped its permission alone in the reading), and `state` one of
-/// [`INSTALLED`] and [`NOT_INSTALLED`]. No key, no token and no other repository's name
-/// stands in it. As JSON, never to be kept by a cache, with GitHub's
-/// request id of the installation's look up.
-fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
+/// The answer of `GET /v2/app`: exactly five keys, in this order, built field
+/// by field from the three look ups and never GitHub's answer passed through:
+/// `repository` the row's own and nothing else, `account` the App's own id and
+/// bot login, `grants` every permission the installation holds at the level
+/// GitHub wrote it (an unknown level dropped its permission alone in the
+/// reading), and `state` one of [`INSTALLED`] and [`NOT_INSTALLED`], and
+/// `adapter` the release whose stored queries the listener serves and the
+/// sha256 of its list, left out where the listener holds neither. No key, no
+/// token and no other repository's name stands in it. As JSON, never to be
+/// kept by a cache, with GitHub's request id of the installation's look up.
+fn app_answer(
+    facts: &mint::Facts,
+    repo: &str,
+    released: Option<&Released>,
+) -> Response<Full<Bytes>> {
     let mut account = serde_json::Map::new();
     account.insert("id".to_owned(), serde_json::json!(facts.account_id));
     account.insert("login".to_owned(), serde_json::json!(facts.account_login));
@@ -1092,6 +1108,15 @@ fn app_answer(facts: &mint::Facts, repo: &str) -> Response<Full<Bytes>> {
         NOT_INSTALLED
     };
     body.insert("state".to_owned(), serde_json::json!(state));
+    if let Some(released) = released {
+        let mut adapter = serde_json::Map::new();
+        adapter.insert("release".to_owned(), serde_json::json!(released.release));
+        adapter.insert(
+            "operations".to_owned(),
+            serde_json::json!(released.operations),
+        );
+        body.insert("adapter".to_owned(), serde_json::Value::Object(adapter));
+    }
     let body = serde_json::Value::Object(body);
     json_answer(body.to_string(), facts.supplier_request_id.as_deref())
 }

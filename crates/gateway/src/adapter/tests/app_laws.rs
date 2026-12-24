@@ -3,13 +3,14 @@
 //! learn what its App is and how far it reaches, and both sides test against
 //! one sample: the repository of the row, the App's own account, the four
 //! grants at their levels, and the state word. The answer is whole JSON with
-//! four keys and no secret; the refusals stand apart as kinds to the last
+//! the sample's keys, the release beside them, and no secret; the refusals stand apart as kinds to the last
 //! byte, and what cannot be told fails closed.
 
 use std::collections::BTreeMap;
 
 use crate::adapter::app::installation_path;
 use settings::view::LISTENER_NAME;
+use sha2::{Digest, Sha256};
 
 use super::mint_laws::*;
 use super::*;
@@ -44,7 +45,8 @@ pub(super) fn app_ask(id: &str, deadline: &str) -> String {
     )
 }
 
-/// The answer read back as the contract draws it: four keys and no other,
+/// The answer read back as the contract draws it: four keys, the release
+/// where the listener holds one, and no other,
 /// the levels as words.
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +55,15 @@ struct Read {
     account: Account,
     grants: BTreeMap<String, String>,
     state: String,
+    adapter: Option<Named>,
+}
+
+/// The release whose stored queries are served, and its list's sha256.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    release: String,
+    operations: String,
 }
 
 /// The App's own account: both parts stand, or it is no answer.
@@ -83,6 +94,7 @@ fn sample_read(repo: &str) -> Read {
             .map(|(n, l)| (n.to_string(), l.to_string()))
             .collect(),
         state: "installed".to_owned(),
+        adapter: None,
     }
 }
 
@@ -149,6 +161,84 @@ async fn the_answer_holds_no_key_no_token_and_no_name_of_another_project() {
         assert!(!body_of(&got).contains(other), "the answer names {other}");
     }
     key_went_nowhere(&sup, &run);
+}
+
+/// The answer of the listener as the product plans it names the release its
+/// stored queries are of and the sha256 of that release's list: the bytes of
+/// the list itself give the same sum, and the names and hashes in it are the
+/// ones the listener serves by, so the sum is of no other list. A factory
+/// whose installation is gone is told them too.
+#[tokio::test]
+async fn the_app_answer_names_the_release_and_the_checksum_of_its_list() {
+    let list = std::fs::read(fixture("board-operations.json")).expect("the released list");
+    let sum: String = Sha256::digest(&list)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let held: serde_json::Value = serde_json::from_slice(&list).expect("the list reads");
+    let named: BTreeMap<String, String> = held["operations"]
+        .as_array()
+        .expect("its operations")
+        .iter()
+        .map(|op| {
+            let word = |key: &str| op[key].as_str().expect("a word").to_owned();
+            (word("name"), word("sha256"))
+        })
+        .collect();
+    assert_eq!(named, shipped_operations(), "the list is the one served");
+    let tag = port_site::entry::SHIPPED_PIN
+        .lines()
+        .find_map(|line| line.strip_prefix("tag "))
+        .expect("the pin's tag");
+    for goes in [Goes::Sample, Goes::Missing] {
+        let (_sup, run) = shipped_over(goes).await;
+        let got = send_a(&run, &app_ask("req-a", FAR)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+        keys_written_in_order(
+            body_of(&got),
+            &["repository", "account", "grants", "state", "adapter"],
+        );
+        assert_eq!(
+            read(&got).adapter,
+            Some(Named {
+                release: tag.to_owned(),
+                operations: sum.clone(),
+            }),
+        );
+        holds_no_secret("the answer", body_of(&got), true);
+    }
+}
+
+/// The adapter host's own reader takes the answer with the release in it as
+/// it takes the sample of the ports, which has none: the same facts, member
+/// for member.
+#[tokio::test]
+async fn the_hosts_reader_takes_the_answer_that_names_a_release() {
+    use tehas_ports::{APP_ANSWER, read_app};
+    let (_sup, run) = shipped_over(Goes::Sample).await;
+    let got = send_a(&run, &app_ask("req-a", FAR)).await;
+    assert!(read(&got).adapter.is_some(), "{got}");
+    let whole = read_app(body_of(&got).as_bytes(), "acme/web").expect("the host reads it");
+    let sample = read_app(APP_ANSWER.as_bytes(), "acme/web").expect("the sample");
+    assert_eq!(whole, sample);
+}
+
+/// No refusal names the release, and a certificate the listener does not
+/// know hears nothing at all: the release is told in the App answer alone.
+#[tokio::test]
+async fn the_release_is_told_in_no_refusal() {
+    let tag = port_site::entry::released(port_site::entry::SHIPPED_PIN)
+        .expect("the pin")
+        .release;
+    let (_sup, run) = shipped_over(Goes::AppStatus(401)).await;
+    let refused = send_a(&run, &app_ask("req-a", FAR)).await;
+    assert_eq!(status_of(&refused), 502, "{refused}");
+    assert!(!refused.contains(&tag), "{refused}");
+    let body = board_laws::board_body("NoSuchQuery", "query NoSuchQuery { viewer }", "{}");
+    let ask = board_laws::board_post(&board_laws::persisted_target(), &body);
+    let refused = send_a(&run, &ask).await;
+    assert_eq!(status_of(&refused), 403, "{refused}");
+    assert!(!refused.contains(&tag), "{refused}");
 }
 
 /// Not installed is a `200` with the state word, never a refusal: the
@@ -366,6 +456,7 @@ async fn a_row_that_holds_no_project_is_refused_before_anything_is_asked() {
         table: None,
         entry_origins: None,
         operations: None,
+        released: None,
         settings_repo: None,
         settings_at: None,
     };
@@ -453,14 +544,15 @@ async fn without_an_app_the_app_question_is_not_served() {
 
 /// End to end on the shipped plan: the question crosses the listener's
 /// own road, both look ups go under the call's request id, and the caller
-/// stands with the whole sample in hand.
+/// stands with the whole sample in hand, and the release beside it.
 #[tokio::test]
 async fn the_app_question_walks_the_shipped_listener_to_the_whole_answer() {
-    let sup = fake("supplier", github(Goes::Sample)).await;
-    let run = start_shipped(sup.addr).await;
+    let (sup, run) = shipped_over(Goes::Sample).await;
     let got = send_a(&run, &app_ask("req-e", FAR)).await;
     assert_eq!(status_of(&got), 200, "{got}");
-    assert_eq!(body_of(&got), SAMPLE);
+    let mut answer = read(&got);
+    assert!(answer.adapter.take().is_some(), "{got}");
+    assert_eq!(answer, sample_read("acme/web"));
     let (seen, _) = lines(&run.records, 1).await.remove(0);
     assert_eq!((seen.class.as_deref(), seen.status), (Some("app"), 200));
     assert_eq!(seen.request_id.as_deref(), Some("req-e"));

@@ -22,6 +22,8 @@ const COMPONENT_IN_PACKAGE: &str = "dist/wasm/adapter.wasm";
 /// The component's path inside the pinned release's tarball, as `pack`
 /// writes it beside the adapter host.
 const COMPONENT_IN_RELEASE: &str = "libexec/adapter/adapter.wasm";
+/// The path of the list of stored queries inside the same tarball.
+const OPERATIONS_IN_RELEASE: &str = "libexec/adapter/dist/operations.json";
 /// Longest label, as the entry schema holds it.
 const LABEL_MAX: usize = 24;
 /// What no label holds: the characters of markup.
@@ -298,10 +300,59 @@ fn world_name(world: &str) -> Result<String, String> {
     Ok(body.to_owned())
 }
 
+/// The release of the adapter and its list of stored queries, as a reader of
+/// another release compares them: the pin's tag, and the sha256 of the bytes
+/// of `dist/operations.json` in that release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Released {
+    /// The release's tag, `v` first.
+    pub release: String,
+    /// The sha256 of the release's list, 64 lower case hex digits.
+    pub operations: String,
+}
+
+/// The [`Released`] of `pin`, the tag as the pull of the adapter wrote it,
+/// which takes a release's tag alone. A pin without its tag line, with two, or
+/// without its list's line is refused.
+pub fn released(pin: &str) -> Result<Released, String> {
+    let read = read_pin(pin)?;
+    let release = read
+        .tag
+        .ok_or_else(|| "the pin names no tag".to_owned())?
+        .to_owned();
+    Ok(Released {
+        release,
+        operations: read.file(OPERATIONS_IN_RELEASE)?,
+    })
+}
+
+/// A pin as its lines write it: the tag, and the hash of each file by its
+/// path in the release.
+struct Pin<'a> {
+    tag: Option<&'a str>,
+    files: BTreeMap<&'a str, &'a str>,
+}
+
+impl Pin<'_> {
+    /// The hash the pin's `file` line holds for `path`.
+    fn file(&self, path: &str) -> Result<String, String> {
+        self.files
+            .get(path)
+            .map(|hash| (*hash).to_owned())
+            .ok_or_else(|| format!("the pin holds no {path} line"))
+    }
+}
+
 /// The pinned component's hash: the pin's `file` line for
-/// [`COMPONENT_IN_RELEASE`], every hash on the way a SHA-256 of lower
-/// case hex. A pin that does not read is refused, not repaired.
+/// [`COMPONENT_IN_RELEASE`].
 fn pin_component(pin: &str) -> Result<String, String> {
+    read_pin(pin)?.file(COMPONENT_IN_RELEASE)
+}
+
+/// `pin` read whole, every hash on the way a SHA-256 of lower case hex. A
+/// pin that does not read is refused, not repaired.
+fn read_pin(pin: &str) -> Result<Pin<'_>, String> {
+    let mut tag = None;
     let mut files = BTreeMap::new();
     for line in pin.lines() {
         let line = line.trim();
@@ -313,7 +364,12 @@ fn pin_component(pin: &str) -> Result<String, String> {
             return Err(format!("the pin writes no value: {line}"));
         };
         match key {
-            "tag" | "shapes" => {}
+            "tag" => {
+                if tag.replace(value).is_some() {
+                    return Err("the pin writes its tag twice".to_owned());
+                }
+            }
+            "shapes" => {}
             "release" => {
                 if parts.next().is_none() {
                     return Err("the pin's release line names no tarball".to_owned());
@@ -332,10 +388,7 @@ fn pin_component(pin: &str) -> Result<String, String> {
             other => return Err(format!("the pin writes what it does not know: {other}")),
         }
     }
-    files
-        .get(COMPONENT_IN_RELEASE)
-        .map(|hash| (*hash).to_owned())
-        .ok_or_else(|| format!("the pin holds no {COMPONENT_IN_RELEASE} line"))
+    Ok(Pin { tag, files })
 }
 
 /// `hash` as the entry or its pin writes one: 64 lower case hex digits,
@@ -437,7 +490,7 @@ mod tests {
 
     use super::{
         DefaultList, GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files,
-        item_of_page, label, project_of_remote, web_host,
+        item_of_page, label, project_of_remote, released, web_host,
     };
 
     /// The world a fixture list speaks, as its vendored WIT would.
@@ -939,6 +992,45 @@ mod tests {
     fn the_shipped_label_is_the_entrys() {
         let read = adapter(SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD).expect("the shipped entry");
         assert_eq!(label(), read.label);
+    }
+
+    /// The release and the list's checksum are the pin's own two lines.
+    #[test]
+    fn the_shipped_pin_names_its_release_and_its_list() {
+        let read = released(SHIPPED_PIN).expect("the shipped pin");
+        let line = |key: &str, end: &str| {
+            let found = SHIPPED_PIN
+                .lines()
+                .find(|l| l.starts_with(key) && l.ends_with(end))
+                .expect("the pin's line");
+            found.split(' ').nth(1).expect("its value").to_owned()
+        };
+        assert_eq!(read.release, line("tag ", ""));
+        assert_eq!(read.operations, line("file ", "/dist/operations.json"));
+    }
+
+    /// A pin that leaves one of the two out, or writes a second tag, names
+    /// nothing.
+    #[test]
+    fn a_pin_that_does_not_name_its_release_is_refused() {
+        let tag = SHIPPED_PIN
+            .lines()
+            .find(|l| l.starts_with("tag "))
+            .expect("the tag line");
+        let list = SHIPPED_PIN
+            .lines()
+            .find(|l| l.ends_with("/dist/operations.json"))
+            .expect("the list's line");
+        for (what, pin) in [
+            ("no tag", SHIPPED_PIN.replace(tag, "")),
+            (
+                "two tags",
+                SHIPPED_PIN.replace(tag, "tag v1.0.0\ntag v1.0.0"),
+            ),
+            ("no list", SHIPPED_PIN.replace(list, "")),
+        ] {
+            assert!(released(&pin).is_err(), "{what} was taken");
+        }
     }
 
     /// The three queries the released host composes ride the entry by

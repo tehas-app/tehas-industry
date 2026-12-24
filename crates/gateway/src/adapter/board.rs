@@ -6,10 +6,12 @@
 //! whole on the shared reader of [`super::forward`], under the same
 //! bound as every other request's; what the board judges stands is
 //! forwarded byte for byte as it was read, with the factory's minted
-//! token; what does not is refused with `403` and the fixed word
-//! `board`, whose reason holds no value of the request. Nothing of a
-//! body is ever written to a record or a log: the bytes are read to be
-//! judged, never to be kept.
+//! token; what does not is refused with `403` and one of two fixed words,
+//! neither of whose reasons holds a value of the request: `unknown-query`
+//! for a query that is not of this release's list and whose variables name
+//! no other project, so that a factory of a newer release can say what to
+//! update, and `board` for variables that name another project and for
+//! another form. Nothing of a body is ever written to a record or a log: the bytes are read to be judged, never to be kept.
 
 use hyper::header::CONTENT_TYPE;
 use hyper::{HeaderMap, Method, StatusCode};
@@ -29,6 +31,19 @@ pub(crate) const REFUSED: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     BOARD,
     "the body is not one released query of the entry on the factory's own project",
+);
+
+/// The word for a query the list of this release does not hold, beside the
+/// `403`.
+pub(crate) const UNKNOWN_QUERY: &str = "unknown-query";
+
+/// The refusal of a query whose form stands, whose variables name no other
+/// project, and whose name or text the entry does not know: fixed words
+/// again. The text itself is not judged for the project it names.
+pub(crate) const UNKNOWN: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    UNKNOWN_QUERY,
+    "the query is not of the release of the adapter industry has: industry is updated first, then the factories behind it",
 );
 
 /// Whether a request is the board's own: a `POST` to the path the entry
@@ -67,13 +82,15 @@ pub(crate) fn speaks_json(headers: &HeaderMap) -> bool {
     pinned && forward::identity_body(headers)
 }
 
-/// The read and judged body of one board request, or the one refusal:
+/// The read and judged body of one board request, or its refusal:
 /// the address takes no query; the body is one JSON object with `query`,
 /// `operationName` and `variables` each there exactly once and nothing
-/// beside; `operationName` is a name of the entry and the sha256 of the
-/// text is the entry's for it; `query` is the first word of the text;
-/// and every variable holds the factory's own project alone, a search
-/// held to it by the reach's own rule. The body read whole by
+/// beside; `query` is the first word of the text; every variable holds
+/// the factory's own project alone, a search held to it by the reach's
+/// own rule; and last, `operationName` is a name of the entry and the
+/// sha256 of the text is the entry's for it. Only that last one is
+/// answered [`UNKNOWN`]: the word is said where the variables name no other
+/// project, and tells nothing of one the text itself names. The body read whole by
 /// `tehas_ports::json` keeps numbers, bools, nulls and doubled keys as
 /// the host made them: a paged query's first cursor is a null, and it
 /// stands. On the green path the bytes go out exactly as they came.
@@ -116,28 +133,31 @@ pub(crate) fn read(
     let (Some(text), Some(operation), Some(entries)) = (text, operation, variables) else {
         return Err(REFUSED);
     };
-    // The name the entry knows, and its text byte for byte: no other
-    // pairing of name and text stands.
-    let Some(want) = operations.get(operation) else {
-        return Err(REFUSED);
-    };
-    let digest = Sha256::digest(text.as_bytes());
-    let mut given = String::with_capacity(64);
-    for byte in digest {
-        given.push_str(&format!("{byte:02x}"));
-    }
-    if given != *want {
-        return Err(REFUSED);
-    }
     // The first word of the text says what the text is: a released
     // operation is a query, and no name makes a mutation one.
     if !starts_query(text) {
         return Err(REFUSED);
     }
     // The variables hold the own project, by the reach's own rule; the
-    // shape of them was read whole above, which merged nothing.
-    let searching = search.searched(text).ok_or(REFUSED)?;
-    if !holds_own(entries, true, owner, name, repo, &searching, search) {
+    // shape of them was read whole above, which merged nothing. A text
+    // whose searches the rule can not read has none to hold here, and is
+    // sent nowhere below.
+    let searched = search.searched(text);
+    let searching = searched.as_deref().unwrap_or_default();
+    if !holds_own(entries, true, owner, name, repo, searching, search) {
+        return Err(REFUSED);
+    }
+    // The name the entry knows, and its text byte for byte: no other
+    // pairing of name and text stands.
+    let digest = Sha256::digest(text.as_bytes());
+    let mut given = String::with_capacity(64);
+    for byte in digest {
+        given.push_str(&format!("{byte:02x}"));
+    }
+    if operations.get(operation) != Some(&given) {
+        return Err(UNKNOWN);
+    }
+    if searched.is_none() {
         return Err(REFUSED);
     }
     Ok(())
