@@ -37,6 +37,7 @@ pub enum Call {
     SetNic(Target, Nic),
     StopHard(Target),
     Unplug(Target),
+    PlugIn(Target),
     Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
@@ -78,7 +79,7 @@ impl Call {
             Call::Limits(_) => Op::Size,
             Call::Resize(..) => Op::Resize,
             Call::Nic(_) => Op::Nic,
-            Call::SetNic(..) | Call::Unplug(_) => Op::SetNic,
+            Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -850,6 +851,19 @@ impl Machines for FakeMachines {
             self.there(t, |m| {
                 m.nic = Some(Nic::default());
                 Ok(!std::mem::replace(&mut m.unplugged, true))
+            })
+        })
+    }
+
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        self.apply(|| -> Got<bool> {
+            self.call(Call::PlugIn(t.clone()))?;
+            self.there(t, |m| {
+                let was = std::mem::take(&mut m.unplugged);
+                if was {
+                    m.nic = None;
+                }
+                Ok(was)
             })
         })
     }

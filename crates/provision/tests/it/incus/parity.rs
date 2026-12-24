@@ -1578,6 +1578,20 @@ fn a_card_is_taken_out_once() {
     assert_eq!(words(&done), [kind]);
 }
 
+/// The card comes back as the profile has it, and only where it was out.
+#[test]
+fn a_card_that_was_taken_out_is_put_back() {
+    let sample = Target::of("sample").unwrap();
+    let kind = "incus config device get sample eth0 type";
+    let remove = "incus config device remove sample eth0";
+    let out = Rec::answering(&[(kind, 0, "none\n"), (remove, 0, "")]);
+    assert_eq!(over_runner(&out).plug_in(&sample), Ok(true));
+    assert_eq!(words(&out), [kind, remove]);
+    let own = Rec::answering(&[(kind, 0, "nic\n")]);
+    assert_eq!(over_runner(&own).plug_in(&sample), Ok(false));
+    assert_eq!(words(&own), [kind]);
+}
+
 /// A machine that is to stop in any case is asked first, and then forced.
 #[test]
 fn a_machine_that_does_not_shut_down_is_stopped_by_force() {

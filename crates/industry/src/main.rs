@@ -1665,9 +1665,9 @@ fn annex_apply<R: provision::create::Runner>(
         list_refused.iter().for_each(|p| log(p));
         return ExitCode::from(EX_CONFIG);
     }
-    // Those the settings no longer have come first, as one that is applied
-    // below may have the slot of one. A load that refuses is said by the
-    // recipe's own load.
+    // Those the settings no longer have, or have at another slot, come first,
+    // as one that is applied below may have the old slot of one. A load that
+    // refuses is said by the recipe's own load.
     if let Ok(loaded) = provision::layout::load_settings(&l, repo)
         && let Err(e) = service_containers::annex_gone(runner, &l, &loaded, &mut |line| log(line))
     {

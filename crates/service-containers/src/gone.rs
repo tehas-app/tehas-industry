@@ -1,25 +1,26 @@
-//! An annex that the settings no longer run on this host: its entry is taken
-//! out, or its release with its slot. Its container goes first and its guard
+//! An annex that the settings no longer run on this host, or no longer at the
+//! address it has: its entry is taken out, or its release with its slot, or
+//! its slot is another. Its container goes first and its guard
 //! at the proxy last, so [`stop`] is asked where the names are written, before
 //! they are (#3224).
 //!
 //! The settings no longer name such an annex, so a record does: written
 //! before its container is launched, and taken away when the container is
-//! stopped, its network card is out and the guard is gone. A run that is cut off finds it again. The
-//! records are read first, and the host is asked only when one names an annex
-//! that is not to run, or when they can't be read.
+//! stopped, its network card is out and the guard is gone. A run that is cut
+//! off finds it again. The records are read first, and the host is asked which
+//! containers it has only when one names an annex that is not to run, or when
+//! they can't be read. Where the container of each annex that does run is, the
+//! host is asked each time.
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use provision::create::Runner;
 use provision::layout::{Layout, Loaded};
-use provision::{Fault, MachineState, Machines, Presence, Target};
+use provision::{Fault, MachineState, Machines, Presence, Service, Target};
 
-use settings::Settings;
-use settings::view::annex::registered;
-
-use crate::names;
+use crate::names::{self, Annex};
+use crate::whose::not_its_own;
 use crate::workshop::Stop;
 
 /// Records, before it is done, that the container of the annex `name` is
@@ -103,18 +104,65 @@ impl Stopped {
     }
 }
 
-/// Stops the container of each annex that is not one of `kept`, and takes its
-/// network card out, so the slot can be given to another at once and a start
-/// by hand brings nothing back that the proxy no longer guards. What is in it
-/// stays, for a person to look at and delete. One that is stopped with no
-/// card is done already, and nothing is said of it.
+/// The annexes of `annexes` whose container is pinned to another address than
+/// their slot stands for now, or has the profile's card, as one whose own was
+/// taken out by a run that was cut off. The guard of the old address goes with
+/// the next write of the names, and another annex may get it in the same
+/// apply. A machine that is not the annex's own is left to the apply, which
+/// refuses it.
+fn moved<R: Runner>(r: &R, annexes: &[Annex]) -> Result<Vec<Service>, String> {
+    let mut out = Vec::new();
+    for a in annexes {
+        let Some(own) = Service::annex(&a.spec) else {
+            continue;
+        };
+        let t = Target::Service(own);
+        let unread = |why: String| {
+            format!(
+                "which address the container of annex {} has: {why}. The proxy's names stay as \
+                 they are; run this again",
+                own.name()
+            )
+        };
+        let of = |f: Fault| unread(f.to_string());
+        if !r.machines().exists(&t).map_err(of)?
+            || not_its_own(r, &a.spec).map_err(unread)?.is_some()
+        {
+            continue;
+        }
+        let nic = r.machines().nic(&t).map_err(of)?;
+        if nic.is_none_or(|n| n.ipv4.is_some_and(|at| at != a.address)) {
+            out.push(own);
+        }
+    }
+    Ok(out)
+}
+
+/// Stops the container of each annex that is not one of `annexes`, or is
+/// pinned to another address than there or has the profile's card, and takes
+/// its network card out, so
+/// the slot can be given to another at once and a start by hand brings
+/// nothing back that the proxy no longer guards. What is in it stays. One
+/// that is stopped with no card is done already, and nothing is said of it.
 pub(crate) fn stop<R: Runner>(
     r: &R,
     l: &Layout,
-    kept: &[&str],
+    annexes: &[Annex],
     say: &mut impl FnMut(&str),
 ) -> Result<Stopped, String> {
-    let records = left(l, kept);
+    let kept = names_of(annexes);
+    for own in moved(r, annexes)? {
+        let name = own.name();
+        let why = "its container is not at the address its slot stands for";
+        let cure = format!("stop the container with incus stop --force {name} and run this again");
+        if off_the_network(r, own, why, &cure)? {
+            say(&format!(
+                "annex {name}: {why}, so it is stopped until industry annex apply {name} starts \
+                 it there. What it holds stays in it"
+            ));
+        }
+    }
+    let records = left(l, &kept);
     if records.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Stopped(Vec::new()));
     }
@@ -124,52 +172,68 @@ pub(crate) fn stop<R: Runner>(
         .map_err(|f| format!("which containers were made for an annex: {f}"))?;
     for own in made.into_iter().filter(|own| !kept.contains(&own.name())) {
         let name = own.name();
-        let of = |f: Fault| {
-            format!(
-                "annex {name}: the settings no longer run it, but its container could not be \
-                 stopped and taken off the network, so the proxy's names stay as they are: {f}. \
-                 Run this again; if it fails again, delete the container with incus delete \
-                 --force {name} when nobody needs what it holds"
-            )
-        };
-        let t = Target::Service(own);
-        let m = r.machines();
-        // Whatever else its state is, it is not stopped.
-        let runs = m.state(&t) != Ok(Presence::Stopped);
-        if runs {
-            m.stop_hard(&t).map_err(of)?;
-        }
-        if m.unplug(&t).map_err(of)? || runs {
+        let why = "the settings no longer run it";
+        let cure = format!(
+            "delete the container with incus delete --force {name} when nobody needs what it holds"
+        );
+        if off_the_network(r, own, why, &cure)? {
             say(&format!(
-                "annex {name}: the settings no longer run it, so its container is stopped, has \
-                 no network any more, and its address is free. What it holds stays in it; when \
-                 nobody needs that, delete it with incus delete {name}"
+                "annex {name}: {why}, so its container is stopped, has no network any more, and \
+                 its address is free. What it holds stays in it; when nobody needs that, delete \
+                 it with incus delete {name}"
             ));
         }
     }
     Ok(Stopped(records.unwrap_or_default()))
 }
 
-/// The annexes the settings run on this host, each of which has a slot there.
-/// Obeya is not among them, and has no record.
-pub(crate) fn kept(s: &Settings) -> Vec<&'static str> {
-    let here = |name| registered(s, name).is_some_and(|a| a.slot.is_some());
-    let names = s.registry.iter().map(|spec| spec.name);
-    names.filter(|name| here(name)).collect()
+/// The container of the annex `own` stopped, with its network card taken out.
+/// False when it was so already. `cure` is what a person does when it fails
+/// each time.
+fn off_the_network<R: Runner>(r: &R, own: Service, why: &str, cure: &str) -> Result<bool, String> {
+    let name = own.name();
+    let of = |f: Fault| {
+        format!(
+            "annex {name}: {why}, but its container could not be stopped and taken off the \
+             network, so the proxy's names stay as they are: {f}. Run this again; if it fails \
+             again, {cure}"
+        )
+    };
+    let t = Target::Service(own);
+    let m = r.machines();
+    // Whatever else its state is, it is not stopped.
+    let runs = m.state(&t) != Ok(Presence::Stopped);
+    if runs {
+        m.stop_hard(&t).map_err(of)?;
+    }
+    Ok(m.unplug(&t).map_err(of)? || runs)
 }
 
-/// For an apply, which comes to no annex the settings do not have: when one
-/// they no longer run has a record, the names are written, which stops its
-/// container first. On a host with no names it is stopped alone. A host that
-/// never had one is asked nothing.
+fn names_of(annexes: &[Annex]) -> Vec<&'static str> {
+    annexes.iter().map(|a| a.spec.name).collect()
+}
+
+/// For an apply, before the annexes it is for: when one that the settings no
+/// longer run has a record, or one has moved, the names are written, which
+/// stops its container first. So an annex can be given the slot of another in
+/// one apply. On a host with no names it is stopped alone. A host that never
+/// had one is asked nothing.
 pub fn apply<R: Runner>(
     r: &R,
     l: &Layout,
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let kept = kept(&loaded.settings);
-    if left(l, &kept).is_some_and(|old| old.is_empty()) {
+    let s = &loaded.settings;
+    // The bridge is asked only for an annex with an address there.
+    let annexes = match s.registry.iter().any(|spec| {
+        settings::view::annex::registered(s, spec.name).is_some_and(|a| a.slot.is_some())
+    }) {
+        true => Annex::of(s, settings::bridge::bridge(s).map_err(Stop::Settings)?.0),
+        false => Vec::new(),
+    };
+    let none_left = left(l, &names_of(&annexes)).is_some_and(|old| old.is_empty());
+    if none_left && moved(r, &annexes).map_err(Stop::Failed)?.is_empty() {
         return Ok(());
     }
     let answers = provision::layout::load(l).map_err(Stop::Settings)?;
@@ -177,7 +241,7 @@ pub fn apply<R: Runner>(
         return crate::workshop::names_again(r, l, loaded, say);
     }
     let _alone = names::settled(l, None, loaded, say)?;
-    stop(r, l, &kept, say)
+    stop(r, l, &annexes, say)
         .and_then(Stopped::forget)
         .map_err(Stop::Failed)
 }

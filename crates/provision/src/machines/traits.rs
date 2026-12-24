@@ -51,6 +51,10 @@ pub trait Machines: MachineState {
     /// fixed address off is not enough, as the host leases it the same one
     /// again. False when it has no card already.
     fn unplug(&self, t: &Target) -> Got<bool>;
+    /// Puts the network card back that [`Machines::unplug`] took out, as the
+    /// profile has it, of a stopped machine: its address and its filter are
+    /// set before the machine starts. False when it has one.
+    fn plug_in(&self, t: &Target) -> Got<bool>;
     /// The containers on the host that were launched for an annex, running or
     /// stopped, whether the settings still have it or not.
     fn annexes(&self) -> Got<Vec<Service>>;
@@ -145,6 +149,9 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn unplug(&self, t: &Target) -> Got<bool> {
         (**self).unplug(t)
+    }
+    fn plug_in(&self, t: &Target) -> Got<bool> {
+        (**self).plug_in(t)
     }
     fn annexes(&self) -> Got<Vec<Service>> {
         (**self).annexes()

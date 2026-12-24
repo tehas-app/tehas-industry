@@ -9,8 +9,8 @@ use std::path::Path;
 use provision::Output;
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::{
-    Call, FakeMachines, Image, Kind, MachineSpec, Machines, Mode, Nic, Owner, Presence,
-    ProgramName, PutFile, Secret, Service, Size, Target, UserName,
+    Call, FakeMachines, Image, Kind, MachineSpec, MachineState, Machines, Mode, Nic, Owner,
+    Presence, ProgramName, PutFile, Secret, Service, Size, Target, UserName,
 };
 
 /// No host command runs here: every step is on the port.
@@ -188,4 +188,60 @@ fn a_put_on_a_container_that_is_not_there_fails_in_the_step_s_words() {
     );
     let (done, _) = run(&p, &[step]);
     assert_eq!(done, Err("write the key: obeya: not found".to_owned()));
+}
+
+/// A machine that lost its card and was started by hand is stopped before its
+/// card is put back: running, it would get the profile's at once (#3224).
+#[test]
+fn a_running_machine_stops_before_its_card_is_put_back() {
+    let p = Port(FakeMachines::new());
+    p.0.machine(&obeya(), Presence::Running);
+    p.0.unplug(&obeya()).unwrap();
+    let from = p.0.calls().len();
+    run(&p, &[plug_in()]).0.unwrap();
+    let t = obeya();
+    let changed = |from: usize| {
+        let mut calls = p.0.calls().split_off(from);
+        calls.retain(|c| !matches!(c, Call::Nic(_) | Call::State(_)));
+        calls
+    };
+    assert_eq!(
+        changed(from),
+        [
+            Call::StopHard(t.clone()),
+            Call::PlugIn(t.clone()),
+            Call::SetNic(t.clone(), PINNED)
+        ]
+    );
+    assert_eq!(p.0.state(&t), Ok(Presence::Stopped));
+    assert_eq!(p.0.nic(&t), Ok(Some(PINNED)));
+
+    // One that is stopped already is not told to stop again.
+    p.0.unplug(&t).unwrap();
+    let from = p.0.calls().len();
+    run(&p, &[plug_in()]).0.unwrap();
+    assert_eq!(
+        changed(from),
+        [Call::PlugIn(t.clone()), Call::SetNic(t, PINNED)]
+    );
+}
+
+/// One that has its card is left running, and so is one whose card can't be
+/// read: a question the host did not answer stops nothing.
+#[test]
+fn a_machine_with_its_card_or_an_unread_one_runs_on() {
+    use provision::{Op, Times, times_out};
+    let p = Port(FakeMachines::new());
+    let t = obeya();
+    p.0.machine(&t, Presence::Running);
+    p.0.set_nic(&t, &PINNED).unwrap();
+    run(&p, &[plug_in()]).0.unwrap();
+    assert_eq!(p.0.state(&t), Ok(Presence::Running));
+    p.0.fail(Op::Nic, Times::Always, times_out(Op::Nic));
+    run(&p, &[plug_in()]).0.unwrap_err();
+    assert_eq!(p.0.state(&t), Ok(Presence::Running));
+}
+
+fn plug_in() -> Step {
+    Step::machine("fix its address", ON, MachineAct::PlugIn(PINNED))
 }

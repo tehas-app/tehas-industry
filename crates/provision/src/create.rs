@@ -74,6 +74,12 @@ pub enum MachineAct {
     /// Its network device set to `nic`, made its own first while it is its
     /// profile's.
     SetNic(Nic),
+    /// The same, for a machine whose card may have been taken out: it is put
+    /// back first. The machine is stopped before that, as one that runs gets
+    /// its profile's card at once, with no filter and any address. One that
+    /// has `nic` already is left as it is, and when its card can't be read
+    /// the step fails with nothing touched.
+    PlugIn(Nic),
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -3978,6 +3984,18 @@ fn on_machine(
         }
         MachineAct::SetNic(nic) => {
             say(what);
+            port.set_nic(&t, nic).map_err(failed)?;
+        }
+        MachineAct::PlugIn(nic) => {
+            let has = port.nic(&t).map_err(&failed)?;
+            if has.is_some_and(|n| n.covers(nic)) {
+                return Ok(());
+            }
+            say(what);
+            if port.state(&t) != Ok(Presence::Stopped) {
+                port.stop_hard(&t).map_err(&failed)?;
+            }
+            port.plug_in(&t).map_err(&failed)?;
             port.set_nic(&t, nic).map_err(failed)?;
         }
         MachineAct::Exec(run) => {

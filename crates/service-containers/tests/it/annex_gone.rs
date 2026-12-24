@@ -181,20 +181,23 @@ fn an_apply_stops_what_the_settings_no_longer_run() {
     }
 }
 
-/// A host is asked nothing while its records name no annex but those that
-/// run, and none at all is a host that never had one.
+/// Which containers there are of annexes is asked only when a record names one
+/// that is not to run. A host that never had one, with none in its settings,
+/// is asked nothing at all.
 #[test]
 fn a_host_is_asked_only_for_an_annex_that_is_not_to_run() {
-    let h = host(str::to_owned);
-    let never = host(taken_out);
+    let all_run = host(str::to_owned);
+    let never = host(|text| text.split("\n[annex.other]").next().unwrap().to_owned());
     std::fs::remove_dir_all(never.l.annex_containers()).unwrap();
-    for h in [h, never] {
-        let calls = h.f.port().calls().len();
+    let calls = never.f.port().calls().len();
+    for h in [&all_run, &never] {
         service_containers::annex_gone(&h.f, &h.l, &loaded(&h.l, &h.d), &mut |line| {
             panic!("{line}");
         })
         .unwrap();
-        assert_eq!(h.f.port().calls().len(), calls);
+    }
+    assert_eq!(never.f.port().calls().len(), calls);
+    for h in [all_run, never] {
         write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
         assert_eq!(asks(&h.f), 0);
     }
@@ -252,4 +255,195 @@ fn a_folder_among_the_records_is_none() {
     std::fs::create_dir(h.l.annex_containers().join("lost+found")).unwrap();
     write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
     assert_eq!(asks(&h.f), 0);
+}
+
+/// The slots of the two swapped.
+fn swapped(text: &str) -> String {
+    let out = text.replace("slot = 1\n", "slot = 0\n");
+    let out = out.replace("slot = 2\n", "slot = 1\n");
+    out.replace("slot = 0\n", "slot = 2\n")
+}
+
+/// Two annexes that change slots: each container is stopped at its old address
+/// before the guard of that one is another's, so either can be given the
+/// other's in one apply.
+#[test]
+fn a_container_at_another_slot_s_address_stops_first() {
+    for names in [Some("tehas".to_owned()), None] {
+        let h = host(swapped);
+        let answers = Answers {
+            settings_url: "https://git.example.org/acme/settings".to_owned(),
+            settings_dir: None,
+            names,
+        };
+        provision::layout::save(&h.l, &answers).unwrap();
+        let before = caddyfile(&h.l);
+        let mut said = Vec::new();
+        let from = h.f.ran().len();
+        service_containers::annex_gone(&h.f, &h.l, &loaded(&h.l, &h.d), &mut |line| {
+            if line.contains("not at the address") {
+                assert_eq!(caddyfile(&h.l), before);
+            }
+            said.push(line.to_owned());
+        })
+        .unwrap();
+        let ran = &h.f.ran()[from..];
+        for name in ["sample", "other"] {
+            assert!(ran.contains(&format!("stop {name} in any case")), "{ran:?}");
+            assert!(ran.contains(&format!("unplug {name}")), "{ran:?}");
+            let line = format!("industry annex apply {name}");
+            assert!(said.iter().any(|l| l.contains(&line)), "{said:?}");
+        }
+        assert_eq!(records(&h.l), ["other", "sample"], "both run here still");
+        let named = answers.names.is_some();
+        assert_eq!(caddyfile(&h.l) != before, named, "the guards moved");
+
+        // Each then starts at the address the other had.
+        let s = loaded(&h.l, &h.d).settings;
+        for a in Annex::of(&s, bridge(&s).unwrap().0) {
+            let image = "images:ubuntu/26.04";
+            let steps = service_containers::annex_container_steps(&a.spec, image, a.address);
+            // What runs in the container is not this test's.
+            let _ = provision::create::run_steps(&h.f, &steps.unwrap(), &mut |_| ());
+            let t = Target::of(a.spec.name).unwrap();
+            let nic = h.f.machines().nic(&t).unwrap().unwrap();
+            assert_eq!(nic.ipv4, Some(a.address), "{}", a.spec.name);
+            assert_eq!(h.f.machines().state(&t), Ok(Presence::Running));
+        }
+    }
+}
+
+/// A container whose address can't be read may be at the old one: its guard
+/// stays.
+#[test]
+fn an_address_that_cannot_be_read_keeps_the_guards() {
+    let h = host(swapped);
+    let before = caddyfile(&h.l);
+    let op = provision::Op::Nic;
+    h.f.port()
+        .fail(op, provision::Times::Always, provision::times_out(op));
+    write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap_err();
+    assert_eq!(caddyfile(&h.l), before);
+}
+
+/// An annex that is registered again: its container is given its card back
+/// with its address, its filter and its isolation before it is started, and
+/// so is one that has moved to another slot.
+#[test]
+fn a_container_that_was_stopped_for_good_starts_at_its_address_only() {
+    for edit in [taken_out as fn(&str) -> String, swapped] {
+        let h = host(edit);
+        let t = Target::Service(h.sample);
+        write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
+        assert_eq!(h.f.machines().unplug(&t), Ok(false), "it has no card");
+
+        let (_d, s) = settings_with(&[("other", 1), ("sample", 2)]);
+        let a = Annex::of(&s, bridge(&s).unwrap().0).pop().unwrap();
+        assert_eq!(a.spec.name, "sample");
+        let steps =
+            service_containers::annex_container_steps(&a.spec, "images:ubuntu/26.04", a.address)
+                .unwrap();
+        let from = h.f.port().calls().len();
+        // What runs in the container is not this test's.
+        let _ = provision::create::run_steps(&h.f, &steps, &mut |_| ());
+        let calls = &h.f.port().calls()[from..];
+        let at = |c: &Call| calls.iter().position(|x| x == c);
+        let pinned = Nic {
+            port_isolated: true,
+            ipv4: Some(a.address),
+            ipv4_filtered: true,
+        };
+        let started = at(&Call::Start(t.clone())).expect("it is started");
+        assert!(at(&Call::PlugIn(t.clone())).unwrap() < started, "{calls:?}");
+        assert!(at(&Call::SetNic(t.clone(), pinned)).unwrap() < started);
+        assert_eq!(h.f.machines().nic(&t), Ok(Some(pinned)));
+    }
+}
+
+/// One whose own card was taken out by a run that was cut off there has the
+/// profile's, which would start it anywhere: the next run finishes it.
+#[test]
+fn a_container_with_the_profile_s_card_is_taken_off_the_network() {
+    let h = host(str::to_owned);
+    let (m, t) = (h.f.machines(), Target::Service(h.sample));
+    m.stop_hard(&t).unwrap();
+    m.unplug(&t).unwrap();
+    m.plug_in(&t).unwrap();
+    assert_eq!(m.nic(&t), Ok(None), "the profile's");
+    write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
+    assert_eq!(m.unplug(&t), Ok(false), "it has no card");
+}
+
+/// Stopping one that has only moved fails: what is said keeps its container.
+#[test]
+fn one_that_moved_is_never_said_to_be_deleted() {
+    use provision::{Op, Times, times_out};
+    let h = host(swapped);
+    h.f.port()
+        .fail(Op::Stop, Times::Always, times_out(Op::Stop));
+    let e = write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap_err();
+    let e = format!("{e:?}");
+    assert!(e.contains("the container with"), "{e}");
+    assert!(!e.contains("delete"), "{e}");
+}
+
+/// A swap cut off after the first of the two is stopped: no guard has moved,
+/// and the next run stops the other and ends as one that was not cut off.
+#[test]
+fn a_swap_that_is_cut_off_is_finished_by_the_next_run() {
+    use provision::{Op, Times, times_out};
+    let h = host(swapped);
+    let before = caddyfile(&h.l);
+    let now = || write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ());
+    h.f.port()
+        .fail(Op::Stop, Times::Nth(1), times_out(Op::Stop));
+    now().unwrap_err();
+    assert_eq!(caddyfile(&h.l), before, "both guards are as they were");
+    let stopped = |f: &Fake| {
+        let t = [Target::of("other").unwrap(), Target::of("sample").unwrap()];
+        t.map(|t| f.machines().state(&t) == Ok(Presence::Stopped))
+    };
+    assert_eq!(stopped(&h.f).iter().filter(|s| **s).count(), 1);
+    now().unwrap();
+    assert_eq!(stopped(&h.f), [true, true]);
+
+    let whole = host(swapped);
+    write(
+        &whole.f,
+        &whole.l,
+        "tehas",
+        &loaded(&whole.l, &whole.d),
+        &mut |_| (),
+    )
+    .unwrap();
+    assert_eq!(caddyfile(&h.l), caddyfile(&whole.l));
+    assert_eq!(records(&h.l), ["other", "sample"]);
+}
+
+/// A machine at another address that was not launched for the annex is left
+/// as it is: the annex's own apply refuses it.
+#[test]
+fn a_machine_that_is_not_its_own_is_not_moved() {
+    let h = host(swapped);
+    let name = MachineName::new("sample").unwrap();
+    let m = h.f.machines();
+    m.set_note(&name, Note::Annex, "somebody").unwrap();
+    let t = Target::Service(h.sample);
+    let was = (m.state(&t), m.nic(&t));
+    write(&h.f, &h.l, "tehas", &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
+    assert_eq!((m.state(&t), m.nic(&t)), was);
+}
+
+/// The bridge is asked only for an annex with a slot: settings with none and
+/// no gateway have nothing to do here.
+#[test]
+fn an_annex_that_runs_elsewhere_needs_no_bridge() {
+    let h = host(|text| {
+        let before = text.split("\n[annex.other]").next().unwrap();
+        format!("{before}\n[annex.other]\nrepo = \"acme/other\"\nurl = \"http://other.lan\"\n")
+    });
+    std::fs::remove_dir_all(h.l.annex_containers()).unwrap();
+    let mut loaded = loaded(&h.l, &h.d);
+    loaded.settings.gateway = None;
+    service_containers::annex_gone(&h.f, &h.l, &loaded, &mut |_| ()).unwrap();
 }
