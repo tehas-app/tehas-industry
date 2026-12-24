@@ -39,6 +39,7 @@ BindReadOnlyPaths=@SETTINGS@/factories:@AGENT_SETTINGS@
 # The rows file in /etc/industry stays readable: the chat's verbs find the
 # agent's socket of each project by it. The rows' keys there are root's.
 InaccessiblePaths=-@STATE@ -@KEYS@ -@RELAY_HOME@
+RestrictNamespaces=yes
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictSUIDSGID=yes

@@ -1258,6 +1258,30 @@ fn pi_runs_as_its_own_user() {
     assert!(listen < serves, "{ran:#?}");
 }
 
+/// The agent's unit refuses new user namespaces, and its drop-in says it
+/// again, so that no drop-in of the image's takes the line back. In each the
+/// last such line counts, as systemd reads it (tehas-app/tehas-industry#3151).
+#[test]
+fn the_agents_unit_lets_no_session_make_a_user_namespace() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    for name in [
+        "industry-agent@.service",
+        "industry-agent@.service.d/zzzz-agent.conf",
+    ] {
+        let text = f.input_of(&format!("/etc/systemd/system/{name}")).unwrap();
+        let last = text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .rfind(|(key, _)| key.trim() == "RestrictNamespaces");
+        let value = last.map(|(_, value)| value.trim());
+        assert_eq!(value, Some("yes"), "{name}: {text}");
+    }
+}
+
 /// The agent's sessions get the settings their verbs need and nothing of
 /// the workshop's: for each factory a file of the agent's own, mode 600, at
 /// the place the skill's scripts read under the agent's home, which names

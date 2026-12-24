@@ -90,8 +90,9 @@ minisign-verify = "0.2"
 # (set_dumpable); the real group that bounded starts a program with
 # (getgid); the agent's wait for its stream's hang-up (poll); and what was
 # typed before `industry plugin enable` asks (tcflush), with the terminal its
-# test asks on (openpty). Nothing else of nix is used, and no unsafe.
-nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll", "term"] }
+# test asks on (openpty); and whether the agent could make a user namespace
+# (unshare). Nothing else of nix is used, and no unsafe.
+nix = { version = "0.31.3", default-features = false, features = ["user", "process", "poll", "sched", "term"] }
 # `span-locations`: the surface reader names the line of what it cannot read.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"

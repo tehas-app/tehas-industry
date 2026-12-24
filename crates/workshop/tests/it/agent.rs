@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use testing::TestDir;
 
-use super::program::{workshop, workshop_fenced};
+use super::program::{workshop, workshop_answered, workshop_fenced};
 
 /// A stand-in for pi: it says its arguments, its working folder and the
 /// environment it was given, one a line, starts a sleeper that carries its
@@ -65,7 +65,8 @@ fn ground(tag: &str) -> Ground {
 }
 
 /// The agent on one end of a socket pair, as its unit starts it, with no
-/// new privileges to be had; the other end is the workshop's.
+/// new privileges to be had and no user namespace to be made; the other end
+/// is the workshop's.
 fn agent(g: &Ground) -> (Child, UnixStream) {
     started(g, workshop_fenced(&g.home), Stdio::inherit())
 }
@@ -237,8 +238,7 @@ cat > /dev/null
 /// from its unit's text (DS2 3.5): a unit that is up proves nothing, and a
 /// drop-in of an image's may undo `NoNewPrivileges`. Started with new
 /// privileges to be had, the agent says which fence is missing, ends with
-/// 78 and starts no pi; the same program under `setpriv --no-new-privs`
-/// starts it.
+/// 78 and starts no pi; the same program as the unit fences it starts it.
 #[test]
 fn an_agent_with_new_privileges_fails_the_check() {
     let own = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -277,6 +277,36 @@ fn an_agent_with_new_privileges_fails_the_check() {
     drop(stream);
     let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
     assert!(status.success(), "{status}");
+}
+
+/// A program that can make a user namespace holds every capability inside it.
+/// The agent asks its own process, not its unit's text: where one can be made
+/// it says which fence is missing, ends with 78 and starts no pi
+/// (tehas-app/tehas-industry#3151). That pi starts where none can be made,
+/// each law with a started pi says.
+#[test]
+fn an_agent_that_can_make_a_user_namespace_starts_no_pi() {
+    let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\"}}\n";
+    // One was made; no room for one (ENOSPC), which a changed limit gives back.
+    for errno in [0, 28] {
+        let g = ground("namespaces");
+        std::fs::write(&g.pi, MARKING_PI).unwrap();
+        let program = workshop_answered(&g.home, errno);
+        let (mut child, mut stream) = started(&g, program, Stdio::piped());
+        // The agent may end before it reads a byte: the line can find no reader.
+        let _ = stream.write_all(line.as_bytes());
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        said(&mut stream);
+        drop(stream);
+        let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        let mut why = String::new();
+        let mut stderr = child.stderr.take().unwrap();
+        stderr.read_to_string(&mut why).unwrap();
+        assert!(!g.home.join("pi-started").exists(), "pi was started: {why}");
+        assert_eq!(status.code(), Some(78), "{why}");
+        assert!(why.contains("RestrictNamespaces"), "which fence: {why}");
+        assert_eq!(why.lines().count(), 1, "{why}");
+    }
 }
 
 /// A stand-in for pi that runs the millwright skill's own scripts, as pi
