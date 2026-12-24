@@ -7,6 +7,7 @@
 //! of its own.
 
 mod annex;
+mod gone;
 mod machine;
 pub mod names;
 pub mod obeya;
@@ -27,6 +28,9 @@ pub use annex::{
     releases as annex_releases, start_steps as annex_start_steps, steps as annex_steps,
 };
 
+pub use gone::apply as annex_gone;
+
 // Asked by the tests at the root until an apply of a second annex can show
 // them (#3224).
+pub use gone::launched as annex_launched;
 pub use whose::{held as annex_address_held, not_its_own as annex_machine_refused};

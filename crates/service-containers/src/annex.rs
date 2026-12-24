@@ -63,6 +63,7 @@ use std::path::{Path, PathBuf};
 use settings::Settings;
 use settings::view::annex::{self, Release, Spec};
 
+use crate::gone;
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
@@ -1319,7 +1320,14 @@ pub fn create<R: Runner>(
     let mut problems = Vec::new();
     match container {
         Some((plant, files, bin, view, key, tag)) => {
-            service::bring_up(
+            // On record before the launch, and again whatever came of it: a run
+            // that found the annex taken out meanwhile, and no container yet,
+            // forgets the first.
+            let own = spec.plant == annex::Plant::Own;
+            if own {
+                gone::launched(l, loaded, spec.name, say)?;
+            }
+            let up = service::bring_up(
                 &rec,
                 r,
                 l,
@@ -1330,7 +1338,15 @@ pub fn create<R: Runner>(
                 files,
                 &bin,
                 say,
-            )?;
+            );
+            let recorded = match own {
+                true => gone::is_up(l, spec.name, say),
+                false => Ok(()),
+            };
+            if let (Err(_), Err(Stop::Settings(e) | Stop::Failed(e))) = (&up, &recorded) {
+                say(e);
+            }
+            up.and(recorded)?;
             // The view copy into the workshop's container, after the vouch
             // and the plant: written beside, made read only, swapped in
             // (#2528). The workshop is asked first, as the off path asks

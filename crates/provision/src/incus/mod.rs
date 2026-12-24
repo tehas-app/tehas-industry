@@ -31,11 +31,11 @@ use crate::machines::{
     GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
     Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootUsage, Run,
-    Said, Secret, Sent, Size, Status, Target, UserName, Version,
+    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
-    PUSH_BOUND, RESIZE_BOUND, WriteBound,
+    PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -526,6 +526,52 @@ impl<T: Transport> Machines for IncusMachines<T> {
             NIC_BOUND,
         )?;
         Ok(was)
+    }
+
+    fn stop_hard(&self, t: &Target) -> Did {
+        let n = t.name();
+        let clean = argv::stop_within(&self.project, n, SHUTDOWN.as_secs());
+        if self.write(Op::Stop, &clean, STOP_BOUND).is_ok() {
+            return Ok(());
+        }
+        let line = argv::stop_forced(&self.project, n);
+        // Asked, as what it says is read: it may have stopped by itself since.
+        let how = How::AskWithin(STOP_BOUND.within);
+        let what = What::exit(format!("{PROGRAM} stop --force"));
+        let out = self.answer(Op::Stop, &what, &line, None, how)?;
+        if out.ok() || classify::already(&out) {
+            return Ok(());
+        }
+        Err(what.failed(&out))
+    }
+
+    fn unplug(&self, t: &Target) -> Got<bool> {
+        let n = t.name();
+        let kind = self.device(n, argv::DEVICE_KIND)?;
+        if kind.as_deref() == Some(argv::NO_DEVICE) {
+            return Ok(false);
+        }
+        // With its own card out it has the profile's, until the next line. One
+        // that was cut off here is finished by the next call.
+        if kind.is_some() {
+            let line = argv::device_remove(&self.project, n);
+            self.write(Op::SetNic, &line, NIC_BOUND)?;
+        }
+        let line = argv::device_none(&self.project, n);
+        self.write(Op::SetNic, &line, NIC_BOUND)?;
+        Ok(true)
+    }
+
+    fn annexes(&self) -> Got<Vec<Service>> {
+        let out = self.ask(Op::State, &What::none(), &argv::annexes(&self.project))?;
+        if !out.ok() {
+            return Err(classify::list_failed(&out));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().split_once(','))
+            .filter_map(|(name, mark)| Service::launched_for(name, mark))
+            .collect())
     }
 
     fn note(&self, m: &MachineName, n: Note) -> Got<Option<String>> {

@@ -259,7 +259,7 @@ pub(crate) fn has(f: &Fake, a: &Annex, addresses: &str) {
 }
 
 /// The settings of [`settings_with`]'s `d`, loaded as a run loads them.
-fn loaded(l: &Layout, d: &std::path::Path) -> Loaded {
+pub(crate) fn loaded(l: &Layout, d: &std::path::Path) -> Loaded {
     provision::layout::load_settings(l, &d.join("repo")).unwrap_or_else(|p| panic!("{p}"))
 }
 

@@ -336,6 +336,10 @@ impl Fake {
                 Call::State(t) => adapter.status(t).map(|_| ()),
                 Call::Nic(t) => adapter.nic(t).map(|_| ()),
                 Call::SetNic(t, nic) => adapter.set_nic(t, nic).map(|_| ()),
+                Call::Stop(t) => adapter.stop(t),
+                Call::StopHard(t) => adapter.stop_hard(t),
+                Call::Unplug(t) => adapter.unplug(t).map(|_| ()),
+                Call::Annexes => adapter.annexes().map(|_| ()),
                 Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
                 Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
                 Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
@@ -563,6 +567,8 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::Resize(t, _)
         | Call::Nic(t)
         | Call::SetNic(t, _)
+        | Call::StopHard(t)
+        | Call::Unplug(t)
         | Call::Exec(t, ..)
         | Call::RunFed(_, t, ..)
         | Call::Push(t, ..)
@@ -636,6 +642,10 @@ pub fn told(c: &Call) -> String {
                 .unwrap_or_default()
         ),
         Call::Start(t) => format!("start {}", t.name()),
+        Call::Stop(t) => format!("stop {}", t.name()),
+        Call::StopHard(t) => format!("stop {} in any case", t.name()),
+        Call::Unplug(t) => format!("unplug {}", t.name()),
+        Call::Annexes => "annexes".to_owned(),
         Call::State(t) => format!("state {}", t.name()),
         Call::WaitBooted(t, _) => format!("wait for {} to boot", t.name()),
         Call::Nic(t) => format!("nic {}", t.name()),

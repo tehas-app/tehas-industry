@@ -1,6 +1,6 @@
 //! How long a call of the port may take when its caller gives it no bound:
 //! a question, and each write the adapter carries within a bound of its
-//! own (a launch, the bridge probe's launch, a resize, a change of the
+//! own (a launch, the bridge probe's launch, a resize, a stop in any case, a change of the
 //! network device, a push and a program's push and move). The one owner of
 //! these figures: the adapter carries each call within its bound, the fake
 //! world names the same bound when a call gets no answer, and create's
@@ -57,6 +57,16 @@ pub(crate) const PROBE_LAUNCH_BOUND: WriteBound = WriteBound {
 pub(crate) const RESIZE_BOUND: WriteBound = WriteBound {
     within: Duration::from_secs(2 * 60),
     of: "a resize",
+};
+
+/// How long a machine that is to stop in any case has to shut down cleanly.
+pub(crate) const SHUTDOWN: Duration = Duration::from_secs(60);
+
+/// A machine stopped in any case: its clean shutdown, and then by force. Each
+/// is given the shutdown's time and room for a busy daemon.
+pub(crate) const STOP_BOUND: WriteBound = WriteBound {
+    within: Duration::from_secs(2 * 60),
+    of: "a stop",
 };
 
 /// A machine's network device overridden or set: a config write, as a

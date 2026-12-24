@@ -1527,6 +1527,86 @@ fn a_failure_past_the_most_kept_is_cut() {
     );
 }
 
+/// The containers launched for an annex: each machine whose mark is its own
+/// name, and no other. A list that fails is a fault, never none.
+#[test]
+fn the_host_says_which_containers_were_launched_for_an_annex() {
+    let line = "incus list --format csv -c n,config:user.industry.annex";
+    let r = Rec::answering(&[(
+        line,
+        0,
+        "acme-web,\nobeya,obeya\nother,sample\nsample,sample\nworkshop,\n",
+    )]);
+    let got = over_runner(&r).annexes().unwrap();
+    assert_eq!(got.iter().map(|s| s.name()).collect::<Vec<_>>(), ["sample"]);
+    assert_eq!(r.take(), asked(&[line]));
+    let none = Rec::answering(&[(line, 0, "")]);
+    assert_eq!(over_runner(&none).annexes(), Ok(Vec::new()));
+    let failed = over_runner(&Rec::default().with(line, 1, "", BOOM)).annexes();
+    assert_eq!(
+        failed.unwrap_err().to_string(),
+        "`incus list` exited 1: Error: boom"
+    );
+}
+
+/// The lines asked, without how.
+fn words(r: &Rec) -> Vec<String> {
+    r.take().into_iter().map(|(_, line, _)| line).collect()
+}
+
+/// The card is taken out once: the machine's own goes and a device that is
+/// none takes the place of the profile's, which a cut in between leaves.
+#[test]
+fn a_card_is_taken_out_once() {
+    let sample = Target::of("sample").unwrap();
+    let kind = "incus config device get sample eth0 type";
+    let remove = "incus config device remove sample eth0";
+    let none = "incus config device add sample eth0 none";
+    let own = Rec::answering(&[(kind, 0, "nic\n"), (remove, 0, ""), (none, 0, "")]);
+    assert_eq!(over_runner(&own).unplug(&sample), Ok(true));
+    assert_eq!(words(&own), [kind, remove, none]);
+    let cut_off = Rec::answering(&[(none, 0, "")]).with(
+        kind,
+        1,
+        "",
+        "Error: Device from profile(s) cannot be retrieved for individual instance",
+    );
+    assert_eq!(over_runner(&cut_off).unplug(&sample), Ok(true));
+    assert_eq!(words(&cut_off), [kind, none]);
+    let done = Rec::answering(&[(kind, 0, "none\n")]);
+    assert_eq!(over_runner(&done).unplug(&sample), Ok(false));
+    assert_eq!(words(&done), [kind]);
+}
+
+/// A machine that is to stop in any case is asked first, and then forced.
+#[test]
+fn a_machine_that_does_not_shut_down_is_stopped_by_force() {
+    let sample = Target::of("sample").unwrap();
+    let clean = "incus stop sample --timeout 60";
+    let force = "incus stop sample --force";
+    // Each ended at STOP_BOUND, past the 60 s of the shutdown.
+    let within = |l: &str| ("run_env_within 120s".to_owned(), l.to_owned(), None);
+    let forced = ("ask_within 120s".to_owned(), force.to_owned(), None);
+    let good = Rec::answering(&[(clean, 0, "")]);
+    over_runner(&good).stop_hard(&sample).unwrap();
+    assert_eq!(good.take(), [within(clean)]);
+    let slow = Rec::answering(&[(force, 0, "")]).with(clean, 1, "", BOOM);
+    over_runner(&slow).stop_hard(&sample).unwrap();
+    assert_eq!(slow.take(), [within(clean), forced]);
+    // It stopped by itself just then.
+    let late = Rec::default().with(clean, 1, "", BOOM).with(
+        force,
+        1,
+        "",
+        "Error: The instance is already stopped",
+    );
+    over_runner(&late).stop_hard(&sample).unwrap();
+    let stuck = Rec::default()
+        .with(clean, 1, "", BOOM)
+        .with(force, 1, "", BOOM);
+    assert!(over_runner(&stuck).stop_hard(&sample).is_err());
+}
+
 #[test]
 fn exists_asks_and_fails_as_the_concierge_check_did() {
     // The line and the words of `backend::container_there`, before the

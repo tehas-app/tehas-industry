@@ -66,6 +66,7 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::gone;
 use crate::machine;
 use crate::service;
 use crate::workshop::{CONTAINER, Stop};
@@ -410,7 +411,7 @@ fn stands<R: Runner>(r: &R, a: &Annex) -> bool {
 /// How long a run waits for others that write the names. The longest is one
 /// that installs Caddy: when its `apt-get` takes longer than this, the run
 /// that waits gives up and has to be run again.
-const WAIT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// The lock the names are written under, for as long as the returned value
 /// lives. Two runs at once, an annex's apply and `init` say, could else ask
@@ -420,7 +421,11 @@ const WAIT: Duration = Duration::from_secs(10 * 60);
 /// root's alone, as whoever can open it can hold it.
 ///
 /// Each run loaded its settings before it comes here: [`unchanged`].
-fn alone(l: &Layout, wait: Duration, say: &mut impl FnMut(&str)) -> Result<Held, String> {
+pub(crate) fn alone(
+    l: &Layout,
+    wait: Duration,
+    say: &mut impl FnMut(&str),
+) -> Result<Held, String> {
     let path = l.names_lock();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -450,8 +455,9 @@ fn alone(l: &Layout, wait: Duration, say: &mut impl FnMut(&str)) -> Result<Held,
 /// an annex that another run has written since, or give one that was taken
 /// out its way back. It is refused rather than given the new ones, as what it
 /// did before it came here was by the old. The suffix `domain` is not of the
-/// settings but of the host's answers, which an `init` may have written since.
-fn unchanged(l: &Layout, domain: &str, loaded: &Loaded) -> Result<(), Stop> {
+/// settings but of the host's answers, which an `init` may have written since;
+/// a run that writes no names gives none, and is not asked for it.
+fn unchanged(l: &Layout, domain: Option<&str>, loaded: &Loaded) -> Result<(), Stop> {
     let changed = |what: &str| {
         Stop::Failed(format!(
             "{what} changed since this run read them, and now give other names for the proxy. \
@@ -459,7 +465,7 @@ fn unchanged(l: &Layout, domain: &str, loaded: &Loaded) -> Result<(), Stop> {
         ))
     };
     let answers = provision::layout::load(l).map_err(Stop::Settings)?;
-    if answers.is_some_and(|a| a.names.as_deref() != Some(domain)) {
+    if domain.is_some() && answers.is_some_and(|a| a.names.as_deref() != domain) {
         return Err(changed("init's answers"));
     }
     let now = provision::layout::load_settings(l, loaded.checkout()).map_err(|p| {
@@ -468,10 +474,23 @@ fn unchanged(l: &Layout, domain: &str, loaded: &Loaded) -> Result<(), Stop> {
              write the proxy's names:\n{p}"
         ))
     })?;
+    let domain = domain.unwrap_or("names");
     if whole(domain, &now.settings)? == whole(domain, &loaded.settings)? {
         return Ok(());
     }
     Err(changed("the settings"))
+}
+
+/// The lock of [`alone`], once the settings are found [`unchanged`] under it.
+pub(crate) fn settled(
+    l: &Layout,
+    domain: Option<&str>,
+    loaded: &Loaded,
+    say: &mut impl FnMut(&str),
+) -> Result<Held, Stop> {
+    let held = alone(l, WAIT, say).map_err(Stop::Failed)?;
+    unchanged(l, domain, loaded)?;
+    Ok(held)
 }
 
 /// Caddy's file for the settings alone, as if every annex's container stood:
@@ -490,7 +509,9 @@ fn whole(domain: &str, s: &Settings) -> Result<String, Stop> {
 /// `workshop create` and an annex's apply write them, so none opens a door
 /// another would not. Whether an annex's container [`stands`] is asked here
 /// each time: one that lost its filter or its address since loses its way to
-/// the workshop, and that is said. One run at a time, from that question to
+/// the workshop, and that is said. The container of an annex the settings no
+/// longer run is stopped first, as its guard goes with this write. One run at
+/// a time, from that question to
 /// Caddy's start ([`alone`]).
 pub fn write<R: Runner>(
     r: &R,
@@ -502,8 +523,8 @@ pub fn write<R: Runner>(
     let s = &loaded.settings;
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = Sites::of(s, bridge.0);
-    let _alone = alone(l, WAIT, say).map_err(Stop::Failed)?;
-    unchanged(l, domain, loaded)?;
+    let _alone = settled(l, Some(domain), loaded, say)?;
+    let stopped = gone::stop(r, l, &gone::kept(s), say).map_err(Stop::Failed)?;
     let annexes: Vec<(Annex, bool)> = Annex::of(s, bridge.0)
         .into_iter()
         .map(|a| {
@@ -521,7 +542,9 @@ pub fn write<R: Runner>(
         ));
     }
     let text = caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes);
-    put_names(r, l, &text, say).map_err(Stop::Failed)
+    let changed = put_names(r, l, &text, say).map_err(Stop::Failed)?;
+    stopped.forget().map_err(Stop::Failed)?;
+    Ok(changed)
 }
 
 /// Caddy installed, configured for `sites` and running. True when anything
