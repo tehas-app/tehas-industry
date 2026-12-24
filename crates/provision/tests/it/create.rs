@@ -195,6 +195,7 @@ impl Default for Fake {
         port.answer(&t, &Who::Root, &slice, &[ran(0, b"6442450944\n", "")]);
         let guest = Arc::new(Mutex::new(Guest::default()));
         let shared = Arc::clone(&guest);
+        let plugins_asked = std::sync::atomic::AtomicBool::new(false);
         port.guest(move |_, run, stdin, files| {
             let mut g = shared.lock().unwrap();
             let line = command_line(run);
@@ -230,6 +231,22 @@ impl Default for Fake {
             // unless a test answers otherwise.
             if line.ends_with(RULES_ASKED) {
                 return Some(ran(0, RULES.as_bytes(), ""));
+            }
+            // Its instance.env is there once the push has written it.
+            if run.cmd.program() == "test" && line.contains("/instance.env") {
+                let there = files.keys().any(|f| f.as_str().ends_with("/instance.env"));
+                return Some(ran(i32::from(!there), b"", ""));
+            }
+            // Before its setup it has no settings to answer by, and its one
+            // plugin is ready after.
+            if line.ends_with(&factory_api::plugin_args().join(" ")) {
+                if !plugins_asked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    return Some(ran(78, b"", "TEHAS_REPO is not set"));
+                }
+                let row = serde_json::json!({"api": 1, "plugins": [
+                    {"name": "notes", "kind": "plugin", "state": "ready"},
+                ]});
+                return Some(ran(0, row.to_string().as_bytes(), ""));
             }
             if line.ends_with(VALID_ASKED) {
                 let out = g.valid.unwrap_or(takes_all)(stdin);
@@ -1725,6 +1742,19 @@ impl Dirs {
         }
     }
 
+    /// The factory's own settings let it run plugins.
+    fn runs_plugins(&self) {
+        let file = self.repo.join("factories/acme-web/instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            file,
+            format!(
+                "{env}TEHAS_PLUGIN=on\nTEHAS_DOMAIN=web.example.org\nTEHAS_PLUGIN_ACCESS=read\n"
+            ),
+        )
+        .unwrap();
+    }
+
     fn settings(&self) -> settings::Settings {
         self.with(settings::Source::Checkout {
             platform: "git@github.com:acme/tehas.git".to_owned(),
@@ -1768,13 +1798,15 @@ impl Dirs {
                 concurrency: 1,
             },
         )]);
+        let dir = self.repo.join("factories/acme-web");
+        let env = std::fs::read_to_string(dir.join("instance.env")).unwrap_or_default();
         s.factories = BTreeMap::from([(
             "acme-web".to_owned(),
             settings::Factory {
                 annexes: None,
                 models: Default::default(),
                 name: "acme-web".to_owned(),
-                dir: self.repo.join("factories/acme-web"),
+                dir,
                 tag: "v2.0.0".to_owned(),
                 pool: "main".to_owned(),
                 size: "small".to_owned(),
@@ -1794,7 +1826,7 @@ impl Dirs {
                 release: None,
                 alerts: settings::Alerts::default(),
                 repo: "acme/web".to_owned(),
-                domain: None,
+                domain: settings::env_value(&env, "TEHAS_DOMAIN").filter(|v| !v.is_empty()),
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
@@ -7119,12 +7151,81 @@ fn create_held_to(
     (fake, r)
 }
 
+/// A factory stands without a plugin that it does not get, and the create
+/// says which one, and ends badly (#3309).
+#[test]
+fn a_create_ends_badly_when_a_plugin_is_not_in_force_after_it() {
+    let d = Dirs::new();
+    d.runs_plugins();
+    let listed: String = ["notes", "review"]
+        .map(|name| {
+            format!(
+                "\n[[plugin]]\nname = {name:?}\nrepo = \"https://example.org/{name}\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+                "0".repeat(40)
+            )
+        })
+        .concat();
+    let s = d.over(
+        common::loaded_with(&listed),
+        settings::Source::Release {
+            repo: "tehas-app/tehas-factory".to_owned(),
+        },
+    );
+    let mut open = factory_api::kit_words();
+    open.push(factory_api::PLUGIN_FLEET);
+    let (_, r) = create_held_to(&d, &s, Some(open));
+    let e = r.unwrap_err();
+    assert!(e.contains("acme-web is up"), "{e}");
+    assert!(e.contains("plugin review on acme-web: not in force"), "{e}");
+    assert!(!e.contains("plugin notes"), "{e}");
+}
+
+/// A create puts broken settings on a factory's machine right by itself, but
+/// not where the settings have a plugin on for it, which could lose its code.
+#[test]
+fn a_create_over_broken_settings_stops_only_where_a_plugin_is_on() {
+    for (on, stops) in [("[]", false), ("[\"acme-web\"]", true)] {
+        let d = Dirs::new();
+        d.runs_plugins();
+        let entry = format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = {on}\n",
+            "0".repeat(40)
+        );
+        let s = d.over(
+            common::loaded_with(&entry),
+            settings::Source::Release {
+                repo: "tehas-app/tehas-factory".to_owned(),
+            },
+        );
+        let fake = fresh_release_machine();
+        publish_signed(&fake, &s.factories["acme-web"].tag);
+        let mut open = factory_api::kit_words();
+        open.push(factory_api::PLUGIN_FLEET);
+        *fake.words.borrow_mut() = Some(open);
+        // The file is there, and the factory's first answer is 78.
+        fake.exits("test -e", 0, "");
+        let r = run_create(&fake, &d, &s);
+        if stops {
+            let e = r.unwrap_err();
+            assert!(e.contains("do not load, so nobody can say"), "{e}");
+            let pushed = fake.pushed();
+            assert!(
+                !pushed.keys().any(|p| p.ends_with("/instance.env")),
+                "the factory's settings stay as they are"
+            );
+        } else {
+            r.unwrap();
+        }
+    }
+}
+
 /// A new factory has every listed plugin off unless its entry names the
 /// factory, and the create ends with the ones that are off (#3232). With the fleet word closed
 /// the push writes no plugin line, and nothing is said of one.
 #[test]
 fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
     let d = Dirs::new();
+    d.runs_plugins();
     let plugin = |name: &str, yes: &str| {
         format!(
             "\n[[plugin]]\nname = {name:?}\nrepo = \"https://example.org/{name}\"\ncommit = \"{}\"\nceiling = \"view\"\n{yes}",
@@ -7159,7 +7260,7 @@ fn a_create_names_the_plugins_that_are_off_on_the_new_factory() {
     let said = r.unwrap();
     assert!(!said.iter().any(|l| l.contains("plugins off")), "{said:#?}");
     let env = Dirs::instance_env_pushed(&fake);
-    assert!(!env.contains("TEHAS_PLUGIN"), "{env}");
+    assert!(!env.contains("TEHAS_PLUGINS"), "{env}");
 }
 
 /// How the ask of a plugin's repository starts: git, within its bounds.
@@ -7171,6 +7272,7 @@ const ASKS_GIT: &str = "ask: sh -c ulimit ";
 #[tokio::test]
 async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
     let d = Dirs::new();
+    d.runs_plugins();
     let commit = "1".repeat(40);
     let s = d.over(
         common::loaded_with(&format!(

@@ -23,6 +23,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::create::Runner;
+use crate::plugin_pack::Lent;
 
 /// How long the repositories may take, which are asked at once. `industry
 /// upgrade` gives the new release's whole check
@@ -70,6 +71,7 @@ pub(crate) fn hold<R: Runner + ?Sized>(
     if !words.contains(&factory_api::PLUGIN_FLEET) {
         return Ok(());
     }
+    takes_plugins(s, f)?;
     let on = s.plugins.iter().filter(|p| p.factories.contains(&f.name));
     let problems = judged(r, on, BOUND, at, say);
     if problems.is_empty() {
@@ -109,6 +111,47 @@ pub fn unset(domain: Option<&str>, env: &str, grants: &str) -> Vec<&'static str>
     lacks
 }
 
+/// Whether factory `f` can run what the settings `s` have on for it, by its
+/// own `instance.env`. With its switch off every push would end badly for it,
+/// and without what a view needs the factory serves none, and may refuse every
+/// command.
+fn takes_plugins(s: &settings::Settings, f: &settings::Factory) -> Result<(), String> {
+    let on = || s.plugins.iter().filter(|p| p.factories.contains(&f.name));
+    if on().next().is_none() {
+        return Ok(());
+    }
+    let file = f.dir.join("instance.env");
+    let env = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if switch(&env) != Some(true) {
+        let on: Vec<&str> = on().map(|p| p.name.as_str()).collect();
+        return Err(format!(
+            "industry.toml has plugins on for factory {}: {}. The factory runs none until its \
+             own settings say {SWITCH}=on: put that line into {}",
+            f.name,
+            on.join(", "),
+            file.display()
+        ));
+    }
+    for p in on() {
+        let unset = unset(
+            f.domain.as_deref(),
+            &env,
+            p.grants.as_deref().unwrap_or_default(),
+        );
+        if !unset.is_empty() {
+            return Err(format!(
+                "plugin {} has a view or an action, which factory {} can't serve until {} sets {}; \
+                 it may refuse every command without",
+                p.name,
+                f.name,
+                file.display(),
+                unset.join(" and ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Why each of `plugins` is refused, a line for each that is. All their
 /// repositories are asked at once, within `bound`, so that one that hangs
 /// takes no other's turn.
@@ -139,14 +182,73 @@ fn judged<'a, R: Runner + ?Sized>(
         file: &r.plugin_records().join("confirmed.json"),
         confirms: &format!("`sudo industry settings check --repo {}`", at.display()),
     };
+    // One short time for all of them: a code host that hangs keeps nobody
+    // from an upgrade of industry.
+    let until = std::time::Instant::now() + BOUND;
     held.iter()
         .zip(told)
         .filter_map(|((name, pair), told)| {
             let mut say = |l: &str| say(&format!("plugin {name}: {l}"));
+            // git asks with no token, so a repository that is not public
+            // tells it nothing.
+            let answered = told.is_ok();
             let why = host.judge(pair, told, &mut say).err()?;
+            // The code host is asked only for one the record does not hold.
+            if !answered && is_hidden(r, &pair.repo, until) {
+                say(
+                    "its repository is not public, or not there: the code host answers the same \
+                     for both, so look at its name. Its version is held to its commit when \
+                     its code is fetched for a factory",
+                );
+                return None;
+            }
             Some(format!("plugin {name}: {why}"))
         })
         .collect()
+}
+
+/// Whether `repo` is on the code host of the adapter's app and strangers are
+/// not shown it. One that does not say so before `until` leaves the refusal as
+/// it is.
+fn is_hidden<R: Runner + ?Sized>(r: &R, repo: &str, until: std::time::Instant) -> bool {
+    let left = until.saturating_duration_since(std::time::Instant::now());
+    if left.as_secs() == 0 {
+        return false;
+    }
+    crate::releases::vetted_entry()
+        .ok()
+        .and_then(|e| queue::login::project_at(e.git_root.as_deref()?, repo).map(str::to_owned))
+        .is_some_and(|project| r.is_hidden(&project, left).unwrap_or(false))
+}
+
+/// Holds `p`, whose repository is not public, to its version with what git is
+/// `lent`, before its code is fetched with the same.
+pub(crate) fn hold_lent<R: Runner + ?Sized>(
+    r: &R,
+    p: &settings::Plugin,
+    lent: &Lent,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let Some(version) = p.version.clone() else {
+        return Ok(());
+    };
+    let pair = Pair {
+        repo: p.repo.clone(),
+        commit: p.commit.clone(),
+        version,
+    };
+    let tag = format!("v{}", pair.version);
+    let told = crate::releases::told_tags_to(r, &[(&p.repo, tag)], &lent.env, BOUND)
+        .pop()
+        .unwrap_or_else(|| Err("it was not asked".to_owned()))
+        .map_err(|why| lent.clean(why));
+    let host = Host {
+        file: &r.plugin_records().join("confirmed.json"),
+        confirms: "the same command again",
+    };
+    host.judge(&pair, told, &mut |l| {
+        say(&format!("plugin {}: {l}", p.name));
+    })
 }
 
 /// What this host has to judge an answer by.

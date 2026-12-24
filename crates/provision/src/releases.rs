@@ -83,6 +83,23 @@ impl Unanswered {
     }
 }
 
+impl Unanswered {
+    /// Whether the gateway was busy, as it is for a minute after it gave a
+    /// token of the same scope for the same repository.
+    pub(crate) fn is_busy(&self) -> bool {
+        let busy = Cause::Busy.to_string();
+        self.passing.as_ref().is_some_and(|(_, why)| *why == busy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn busy() -> Unanswered {
+        Unanswered {
+            said: "busy".to_owned(),
+            passing: Some((String::new(), Cause::Busy.to_string())),
+        }
+    }
+}
+
 impl From<String> for Unanswered {
     /// A failure that asking again does not cure.
     fn from(said: String) -> Unanswered {
@@ -477,6 +494,14 @@ fn mint_failed(repo: &str, o: &Outcome, cause: Option<&str>) -> Unanswered {
     road_failed(format!("a token of the adapter's app for {repo}"), o, cause)
 }
 
+/// What a person does where the App `login` is not on `repo`.
+fn not_installed(login: &str, repo: &str) -> String {
+    let slug = login.strip_suffix("[bot]").unwrap_or(login);
+    format!(
+        "the adapter's app {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
+    )
+}
+
 /// The road's two calls, asked before the first write anywhere and
 /// before any drain: the App's facts, then one token as the proof. Ok:
 /// the App's login, the fifth line. Err says why nothing was made. The
@@ -486,11 +511,7 @@ pub fn road_gate<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<String, Unansw
     let facts = app_facts(r, repo)?;
     let login = facts.account.login.as_str();
     if !facts.here {
-        let slug = login.strip_suffix("[bot]").unwrap_or(login);
-        return Err(format!(
-            "the adapter's app {login} is not installed on {repo}: install it at https://github.com/settings/apps/{slug}/installations, then run the command again"
-        )
-        .into());
+        return Err(not_installed(login, repo).into());
     }
     let need = ROAD_GRANTS
         .iter()
@@ -731,12 +752,42 @@ pub fn files_site_eyes<R: Runner + ?Sized>(
     )
 }
 
+/// The token that reads the files of `repo`, when a stranger is not shown
+/// them; None for a repository that anybody may read, where nothing is
+/// minted.
+pub(crate) fn hidden_files<R: Runner + ?Sized>(
+    r: &R,
+    l: &Layout,
+    repo: &str,
+) -> Result<Option<Token>, Unanswered> {
+    if hidden(l, repo, PASS)? {
+        files_token(r, repo).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether a stranger is not shown `repo`, asked with no token and for no
+/// longer than `within`.
+pub(crate) fn hidden(l: &Layout, repo: &str, within: Duration) -> Result<bool, Unanswered> {
+    let site = stranger_site(l, repo)?;
+    shown_within(&site, repo, within).map(|shown| !shown)
+}
+
 /// The token that reads the files of `repo` and of no other, minted over the
 /// host's row of it. An answer for another project or another scope is not
 /// used: the child would carry it to a repository it is not for.
 fn files_token<R: Runner + ?Sized>(r: &R, repo: &str) -> Result<Token, Unanswered> {
     let minted =
         mint_of(r, repo, Scope::Files).map_err(|e| {
+            // The gateway's word for a failed mint does not say why. Its
+            // App's facts do, where the App is not on the repository.
+            if !e.is_busy()
+                && let Ok(facts) = app_facts(r, repo)
+                && !facts.here
+            {
+                return not_installed(facts.account.login.as_str(), repo).into();
+            }
             e.reworded(|e| format!(
             "{e}. A repository that is not public is read as the adapter's app of industry, \
              which must be installed on it, and the gateway gives its token while the settings \
@@ -1176,15 +1227,20 @@ impl Site for Bounded {
     }
 }
 
-/// The view's end for a pass made now: [`PASS`] seconds after this
-/// machine's clock. A clock that cannot say names a bound already passed:
-/// the pass then answers nothing, which is the side to fail on.
+/// The view's end for a pass made now: [`PASS`] from now.
 fn deadline() -> At {
+    after(PASS)
+}
+
+/// The moment `within` from now by this machine's clock. A clock that cannot
+/// say names a bound already passed: the pass then answers nothing, which is
+/// the side to fail on.
+fn after(within: Duration) -> At {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    At::new(now + PASS.as_secs() as i64)
+    At::new(now + within.as_secs() as i64)
 }
 
 /// One pass of the reader over the child's site as `by`, `run` given its
@@ -1220,10 +1276,15 @@ fn tag_of(tag: &str) -> Result<TagName, String> {
 /// as unknown: that refusal is the private answer. Any other refusal
 /// stands as itself.
 pub fn shown_to_stranger(site: &Arc<dyn Site>, repo: &str) -> Result<bool, Unanswered> {
+    shown_within(site, repo, PASS)
+}
+
+/// [`shown_to_stranger`], with no answer after `within`.
+fn shown_within(site: &Arc<dyn Site>, repo: &str, within: Duration) -> Result<bool, Unanswered> {
     let what = format!("the release repository {repo}");
     let bounded = Arc::clone(site);
     match port_site::pass::on_own_runtime(
-        move || Ok(Arc::clone(&bounded).until(deadline())),
+        move || Ok(Arc::clone(&bounded).until(after(within))),
         port_site::callers::HOST,
         |h| h.code_host(&Actor::Anonymous)?.facts(),
     )
@@ -1554,6 +1615,18 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
     asked: &[(&str, String)],
     bound: Duration,
 ) -> Vec<Result<Option<String>, String>> {
+    told_tags_to(r, asked, &[], bound)
+}
+
+/// [`told_tags`] of a git that is given `lent` in its environment too.
+pub(crate) fn told_tags_to<R: Runner + ?Sized>(
+    r: &R,
+    asked: &[(&str, String)],
+    lent: &[(String, String)],
+    bound: Duration,
+) -> Vec<Result<Option<String>, String>> {
+    let mut env = git_env().to_vec();
+    env.extend_from_slice(lent);
     let questions: Vec<Result<Question, String>> = asked
         .iter()
         .map(|(url, tag)| {
@@ -1569,7 +1642,7 @@ pub(crate) fn told_tags<R: Runner + ?Sized>(
         .map(|q| q.held(bound).1)
         .collect();
     let mut told = r
-        .ask_gits("sh", &argvs, &git_env(), TOLD_MAX, ends_itself(bound))
+        .ask_gits("sh", &argvs, &env, TOLD_MAX, ends_itself(bound))
         .into_iter();
     questions
         .into_iter()
@@ -1598,7 +1671,8 @@ pub(crate) const FILE_BLOCKS: &str = "524288";
 const MEMORY: &str = "1048576";
 
 /// The program and the arguments that run the git command `line` within
-/// `bound`, [`FILE_BLOCKS`] and [`MEMORY`]. `timeout` ends git and what git
+/// `bound`, [`FILE_BLOCKS`] and [`MEMORY`], with no core file, which could hold
+/// the token git was lent. `timeout` ends git and what git
 /// started, also at a terminal, where the bound of [`Runner::ask_git`] ends
 /// one process alone; so that one has to be the one of [`ends_itself`]. It
 /// has a process group of its own, so an interrupt at the terminal ends
@@ -1606,7 +1680,7 @@ const MEMORY: &str = "1048576";
 pub(crate) fn held(line: &[&str], bound: Duration) -> (&'static str, Vec<String>) {
     let mut args = [
         "-c",
-        r#"ulimit -f "$1" && ulimit -v "$2" && shift 2 && exec timeout --kill-after=2s "$@""#,
+        r#"ulimit -c 0 && ulimit -f "$1" && ulimit -v "$2" && shift 2 && exec timeout --kill-after=2s "$@""#,
         "sh",
         FILE_BLOCKS,
         MEMORY,
@@ -1911,7 +1985,7 @@ fn holds_pinned(dir: &Path, pin: &crate::adapter::Pin) -> Result<(), String> {
 }
 
 /// The lowercase hex SHA-256 of `bytes`.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes)
         .iter()
@@ -2842,6 +2916,109 @@ mod tests {
                 .to_string();
             assert!(e.contains(project) && e.contains("is not used"), "{e}");
             assert!(!e.contains(a_lent_token().secret.expose()), "{e}");
+        }
+    }
+
+    /// A credential port that mints nothing, over an App that is on the
+    /// repository or not.
+    struct Unminted {
+        here: bool,
+        cause: String,
+    }
+
+    impl crate::create::Runner for Unminted {
+        fn machines(&self) -> impl crate::Machines + '_ {
+            crate::over_runner(self)
+        }
+        fn machine_host(&self) -> impl crate::MachineHost + '_ {
+            crate::over_runner(self)
+        }
+        fn ask(&self, _: &str, _: &[String]) -> std::io::Result<crate::Output> {
+            panic!("a credential call starts no program");
+        }
+
+        fn run(&self, _: &str, _: &[String]) -> std::io::Result<crate::Output> {
+            panic!("a credential call starts no program");
+        }
+
+        fn road_port(&self, _: &str) -> Result<Box<dyn super::RoadPort>, String> {
+            Ok(Box::new(Unminted {
+                here: self.here,
+                cause: self.cause.clone(),
+            }))
+        }
+    }
+
+    impl super::RoadPort for Unminted {
+        fn cause(&self) -> Option<&str> {
+            Some(&self.cause)
+        }
+    }
+
+    impl tehas_ports::Reports for Unminted {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl tehas_ports::Credentials for Unminted {
+        fn app(&mut self) -> tehas_ports::Got<tehas_ports::AppFacts> {
+            let app = World::new().account("acme-app[bot]", tehas_ports::Realm::CodeHost);
+            let mut facts = tehas_ports::AppFacts::new(app, Vec::new(), Vec::new());
+            facts.here = self.here;
+            Ok(facts)
+        }
+
+        fn is_group(&mut self, _: &tehas_ports::Login) -> tehas_ports::Got<bool> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn mint(&mut self, _: Scope) -> tehas_ports::Got<tehas_ports::Minted> {
+            Err(super::Outcome::Unavailable {
+                why: super::Passing::Server,
+                sent: tehas_ports::Sent::Maybe,
+            })
+        }
+
+        fn signed_in(
+            &mut self,
+            _: &tehas_ports::SignInCode,
+            _: &tehas_ports::WebLink,
+        ) -> tehas_ports::Got<tehas_ports::SignedIn> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+
+        fn app_made(
+            &mut self,
+            _: &tehas_ports::SetupCode,
+        ) -> tehas_ports::Got<tehas_ports::AppMade> {
+            Err(tehas_ports::Outcome::Forbidden)
+        }
+    }
+
+    /// Where the App is not on the repository the refusal says that, and not
+    /// that the site is down. A gateway that is busy says nothing of the App,
+    /// and only its refusal is worth a minute's wait.
+    #[test]
+    fn a_files_token_refused_for_a_missing_app_says_so() {
+        let refused = |here, cause: super::Cause| {
+            let cause = cause.to_string();
+            let e = super::files_token(&Unminted { here, cause }, "acme/w").unwrap_err();
+            (e.is_busy(), e.to_string())
+        };
+        let (busy, said) = refused(false, super::Cause::Other);
+        assert!(
+            !busy && said.contains("is not installed on acme/w: install it"),
+            "{said}"
+        );
+        assert!(!said.contains("the site is down"), "{said}");
+        for (here, cause, waits) in [
+            (true, super::Cause::Other, false),
+            (false, super::Cause::Busy, true),
+        ] {
+            let (busy, said) = refused(here, cause);
+            assert_eq!(busy, waits, "{said}");
+            assert!(!said.contains("is not installed on"), "{said}");
         }
     }
 

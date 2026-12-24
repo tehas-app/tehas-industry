@@ -16,7 +16,7 @@ const MANIFEST_MAX: usize = 65_536;
 /// How long a fetch may take.
 const FETCH_BOUND: Duration = Duration::from_secs(60);
 /// More than an answer about one file has.
-const LINE_MAX: usize = 1024;
+pub(crate) const LINE_MAX: usize = 1024;
 
 /// The commit the tag of `version`, with no `v`, is at in `repo`, None when
 /// it has no such tag. Err: the repository gave no answer.
@@ -44,27 +44,9 @@ pub fn manifest<R: Runner + ?Sized>(r: &R, repo: &str, commit: &str) -> Result<V
         r,
         dir: &dir.0,
         what: &what,
+        lent: &[],
     };
-    // No template, so no hook or setting of this machine's comes with it.
-    git.run(&["init", "--quiet", "--bare", "--template="], LINE_MAX)?;
-    git.run(
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--depth=1",
-            "--",
-            repo,
-            commit,
-        ],
-        LINE_MAX,
-    )?;
-    // A tag can name a folder, and a server can say what it likes.
-    if git.run(&["cat-file", "-t", commit], LINE_MAX)? != b"commit\n" {
-        return Err(format!("{what}: that is no commit"));
-    }
+    git.fetch(repo, commit)?;
     let listed = git.run(&["ls-tree", "-l", "-z", commit, "--", MANIFEST], LINE_MAX)?;
     let blob = blob_of(&listed).map_err(|why| format!("{what}: {why}"))?;
     git.run(&["cat-file", "blob", blob], MANIFEST_MAX)
@@ -101,17 +83,46 @@ fn blob_of(listed: &[u8]) -> Result<&str, String> {
     }
 }
 
-struct Git<'a, R: ?Sized> {
-    r: &'a R,
-    dir: &'a Path,
+pub(crate) struct Git<'a, R: ?Sized> {
+    pub(crate) r: &'a R,
+    pub(crate) dir: &'a Path,
     /// Names what is asked in a failure.
-    what: &'a str,
+    pub(crate) what: &'a str,
+    /// What git is given beside [`releases::git_env`]: nothing, or the
+    /// account of one fetch.
+    pub(crate) lent: &'a [(String, String)],
 }
 
 impl<R: Runner + ?Sized> Git<'_, R> {
+    /// The one commit `commit` of `repo`, without its history, in the folder.
+    pub(crate) fn fetch(&self, repo: &str, commit: &str) -> Result<(), String> {
+        // No template, so no hook or setting of this machine's comes with it.
+        self.run(&["init", "--quiet", "--bare", "--template="], LINE_MAX)?;
+        self.run(
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--depth=1",
+                "--",
+                repo,
+                commit,
+            ],
+            LINE_MAX,
+        )?;
+        // A tag can name a folder, and a server can say what it likes.
+        if self.run(&["cat-file", "-t", commit], LINE_MAX)? != b"commit\n" {
+            return Err(format!("{}: that is no commit", self.what));
+        }
+        Ok(())
+    }
+
     /// What git prints of `args` in the folder, `cap` bytes at the most. The
-    /// settings are the factory's for a plugin's fetch, and no account.
-    fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, String> {
+    /// settings are the factory's for a plugin's fetch, and the account is
+    /// what `lent` holds, if anything.
+    pub(crate) fn run(&self, args: &[&str], cap: usize) -> Result<Vec<u8>, String> {
         let what = self.what;
         let dir = self
             .dir
@@ -137,9 +148,11 @@ impl<R: Runner + ?Sized> Git<'_, R> {
         line.extend(args);
         let (program, args) = releases::held(&line, FETCH_BOUND);
         let bound = releases::ends_itself(FETCH_BOUND);
+        let mut env = releases::git_env().to_vec();
+        env.extend_from_slice(self.lent);
         let out = self
             .r
-            .ask_git(program, &args, &releases::git_env(), cap, bound)
+            .ask_git(program, &args, &env, cap, bound)
             .map_err(|e| format!("{what}: git: {e}"))?;
         answer(what, out, cap)
     }

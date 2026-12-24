@@ -2260,6 +2260,16 @@ struct Dirs {
 }
 
 impl Dirs {
+    /// The factory's own settings let it run plugins.
+    fn runs_plugins(&mut self) {
+        let f = self.settings.factories.get_mut("a").unwrap();
+        f.domain = Some("a.example.org".to_owned());
+        let file = f.dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        let on = "TEHAS_PLUGIN=on\nTEHAS_DOMAIN=a.example.org\nTEHAS_PLUGIN_ACCESS=read\n";
+        std::fs::write(file, env + on).unwrap();
+    }
+
     /// A factory made from a checkout, as the first ones were.
     fn new(tag: &str) -> Dirs {
         Dirs::with(
@@ -5430,6 +5440,7 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     let mut listed = common::loaded_with(&entry("acme-web")).plugins;
     listed[0].factories = vec!["a".to_owned()];
     d.settings.plugins = listed;
+    d.runs_plugins();
     let open = || {
         let f = upgradable("v2.30.0", "v2.31.0");
         let mut words = closed_words();
@@ -5477,6 +5488,14 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
     // The repository's tag moves right after its one answer.
     let f = open();
     f.answer("sh -c ulimit ", &[at(&commit), at(&"2".repeat(40))]);
+    plugin_stands(
+        &f,
+        vec![
+            (commit.clone(), "unbuilt", None),
+            (commit.clone(), "unbuilt", None),
+            (commit.clone(), "ready", None),
+        ],
+    );
     run_upgrade(&f, &d).await.0.unwrap();
     let asked = f
         .calls()
@@ -5485,15 +5504,18 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
         .count();
     assert_eq!(asked, 1);
     let envs = pushed_envs(&f);
-    assert_eq!(envs.len(), 2);
-    for env in &envs {
-        assert!(env.contains("TEHAS_PLUGIN_GRANTS_NOTES="), "{env}");
-    }
+    // It ran none before, and gets it once it is at its tag.
+    let named: Vec<bool> = envs
+        .iter()
+        .map(|env| env.contains("TEHAS_PLUGIN_GRANTS_NOTES="))
+        .collect();
+    assert_eq!(named, [false, false, true]);
 
     // The settings read again after the bump list no plugin any more, which
     // is nothing to refuse.
     let f = open();
     f.answer("sh -c ulimit ", &[at(&commit)]);
+    plugin_stands(&f, vec![(commit.clone(), "unbuilt", None)]);
     run_tag(&f, &d, "v2.31.0").await.0.unwrap();
     assert!(f.ran("tehas@a drain"), "{:#?}", f.calls());
 
@@ -5514,6 +5536,351 @@ async fn an_upgrade_holds_a_plugins_version_before_the_drain() {
         said.iter().any(|l| l.contains("is not committed")),
         "{said:#?}"
     );
+}
+
+/// The factory of `f` answers `tehas plugin --json` with its plugin notes at
+/// each of `rows` in turn, the last again and again: the commit, the state
+/// and the refusal.
+fn plugin_stands(f: &Fake, rows: Vec<(String, &'static str, Option<&'static str>)>) {
+    let at = std::sync::atomic::AtomicUsize::new(0);
+    f.port().guest(move |_, run, _, _| {
+        let asked = factory_api::plugin_args().join(" ");
+        if !run.cmd.args().last()?.ends_with(&asked) {
+            return None;
+        }
+        let now = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (commit, state, refusal) = &rows[now.min(rows.len() - 1)];
+        let said = serde_json::json!({"api": 1, "plugins": [{
+            "name": "notes", "kind": "plugin", "url": "https://example.org/acme/notes",
+            "commit": commit, "grants": ["view"], "state": state, "refusal": refusal,
+        }]});
+        Some(ran(0, said.to_string().as_bytes()))
+    });
+}
+
+/// A release that will not run a plugin, as one a factory moves back to and
+/// the plugin is too new for, is moved to all the same: the factory is
+/// undrained, and the command ends badly with the factory's reason (#3309).
+#[tokio::test]
+async fn a_plugin_the_new_release_refuses_does_not_stop_the_move() {
+    let commit = "1".repeat(40);
+    let mut d = Dirs::release("v2.30.0");
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    d.runs_plugins();
+    let f = upgradable("v2.31.0", "v2.30.0");
+    let mut words = closed_words();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    publish(&f, "v2.30.0");
+    plugin_stands(
+        &f,
+        vec![
+            (commit.clone(), "ready", None),
+            (commit.clone(), "off", None),
+            (
+                commit,
+                "refused",
+                Some("it requires tehas 2.31, and this tehas is 2.30"),
+            ),
+        ],
+    );
+    let (done, said) = run_upgrade(&f, &d).await;
+    let (_, e) = outcome(done);
+    assert!(
+        e.contains("plugin notes on a: not in force: it requires tehas 2.31"),
+        "{e}"
+    );
+    assert!(said.iter().any(|l| l == "at v2.30.0"), "{said:#?}");
+    assert!(!e.contains("drained"), "{e}");
+    let envs = pushed_envs(&f);
+    let off: Vec<bool> = envs
+        .iter()
+        .map(|env| env.contains("TEHAS_PLUGINS_OFF=\"notes\""))
+        .collect();
+    assert_eq!(off, [true, true, false], "{envs:#?}");
+}
+
+/// An upgrade that is cut in the middle leaves the plugins switched off, and
+/// says so, as does the undrain after it. What ran stands on the factory, so
+/// the next run switches it on: the same upgrade again, or the move back
+/// (#3309).
+#[tokio::test]
+async fn after_a_cut_the_next_run_or_the_way_back_switches_the_plugins_on() {
+    const WAIT: &str = "the plugins of a may be switched off";
+    let commit = "1".repeat(40);
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{commit}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let at = |from: &str, to: &str, rows: &[&'static str]| {
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        plugin_stands(
+            &f,
+            rows.iter().map(|s| (commit.clone(), *s, None)).collect(),
+        );
+        let mut d = Dirs::release(to);
+        d.settings.plugins = listed.clone();
+        d.runs_plugins();
+        (f, d)
+    };
+    let is_off = |env: &String| {
+        assert!(env.contains(&format!("notes@{commit}")), "{env}");
+        env.contains("TEHAS_PLUGINS_OFF=\"notes\"")
+    };
+
+    let (f, d) = at("v2.30.0", "v2.31.0", &["ready"]);
+    user_exits(&f, &["bash", "-c", &update_script("v2.31.0")], &[1]);
+    let (code, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains(WAIT), "{e}");
+    assert_eq!(
+        pushed_envs(&f).iter().map(is_off).collect::<Vec<_>>(),
+        [true]
+    );
+
+    // Its mark is on the drain, and this factory's undrain starts nothing.
+    let mut said = Vec::new();
+    f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
+    undrain_asked(&f, &f, "a", &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert!(said.last().unwrap().contains(WAIT), "{said:#?}");
+
+    for (from, to) in [("v2.31.0", "v2.31.0"), ("v2.31.0", "v2.30.0")] {
+        let (f, d) = at(from, to, &["off", "off", "ready"]);
+        f.answer("tehas@a limit --json", &[a_drain()]);
+        f.drain_note("upgrade");
+        run_upgrade(&f, &d).await.0.unwrap();
+        let off: Vec<bool> = pushed_envs(&f).iter().map(is_off).collect();
+        assert_eq!(off, [true, true, false], "{to}");
+    }
+
+    // Undrained by a person, the factory has its tag and no mark: that its
+    // plugins are off is what says that the upgrade did not finish.
+    let (f, d) = at("v2.31.0", "v2.31.0", &["off", "off", "off", "ready"]);
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert_eq!(pushed_envs(&f).iter().map(is_off).next_back(), Some(false));
+    let (f, d) = at("v2.31.0", "v2.31.0", &["ready"]);
+    run_upgrade(&f, &d).await.0.unwrap();
+    assert!(pushed_envs(&f).is_empty());
+}
+
+/// What the exits of `tehas plugin --json` say of a factory: 78 is one that
+/// was never set up only where its machine has no settings, and one whose
+/// settings are broken elsewhere; 64 is a release without the command only
+/// where its `tehas api` does not name it.
+#[tokio::test]
+async fn an_exit_that_may_hide_plugins_moves_no_factory() {
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+        "1".repeat(40)
+    );
+    let mut on = common::loaded_with(&entry).plugins;
+    on[0].factories = vec!["a".to_owned()];
+    let mut elsewhere = on.clone();
+    elsewhere[0].factories = vec!["b".to_owned()];
+    for (exit, there, listed, plugins, moves) in [
+        (78, true, true, &on, false),
+        (78, false, true, &on, true),
+        (64, true, true, &on, false),
+        (64, true, false, &on, true),
+        (0, true, true, &on, true),
+        // One that fails says nothing of what it runs.
+        (1, true, true, &on, false),
+        // With none on for it there is none to lose.
+        (78, true, true, &elsewhere, true),
+        (1, true, true, &elsewhere, true),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        f.port().guest(move |_, run, _, _| {
+            let args = run.cmd.args();
+            let line = args.last()?;
+            if line.ends_with(&factory_api::plugin_args().join(" ")) {
+                // One that runs none lists its adapter all the same.
+                let row =
+                    br#"{"api":1,"plugins":[{"name":"github","kind":"adapter","state":"ready"}]}"#;
+                return Some(if exit == 0 {
+                    ran(0, row)
+                } else {
+                    ran(exit, b"")
+                });
+            }
+            if run.cmd.program() == "test" && line.ends_with("/instance.env") {
+                return Some(ran(i32::from(!there), b""));
+            }
+            if line.ends_with(&factory_api::factory::api_args().join(" ")) {
+                let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
+                let mut api: serde_json::Value = serde_json::from_str(sample).unwrap();
+                api["project"]["recorded"] = true.into();
+                let words = api["features"].as_array_mut().unwrap();
+                words.retain(|w| listed || w != "plugins");
+                return Some(ran(0, api.to_string().as_bytes()));
+            }
+            None
+        });
+        let mut d = Dirs::release("v2.31.0");
+        d.settings.plugins.clone_from(plugins);
+        d.runs_plugins();
+        let done = run_upgrade(&f, &d).await.0;
+        if moves {
+            // The answer stays what it was, so the end says that the plugin
+            // is not in force; the factory was moved all the same.
+            assert!(
+                !pushed_envs(&f).is_empty(),
+                "{exit} {there} {listed}: {done:?}"
+            );
+            assert!(plugins == &on || done.is_ok(), "{done:?}");
+            continue;
+        }
+        let (code, e) = outcome(done);
+        assert_eq!(code, 1, "{exit}: {e}");
+        assert!(e.contains("ask the factory which plugins it runs"), "{e}");
+        assert_eq!(e.contains("Put that file right"), exit == 78, "{e}");
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// A factory whose own settings do not let it run plugins is refused before
+/// its drain, with what is missing: it would say of each plugin that it is
+/// off, whatever is pushed, or could refuse every command.
+#[tokio::test]
+async fn a_factory_without_its_own_switch_is_not_moved() {
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{}\"\nceiling = \"view\"\ngrants = \"view\"\nfactories = [\"acme-web\"]\n",
+        "1".repeat(40)
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    let (domain, access) = ("TEHAS_DOMAIN=a.example.org\n", "TEHAS_PLUGIN_ACCESS=read\n");
+    for (line, grants, lacks) in [
+        (format!("{domain}{access}"), "view", Some("TEHAS_PLUGIN=on")),
+        (
+            format!("TEHAS_PLUGIN=off\n{domain}{access}"),
+            "view",
+            Some("TEHAS_PLUGIN=on"),
+        ),
+        (
+            "TEHAS_PLUGIN=on\n".to_owned(),
+            "view",
+            Some("sets TEHAS_DOMAIN=<its name> and TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        (
+            format!("TEHAS_PLUGIN=on\n{domain}"),
+            "view",
+            Some("sets TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        // An empty one is none, as the factory's own load has it.
+        (
+            format!("TEHAS_PLUGIN=on\nTEHAS_DOMAIN=\"\"\n{access}"),
+            "view",
+            Some("sets TEHAS_DOMAIN=<its name>"),
+        ),
+        (
+            format!("TEHAS_PLUGIN=on\n{domain}TEHAS_PLUGIN_ACCESS=\n"),
+            "view",
+            Some("sets TEHAS_PLUGIN_ACCESS=<"),
+        ),
+        (format!("TEHAS_PLUGIN=1\n{domain}{access}"), "view", None),
+        // Nothing of it is served, so it needs neither.
+        ("TEHAS_PLUGIN=on\n".to_owned(), "menu product", None),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        let mut words = closed_words();
+        words.push(factory_api::PLUGIN_FLEET);
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, "v2.31.0");
+        plugin_stands(&f, vec![("1".repeat(40), "ready", None)]);
+        let mut d = Dirs::release("v2.31.0");
+        let file = d.repo.join("factories/a/instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        let env = format!("{env}{line}");
+        d.settings.factories.get_mut("a").unwrap().domain =
+            settings::env_value(&env, "TEHAS_DOMAIN").filter(|v| !v.is_empty());
+        std::fs::write(&file, env).unwrap();
+        // The plugin list alone, with the switch as `line` has it.
+        d.settings.plugins.clone_from(&listed);
+        d.settings.plugins[0].ceiling = grants.to_owned();
+        d.settings.plugins[0].grants = Some(grants.to_owned());
+        let done = run_upgrade(&f, &d).await.0;
+        let Some(lacks) = lacks else {
+            done.unwrap();
+            continue;
+        };
+        let (code, e) = outcome(done);
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(lacks) && e.contains(&file.display().to_string()),
+            "{e}"
+        );
+        // What the file has is not repeated.
+        assert!(!e.contains("a.example.org"), "{e}");
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(&f).is_empty());
+    }
+}
+
+/// An upgrade moves a factory with the plugin it runs, and puts the version
+/// the settings name in once the factory is at its tag, by the factory's own
+/// update: the lines are there before it runs (#3309, #3315).
+#[tokio::test]
+async fn an_upgrade_moves_with_the_plugin_that_runs_and_then_puts_in_the_new_one() {
+    let (old, new) = ("1".repeat(40), "2".repeat(40));
+    let mut d = Dirs::release("v2.31.0");
+    let entry = format!(
+        "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/acme/notes\"\ncommit = \"{new}\"\nceiling = \"view menu\"\ngrants = \"view menu\"\nfactories = [\"acme-web\"]\n"
+    );
+    let mut listed = common::loaded_with(&entry).plugins;
+    listed[0].factories = vec!["a".to_owned()];
+    d.settings.plugins = listed;
+    d.runs_plugins();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let mut words = closed_words();
+    words.push(factory_api::PLUGIN_FLEET);
+    *f.words.lock().unwrap() = Some(words);
+    publish(&f, "v2.31.0");
+    plugin_stands(
+        &f,
+        vec![
+            (old.clone(), "ready", None),
+            (old.clone(), "off", None),
+            (new.clone(), "ready", None),
+        ],
+    );
+    run_upgrade(&f, &d).await.0.unwrap();
+    let envs = pushed_envs(&f);
+    let [before, during, after] = &envs[..] else {
+        panic!("{envs:#?}");
+    };
+    for env in [before, during] {
+        assert!(env.contains(&format!("notes@{old}")), "{env}");
+        assert!(env.contains(&format!("NOTES=\"{old} view\"")), "{env}");
+        assert!(!env.contains(&new), "{env}");
+        assert!(env.contains("TEHAS_PLUGINS_OFF=\"notes\""), "{env}");
+    }
+    assert!(!after.contains("TEHAS_PLUGINS_OFF"), "{after}");
+    assert!(after.contains(&format!("notes@{new}")), "{after}");
+    assert!(!after.contains(&old), "{after}");
+    // Two updates to the tag: the move, and the one after the last write.
+    let calls = f.calls();
+    let at = |what: &str| calls.iter().rposition(|c| c.contains(what)).unwrap();
+    let update = factory_api::factory::update_args("v2.31.0").join(" ");
+    let updates = calls.iter().filter(|c| c.contains(&update)).count();
+    assert_eq!(updates, 2, "{calls:#?}");
+    assert!(at("/instance/instance.env") < at(&update));
 }
 
 /// The line that ran `tehas setup`.

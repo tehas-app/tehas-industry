@@ -67,3 +67,40 @@ pub fn is_repo(s: &str) -> bool {
     };
     s.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }
+
+/// The project a plugin's `repo` is on the code host at `root`,
+/// `https://<host>/`; None for a repository of any other address.
+pub fn project_at<'a>(root: &str, repo: &'a str) -> Option<&'a str> {
+    let path = repo.strip_prefix(root)?;
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    is_repo(path).then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = "https://example.org/";
+
+    #[test]
+    fn only_a_repository_of_the_code_host_has_a_project_there() {
+        for repo in [
+            "https://example.org/acme/notes",
+            "https://example.org/acme/notes.git",
+            "https://example.org/acme/notes/",
+        ] {
+            assert_eq!(project_at(ROOT, repo), Some("acme/notes"), "{repo}");
+        }
+        for repo in [
+            "https://example.org.example.com/acme/notes",
+            "https://example.com/acme/notes",
+            "http://example.org/acme/notes",
+            "https://example.org/acme",
+            "https://example.org/acme/notes/more",
+            "https://example.org/../acme/notes",
+        ] {
+            assert_eq!(project_at(ROOT, repo), None, "{repo}");
+        }
+    }
+}

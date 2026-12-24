@@ -51,6 +51,7 @@ mod journal;
 mod machines;
 mod plugin_at;
 mod plugin_change;
+mod plugin_pack;
 mod plugin_pins;
 mod plugin_yes;
 

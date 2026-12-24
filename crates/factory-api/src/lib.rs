@@ -1372,6 +1372,12 @@ const FROM_A_PLUGIN: &str = "These instructions come from a plugin the factory's
                              granted. Your rules above come first: where these differ, follow \
                              yours.";
 
+/// The arguments after `tehas` for `tehas plugin take <name> <commit>`,
+/// which reads a pack of that commit on its standard input.
+pub fn plugin_take_args(name: &str, commit: &str) -> Vec<String> {
+    ["plugin", "take", name, commit].map(str::to_owned).to_vec()
+}
+
 /// The arguments after `tehas` for `tehas plugin --json`: the factory's
 /// plugins with its adapter row (tehas `api/plugin.schema.json`,
 /// `commands.txt`). The command answers while the factory holds its
@@ -1522,6 +1528,103 @@ impl AdapterRow {
     /// [`AdapterRow::parse`], for a caller that holds only the bytes.
     pub fn read(shown: &str, stdout: &[u8]) -> Result<Option<AdapterRow>, String> {
         read_answer(shown, stdout, AdapterRow::parse)
+    }
+}
+
+/// A plugin that is in force on a factory: one that `tehas plugin --json`
+/// says is ready, the adapter aside, or that is switched off for now.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RunningPlugin {
+    pub name: String,
+    #[serde(rename = "url")]
+    pub repo: String,
+    pub commit: String,
+    pub grants: Vec<String>,
+    /// Its code is there and nothing of it runs: `TEHAS_PLUGINS_OFF` names
+    /// it, which only a move of the factory writes.
+    #[serde(skip)]
+    pub off: bool,
+}
+
+/// One plugin of a `tehas plugin --json`.
+struct PluginRow {
+    state: String,
+    row: serde_json::Value,
+}
+
+/// The rows of such an answer, but the adapter's and those of plugins that
+/// came in an annex: neither is an entry of the settings.
+fn plugin_rows(json: &str) -> Result<Vec<PluginRow>, Error> {
+    let PluginAnswer { api: _v1, plugins } = serde_json::from_str(json)?;
+    let word = |p: &serde_json::Value, field: &str| {
+        p.get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(plugins
+        .into_iter()
+        .filter(|p| word(p, "kind") != "adapter" && word(p, "annex").is_empty())
+        .map(|row| PluginRow {
+            state: word(&row, "state"),
+            row,
+        })
+        .collect())
+}
+
+impl RunningPlugin {
+    /// Those of the answer `json`, in its order. One that is refused or not
+    /// built yet is in force nowhere. A row in force that lacks a field kept
+    /// here makes the whole answer one that does not read.
+    pub fn parse(json: &str) -> Result<Vec<RunningPlugin>, Error> {
+        plugin_rows(json)?
+            .into_iter()
+            .filter(|p| ["ready", "off"].contains(&p.state.as_str()))
+            .map(|PluginRow { state, row }| {
+                let p = RunningPlugin {
+                    off: state == "off",
+                    ..serde_json::from_value(row)?
+                };
+                // A person is shown these, and a commit is written back.
+                let shown = |w: &String| w.bytes().all(|b| b.is_ascii_graphic());
+                if !lower_hex(&p.commit, 40) || !p.grants.iter().all(shown) {
+                    return Err(does_not_read("a plugin's commit or a grant of it"));
+                }
+                Ok(p)
+            })
+            .collect()
+    }
+}
+
+/// How a plugin stands on a factory after an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginStand {
+    pub name: String,
+    /// Why it is not ready, as the factory says it, in one line; None: it is.
+    pub why: Option<String>,
+}
+
+impl PluginStand {
+    /// Every plugin of the answer `json`, the adapter aside.
+    pub fn parse(json: &str) -> Result<Vec<PluginStand>, Error> {
+        #[derive(Deserialize)]
+        struct Row {
+            name: String,
+            #[serde(default)]
+            refusal: Option<String>,
+        }
+        plugin_rows(json)?
+            .into_iter()
+            .map(|PluginRow { state, row }| {
+                let Row { name, refusal } = serde_json::from_value(row)?;
+                let why = match (state.as_str(), refusal) {
+                    ("ready", _) => None,
+                    (_, Some(why)) => Some(why.replace(char::is_control, " ")),
+                    _ => Some(format!("it is {state:?}")),
+                };
+                Ok(PluginStand { name, why })
+            })
+            .collect()
     }
 }
 

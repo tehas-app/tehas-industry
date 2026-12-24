@@ -8,10 +8,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use factory_api::factory::REFRESH_TIMEOUT;
+use factory_api::{PluginStand, RunningPlugin};
 use tokio::process::Command;
 
 use super::argv::{Line, PROGRAM, RUNUSER};
-use crate::machines::{GuestCommand, GuestPath, Invalid, Run, UserName, Who};
+use crate::create::{self, Machine, Runner};
+use crate::machines::{Ended, GuestCommand, GuestPath, Invalid, Ran, Run, UserName, Who};
+use crate::plugin_pack::heard;
 
 pub use factory_api::factory::{Backend, Factory, Output};
 
@@ -48,6 +51,106 @@ pub async fn read_disk<B: Backend + Sync>(
     factory_api::disk::Disk::parse(text.trim())
         .map(|d| d.lines())
         .map_err(|e| format!("{shown}: {e}"))
+}
+
+/// The plugins the factory on `m` runs, by its own `tehas plugin --json`,
+/// which answers by the settings it has. One that was never set up, or whose
+/// release has no such command, runs none; any other that does not say is an
+/// error, since a plugin that is taken for not running may lose its code.
+pub(crate) fn read_running<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<RunningPlugin>, String> {
+    let out = ask_plugins(r, m, ids)?;
+    match out.ended {
+        // The exit for settings that are missing, and for ones that are broken.
+        Ended::Exit(78) if !has_settings(r, m, ids)? => Ok(Vec::new()),
+        Ended::Exit(78) => Err(format!(
+            "{ASK_PLUGINS}: {}. Its settings on its machine, {}/instance.env or \
+             ~/.config/tehas/env, do not load, so nobody can say. Put that file right there and \
+             run the command again; with instance.env moved away the factory counts as one that \
+             runs none",
+            heard(&out.failure()),
+            create::instance_on_machine(m.user)
+        )),
+        // The exit for a command it does not know.
+        Ended::Exit(64) if !read_api(r, m, ids)?.has(LISTS_PLUGINS) => Ok(Vec::new()),
+        _ => read(out, RunningPlugin::parse),
+    }
+}
+
+/// The feature word of a release that has `tehas plugin`.
+const LISTS_PLUGINS: &str = "plugins";
+
+/// Whether the factory on `m` was ever given settings.
+fn has_settings<R: Runner>(r: &R, m: &Machine<'_>, ids: create::Ids) -> Result<bool, String> {
+    let file = format!("{}/instance.env", create::instance_on_machine(m.user));
+    let cmd = ["test", "-e", &file, "-o", "-L", &file];
+    let out = m
+        .user_run(ids, &m.home(), &cmd)
+        .and_then(|run| m.exec(r, &run))
+        .map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e)))?;
+    match out.ended {
+        Ended::Exit(0) => Ok(true),
+        Ended::Exit(1) => Ok(false),
+        _ => Err(format!("{ASK_PLUGINS}: {file}: {}", heard(&out.failure()))),
+    }
+}
+
+/// [`read_running`] for a push of the settings `s` to factory `f`. Where they
+/// have no plugin on for it, there is none to lose, and one that does not say
+/// is taken for one that runs none: a create puts it right as ever.
+pub(crate) fn read_before_push<R: Runner>(
+    r: &R,
+    (s, f): (&settings::Settings, &settings::Factory),
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<RunningPlugin>, String> {
+    let on = s.plugins.iter().any(|p| p.factories.contains(&f.name));
+    read_running(r, m, ids).or_else(|e| if on { Err(e) } else { Ok(Vec::new()) })
+}
+
+/// How each plugin of the factory on `m` stands, by the same command.
+pub(crate) fn read_stands<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<Vec<PluginStand>, String> {
+    read(ask_plugins(r, m, ids)?, PluginStand::parse)
+}
+
+const ASK_PLUGINS: &str = "ask the factory which plugins it runs";
+
+fn ask_plugins<R: Runner>(r: &R, m: &Machine<'_>, ids: create::Ids) -> Result<Ran, String> {
+    let args = factory_api::plugin_args().join(" ");
+    let script = installed_tehas_script(&m.home(), &args);
+    m.user_run(ids, &m.home(), &["bash", "-c", &script])
+        .and_then(|run| m.exec(r, &run))
+        .map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e)))
+}
+
+fn read<T>(out: Ran, parse: fn(&str) -> Result<T, factory_api::Error>) -> Result<T, String> {
+    if !out.ended.ok() {
+        return Err(format!("{ASK_PLUGINS}: {}", heard(&out.failure())));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|_| format!("{ASK_PLUGINS}: not UTF-8"))?;
+    parse(text.trim()).map_err(|e| format!("{ASK_PLUGINS}: {}", heard(&e.to_string())))
+}
+
+/// What the release the factory on `m` runs can do, by its `tehas api`.
+pub(crate) fn read_api<R: Runner>(
+    r: &R,
+    m: &Machine<'_>,
+    ids: create::Ids,
+) -> Result<factory_api::Api, String> {
+    let args = factory_api::factory::api_args().join(" ");
+    let script = tehas_script(&m.home(), &args);
+    let what = "ask the factory what it can do";
+    let out = create::ask_as_user(r, m, ids, &m.home(), what, &["bash", "-c", &script])
+        .map_err(|e| heard(&e))?;
+    let text = String::from_utf8(out).map_err(|_| format!("{what}: not UTF-8"))?;
+    factory_api::Api::parse(text.trim()).map_err(|e| heard(&format!("{what}: {e}")))
 }
 
 /// A shell line for a host step that runs `tehas <args>` as the factory's

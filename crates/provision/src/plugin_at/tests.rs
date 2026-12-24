@@ -42,18 +42,21 @@ impl Runner for Moved {
             args[at] = blocks.to_owned();
         }
         let mut env = env.to_vec();
-        for (k, v) in [
-            ("GIT_CONFIG_COUNT", "2".to_owned()),
-            (
-                "GIT_CONFIG_KEY_0",
-                format!("url.file://{}.insteadOf", self.to.display()),
-            ),
-            ("GIT_CONFIG_VALUE_0", REPO.to_owned()),
-            ("GIT_CONFIG_KEY_1", "protocol.file.allow".to_owned()),
-            ("GIT_CONFIG_VALUE_1", "always".to_owned()),
-        ] {
-            env.push((k.to_owned(), v));
+        // After what git was given already, so that nothing of it is lost.
+        let had = env
+            .iter()
+            .position(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .map_or(0, |at| env.remove(at).1.parse::<usize>().unwrap());
+        let moved = format!("url.file://{}.insteadOf", self.to.display());
+        for (at, (k, v)) in [(moved.as_str(), REPO), ("protocol.file.allow", "always")]
+            .into_iter()
+            .enumerate()
+        {
+            let at = had + at;
+            env.push((format!("GIT_CONFIG_KEY_{at}"), k.to_owned()));
+            env.push((format!("GIT_CONFIG_VALUE_{at}"), v.to_owned()));
         }
+        env.push(("GIT_CONFIG_COUNT".to_owned(), (had + 2).to_string()));
         crate::create::System.ask_git(program, &args, &env, cap, bound)
     }
 }
