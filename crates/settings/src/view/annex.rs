@@ -293,9 +293,9 @@ pub struct Spec {
     pub name: &'static str,
     /// `owner/repo`: where the annex's releases are.
     pub repo: &'static str,
-    /// The program its package's tarball holds: the one file beside
-    /// `plugin/`, the front of every release file's name, and the word each
-    /// of its files is signed under.
+    /// The program its package's tarball holds. In the older form of a
+    /// release, which Obeya's alone may have, also the front of each file's
+    /// name and the word each is signed under; else the repository's name is.
     pub program: &'static str,
     /// The plant whose settings and config this entry reads.
     pub plant: Plant,
