@@ -39,15 +39,19 @@ paths:
         - senderKey: []
       responses:
         "202":
-          description: The message is kept; the answer is its id.
+          description: >-
+            The message is kept; the answer is its id. With a key it also says
+            whether the message was there before (repeated).
         "400":
-          description: The message has no text.
+          description: The message has no text, or its key is not one.
         "401":
           description: A sender's key is needed.
         "403":
           description: This sender may not message this factory.
         "404":
           description: This factory is not served here.
+        "409":
+          description: The key was used for a message with another text.
         "413":
           description: The message is over the length limit.
         "429":

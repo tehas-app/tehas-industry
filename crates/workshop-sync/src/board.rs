@@ -306,6 +306,22 @@ impl Board {
         Ok(seq)
     }
 
+    /// [`Store::append_sent`], and the windows hear of a new message.
+    pub fn append_sent(
+        &self,
+        store: &Store,
+        factory: &str,
+        line: &Line,
+        message: (&str, &str, &str),
+        allowed: impl FnOnce() -> bool,
+    ) -> Result<crate::Sent, String> {
+        let sent = store.append_sent(factory, line, message, line.at, allowed)?;
+        if let crate::Sent::Taken(seq) = sent {
+            let _ = self.notify.send((factory.to_owned(), seq));
+        }
+        Ok(sent)
+    }
+
     /// A line of the gate's `live --json`, read at `at` ([`read_live`]):
     /// the streams hear of it.
     pub fn set_live(&self, live: LiveLine, at: i64) {

@@ -1252,27 +1252,11 @@ fn every_chat_item_carries_its_text() {
         logged: None,
         shaped: false,
     };
-    let own = [
-        row(1, "jules", ChatKind::Say, "a note"),
+    let presses = [
         row(2, "jules", ChatKind::Press, "jules assigned this"),
-        row(3, "jules", ChatKind::Assistant, "an answer"),
-        row(
-            4,
-            "jules",
-            ChatKind::File,
-            r#"{"name": "shot.png", "kind": "image", "size": 9}"#,
-        ),
-        row(
-            5,
-            "jules",
-            ChatKind::Propose,
-            &serde_json::to_string(&queue::ticket::Action::Start).unwrap(),
-        ),
+        row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let others = [row(6, "mallory", ChatKind::Press, "mallory held this")];
-    let items = workshop_sync::ticket_chat::thread(&own, &others, &[], "jules");
-    // The presses alone: the other rows are of the chat a ticket had before
-    // 2.3, and are shown to nobody.
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], "jules");
     let kinds: Vec<&str> = items.iter().filter_map(|i| i["kind"].as_str()).collect();
     assert_eq!(kinds, ["press", "line"], "{items:?}");
     for item in &items {
@@ -1283,9 +1267,8 @@ fn every_chat_item_carries_its_text() {
     }
 }
 
-/// A person's own press is in their chat (`Store::chat`, matched without
-/// case) and in everyone's presses: kept before 2.0 under GitHub's spelling,
-/// it is still theirs, so it shows once, not again as someone else's line.
+/// A person's own press kept before 2.0 under GitHub's spelling is still
+/// theirs: it shows once, as their bubble, not as someone else's line.
 #[test]
 fn a_mixed_case_person_s_own_press_shows_once() {
     use workshop_sync::{ChatKind, ChatRow};
@@ -1298,16 +1281,21 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         logged: None,
         shaped: false,
     };
-    let own = [row(2, "JuleS", ChatKind::Press, "JuleS assigned this")];
     let presses = [
         row(2, "JuleS", ChatKind::Press, "JuleS assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&own, &presses, &[], "jules");
-    let texts: Vec<&str> = items.iter().filter_map(|i| i["text"].as_str()).collect();
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], "jules");
+    let shown: Vec<[&str; 2]> = items
+        .iter()
+        .map(|i| ["kind", "text"].map(|k| i[k].as_str().unwrap()))
+        .collect();
     assert_eq!(
-        texts,
-        ["JuleS assigned this", "mallory held this"],
+        shown,
+        [
+            ["press", "JuleS assigned this"],
+            ["line", "mallory held this"]
+        ],
         "{items:?}"
     );
 }

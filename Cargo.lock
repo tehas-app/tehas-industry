@@ -1094,6 +1094,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "net",
+ "ring",
  "serde",
  "serde_json",
  "testing",

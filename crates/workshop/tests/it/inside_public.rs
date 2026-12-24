@@ -29,6 +29,7 @@ use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
 use crate::route_snapshots::raw;
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys, person_grants,
+    seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -127,6 +128,24 @@ where
     tx.send_request(req.body(body).unwrap()).await.unwrap()
 }
 
+/// The host bridge's answer says in its `time` when it was made, to the second,
+/// so two of them may differ by the clock alone. The time is read here and must
+/// be now's; a mark takes its place, and every other byte stays as it came.
+fn without_its_moment(body: Bytes) -> Bytes {
+    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if v["bridge"].is_null() {
+        return body;
+    }
+    let time = v["time"].as_str().expect("the bridge's time");
+    let made = chrono::DateTime::parse_from_rfc3339(time).expect("a moment");
+    let off = seconds_now() - made.timestamp();
+    assert!((-1..=60).contains(&off), "{time} is {off} seconds off");
+    let text = std::str::from_utf8(&body).unwrap();
+    let member = format!(r#""time":"{time}""#);
+    assert_eq!(text.matches(&member).count(), 1, "{text}");
+    text.replace(&member, r#""time":"<now>""#).into()
+}
+
 /// An answer without the headers that tell the time or frame the bytes.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Said {
@@ -143,6 +162,7 @@ impl Said {
             .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
             .collect();
         headers.sort();
+        let body = without_its_moment(body);
         Said {
             status,
             headers,

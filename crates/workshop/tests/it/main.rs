@@ -43,6 +43,7 @@ mod record;
 mod route_snapshots;
 mod samples;
 mod secrets;
+mod sent_keys;
 mod serve;
 mod shell_command;
 #[allow(dead_code)]

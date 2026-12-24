@@ -2415,6 +2415,15 @@ It is `{"state": "waiting"}` until the turn that took the message ends, then
 `{"state": "answered", "answer": "..."}` with the millwright's reply. A sender
 reads only its own messages: another's id is 404.
 
+A program that may have to post a message again, after a connection that broke
+or an answer that did not come, gives it a key: `{"key": "<key>", "message":
+"..."}`, with the text in `message`. Posted again under the same key within 7
+days, the message is in the chat once, and the answer has the first one's id
+and `"repeated": true`. The same key with another text is 409. Each message has
+a key of its own, 1 to 128 letters, digits, `-`, `_`, `.` or `:`, such as
+`openssl rand -hex 16` gives (`docs/contract.md`, "A sender's message has a
+key"). `industry-mcp chat-send` does all of this.
+
 To add one:
 
 1. Make its key and set it in industry's secrets, by the sender's name in
