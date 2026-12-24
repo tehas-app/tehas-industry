@@ -58,6 +58,10 @@
 //! this tree's programs then go on from (tehas-app/tehas-interface#24).
 //! `cargo xtask hop 2.0` and `cargo xtask hop 2.1` run one of them. Each
 //! needs the network the first time.
+//! `cargo xtask pins` is a check before a release is tagged: whatever this
+//! tree pins holds the newest published patch of the line before it, asked
+//! of the pinned repositories' own history ([`pins`]). It needs the network.
+//! `cargo xtask pins <checkout>` asks it of another checkout.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -82,6 +86,9 @@ mod hop;
 /// like the two above, so the records add nothing to xtask's library.
 mod api_versions;
 
+/// The check of the pins before a tag, binary-only like the ones above.
+mod pins;
+
 use xtask::{
     ADAPTER_PIN, Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, adapter_pin_refused,
     check_folder, check_mode, differences, kit_pin_refused, pin_refused, pull, pull_adapter,
@@ -101,6 +108,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop [2.0 | 2.1]
+       cargo xtask pins [<checkout>]
        cargo xtask quick [base]
        cargo xtask changed <base>
        cargo xtask oracle-fixture <scratch-dir>";
@@ -131,6 +139,8 @@ fn main() -> ExitCode {
         ["api-versions", "check"] => api_versions_check(),
         ["hop"] => hop::run(None),
         ["hop", from @ ("2.0" | "2.1")] => hop::run(Some(from)),
+        ["pins"] => pins::run(&root()),
+        ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),

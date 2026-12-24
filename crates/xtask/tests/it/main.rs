@@ -8,6 +8,7 @@ mod from_2_1;
 mod guides;
 mod interface;
 mod openapi;
+mod pins;
 mod quick;
 mod renamed;
 mod retired;

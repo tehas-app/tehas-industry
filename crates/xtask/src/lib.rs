@@ -142,14 +142,15 @@ pub fn not_a_release_tag(tag: &str) -> String {
     format!("{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7")
 }
 
-/// tehas's repository, as git fetches it and its releases live under it.
-fn repo_url() -> String {
-    format!("https://github.com/{REPO}")
+/// A repository by its `owner/name`, as git fetches it and its releases
+/// live under it.
+pub fn repo_url(repo: &str) -> String {
+    format!("https://github.com/{repo}")
 }
 
 /// A file of the tehas release `tag`.
 fn release_url(tag: &str, file: &str) -> String {
-    format!("{}/releases/download/{tag}/{file}", repo_url())
+    format!("{}/releases/download/{tag}/{file}", repo_url(REPO))
 }
 
 /// The source of a tehas commit, as a gzipped tarball.
@@ -619,7 +620,7 @@ pub fn adapter_pin_refused(pin: &Path, vendor_dir: &Path) -> Option<String> {
 pub const REDACT_SHAPES: &str = "crates/redact/src/shapes.rs";
 
 /// The vetted list, as the vendored folder names it.
-const VETTED_LIST: &str = "api/plugins-default";
+pub const VETTED_LIST: &str = "api/plugins-default";
 
 /// The bounds of the vetted list's own schema: how many shapes one entry may
 /// have, how long a prefix is, and how many characters must follow it.
@@ -1351,7 +1352,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     check_release_files(&files, &file, key)?;
 
     let refs = format!("refs/tags/{tag}");
-    let listed = git(&["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")])?;
+    let listed = git(&["ls-remote", &repo_url(REPO), &refs, &format!("{refs}^{{}}")])?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
     let api = take_tag_source(&source, tag)?;
@@ -1405,7 +1406,7 @@ pub fn on_branch(
 
 /// An empty folder for one step's git work, under the build's target
 /// folder, removed after.
-fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+pub fn with_scratch<T>(work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root().join("target"));
@@ -1444,7 +1445,7 @@ pub fn pull_commit(
     commit: &Commit,
     key: &str,
 ) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
-    with_scratch(|scratch| on_branch(&repo_url(), TEHAS_BRANCH, commit, scratch))?;
+    with_scratch(|scratch| on_branch(&repo_url(REPO), TEHAS_BRANCH, commit, scratch))?;
     take_commit(commit, &fetch(&source_url(commit))?, key)
 }
 
