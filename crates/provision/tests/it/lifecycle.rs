@@ -5425,6 +5425,150 @@ async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     upgrade_held(from, to, Some(upstream_open())).await
 }
 
+/// A line for plugins, or a plugin that is on, stops the upgrade of a factory
+/// before 2.1 before the drain, where it runs such a release and where it
+/// would (#3372). The release is named first: nobody is told to write a line
+/// that the release then refuses.
+#[tokio::test]
+async fn an_upgrade_from_or_to_a_release_before_plugins_is_refused_before_the_drain() {
+    let entry = |on: &str| {
+        format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"\"\ngrants = \"\"\nfactories = [\"{on}\"]\n",
+            "1".repeat(40)
+        )
+    };
+    let opened = |from: &str, to: &str, fleet: bool| {
+        let f = upgradable(from, to);
+        let mut words = closed_words();
+        if fleet {
+            words.push(factory_api::PLUGIN_FLEET);
+        }
+        *f.words.lock().unwrap() = Some(words);
+        publish(&f, to);
+        f
+    };
+    let own = |d: &Dirs, lines: &str| {
+        let file = d.settings.factories["a"].dir.join("instance.env");
+        let env = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{env}{lines}\n")).unwrap();
+    };
+    let refuses = |f: &Fake, release: &str, says: &str, (code, e): (u8, String)| {
+        assert_eq!(code, 78, "{e}");
+        assert!(
+            e.contains(&format!("a: tehas {release} runs no plugins")),
+            "{e}"
+        );
+        assert!(e.contains(says), "{says}: {e}");
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(pushed_envs(f).is_empty());
+    };
+
+    // Its own lines, on a kit with the word and without.
+    let access = "TEHAS_PLUGIN=off\nTEHAS_PLUGIN_ACCESS=read";
+    for (from, to, lines, refused) in [
+        (
+            "v2.0.1",
+            "v2.31.0",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.0.1", ": TEHAS_PLUGIN. ")),
+        ),
+        (
+            "v2.0.1",
+            "v2.31.0",
+            access,
+            Some(("v2.0.1", ": TEHAS_PLUGIN_ACCESS. ")),
+        ),
+        (
+            "v2.0.0",
+            "v2.0.1",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.0.0", ": TEHAS_PLUGIN. ")),
+        ),
+        (
+            "v2.1.0",
+            "v2.0.1",
+            "TEHAS_PLUGINS=x=y",
+            Some(("v2.0.1", ": TEHAS_PLUGINS. ")),
+        ),
+        (
+            "v2.1.0-beta.4",
+            "v2.31.0",
+            "TEHAS_PLUGIN=on",
+            Some(("v2.1.0-beta.4", ": TEHAS_PLUGIN. ")),
+        ),
+        ("v2.1.0-beta.5", "v2.31.0", "TEHAS_PLUGIN=on", None),
+        (
+            "v2.0.1",
+            "v2.31.0",
+            "TEHAS_PLUGIN=off\nTEHAS_PLUGIN_ACCESS=",
+            None,
+        ),
+        ("v2.0.1", "v2.31.0", "TEHAS_PLUGIN=0", None),
+        ("v2.0.1", "v2.31.0", "# TEHAS_PLUGIN=on", None),
+    ] {
+        for fleet in [true, false] {
+            let d = Dirs::release(to);
+            own(&d, lines);
+            let f = opened(from, to, fleet);
+            let got = run_upgrade(&f, &d).await.0;
+            match refused {
+                Some((release, says)) => refuses(&f, release, says, outcome(got)),
+                None => assert!(f.ran("tehas@a drain"), "{from} to {to}, {lines}: {got:?}"),
+            }
+        }
+    }
+
+    // A plugin that is on, with none of its lines there yet: only a kit that
+    // writes them is refused.
+    for fleet in [true, false] {
+        let mut d = Dirs::release("v2.31.0");
+        let mut listed = common::loaded_with(&entry("acme-web")).plugins;
+        listed[0].factories = vec!["a".to_owned()];
+        d.settings.plugins = listed;
+        let f = opened("v2.0.1", "v2.31.0", fleet);
+        let got = run_upgrade(&f, &d).await.0;
+        if fleet {
+            refuses(&f, "v2.0.1", "industry.toml: notes. ", outcome(got));
+        } else {
+            assert!(f.ran("tehas@a drain"), "{got:?}");
+        }
+    }
+
+    // From a checkout the release it runs reads nothing of the push.
+    let d = Dirs::new("v2.31.0");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_upgrade(&f, &d).await.0;
+    assert!(f.ran("tehas@a drain"), "{got:?}");
+
+    // With `--tag` too, and the tag is not written.
+    let d = Dirs::release("v2.0.1");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_tag(&f, &d, "v2.31.0").await.0;
+    refuses(&f, "v2.0.1", ": TEHAS_PLUGIN. ", outcome(got));
+    assert_eq!(d.factory(), factory_toml("v2.0.1"));
+
+    // A plugin that is turned on while the command runs is asked the same,
+    // when the tag is written.
+    let d = Dirs::release("v2.0.1");
+    let file = d.repo.join("industry.toml");
+    let was = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, was + &entry("a")).unwrap();
+    let f = opened("v2.0.1", "v2.31.0", true);
+    let got = run_tag(&f, &d, "v2.31.0").await.0;
+    refuses(&f, "v2.0.1", "industry.toml: notes. ", outcome(got));
+    assert_eq!(d.factory(), factory_toml("v2.31.0"));
+
+    // One that a failed upgrade left drained is told how to take that back.
+    let d = Dirs::release("v2.31.0");
+    own(&d, "TEHAS_PLUGIN=on");
+    let f = opened("v2.0.1", "v2.31.0", true);
+    f.drain_note("upgrade");
+    let (_, e) = outcome(run_upgrade(&f, &d).await.0);
+    assert!(e.contains("sudo industry factory undrain a"), "{e}");
+}
+
 /// A plugin's version is held to its commit before the drain. A host that
 /// is down stops an upgrade before the drain, or not at all: nothing is asked
 /// after it, whatever the repository would say then (#3232).

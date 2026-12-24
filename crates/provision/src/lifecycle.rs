@@ -954,13 +954,7 @@ async fn status_latest<B: Backend>(
 /// parse is taken as in range, as `settings::load` has already checked its
 /// shape. A prerelease comes before its release.
 fn below_lowest(tag: &str) -> bool {
-    match (
-        queue::milestone::Tag::parse(tag),
-        queue::milestone::Tag::parse(factory_api::LOWEST),
-    ) {
-        (Some(t), Some(lowest)) => t < lowest,
-        _ => false,
-    }
+    create::before(tag, factory_api::LOWEST)
 }
 
 /// Refuse a factory's `tag` older than [`factory_api::LOWEST`], before a
@@ -1053,7 +1047,8 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// ([`create::upstream_push`]). The install stops on the second too,
 /// before anything is asked or touched, but as a failure, exit 1: this
 /// check makes it the 78 of a setting. The plugins that are on for the
-/// factory are held to their versions after that, so that nobody drains a
+/// factory, and its own lines for them, are held to what its release takes
+/// after that ([`crate::plugin_pins::hold`]), so that nobody drains a
 /// factory for a create that is then refused. A create that will restart the
 /// manager of the factory's user under a factory that is not drained stops
 /// next, before the machine is touched ([`restart_takes_a_drain`]).
@@ -1075,7 +1070,7 @@ pub async fn create_factory<R: Runner, B: Backend>(
         let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
         create::upstream_push(settings, f, &words, &f.tag).map_err(Stop::Settings)?;
-        crate::plugin_pins::hold(runner, (settings, repo), f, &words, say)
+        crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
         restart_takes_a_drain(runner, backend, settings, name)
             .await
@@ -1287,8 +1282,8 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // pushed, rather than after the move. Which push carries the four lines is
     // the tag's of the release that reads it (`create::upstream_push`).
     create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
-    // The plugins that are on for the factory are held to their versions
-    // here too, before the drain. Without a drain nothing is pushed.
+    // The words the pushes go by, which `hold` below needs too. Without a
+    // drain nothing is pushed.
     let words = if target.no_drain {
         Vec::new()
     } else {
@@ -1308,7 +1303,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
             e
         })
     };
-    crate::plugin_pins::hold(runner, (settings, repo), f, &words, say).map_err(ways_out)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).
@@ -1410,6 +1404,23 @@ pub async fn upgrade<R: Runner, B: Backend>(
         None if job.is_some() => Some(installed_tag(backend, name).await.map_err(Stop::Failed)?),
         None => None,
     };
+    // The plugins of the factory, still before the bump and the drain: by the
+    // release it moves to, and by the one it runs now where that one's own
+    // `tehas update` reads what is pushed. From a checkout nothing of the old
+    // one runs after the push, and without a drain nothing is pushed.
+    let mut releases: Vec<&str> = Vec::new();
+    if !target.no_drain {
+        if let settings::Backend::Incus {
+            source: settings::Source::Release { .. },
+            ..
+        } = &settings.backend
+        {
+            releases.extend(running.as_ref().and_then(|r| r.as_deref()));
+        }
+        releases.push(tag.unwrap_or(&f.tag));
+    }
+    crate::plugin_pins::hold(runner, (settings, repo), f, &words, &releases, say)
+        .map_err(ways_out)?;
     // Whether the host's Incus copies a history, and the history takes one,
     // before the bump and the drain, and only of an upgrade that will copy:
     // one at its tag already runs no archive.
@@ -1611,7 +1622,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
             repo.display()
         ))),
         Some(now) if current.plugins == settings.plugins => Ok(now),
-        Some(now) => crate::plugin_pins::hold(runner, (current, repo), now, &words, say)
+        Some(now) => crate::plugin_pins::hold(runner, (current, repo), now, &words, &releases, say)
             .map(|()| now)
             .map_err(ways_out),
     };

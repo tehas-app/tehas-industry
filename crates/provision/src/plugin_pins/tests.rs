@@ -129,7 +129,8 @@ fn push(records: &Path, said: Result<String, String>, p: &settings::Plugin) -> (
         (&s.settings, Path::new(AT)),
         &s.settings.factories["acme-web"],
         &[factory_api::PLUGIN_FLEET],
-        &mut |l| told.push(l.to_owned()),
+        &[],
+        &mut |l: &str| told.push(l.to_owned()),
     );
     (r.err().unwrap_or_default(), told.join("\n"))
 }
@@ -476,7 +477,7 @@ fn a_push_asks_only_for_what_is_on_for_its_factory() {
     let (_dir, s) = settings_of(&entry(C1));
     let g = git(&d, down());
     let web = &s.settings.factories["acme-web"];
-    hold(&g, (&s.settings, Path::new(AT)), web, &[], &mut |l| {
+    hold(&g, (&s.settings, Path::new(AT)), web, &[], &[], &mut |l| {
         panic!("{l}")
     })
     .unwrap();

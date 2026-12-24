@@ -7316,9 +7316,11 @@ async fn a_create_holds_a_plugins_version_before_it_touches_the_machine() {
         matches!(&r, Err(provision::lifecycle::Stop::Failed(e)) if e.contains("not drained")),
         "{r:?}"
     );
-    // And a new machine is made.
+    // And a new machine is made, at a release that runs plugins.
     let fake = fresh_release_machine();
-    publish_signed(&fake, &s.factories["acme-web"].tag);
+    let mut s = s;
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.1.0".to_owned();
+    publish_signed(&fake, "v2.1.0");
     open(&fake, &commit);
     command_create(&fake, &factory, &d, &s).await.unwrap();
 }
@@ -7986,6 +7988,39 @@ async fn command_create(
         industry_version: INDUSTRY_VERSION,
     };
     provision::lifecycle::create_factory(fake, factory, s, target, &mut |_: &str| {}).await
+}
+
+/// A create at a release before 2.1 with a plugin on is refused with nothing
+/// of the factory touched or asked, and one with none on goes on (#3372).
+#[tokio::test]
+async fn a_create_at_a_release_before_plugins_is_refused_with_one_on() {
+    for on in ["acme-web", "other"] {
+        let d = Dirs::new();
+        let (fake, mut s) = off_the_path_at(&d, "v2.0.1");
+        let mut open = factory_api::kit_words();
+        open.push(factory_api::PLUGIN_FLEET);
+        *fake.words.borrow_mut() = Some(open);
+        let mut listed = common::loaded_with(&format!(
+            "\n[[plugin]]\nname = \"notes\"\nrepo = \"https://example.org/notes\"\ncommit = \"{}\"\nceiling = \"\"\ngrants = \"\"\nfactories = [\"acme-web\"]\n",
+            "1".repeat(40)
+        ))
+        .plugins;
+        listed[0].factories = vec![on.to_owned()];
+        s.plugins = listed;
+        let factory = Answers::drained(&[]);
+        let got = command_create(&fake, &factory, &d, &s).await;
+        if on == "acme-web" {
+            let Err(provision::lifecycle::Stop::Settings(e)) = got else {
+                panic!("{got:?}");
+            };
+            assert!(e.contains("tehas v2.0.1 runs no plugins"), "{e}");
+            assert!(e.contains("industry.toml: notes. "), "{e}");
+            assert!(factory.asked().is_empty(), "{:?}", factory.asked());
+            assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
+        } else {
+            assert!(!fake.pushed().is_empty(), "{got:?}");
+        }
+    }
 }
 
 /// The restart of the manager the create of a factory at work would make,
