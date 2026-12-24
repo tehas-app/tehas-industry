@@ -408,7 +408,7 @@ use std::path::{Path, PathBuf};
 
 use decision::Priority;
 use net::safe_hosts::{self, is_server_url};
-use queue::login::{is_login, is_repo};
+use queue::login::{is_app_slug, is_repo};
 use queue::milestone::{Tag, is_tag};
 use serde::{Deserialize, Serialize};
 
@@ -5736,7 +5736,7 @@ fn factory(
                 "{at}/factory.toml: [adapter] app_id {id} is industry's own app; take [adapter] out to act as it"
             ));
         }
-        if !is_login(&g.slug) {
+        if !is_app_slug(&g.slug) {
             problems.push(format!(
                 "{at}/factory.toml: [adapter] slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
                 g.slug

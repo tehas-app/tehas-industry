@@ -8306,6 +8306,8 @@ fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
     refused(&repo, "[adapter] app_id 1 is industry's own app");
     github("app_id = 77\nslug = \"acme web\"\n");
     refused(&repo, "[adapter] slug \"acme web\" is not an app's slug");
+    github("app_id = 77\nslug = \"acme_web\"\n");
+    refused(&repo, "[adapter] slug \"acme_web\" is not an app's slug");
     github("app_id = 77\n");
     refused(&repo, "slug");
     github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");

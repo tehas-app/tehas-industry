@@ -39,6 +39,9 @@ pub trait Consoles: Send + Sync {
         offset: u64,
         bytes: usize,
     ) -> Fut<'a, LogChunk>;
+    /// The size in bytes of run `id`'s whole log `file`. The factory sends
+    /// the whole log for it, so it is asked only where no other read tells.
+    fn log_size<'a>(&'a self, id: &'a str, file: &'a str) -> Fut<'a, u64>;
     /// The factory's status. A reader that gives none says so.
     fn status(&self) -> Fut<'_, StatusAnswer> {
         Box::pin(async { Err("the factory's status is not read here".to_owned()) })
@@ -102,6 +105,14 @@ impl Consoles for mcp::Client {
         })
     }
 
+    fn log_size<'a>(&'a self, id: &'a str, file: &'a str) -> Fut<'a, u64> {
+        Box::pin(async move {
+            mcp::Client::log_size(self, id, file)
+                .await
+                .map_err(said(FactoryTool::Log))
+        })
+    }
+
     fn status(&self) -> Fut<'_, StatusAnswer> {
         Box::pin(async move {
             mcp::Client::status(self)
@@ -160,6 +171,81 @@ pub fn tail_start(size: u64) -> u64 {
     size.saturating_sub(CHUNK as u64)
 }
 
+/// A chunk of a log as the factory gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub text: String,
+    /// Where the text starts.
+    pub start: u64,
+    /// The size of the log, or, when the read did not tell it, what the log
+    /// is known to hold.
+    pub size: u64,
+    /// Whether more of the log follows.
+    pub more: bool,
+}
+
+impl Read {
+    /// What `got`, asked from `start`, tells; `asked` is the log's size
+    /// found just before, if it was.
+    fn of(got: LogChunk, start: u64, asked: Option<u64>) -> Result<Read, String> {
+        let text = got.text.ok_or("the log has no text")?;
+        let start = got.offset.unwrap_or(start);
+        let end = start + text.len() as u64;
+        let size = got.size.or(got.next.max(asked)).unwrap_or(end).max(end);
+        Ok(Read {
+            text,
+            start,
+            size,
+            more: got.next.is_some() || end < size,
+        })
+    }
+}
+
+/// A chunk of run `id`'s console from `offset`, or the console's last
+/// [`CHUNK`] when there is none.
+///
+/// The first look asks for the log's first [`CHUNK`]: a log no longer than
+/// that is done with it. The factory may leave the size out of a read that
+/// does not reach the log's end, and then the size is asked on its own. A
+/// read from an offset asks no size.
+///
+/// The masked log can be shorter at a read than at the one before, when what
+/// was written since makes the factory mask more of what stands before it,
+/// and the factory refuses a start past the end. A refused read is so asked
+/// once more, for the new last chunk; of it a read that had an offset gives
+/// only the last line, if that has no end yet, as the lines before it were
+/// shown. When the log is no shorter, the refusal stands.
+pub async fn chunk(c: &dyn Consoles, id: &str, offset: Option<u64>) -> Result<Read, String> {
+    let (start, size) = match offset {
+        Some(o) => (o, None),
+        None => {
+            let head = c.log(id, LOG, 0, CHUNK).await?;
+            let size = match (head.next, head.size) {
+                (None, _) => return Read::of(head, 0, None),
+                (_, Some(s)) => s,
+                _ => c.log_size(id, LOG).await?,
+            };
+            (tail_start(size), Some(size))
+        }
+    };
+    let refused = match c.log(id, LOG, start, CHUNK).await {
+        Ok(got) => return Read::of(got, start, size),
+        Err(e) => e,
+    };
+    let now = c.log_size(id, LOG).await?;
+    let tail = tail_start(now);
+    if offset.map_or(tail, |_| now) >= start {
+        return Err(refused);
+    }
+    let mut got = Read::of(c.log(id, LOG, tail, CHUNK).await?, tail, Some(now))?;
+    if offset.is_some() {
+        let shown = got.text.rfind('\n').map_or(got.text.len(), |i| i + 1);
+        got.text.drain(..shown);
+        got.start += shown as u64;
+    }
+    Ok(got)
+}
+
 /// A chunk as shown: from `offset`, the cleaned `text`, and where the next
 /// read starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,8 +255,8 @@ pub struct Shown {
     pub text: String,
 }
 
-/// What of the factory's `raw` text read at `start` of a log of `size`
-/// bytes is shown, cleaned. Only whole lines are shown where more may
+/// What of the factory's `raw` text read at `start` of a log is shown,
+/// cleaned; `more` says that the log goes on after it, or may. Only whole lines are shown where more may
 /// follow, so a value on one line is never masked in two halves: a line cut
 /// at the chunk's end waits for the next read. A private key block spans
 /// lines and is masked only in the read that holds its BEGIN line, so its
@@ -178,7 +264,7 @@ pub struct Shown {
 /// show. A first read that starts inside the
 /// log drops the line it starts in the middle of. A line longer than a
 /// chunk is shown as it comes.
-pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown {
+pub fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
     let mut from = 0;
     if first
         && start > 0
@@ -187,8 +273,6 @@ pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown
         from = i + 1;
     }
     let rest = &raw[from..];
-    let end = start + raw.len() as u64;
-    let more = live || end < size;
     let mut to = rest.len();
     if more {
         match rest.rfind('\n') {
@@ -613,23 +697,45 @@ mod tests {
     }
 
     #[test]
+    fn a_size_left_out_is_what_the_log_is_known_to_hold() {
+        let read = |size, next, asked| {
+            let got = LogChunk {
+                size,
+                next,
+                offset: None,
+                text: Some("0123456789".into()),
+            };
+            let r = Read::of(got, 30, asked).unwrap();
+            assert_eq!(r.start, 30);
+            (r.size, r.more)
+        };
+        assert_eq!(read(Some(40), None, None), (40, false));
+        assert_eq!(read(Some(90), Some(40), None), (90, true));
+        assert_eq!(read(None, Some(40), None), (40, true));
+        assert_eq!(read(None, Some(40), Some(90)), (90, true));
+        // The run wrote on since the size was found, or more was masked.
+        assert_eq!(read(None, Some(40), Some(35)), (40, true));
+        assert_eq!(read(Some(40), None, Some(90)), (40, false));
+    }
+
+    #[test]
     fn a_first_read_starts_on_a_whole_line() {
-        let s = shown("tail of a line\nwhole\nlast\n", 100, 126, false, true);
+        let s = shown("tail of a line\nwhole\nlast\n", 100, false, true);
         assert_eq!(s.offset, 115);
         assert_eq!(s.text, "whole\nlast\n");
         assert_eq!(s.next, 126);
-        let s = shown("all\n", 0, 4, false, true);
+        let s = shown("all\n", 0, false, true);
         assert_eq!((s.offset, s.next, s.text.as_str()), (0, 4, "all\n"));
     }
 
     #[test]
     fn a_line_still_being_written_waits() {
-        let s = shown("done\nhalf", 10, 19, true, false);
+        let s = shown("done\nhalf", 10, true, false);
         assert_eq!((s.offset, s.next, s.text.as_str()), (10, 15, "done\n"));
-        let s = shown("half", 15, 19, true, false);
+        let s = shown("half", 15, true, false);
         assert_eq!((s.offset, s.next, s.text.as_str()), (15, 15, ""));
         // Once the run ended, the last line is shown as it is.
-        let s = shown("half", 15, 19, false, false);
+        let s = shown("half", 15, false, false);
         assert_eq!((s.offset, s.next, s.text.as_str()), (15, 19, "half"));
     }
 
@@ -638,7 +744,7 @@ mod tests {
         // Masking makes the chunk longer than its bound, and the place the
         // cut looks back from falls inside a wide character.
         let raw = format!("{}{}\n", "TOKEN=a\n".repeat(4000), "日".repeat(1846));
-        let s = shown(&raw, 0, raw.len() as u64 * 2, true, false);
+        let s = shown(&raw, 0, true, false);
         assert!(s.text.len() <= CHUNK);
         assert!(s.text.ends_with('\n'));
         assert!(!s.text.contains("=a\n"), "every value is hidden");
@@ -647,7 +753,7 @@ mod tests {
     #[test]
     fn a_chunk_stays_within_its_bound() {
         let line = "key=v\n".repeat(CHUNK / 6);
-        let s = shown(&line, 0, line.len() as u64 * 2, false, false);
+        let s = shown(&line, 0, true, false);
         assert!(s.text.len() <= CHUNK);
         assert!(s.text.ends_with('\n'));
         assert!(s.next < line.len() as u64);

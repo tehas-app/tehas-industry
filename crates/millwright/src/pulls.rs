@@ -56,7 +56,7 @@ pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
 
 /// A login: `<name>`, or `<slug>[bot]` for an app.
 pub fn is_login(login: &str) -> bool {
-    queue::login::is_login(queue::login::login_slug(login))
+    queue::login::is_login_or_bot(login)
 }
 
 /// The factory's open pull requests, read once for a verb, with the

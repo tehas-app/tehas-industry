@@ -2,6 +2,8 @@
 //! answer into factory-api's type. This is the one place the tests name the
 //! factory's tools; a caller's tests script the fake by `FactoryTool`.
 
+use std::time::{Duration, Instant};
+
 use testing::fake_mcp as fake;
 
 use fake::{KEY, Script};
@@ -177,14 +179,14 @@ async fn an_answer_without_its_session_does_not_read() {
 
 #[tokio::test]
 async fn a_log_is_asked_from_an_offset_or_the_start() {
-    let chunk = json!({"api": 1, "size": 40, "offset": 8, "text": "12 passed\n"});
+    let chunk = json!({"api": 1, "size": 40, "offset": 8, "next": 18, "text": "12 passed\n"});
     let fake = fake::start(Script::default().tool("factory_log", chunk));
     let c = client(&fake);
     let first = c.log("work-5-1", "console", None, 1).await.unwrap();
     let tail = c.log("work-5-1", "console", Some(8), 32).await.unwrap();
     assert_eq!(first.size, Some(40));
     assert_eq!(tail.text.as_deref(), Some("12 passed\n"));
-    assert_eq!(tail.offset, Some(8));
+    assert_eq!((tail.offset, tail.next), (Some(8), Some(18)));
     assert_eq!(
         asked(&fake, "factory_log"),
         [
@@ -192,6 +194,54 @@ async fn a_log_is_asked_from_an_offset_or_the_start() {
             json!({"id": "work-5-1", "file": "console", "bytes": 32, "offset": 8}),
         ]
     );
+}
+
+/// The size a real factory gives, a 2.2 and a 2.3, with the whole log.
+#[tokio::test]
+async fn a_logs_size_is_asked_with_the_whole_log() {
+    let recorded: Value = serde_json::from_str(fake::RECORDED_LOG).unwrap();
+    let size = recorded["log"].as_str().unwrap().len() as u64;
+    let whole = json!({"gzip": true});
+    let reads = recorded["reads"].as_array().unwrap();
+    let mut factories = 0;
+    for read in reads.iter().filter(|r| r["args"] == whole) {
+        let fake = fake::start(Script::default().tool("factory_log", read["answer"].clone()));
+        let c = client(&fake);
+        assert_eq!(c.log_size("work-5-1", "console").await, Ok(size), "{read}");
+        assert_eq!(
+            asked(&fake, "factory_log"),
+            [json!({"id": "work-5-1", "file": "console", "gzip": true})]
+        );
+        factories += 1;
+    }
+    assert_eq!(factories, 2);
+    let fake = fake::start(Script::default().tool("factory_log", json!({"api": 1})));
+    let no_size = client(&fake).log_size("work-5-1", "console").await;
+    assert!(
+        matches!(no_size, Err(McpError::Unreadable(_))),
+        "{no_size:?}"
+    );
+}
+
+/// A whole log is asked for one at a time, however many want its size.
+#[tokio::test]
+async fn whole_logs_are_asked_for_one_after_another() {
+    let answer = || Script::default().tool("factory_log", json!({"api": 1, "size": 40}));
+    let fake = fake::start(answer());
+    let c = client(&fake);
+    c.log_size("work-5-1", "console").await.unwrap();
+    let wait = Duration::from_millis(300);
+    fake.set(Script {
+        delay: Some(wait),
+        ..answer()
+    });
+    let t = Instant::now();
+    let (a, b) = tokio::join!(
+        c.log_size("work-5-1", "console"),
+        c.log_size("work-5-1", "console")
+    );
+    assert_eq!((a, b), (Ok(40), Ok(40)));
+    assert!(t.elapsed() >= wait * 2, "{:?}", t.elapsed());
 }
 
 #[tokio::test]

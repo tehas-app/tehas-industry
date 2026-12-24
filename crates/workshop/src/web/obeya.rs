@@ -1387,24 +1387,15 @@ impl App {
             if !console::has_log(&logs, console::LOG) {
                 return Ok(json!({ "run": null }));
             }
-            let start = match offset {
-                Some(o) => o,
-                None => {
-                    let probe = c.log(&run.id, console::LOG, 0, 1).await?;
-                    console::tail_start(probe.size.ok_or("the log has no size")?)
-                }
-            };
-            let got = c.log(&run.id, console::LOG, start, console::CHUNK).await?;
-            let size = got.size.ok_or("the log has no size")?;
-            let text = got.text.as_deref().ok_or("the log has no text")?;
-            let start = got.offset.unwrap_or(start);
-            let s = console::shown(text, start, size, run.live, offset.is_none());
+            let got = console::chunk(c.as_ref(), &run.id, offset).await?;
+            let more = run.live || got.more;
+            let s = console::shown(&got.text, got.start, more, offset.is_none());
             Ok::<_, String>(json!({
                 "run": run.id,
                 "live": run.live,
                 "offset": s.offset,
                 "next": s.next,
-                "size": size,
+                "size": got.size,
                 "text": s.text,
             }))
         };
