@@ -879,6 +879,27 @@ generator's `NOT_PUBLIC` as building.
   organisation, user and account data, and GraphQL's own search across
   them, as industry's App, on its rate limit, which the REST fence
   refuses; nothing parses the document.
+  In version 2 the same address takes the stored queries of industry's own
+  copy of the adapter's release and no other body: a JSON object of `query`,
+  `operationName` and `variables`, each once, whose variables name the
+  factory's own project alone. From 2.3 a query of that form whose variables
+  name no other project, and whose name is not in the release's list or whose
+  text is not the listed one, is `403` with `unknown-query`: the factory's
+  adapter is of another release than industry's. Industry is updated first,
+  then the factories behind it. A variable `owner`, `org`, `name` or `repo`,
+  or a search the gateway can read, that names another project, and another
+  form, is `403` with `board`. A body that is too large, not whole or late is
+  answered as on every other path. The text of an unknown query is not judged
+  for the project it names. Nothing is minted or sent for a query refused with
+  either word, and no answer, record or log holds anything of the body
+  (tehas-app/tehas-industry#3341).
+  `GET /v2/app`, which tells a factory what industry's App is and holds on
+  its project, names that release from 2.3: `adapter` is an object of
+  `release`, its tag, and `operations`, the sha256 of the bytes of the
+  release's `dist/operations.json` in 64 lower case hex digits. Where a
+  factory's own list has that checksum, the two know the same queries. A reader
+  passes over a member it does not know, so a factory of 2.2 reads the
+  answer as before.
   `GET` of GitHub's issue search is forwarded only when its query string
   holds no raw `;`, its keys are `q` once and `page`, `per_page`, `sort`
   and `order` alone, each of those four with a value of ASCII letters

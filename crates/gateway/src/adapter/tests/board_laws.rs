@@ -11,14 +11,15 @@
 //! them: numbers, bools, nulls and lists are the host's own, and no
 //! paged query dies for its first cursor. What stands goes out byte for
 //! byte with the factory's minted token. Every other shape is refused —
-//! with `403` and the word `board`, or the shared reader's own refusal —
+//! with `403` and the word `board` or `unknown-query`, or the shared
+//! reader's own refusal —
 //! on a tree without the rule a `POST` to that address dies with the
 //! word `repository`, so every law of this file is red there, and
 //! nothing of a refused body is written anywhere or sent.
 
 use super::mint_laws::{
     Goes, MINTED, forwarded, github, request_v2, seen_bytes, shipped_api, shipped_operations,
-    shipped_persisted, soon, start_shipped, start_shipped_with, written,
+    shipped_over, shipped_persisted, soon, start_shipped, start_shipped_with, written,
 };
 use super::*;
 use sha2::{Digest, Sha256};
@@ -90,7 +91,7 @@ pub(super) fn board_body(name: &str, query: &str, variables: &str) -> String {
 
 /// A factory's `POST` of `body` with its scope word, to the address
 /// `target`, of the kind the entry speaks.
-fn board_post(target: &str, body: &str) -> String {
+pub(super) fn board_post(target: &str, body: &str) -> String {
     request_v2(
         "POST",
         "adapter",
@@ -107,16 +108,24 @@ pub(super) fn persisted_target() -> String {
     format!("{}{}", shipped_api(), shipped_persisted().path)
 }
 
-/// The one refusal of the board: `403`, the word the board names, and
+/// The board's own refusal: `403`, the word the board names, and
 /// nothing minted or sent. `why` says what the body was.
 #[track_caller]
 fn refused_board(got: &str, sup: &Fake, why: &str) {
+    refused_by(got, sup, "board", why);
+}
+
+/// The refusal of a query this release's list does not hold: as
+/// [`refused_board`], in its own word.
+#[track_caller]
+fn refused_unknown(got: &str, sup: &Fake, why: &str) {
+    refused_by(got, sup, "unknown-query", why);
+}
+
+#[track_caller]
+fn refused_by(got: &str, sup: &Fake, word: &str, why: &str) {
     assert_eq!(status_of(got), 403, "{why}: {got}");
-    assert_eq!(
-        header_of(got, UPSTREAM_ERROR),
-        Some("board"),
-        "{why}: {got}"
-    );
+    assert_eq!(header_of(got, UPSTREAM_ERROR), Some(word), "{why}: {got}");
     assert!(
         sup.got.lock().unwrap().is_empty(),
         "{why}: nothing minted or sent"
@@ -262,7 +271,7 @@ async fn a_text_with_one_byte_changed_from_the_released_one_is_refused() {
     assert_ne!(altered, repository, "one byte stands changed");
     let body = board_body("Repository", &altered, r#"{"owner":"acme","name":"web"}"#);
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
-    refused_board(&got, &sup, "a near miss is no released text");
+    refused_unknown(&got, &sup, "a near miss is no released text");
 }
 
 /// The name of one released query carrying the text of another is the
@@ -273,7 +282,7 @@ async fn a_released_name_carrying_the_text_of_another_is_refused() {
     let run = start_shipped(sup.addr).await;
     let body = board_body("Repository", &released_text("Viewer"), "{}");
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
-    refused_board(&got, &sup, "the pair the entry never named");
+    refused_unknown(&got, &sup, "the pair the entry never named");
 }
 
 /// A fourth field is one too many: the host composes exactly the three,
@@ -423,8 +432,7 @@ async fn a_slow_body_on_the_persisted_address_is_cut_at_its_time() {
 /// JSON are refused, and so is a kind named twice, or a coding beside none.
 #[tokio::test]
 async fn a_released_query_that_names_no_kind_is_read_as_json_and_judged_alike() {
-    let sup = fake("supplier", github(Goes::Minted)).await;
-    let run = start_shipped(sup.addr).await;
+    let (sup, run) = shipped_over(Goes::Minted).await;
     let text = released_text("Repository");
     let own = r#"{"owner":"acme","name":"web"}"#;
     let good = board_body("Repository", &text, own);
@@ -434,11 +442,6 @@ async fn a_released_query_that_names_no_kind_is_read_as_json_and_judged_alike() 
     };
     for (kind, body, why) in [
         ("", "not json".to_owned(), "no kind named, and no JSON"),
-        (
-            "",
-            board_body("Repository", &format!("{text} "), own),
-            "no kind named, and a text with one byte more",
-        ),
         (
             "",
             board_body("Repository", &text, r#"{"owner":"other","name":"web"}"#),
@@ -459,6 +462,9 @@ async fn a_released_query_that_names_no_kind_is_read_as_json_and_judged_alike() 
         let got = send_a(&run, &post(kind, &body)).await;
         refused_board(&got, &sup, why);
     }
+    let longer = board_body("Repository", &format!("{text} "), own);
+    let got = send_a(&run, &post("", &longer)).await;
+    refused_unknown(&got, &sup, "no kind named, and a text with one byte more");
     let got = send_a(&run, &post("", &good)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     let out = forwarded(&sup);
@@ -520,15 +526,144 @@ async fn a_mutation_named_by_the_entry_is_refused() {
     refused_board(&got, &sup, "a mutation is no query, named or not");
 }
 
+/// A listed text whose searches the rule can not read is no query of the
+/// board: its own name and its own hash do not carry it past.
+#[tokio::test]
+async fn a_listed_text_whose_searches_do_not_read_is_refused() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let texts = [
+        "query Found { search(query: \"repo:beta/web\", type: ISSUE, first: 1) { total } }",
+        "query Found($q: String! = \"repo:beta/web\") \
+         { search(query: $q, type: ISSUE, first: 1) { total } }",
+        "query Found($q: String!) { # all\n search(query: $q, type: ISSUE, first: 1) { total } }",
+    ];
+    for text in texts {
+        let hash: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let operations = BTreeMap::from([("Found".to_owned(), hash)]);
+        let run = start_shipped_with(sup.addr, Some(Arc::new(operations))).await;
+        let body = board_body("Found", text, "{}");
+        let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
+        refused_board(&got, &sup, text);
+    }
+}
+
 /// A name the entry does not carry names no released query: the entry is
 /// the only one asked, and it says nothing of that name.
 #[tokio::test]
 async fn a_name_no_operation_of_the_entry_names_is_refused() {
-    let sup = fake("supplier", github(Goes::Minted)).await;
-    let run = start_shipped(sup.addr).await;
+    let (sup, run) = shipped_over(Goes::Minted).await;
     let body = board_body("NoSuchQuery", &released_text("Repository"), "{}");
     let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
-    refused_board(&got, &sup, "a name no operation of the entry carries");
+    refused_unknown(&got, &sup, "a name no operation of the entry carries");
+}
+
+/// The word for an unknown query is said of a query whose form stands and
+/// whose variables name no other project: a name or a text of no list with a
+/// variable that names another, by itself or in a search, is no query, has a member too many
+/// or a key twice, is the board's own refusal as it is for a released one.
+#[tokio::test]
+async fn an_unknown_query_off_the_project_or_of_a_wrong_form_is_the_boards() {
+    let (sup, run) = shipped_over(Goes::Minted).await;
+    let named = "query Newer($owner: String!, $name: String!) \
+                 { repository(owner: $owner, name: $name) { id } }";
+    let searching = "query Newer($q: String!) { search(query: $q, type: ISSUE, first: 1) \
+                     { total } }";
+    let own = r#"{"owner":"acme","name":"web"}"#;
+    for (what, text, variables) in [
+        ("another owner", named, r#"{"owner":"beta","name":"web"}"#),
+        ("another name", named, r#"{"owner":"acme","name":"other"}"#),
+        (
+            "a map that names another",
+            named,
+            r#"{"owner":"acme","name":"web","in":{"repo":"other"}}"#,
+        ),
+        (
+            "a search of another",
+            searching,
+            r#"{"q":"repo:beta/web is:issue"}"#,
+        ),
+        ("a search of all", searching, r#"{"q":"is:issue"}"#),
+        ("a mutation", "mutation Newer { x }", own),
+    ] {
+        // Under a name of no list, and under a released one the text is not of.
+        for name in ["Newer", "Repository"] {
+            let body = board_body(name, text, variables);
+            let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
+            refused_board(&got, &sup, what);
+        }
+    }
+    // The same texts on the own project are the queries nobody knows.
+    for (text, variables) in [
+        (named, own),
+        (searching, r#"{"q":"repo:acme/web is:issue"}"#),
+    ] {
+        for name in ["Newer", "Repository"] {
+            let body = board_body(name, text, variables);
+            let got = send_a(&run, &board_post(&persisted_target(), &body)).await;
+            refused_unknown(&got, &sup, "a query of another release");
+        }
+    }
+    let text = format!("{named:?}");
+    let more = raw_body(&[
+        ("query", text.as_str()),
+        ("operationName", "\"Newer\""),
+        ("variables", own),
+        ("extensions", "{}"),
+    ]);
+    let got = send_a(&run, &board_post(&persisted_target(), &more)).await;
+    refused_board(&got, &sup, "a member beside the three");
+    let twice = raw_body(&[
+        ("query", text.as_str()),
+        ("operationName", "\"Newer\""),
+        (
+            "variables",
+            r#"{"owner":"acme","owner":"acme","name":"web"}"#,
+        ),
+    ]);
+    let got = send_a(&run, &board_post(&persisted_target(), &twice)).await;
+    refused_board(&got, &sup, "a key twice");
+}
+
+/// The refusal of an unknown query is the same bytes whatever was asked,
+/// and nothing of the request stands in it, in a record or on the wire: not
+/// the name, not the text, not a variable.
+#[tokio::test]
+async fn the_refusal_of_an_unknown_query_holds_nothing_of_the_request() {
+    let (sup, run) = shipped_over(Goes::Minted).await;
+    let marked = board_body(
+        "MarkerName4f7a",
+        "query MarkerName4f7a($m: String) { markerText4f7a(m: $m) }",
+        r#"{"m":"markerValue4f7a"}"#,
+    );
+    let plain = board_body("Other", "query Other { x }", "{}");
+    let mut heard = Vec::new();
+    for body in [&marked, &plain] {
+        let got = send_a(&run, &board_post(&persisted_target(), body)).await;
+        refused_unknown(&got, &sup, "a query nobody knows");
+        assert!(!got.contains("4f7a"), "{got}");
+        heard.push(body_of(&got).to_owned());
+    }
+    assert_eq!(heard[0], heard[1], "one fixed answer");
+    let kept = lines(&run.records, 2).await;
+    assert!(kept.iter().all(|(line, _)| line.status == 403));
+    assert!(
+        !written(&run).contains("4f7a"),
+        "a record holds a byte of it"
+    );
+    assert!(!seen_bytes(&sup).contains("4f7a"), "the wire saw it");
+}
+
+/// The adapter host reads the word for an unknown query as it reads the
+/// board's: one cause, where it knows neither word.
+#[test]
+fn the_host_reads_both_refusals_as_one() {
+    use tehas_adapter_api::words::Cause;
+    let cause = |word: &str| Cause::named(&[(UPSTREAM_ERROR.to_owned(), word.to_owned())]);
+    assert_eq!(cause("unknown-query"), cause("board"));
+    assert_eq!(cause("unknown-query"), Some(Cause::Other));
 }
 
 /// The persisted address takes no query: a key on the target is not the
