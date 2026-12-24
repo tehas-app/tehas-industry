@@ -583,7 +583,7 @@ fn the_workshop_s_handles_are_its_own_people_s() {
     let named: Vec<&str> = named.iter().map(|l| l.trim()).collect();
     let want = [
         "let handles = workshop::handles_of(app.people());",
-        "if let Err(e) = workshop::serve_program(app, program, listen, handles).await {",
+        "let ended = workshop::serve_program(app, program, listen, handles).await;",
     ];
     assert_eq!(named, want);
 }

@@ -203,22 +203,30 @@ pub(crate) fn install(on: Service, bin: &Path, program: &str, installed: &str) -
     ))
 }
 
-/// `on` launched as `spec`, running, booted as [`boot_step`] tells it, with
-/// its own network device, port isolated.
-pub(crate) fn isolated_steps(on: Service, spec: MachineSpec) -> Built<Vec<Step>> {
+/// `on`, which is there, running and booted as [`boot_step`] tells it.
+pub(crate) fn started_steps(on: Service, what: &str) -> Built<Vec<Step>> {
     let n = on.name();
     Ok(vec![
-        Step::machine(
-            &format!("make the container {n}"),
-            n,
-            MachineAct::Launch(spec),
-        ),
         unless(
-            Step::machine("start it", n, MachineAct::Start),
+            Step::machine(what, n, MachineAct::Start),
             on,
             root(&["true"])?,
         ),
         boot_step(n),
+    ])
+}
+
+/// `on` launched as `spec`, running, booted as [`boot_step`] tells it, with
+/// its own network device, port isolated.
+pub(crate) fn isolated_steps(on: Service, spec: MachineSpec) -> Built<Vec<Step>> {
+    let n = on.name();
+    let mut steps = vec![Step::machine(
+        &format!("make the container {n}"),
+        n,
+        MachineAct::Launch(spec),
+    )];
+    steps.extend(started_steps(on, "start it")?);
+    steps.extend([
         // A container made by hand, or before isolation, gets it too.
         Step::machine(
             "give the container its own network device",
@@ -232,7 +240,8 @@ pub(crate) fn isolated_steps(on: Service, spec: MachineSpec) -> Built<Vec<Step>>
             MachineAct::SetNic(ISOLATED),
         )
         .unless_nic(n, Some(ISOLATED)),
-    ])
+    ]);
+    Ok(steps)
 }
 
 /// The device `on` keeps: isolated, at `address` and filtered there.

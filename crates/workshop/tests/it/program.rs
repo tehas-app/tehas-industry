@@ -12,6 +12,19 @@ pub fn workshop(home: &Path) -> Command {
     c
 }
 
+/// [`workshop`] for the queue command, which asks a workshop's own socket
+/// before the address a test gives it. On a machine that runs one, the test
+/// stops here and never reaches it.
+pub fn queue(home: &Path) -> Command {
+    let live = Path::new(workshop::MILL_PATH);
+    assert!(
+        !live.exists(),
+        "a workshop runs on this machine ({} is there), and this test would ask it",
+        live.display()
+    );
+    workshop(home)
+}
+
 /// `industry-workshop` as the agent's unit starts it: under
 /// `setpriv --no-new-privs`, so it and all it starts can gain no privilege,
 /// as `NoNewPrivileges=yes` makes it. The agent's verb reads that of its own

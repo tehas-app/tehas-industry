@@ -10,4 +10,5 @@ mod common;
 
 mod names;
 mod obeya;
+mod program;
 mod workshop;
