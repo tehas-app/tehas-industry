@@ -15,9 +15,8 @@ use crate::machine::{self, Built, in_root, root, unless};
 use crate::workshop::{Put, Stop, strings, word};
 use argv_owners::{systemd_argv, systemd_argv_no_unit};
 use provision::create::{MachineAct, Runner, Step, run_steps};
-use provision::layout::Layout;
+use provision::layout::{Layout, Loaded};
 use provision::{Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target};
-use settings::Settings;
 
 /// The shortest key the workshop takes from a service: the settings'
 /// one minimum for a key that cannot be guessed.
@@ -496,7 +495,7 @@ pub(crate) fn bring_up<R: Runner>(
     r: &Recipe,
     run: &R,
     l: &Layout,
-    s: &Settings,
+    loaded: &Loaded,
     image: &str,
     address: Ipv4Addr,
     port: u16,
@@ -533,7 +532,7 @@ pub(crate) fn bring_up<R: Runner>(
         let done = machine::put_in(r.service, &done).map_err(Stop::Failed)?;
         run_steps(run, &[done], say).map_err(Stop::Failed)?;
     }
-    crate::workshop::names_again(run, l, s, say)
+    crate::workshop::names_again(run, l, loaded, say)
 }
 
 /// The factories the running workshop serves this service for, asked in its

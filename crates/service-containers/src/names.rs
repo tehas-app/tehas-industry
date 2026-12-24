@@ -71,7 +71,7 @@ use crate::service;
 use crate::workshop::{CONTAINER, Stop};
 use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
-use provision::layout::Layout;
+use provision::layout::{Layout, Loaded};
 use provision::{Machines, Service, Target};
 use settings::Settings;
 use settings::view::Sites;
@@ -409,7 +409,7 @@ fn stands<R: Runner>(r: &R, a: &Annex) -> bool {
 
 /// How long a run waits for others that write the names. The longest is one
 /// that installs Caddy: when its `apt-get` takes longer than this, the run
-/// that waits gives up and is run again.
+/// that waits gives up and has to be run again.
 const WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// The lock the names are written under, for as long as the returned value
@@ -419,8 +419,7 @@ const WAIT: Duration = Duration::from_secs(10 * 60);
 /// kernel lets go of it when the run ends, however it ends. Its file is
 /// root's alone, as whoever can open it can hold it.
 ///
-/// It orders what the host answers, not what the settings say: each run
-/// loaded those before, and the one that writes last writes its own.
+/// Each run loaded its settings before it comes here: [`unchanged`].
 fn alone(l: &Layout, wait: Duration, say: &mut impl FnMut(&str)) -> Result<Held, String> {
     let path = l.names_lock();
     if let Some(parent) = path.parent() {
@@ -445,7 +444,49 @@ fn alone(l: &Layout, wait: Duration, say: &mut impl FnMut(&str)) -> Result<Held,
     })
 }
 
-/// The names the settings `s` give, written for Caddy: the one way `init`,
+/// Refused when the settings of the checkout no longer give the names that
+/// `loaded` gives. Asked under the lock: a run that loaded them, did its work
+/// or waited, and then wrote what it had loaded, would take away the guard of
+/// an annex that another run has written since, or give one that was taken
+/// out its way back. It is refused rather than given the new ones, as what it
+/// did before it came here was by the old. The suffix `domain` is not of the
+/// settings but of the host's answers, which an `init` may have written since.
+fn unchanged(l: &Layout, domain: &str, loaded: &Loaded) -> Result<(), Stop> {
+    let changed = |what: &str| {
+        Stop::Failed(format!(
+            "{what} changed since this run read them, and now give other names for the proxy. \
+             This run did not write the names; run this again"
+        ))
+    };
+    let answers = provision::layout::load(l).map_err(Stop::Settings)?;
+    if answers.is_some_and(|a| a.names.as_deref() != Some(domain)) {
+        return Err(changed("init's answers"));
+    }
+    let now = provision::layout::load_settings(l, loaded.checkout()).map_err(|p| {
+        Stop::Settings(format!(
+            "the settings changed since this run read them and no longer load; this run did not \
+             write the proxy's names:\n{p}"
+        ))
+    })?;
+    if whole(domain, &now.settings)? == whole(domain, &loaded.settings)? {
+        return Ok(());
+    }
+    Err(changed("the settings"))
+}
+
+/// Caddy's file for the settings alone, as if every annex's container stood:
+/// all of the settings that the names come from is in it.
+fn whole(domain: &str, s: &Settings) -> Result<String, Stop> {
+    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
+    let annexes: Vec<_> = Annex::of(s, bridge.0)
+        .into_iter()
+        .map(|a| (a, true))
+        .collect();
+    let sites = Sites::of(s, bridge.0);
+    Ok(caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes))
+}
+
+/// The names the settings `loaded` give, written for Caddy: the one way `init`,
 /// `workshop create` and an annex's apply write them, so none opens a door
 /// another would not. Whether an annex's container [`stands`] is asked here
 /// each time: one that lost its filter or its address since loses its way to
@@ -455,12 +496,14 @@ pub fn write<R: Runner>(
     r: &R,
     l: &Layout,
     domain: &str,
-    s: &Settings,
+    loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
+    let s = &loaded.settings;
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = Sites::of(s, bridge.0);
     let _alone = alone(l, WAIT, say).map_err(Stop::Failed)?;
+    unchanged(l, domain, loaded)?;
     let annexes: Vec<(Annex, bool)> = Annex::of(s, bridge.0)
         .into_iter()
         .map(|a| {
