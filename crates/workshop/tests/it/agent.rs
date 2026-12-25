@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use testing::TestDir;
+use testing::{TestDir, unique_mark};
 
 use super::program::{workshop, workshop_answered, workshop_fenced, workshop_unfenced};
 
@@ -152,13 +152,15 @@ fn the_agent_starts_pi_on_its_stream_in_its_own_folders() {
     let g = ground("starts");
     std::fs::create_dir_all(g.scratch.join("acme-web")).unwrap();
     std::fs::write(g.scratch.join("acme-web").join("left"), "x").unwrap();
+    // The agent ends every process that carries its mark, so a mark that another
+    // run of this test has too would end that run's pi.
+    let mark = unique_mark("agent");
     let (mut child, mut stream) = agent(&g);
-    stream
-        .write_all(
-            b"{\"model\":\"example-model\",\"env\":{\"MW_FACTORY\":\"acme-web\",\
-              \"MW_REPO\":\"acme/web\",\"INDUSTRY_WORKSHOP_PI\":\"9.acme-web.0\"}}\n",
-        )
-        .unwrap();
+    let line = format!(
+        "{{\"model\":\"example-model\",\"env\":{{\"MW_FACTORY\":\"acme-web\",\
+         \"MW_REPO\":\"acme/web\",\"INDUSTRY_WORKSHOP_PI\":\"{mark}\"}}}}\n"
+    );
+    stream.write_all(line.as_bytes()).unwrap();
     let lines = said(&mut stream);
     let has = |l: &str| lines.iter().any(|x| x == l);
     let at = |p: &Path| p.display().to_string();
@@ -181,7 +183,7 @@ fn the_agent_starts_pi_on_its_stream_in_its_own_folders() {
         format!("env MW_MEMORY={}", at(&g.memory)),
         "env MW_FACTORY=acme-web".to_owned(),
         "env MW_REPO=acme/web".to_owned(),
-        "env INDUSTRY_WORKSHOP_PI=9.acme-web.0".to_owned(),
+        format!("env INDUSTRY_WORKSHOP_PI={mark}"),
     ] {
         assert!(has(&line), "{line}: {lines:#?}");
     }
