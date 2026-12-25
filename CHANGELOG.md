@@ -4,15 +4,15 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.2.3-rc.1 (2026-12-25)
+## v2.2.3 (2026-12-25)
 
-The first candidate of 2.2.3, for test hosts. It says whose hold and whose epic count, who may pull work into a release and which closed tickets join one. The chat's sessions have no internet, a sign-in ends as a whole, and an upgrade that was cut goes on when you run it again. It pairs with tehas v2.2.3-rc.1.
+The third patch of industry 2.2. It says whose hold and whose epic count, who may pull work into a release and which closed tickets join one. The chat's sessions have no internet, a sign-in ends as a whole, and an upgrade that was cut goes on when you run it again. It pairs with tehas v2.2.3.
 
 ### Adopter action
 
 These steps are for a host on v2.2.2 or a candidate of it. From an older release read "From an older release" below first, and do not start with step 1.
 
-Upgrade a test host only: this is a candidate, and `latest` never points at one, so name the version. These versions belong together: industry v2.2.3-rc.1, tehas v2.2.3-rc.1 and the GitHub plugin v2.0.3, which comes with tehas. Update industry first and then its factories: that plugin asks GitHub a few queries that an older industry does not take.
+These versions belong together: industry v2.2.3, tehas v2.2.3 and the GitHub plugin v2.0.3, which comes with tehas. Update industry first and then its factories: that plugin asks GitHub a few queries that an older industry does not take.
 
 Before you begin:
 
@@ -46,19 +46,19 @@ From v2.2.2, the host's administrator does this, in this order:
 1. Upgrade industry first:
 
    ```
-   sudo industry upgrade --version v2.2.3-rc.1
+   sudo industry upgrade --version v2.2.3
    sudo industry doctor
    ```
 
-   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.3-rc.1`, and the doctor ends with `all is well`. When the doctor names a factory whose session does not read its records, see "After the upgrade".
-2. Read the notes of tehas v2.2.3-rc.1 before you move a factory. Run none of the update steps in them by hand, root's step among them: step 3 does them.
-3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand. Set `tag = "v2.2.3-rc.1"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Then run:
+   Where the workshop stands, the upgrade runs `sudo industry workshop create` itself; when that fails, run it by hand. To see that it worked: `industry version` says `v2.2.3`, and the doctor ends with `all is well`. When the doctor names a factory whose session does not read its records, see "After the upgrade".
+2. Read the notes of tehas v2.2.3 before you move a factory. Run none of the update steps in them by hand, root's step among them: step 3 does them.
+3. Then move the factories one after the other. End your development sessions on the factory first, and any `tehas plan` you started by hand. Set `tag = "v2.2.3"` in its `factory.toml`, merge, and wait until the settings pull has brought the merge to the host (`systemctl status industry-pull.service`; it runs every five minutes). Then run:
 
    ```
    sudo industry factory upgrade <project>
    ```
 
-   It drains the factory, updates and installs it, and undrains it. A drain of your own stays yours: clear it with `sudo industry factory undrain <project>` when you are done. Where the command stops, cure the cause and run the same command again, with `--tag v2.2.3-rc.1` where you gave it: it finishes what the first run did not.
+   It drains the factory, updates and installs it, and undrains it. A drain of your own stays yours: clear it with `sudo industry factory undrain <project>` when you are done. Where the command stops, cure the cause and run the same command again, with `--tag v2.2.3` where you gave it: it finishes what the first run did not.
 
 After the upgrade:
 
@@ -67,6 +67,35 @@ After the upgrade:
 - On the first run after the upgrade that writes the names, every host with names starts Caddy once more: a short break for all its pages. On a host with a workshop there is nothing to do: `sudo industry upgrade` makes that run itself, and it is the same restart that gives Caddy the word. On a host with names and no workshop run `sudo industry init` once after the upgrade; the five-minute settings pull does not do it. To see that it worked: `systemctl is-active caddy` says `active`.
 - See which epics no longer count. Once the workshop has started and synced, its log has one line for each: `sudo incus exec workshop -- journalctl -u industry-workshop | grep 'does not count'`. The line, and the ticket's page, say whose text it is and why: the person may not write to the repository, the code host does not say whether they may, or the account is gone. To keep such an epic, a person who may write to the repository reads its list and puts the label `epic` on it, and takes it off first when it is on. When the line begins with `A comment that names this epic's tickets`, the label does not bring the list back: that person writes the list in a comment of their own.
 - Only if you come from v2.2.1 or older: to see that the lists work, let somebody on the list of a factory that `[workshop] factories` does not name open `/factory/<project>`: the page shows. Somebody who is not on it, signed in, reads there: "Only this factory's labellers may see its page here: ask one of them." To show the page to all who can read the repository instead, give the factory a chat: follow steps 2, 3 and 6 under "Workshop" in `deploy/README.md`.
+- Replace the keys below in one go, once `sudo industry doctor` says nothing of the workshop's network fence. The `sudo industry workshop create` at the end serves all of them, and the other secrets too. It restarts the workshop, which signs everyone out.
+  - **The key and the client secret of industry's app**, first of all, if this host ever ran a release before v2.1.0: v2.1.0-rc.2 or older, v2.0.x and v1.0.x among them. Make new ones on the app's page on GitHub, save them as `app.pem` and `client-secret` in a folder that only you can read, and set each under the name that `sudo industry secrets list` shows: `INDUSTRY_ADAPTER_APP_KEY` and `INDUSTRY_ADAPTER_CLIENT_SECRET`, or the older names with `GITHUB` in place of `ADAPTER`:
+
+    ```
+    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY
+    sudo industry secrets set INDUSTRY_ADAPTER_CLIENT_SECRET < client-secret
+    ```
+
+    Then put the key into the factories, as the point "When you replace the private key of industry's app" below says. Delete the old client secret on the app's page once a sign-in to the workshop works, and the file `client-secret` then. Keep `app.pem` where only you can read it, as the guide says, for a way back; without it you make a new key then.
+  - **The MCP keys**, after the app's key where you replace that too, if a repository of a factory in `[workshop] factories` was public: its own, or one that `MW_BACKLOG` or `MW_COMPONENTS` names. Give each factory that `[workshop] factories` names a new key, also on a host that began with 2.2. Run all five lines for each factory, the first too, so that no two have the same key. `<project>` is the factory's name, written without the `<` and `>`, and `<PROJECT>` the same in capitals, with `_` for `-`:
+
+    ```
+    KEY=$(openssl rand -hex 32)
+    printf %s "$KEY" | sudo industry secrets set INDUSTRY_MCP_KEY_<PROJECT>
+    sudo industry factory drain <project>
+    sudo industry factory create <project>
+    sudo industry factory undrain <project>
+    ```
+
+    When the create stops, do not undrain: mend what it names and run it again. Where `sudo industry secrets list --factory millwright` shows the name too, repeat the second command with `--factory millwright` at its end. Until the `workshop create` below, the chat does not read these factories.
+  - **The key with which the workshop reaches the host**, if the workshop here ever ran v2.1.x or older, or a pre-release of v2.2.0 up to v2.2.0-beta.4, also when it runs a later 2.2 today. With it one can drain and undrain the factories that `[workshop] factories` names and change their order, and since v2.0.0 answer their questions in another person's name, from any place that reaches the host's ssh port. Look at the old one's fingerprint first, then take both ends away. The second and third command cannot be undone: from then on until the `workshop create` below has ended well, the workshop does not reach the host.
+
+    ```
+    sudo ssh-keygen -lf /var/lib/industry-gate/.ssh/authorized_keys
+    sudo truncate -s 0 /var/lib/industry-gate/.ssh/authorized_keys
+    sudo incus exec workshop -- rm -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY.pub
+    ```
+
+  - At the end, once: `sudo industry workshop create`. When you replaced the last key, `sudo ssh-keygen -lf /var/lib/industry-gate/.ssh/authorized_keys` must then show exactly one line, with another fingerprint than before. When the first command showed no key, there is nothing to compare: one line is right. When the create stops, mend what it names and run it again: until it ends well, the workshop shows nothing new of the factories.
 - On a host that ran a version before 2.2, replace each secret that was set there then, once. The guide says how for each of them, under "Secrets" in `deploy/README.md`. Do it all in one go and run `sudo industry workshop create` at the end; it restarts the workshop, which signs everyone out (tehas-app/tehas-industry#3202).
 - When you replace the private key of industry's app: each factory that acts as that app without the gateway holds a copy of its own, and `sudo industry factory create <project>` does not replace it: it stops, because the key on the machine differs. An upgrade that moves the factory's tag can stop the same way and leave the factory drained. So in every case put the new file there yourself first, for each such factory, and only then run a create or an upgrade of it, also one for a new MCP key. A factory behind the gateway holds no key; one with an app of its own keeps its own. `<user>` is `user` under `[backend]` in `industry.toml`. `<file>` is `github-app.pem` on tehas 2.1, whatever else stands there. On tehas 2.2 it is `adapter-app.pem`, or `github-app.pem` where the second command does not show the first name. If `adapter-app.pem` stands there on tehas 2.1, put the new file there too, with the same command: tehas 2.2 reads it after the next upgrade. When it shows neither, the factory holds no key: leave it as it is. Write each name without the `<` and `>`.
 
@@ -102,15 +131,17 @@ After the upgrade:
 
 Before you take the host back to v2.2.2 or older, take the line `public_text` out of `industry.toml` where you set it, merge and wait for the settings pull.
 
-The way back to v2.2.2, by the host's administrator: the factories first, then industry. For each factory, set `tag = "v2.2.2"` in its `factory.toml`, merge, wait for the settings pull, end your development sessions on it, and run `sudo industry factory upgrade <project>`. Then run `sudo industry upgrade --version v2.2.2 --force`: industry refuses an older version without `--force`. Some sign-ins may be refused for a few minutes; try again then. The workshop's network fence stays, and the workshop works behind it. What that means for a factory you add there stands under "The network fence" in `deploy/README.md` of v2.2.3-rc.1.
+The way back to v2.2.2, by the host's administrator: the factories first, then industry. For each factory, set `tag = "v2.2.2"` in its `factory.toml`, merge, wait for the settings pull, end your development sessions on it, and run `sudo industry factory upgrade <project>`. Then run `sudo industry upgrade --version v2.2.2 --force`: industry refuses an older version without `--force`. Some sign-ins may be refused for a few minutes; try again then. The workshop's network fence stays, and the workshop works behind it. What that means for a factory you add there stands under "The network fence" in `deploy/README.md` of v2.2.3.
 
-To a release before v2.2.2, follow the way back in the notes of v2.2.2, what it says of client files too. For a factory's way back to 2.1 follow "A factory's way back to 2.1 stopped" in `deploy/README.md` of v2.2.3-rc.1 and the Known issues here, not the steps in the notes of v2.2.0. v2.2.1 and older do not have the permission checks of v2.2.2: until you are on v2.2.2 or later again, let only people you trust reach the site. On 2.1 and older the network fence does not hold the chat's sessions. To keep the chat down there, run this before you go back: `printf '[Unit]\nConditionPathExists=/never\n' | sudo incus exec workshop -- tee /etc/systemd/system/industry-workshop.service.d/wait-for-fence.conf`, and look at the file as in the first point of "Before you begin". The workshop then stays down. Leave the file so until you are on v2.2.3-rc.1 or later again, since with the first path in it the chat would run on 2.1 without the fence. Then write the first path back and run `sudo incus exec workshop -- systemctl daemon-reload` and `sudo incus exec workshop -- systemctl start industry-workshop.service`.
+To a release before v2.2.2, follow the way back in the notes of v2.2.2, what it says of client files too. For a factory's way back to 2.1 follow "A factory's way back to 2.1 stopped" in `deploy/README.md` of v2.2.3 and the Known issues here, not the steps in the notes of v2.2.0. v2.2.1 and older do not have the permission checks of v2.2.2: until you are on v2.2.2 or later again, let only people you trust reach the site. On 2.1 and older the network fence does not hold the chat's sessions. To keep the chat down there, run this before you go back: `printf '[Unit]\nConditionPathExists=/never\n' | sudo incus exec workshop -- tee /etc/systemd/system/industry-workshop.service.d/wait-for-fence.conf`, and look at the file as in the first point of "Before you begin". The workshop then stays down. Leave the file so until you are on v2.2.3 or later again, since with the first path in it the chat would run on 2.1 without the fence. Then write the first path back and run `sudo incus exec workshop -- systemctl daemon-reload` and `sudo incus exec workshop -- systemctl start industry-workshop.service`.
+
+From v2.2.3-rc.1: the same steps, with the tag v2.2.3 for each factory.
 
 From a candidate of v2.2.2: the same steps.
 
-From an older release, in this order. We have not tested this way as a whole. In every command of the way up that an older section of this changelog gives, write v2.2.3-rc.1 for the version and the tag, except in step 2 and in the point on 2.0 before it.
+From an older release, in this order. We have not tested this way as a whole. In every command of the way up that an older section of this changelog gives, write v2.2.3 for the version and the tag, except in step 2 and in the point on 2.0 before it.
 
-1. The first point of "Before you begin" here. With that file in place the workshop stays down from its next restart until step 5 is done: that is right. On a host that was on v2.2.3-rc.1 before and went back, leave `/never` in that file, and write the first path only after the upgrade, as the way back above says.
+1. The first point of "Before you begin" here. With that file in place the workshop stays down from its next restart until step 5 is done: that is right. On a host that was on v2.2.3 before and went back, leave `/never` in that file, and write the first path only after the upgrade, as the way back above says.
 - From 2.0, after step 1 and in place of step 2. We have not tested this way as a whole. Name the version in every command: without it, 2.0 takes the newest release.
   - Before the upgrade: if the settings hold `[obeya]` or an `obeya` line under `[workshop]`, take them out as step 1 of "Obeya from 2.0" in `deploy/README.md` says, up to its upgrade command, and keep what you take out. The upgrade is refused while one is left. Obeya is down from here until its last point below; its chats are kept.
   - `sudo industry upgrade --version v2.1.9`. The workshop stays down.
@@ -167,7 +198,7 @@ From 1.0: these steps are not for it. If you run industry 1.0, install 2.2.3 on 
 - `sudo industry factory upgrade` does not move a running factory that holds the app's key over to the gateway; it stops before it changes anything and says to take the three client settings out (tehas-app/tehas-industry#2907).
 - Industry does not push a factory's new client certificate by itself. Follow the steps in the guide before you drop the old pin (tehas-app/tehas-industry#2662).
 - These calls that industry makes are served by the GitHub plugin v2.0.3 and not yet seen to work in a recorded run against GitHub: `ticket-writes.wait-on` and `ticket-writes.stop-waiting`, which write the "blocked by" link (tehas-app/tehas-plugin-github#137); `code-host.archive`, which fetches a `[[skills]]` repository (tehas-app/tehas-plugin-github#336); and the issues' route of `edit-change` and `close-change` on a row of the workshop. One more, `tickets.filed-by`, is made from the workshop's chat, which no recorded run has driven.
-- A factory runs tehas v2.2.3-rc.1, whose notes list its own known issues and name those of the GitHub plugin v2.0.3. Read them before you move a factory.
+- A factory runs tehas v2.2.3, whose notes list its own known issues and name those of the GitHub plugin v2.0.3. Read them before you move a factory.
 
 ### Changes
 
