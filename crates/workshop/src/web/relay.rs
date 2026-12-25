@@ -657,6 +657,11 @@ mod tests {
 
     /// [`rig_serving`] of `annexes`, as the start would hand them over.
     async fn rig_of(answer: Vec<u8>, annexes: ViewListAnnexes) -> Rig {
+        rig_at(door(answer).await, annexes)
+    }
+
+    /// The same with a door of the test's own at `at`, and what it `heard`.
+    fn rig_at((at, heard): (std::net::SocketAddr, Heard), annexes: ViewListAnnexes) -> Rig {
         let d = testing::TestDir::new("workshop-relay");
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let views = d.path().join("views");
@@ -666,7 +671,6 @@ mod tests {
             origin: LANDING.to_owned(),
         }));
         app.sign_in_with(Arc::clone(&auth));
-        let (at, heard) = door(answer).await;
         let access = ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned());
         app.obeya_with(access.with_factories(["acme-web".to_owned()]).with_door(at));
         app.view_list_annexes(annexes);
@@ -952,6 +956,52 @@ mod tests {
             header_in(&heard[0].0, "accept").as_deref(),
             Some("text/event-stream")
         );
+    }
+
+    /// An open stream of the page's relay ends when its person signs out,
+    /// though the annex goes on sending, and the annex sees its connection
+    /// close.
+    #[tokio::test]
+    async fn an_open_stream_ends_with_the_sign_out() {
+        let soon = Duration::from_secs(20);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let served = ViewListAnnexes::serving(&[(settings::view::annex::NAME, PINNED)]);
+        let r = rig_at((at, Heard::default()), served);
+        let (pieces, mut sent) = mpsc::channel::<&str>(1);
+        let annex = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await.unwrap());
+            }
+            let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                          Connection: close\r\n\r\n";
+            s.write_all(answer.as_bytes()).await.unwrap();
+            while let Some(piece) = sent.recv().await {
+                s.write_all(piece.as_bytes()).await.unwrap();
+            }
+            // Nothing more comes of a relay that has closed.
+            s.read(&mut [0]).await.unwrap_or(0)
+        });
+        let events = call(&r, Method::GET, "/relay/obeya/f/1/live")
+            .header(header::ACCEPT, "text/event-stream");
+        let answer = ask(&r, events, Vec::new()).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let mut body = answer.into_body();
+        for piece in ["data: 1\n\n", "data: 2\n\n"] {
+            pieces.send(piece).await.unwrap();
+            let got = tokio::time::timeout(soon, body.frame()).await.unwrap();
+            let got = got.expect("it is open").unwrap().into_data().unwrap();
+            assert_eq!(got, piece);
+        }
+        r.auth.sign_out(Some(&r.cookie), now());
+        pieces.send("data: 3\n\n").await.unwrap();
+        let next = tokio::time::timeout(soon, body.frame()).await.unwrap();
+        assert!(next.is_none(), "it went on");
+        drop(pieces);
+        let more = tokio::time::timeout(soon, annex).await;
+        assert_eq!(more.expect("its connection is open").unwrap(), 0);
     }
 
     /// A 409 with the word `refused` tells the page that somebody else is
