@@ -36,6 +36,9 @@ use crate::web::{managed, milestones_world, report};
 
 mod alike;
 
+#[path = "inside_presses_by_the_program.rs"]
+mod by_the_program;
+
 const CHAT: &str = "chat.example.org";
 /// Writes to the repository, and is an operator of the factory.
 const PERSON: &str = "person-1";
@@ -144,6 +147,19 @@ async fn rig_with(
     factories: &[&str],
     on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
 ) -> Rig {
+    rig_at("http", who, releases, factories, on).await
+}
+
+/// The same, where the people's sites are reached by `scheme`.
+async fn rig_at(
+    scheme: &str,
+    who: &'static str,
+    releases: bool,
+    factories: &[&str],
+    on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
+) -> Rig {
+    let origin = format!("{scheme}://{LANDING}");
+    let session = workshop_auth::cookie_names(&origin).0;
     let w = Workshop::bare_of(own_uid(), factories).await;
     for f in factories {
         let mut view = queue::View::default();
@@ -161,9 +177,7 @@ async fn rig_with(
             .collect(),
         endpoints: Vec::new(),
     });
-    let auth = Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    });
+    let auth = Auth::new(Sites { origin });
     let auth = auth.with_factories([FACTORY.to_owned()]);
     let auth = Arc::new(auth.with_host_sites(true));
     w.app.sign_in_with(Arc::clone(&auth));
@@ -192,7 +206,7 @@ async fn rig_with(
         }
         let handle = w.app.people().open(p, Moment::now()).unwrap();
         let id = auth.session_for(web, net::now()).unwrap();
-        let cookie = format!("industry_session={id}");
+        let cookie = format!("{session}={id}");
         people.insert(login, (handle.expose().to_owned(), cookie));
     }
     w.app.keep_milestones(

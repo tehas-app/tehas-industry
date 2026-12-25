@@ -43,7 +43,7 @@ pub(crate) struct Rig {
     pub(crate) w: Workshop,
     pub(crate) cookie: String,
     pub(crate) inside: Inside,
-    world: World,
+    pub(crate) world: World,
     /// The site as a person reaches it, which can hide its repository.
     pub(crate) persons: PersonSite,
     /// The same for a second factory, [`SECOND`], which a test makes known.
@@ -73,13 +73,11 @@ pub(crate) async fn rig_with(
     heard: bool,
     markers: BTreeSet<String>,
 ) -> Rig {
-    let r = rig_reached(read, (public, heard), markers, true).await;
-    r.w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
-    r
+    rig_reached(read, (public, heard), markers, true).await
 }
 
-/// [`rig_with`], whose milestones were not read yet, and where the workshop has a way
-/// to the code host for its first factory only if that is `reached`.
+/// [`rig_with`], where the workshop has a way to the code host for its first
+/// factory only if that is `reached`.
 pub(crate) async fn rig_reached(
     (w, cookie): (Workshop, String),
     (public, heard): (bool, bool),
@@ -130,6 +128,9 @@ pub(crate) async fn rig_reached(
     let ahead = BTreeMap::from([(FACTORY.to_owned(), site.site())]);
     if heard {
         w.app.read_public_words(&ahead).await;
+    }
+    if !w.milestones_unread {
+        w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
     }
     w.app.note(FACTORY, "one");
     w.app.note(FACTORY, "two");
@@ -1031,7 +1032,7 @@ async fn second(s: &mut Live) -> LiveLine {
     event.line().unwrap()
 }
 
-fn set_live(app: &App, n: u64) -> LiveLine {
+pub(crate) fn set_live(app: &App, n: u64) -> LiveLine {
     app.board().set_live(line(n), net::now());
     serde_json::from_value(serde_json::to_value(line(n)).unwrap()).unwrap()
 }

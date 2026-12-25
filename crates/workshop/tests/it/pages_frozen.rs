@@ -69,7 +69,7 @@ use crate::route_snapshots::{hand_off, raw, take_hand_off};
 use crate::support::{FACTORY as WEB, OFF as API, Quiet, REPO};
 
 /// 2026-11-03T12:00:00Z, when every page here is drawn.
-const NOW: i64 = 1_793_707_200;
+pub(crate) const NOW: i64 = 1_793_707_200;
 const MIN: i64 = 60;
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -80,9 +80,9 @@ const HOST: &str = "acme-web-host.example.org";
 
 /// Text that must never become markup, in every field a person or another
 /// program writes.
-const BAD: &str = "<img src=x onerror=alert(1)> & \"two\" 'one'";
+pub(crate) const BAD: &str = "<img src=x onerror=alert(1)> & \"two\" 'one'";
 /// A factory no settings would take, which a status may still name.
-const ODD: &str = "odd<b>&\"'";
+pub(crate) const ODD: &str = "odd<b>&\"'";
 
 /// The crates the pages and the files they load are written in, before and
 /// after the move.
@@ -679,7 +679,7 @@ async fn signed_in(d: &mut Drawn) {
 }
 
 /// A read that failed twenty seconds before the pages are drawn.
-fn failed(kind: FailureKind) -> Failure {
+pub(crate) fn failed(kind: FailureKind) -> Failure {
     Failure { kind, at: NOW - 20 }
 }
 
@@ -717,6 +717,14 @@ async fn not_read(d: &mut Drawn) {
 /// nothing else on it.
 async fn statuses(d: &mut Drawn) {
     let r = Rig::new(false).await;
+    for (name, v) in each_status() {
+        r.app.set_status(status(v));
+        r.landing(d, name).await;
+    }
+}
+
+/// Each state of the status, by its name.
+pub(crate) fn each_status() -> Vec<(&'static str, Value)> {
     let failing = |name: &str, since: i64| json!({"name": name, "failing_since": since});
     let annex = |name: &str, reachable: Value, fault: Value, list: Value| {
         json!({"name": name, "factories": [], "release": null, "reachable": reachable,
@@ -726,7 +734,7 @@ async fn statuses(d: &mut Drawn) {
         json!({"host": host, "holding": holding, "why": format!("the pool: {BAD}"),
                "at": NOW, "stale": stale, "fs": fs})
     };
-    for (name, over) in [
+    [
         (
             "no pools, a turn ahead of the clock",
             json!({"at": NOW + 9}),
@@ -767,14 +775,26 @@ async fn statuses(d: &mut Drawn) {
             json!({"disk": disk(true, true, json!(BAD), json!({"source": "/p",
                 "mount": "/mnt/<pool>", "total": 2_199_023_255_552_u64, "free": 900}))}),
         ),
-    ] {
+    ]
+    .map(|(name, over)| {
         let mut v = json!({"api": 2, "at": NOW, "pools": []});
         for (k, x) in over.as_object().unwrap() {
             v[k] = x.clone();
         }
-        r.app.set_status(status(v));
-        r.landing(d, name).await;
+        (name, v)
+    })
+    .into()
+}
+
+/// An answer of the token use with nothing in it but `over`.
+pub(crate) fn blank(over: Value) -> Value {
+    let mut v = json!({"at": "2026-11-03T11:59:30Z", "live_at": null, "behind_bytes": 0,
+        "in_flight": null, "last_5m": [], "last_60m": [], "minutes": [], "hours": [],
+        "days": [], "by_issue": {}, "unreadable": 0, "first_error": null});
+    for (k, x) in over.as_object().unwrap() {
+        v[k] = x.clone();
     }
+    v
 }
 
 /// The token panel in each state of its answer.
@@ -783,15 +803,6 @@ async fn token_use(d: &mut Drawn) {
     let set = |v: Value, read: i64| {
         let answer = serde_json::from_value(v).unwrap();
         r.app.set_usage(answer, read).unwrap();
-    };
-    let blank = |over: Value| {
-        let mut v = json!({"at": "2026-11-03T11:59:30Z", "live_at": null, "behind_bytes": 0,
-            "in_flight": null, "last_5m": [], "last_60m": [], "minutes": [], "hours": [],
-            "days": [], "by_issue": {}, "unreadable": 0, "first_error": null});
-        for (k, x) in over.as_object().unwrap() {
-            v[k] = x.clone();
-        }
-        v
     };
     set(blank(json!({})), NOW - 121);
     r.panels(d, "empty and old", "/usage.json").await;
@@ -1112,7 +1123,7 @@ fn line(factory: &str, at: i64) -> Value {
         "holds": {"day": "2026-11-03", "count": 350}}})
 }
 
-fn full_status() -> Value {
+pub(crate) fn full_status() -> Value {
     let factory = |name: &str, over: Value| {
         let mut v = json!({"name": name, "priority": "normal", "tag": "v2.1.0",
             "installed": "v2.1.0", "running": 0, "cycles": null, "plan": null, "why": null,
@@ -1170,7 +1181,7 @@ fn full_status() -> Value {
 
 /// A row of a span: requests, unknown, input, output and cached, and the
 /// speeds counted and added up.
-fn span(
+pub(crate) fn span(
     at: &str,
     factory: &str,
     model: &str,
@@ -1185,21 +1196,21 @@ fn span(
     v
 }
 
-fn flow(factory: &str, model: &str, counts: [u64; 5], speed: [u64; 2]) -> Value {
+pub(crate) fn flow(factory: &str, model: &str, counts: [u64; 5], speed: [u64; 2]) -> Value {
     let [requests, unknown, input, output, cached] = counts;
     json!({"factory": factory, "pool": "main", "model": model, "person": "-",
         "requests": requests, "unknown": unknown, "input": input, "output": output,
         "cached": cached, "timed": speed[0], "rate_sum": speed[1]})
 }
 
-fn flight(factory: &str, model: &str, requests: u64) -> Value {
+pub(crate) fn flight(factory: &str, model: &str, requests: u64) -> Value {
     json!({"factory": factory, "pool": "main", "model": model, "person": "-", "requests": requests})
 }
 
 /// Nine models, so three share no colour, over both spans, with a person's
 /// own work, unknown usage, speeds on both sides of 100 and rows that count
 /// nothing.
-fn full_usage() -> Value {
+pub(crate) fn full_usage() -> Value {
     const MODELS: [&str; 9] = [
         "large", "small", BAD, "-", "m-five", "m-six", "m-seven", "m-eight", "m-nine",
     ];
@@ -1275,7 +1286,7 @@ fn full_usage() -> Value {
 
 /// More acts than a view holds, one that is no action, one of no ticket, and
 /// a why of each length.
-fn acts() -> Vec<Act> {
+pub(crate) fn acts() -> Vec<Act> {
     let act = |seq: i64, at: i64, factory: &str, issue: u64, verb: &str, detail: &str| Act {
         seq,
         at,

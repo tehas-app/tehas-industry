@@ -43,7 +43,7 @@ fn dir() -> TestDir {
     TestDir::new("workshop-ticket")
 }
 
-fn comment(who: &str, body: &str) -> Value {
+pub(crate) fn comment(who: &str, body: &str) -> Value {
     json!({
         "createdAt": "2026-11-04T09:00:00Z",
         "author": {"login": who},
@@ -109,8 +109,10 @@ struct Pressed {
 
 /// tehas's samples of `tehas question --json`: a planning question and a
 /// stop.
-const QUESTION_PLAN: &str = include_str!("../../../../vendor/tehas/api/question.plan.json");
-const QUESTION_PARK: &str = include_str!("../../../../vendor/tehas/api/question.sample.json");
+pub(crate) const QUESTION_PLAN: &str =
+    include_str!("../../../../vendor/tehas/api/question.plan.json");
+pub(crate) const QUESTION_PARK: &str =
+    include_str!("../../../../vendor/tehas/api/question.sample.json");
 
 impl Default for Fake {
     fn default() -> Self {
@@ -3498,7 +3500,7 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 
 /// A hold comment as the workshop posts it: queue's hold, written in by
 /// the adapter's words, as a 1.0.x install wrote it too.
-fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
+pub(crate) fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
     // The rig's own write, the mate of the reader in ports_fake: the
     // comment opens with the marker on its first line, fields `k=v` apart.

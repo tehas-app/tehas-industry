@@ -22,7 +22,7 @@ use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING};
 
 /// The door in front of the annexes: each host has one list, or none.
-async fn door(lists: BTreeMap<String, String>) -> SocketAddr {
+pub(crate) async fn door(lists: BTreeMap<String, String>) -> SocketAddr {
     let lists = Arc::new(lists);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -67,7 +67,7 @@ async fn menu(addr: SocketAddr, cookie: &str) -> Vec<String> {
 /// Two annexes with lists: entries before, between and after the menu's own,
 /// two at one number, one of a factory, one that is a factory's Releases, and
 /// some that no menu draws.
-fn lists() -> BTreeMap<String, String> {
+pub(crate) fn lists() -> BTreeMap<String, String> {
     let mut tab = view("tab", "A tab", 10, "/tab");
     tab["place"]["kind"] = json!("factory-tab");
     let mut plugin = view("plugin", "A plugin", 10, "/plugin");
@@ -114,16 +114,20 @@ async fn with_lists(dir: &TestDir) -> Rig {
     let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
     let r = Workshop::read_with_lists(&[FACTORY], annexes, door(lists()).await).await;
     let r = rig_of(r, false).await;
-    r.w.app
-        .annexes_with(BTreeMap::from(["memo", "notes"].map(|n| {
-            let access =
-                workshop::AnnexAccess::new(format!("http://{n}.tehas"), [FACTORY.to_owned()]);
-            (n.to_owned(), access)
-        })));
+    read_once(&r.w.app, dir).await;
+    r
+}
+
+/// Has `app` read those lists, which its annexes were given, once.
+pub(crate) async fn read_once(app: &Arc<workshop::web::App>, dir: &TestDir) {
+    app.annexes_with(BTreeMap::from(["memo", "notes"].map(|n| {
+        let access = workshop::AnnexAccess::new(format!("http://{n}.tehas"), [FACTORY.to_owned()]);
+        (n.to_owned(), access)
+    })));
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
-    r.w.app.view_lists_dir(state.clone());
-    tokio::spawn(Arc::clone(&r.w.app).keep_view_lists());
+    app.view_lists_dir(state.clone());
+    tokio::spawn(Arc::clone(app).keep_view_lists());
     let written = state.join(wire::view_list::FILE);
     let round = async {
         while !written.exists() {
@@ -132,7 +136,6 @@ async fn with_lists(dir: &TestDir) -> Rig {
     };
     let ended = tokio::time::timeout(Duration::from_secs(20), round).await;
     ended.expect("a round of the poll");
-    r
 }
 
 /// The same entries, in the same places, order and words, with the annex that

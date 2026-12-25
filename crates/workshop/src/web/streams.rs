@@ -1411,7 +1411,7 @@ mod tests {
 
     /// The repository being public, the factory's live stream goes on for whom
     /// the code host refuses as for nobody signed in, and ends with their
-    /// sign-in. What is for a person ends, and Obeya has no live stream for them.
+    /// sign-in. What is for a person ends, and Obeya takes no ticket of theirs.
     #[tokio::test(start_paused = true)]
     async fn whom_the_code_host_refuses_keeps_the_live_stream_of_a_public_repository() {
         for (host, path, stays) in [
@@ -1446,11 +1446,21 @@ mod tests {
         let auth = r.app.auth.get().unwrap();
         let cookie = r.headers[header::COOKIE].to_str().unwrap();
         let jules = auth.person(Some(cookie), now()).unwrap();
-        let req = Request::new(Full::new(Bytes::new()));
-        let path = format!("{WEB}/events");
-        let app = Arc::clone(&r.app);
-        let got = app.obeya_factory(&Method::GET, &path, req, jules, String::new());
-        assert_eq!(got.await.status(), StatusCode::FORBIDDEN);
+        for (method, rest) in [
+            (Method::POST, "file"),
+            (Method::POST, "ticket/9/act"),
+            (Method::POST, "ticket/9/comment"),
+            (Method::GET, "events"),
+        ] {
+            let body = json!({"factory": WEB, "draft": "d-1", "title": "A ticket",
+                "body": "Its text.", "kind": "hold", "reason": "Wait.", "text": "A note."});
+            let req = Request::new(Full::new(Bytes::from(body.to_string())));
+            let path = format!("{WEB}/{rest}");
+            let app = Arc::clone(&r.app);
+            let got = app.obeya_factory(&method, &path, req, jules.clone(), String::new());
+            assert_eq!(got.await.status(), StatusCode::FORBIDDEN, "{rest}");
+        }
+        assert_eq!(r.world.wrote(), World::new().wrote());
     }
 
     /// An open stream is no use of the session: it ends with it.

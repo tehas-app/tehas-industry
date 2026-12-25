@@ -14,8 +14,8 @@ use tokio::net::UnixStream;
 use workshop_sync::Act;
 
 use super::*;
-use crate::inside::NOW;
 use crate::inside_calls;
+use crate::inside_public::send;
 use crate::inside_reads::READER;
 
 /// What every word begins with.
@@ -203,7 +203,7 @@ async fn all_of(both: &Both, signed_in: bool) -> Vec<Said> {
     let doors = [(0, "workshop"), (1, "program")];
     for site in Site::ALL {
         let cookies = match signed_in {
-            true => both.sessions(site).await,
+            true => both.sessions_of(site, FACTORY).await,
             false => [None, None],
         };
         let at = host(site, FACTORY);
@@ -332,7 +332,7 @@ async fn the_words_reach_who_is_signed_in_alone(public: bool) {
     both.program.stop().await;
 
     // The same before the milestones are read, and where they did not read.
-    let both = Both::reached(who, true).await;
+    let both = Both::at(who, State::MilestonesUnread).await;
     no_view(&all_of(&both, false).await, public);
     let mut planted = fill(&both, false);
     let why = sentence("unread");

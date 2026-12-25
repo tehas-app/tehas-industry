@@ -3386,9 +3386,9 @@ impl App {
     }
 
     /// The annexes' view copies in `dir`, not in [`annex_view::FOLDER`]
-    /// (#2528).
-    #[cfg(test)]
-    fn annex_views_in(&self, dir: std::path::PathBuf) {
+    /// (#2528), for the tests.
+    #[doc(hidden)]
+    pub fn annex_views_in(&self, dir: std::path::PathBuf) {
         let _ = self.view_dir.set(dir);
     }
 

@@ -644,6 +644,7 @@ pub struct PersonSite {
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
     asked: Arc<Mutex<Option<Asked>>>,
+    knows: Arc<Mutex<Option<(World, &'static str)>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     /// Whether the facts wait, and how often they were asked.
     held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
@@ -667,6 +668,7 @@ impl PersonSite {
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
         let asked: Arc<Mutex<Option<Asked>>> = Arc::default();
+        let knows: Arc<Mutex<Option<(World, &'static str)>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let standings: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
@@ -677,7 +679,12 @@ impl PersonSite {
             let facts = Arc::clone(&facts);
             let held = Arc::clone(&held);
             let asked = Arc::clone(&asked);
+            let knows = Arc::clone(&knows);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                let known = knows.lock().unwrap().clone();
+                if let (Actor::Person(key), Some((world, login))) = (by, known) {
+                    let _ = world.person(key.as_str(), login);
+                }
                 if matches!(by, Actor::Person(_)) {
                     let once = asked.lock().unwrap().take();
                     if let Some(refused) = once.and_then(|f| f()) {
@@ -749,6 +756,7 @@ impl PersonSite {
             facts,
             after,
             asked,
+            knows,
             logins,
             held,
             takes,
@@ -794,6 +802,12 @@ impl PersonSite {
             f();
             Some(o)
         }));
+    }
+
+    /// Each sign-in that asks from now on is one of `login`: its key is made up
+    /// when it begins, so a test cannot name it before.
+    pub fn knows(&self, world: &World, login: &'static str) {
+        *self.knows.lock().unwrap() = Some((world.clone(), login));
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.

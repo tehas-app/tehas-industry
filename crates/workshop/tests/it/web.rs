@@ -2769,13 +2769,22 @@ const SIGNIN_TOKEN: &str = "gho_jules_signin_session";
 /// true end. Never a web stub: nothing listens, no request rides, and a
 /// code it was not given is refused before anything is answered.
 #[derive(Clone, Default)]
-struct CredPort {
+pub(crate) struct CredPort {
     /// Each call the port took: the code, and the back it was traded
     /// under.
     asked: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// The login and the token of who signs in, where it is not jules.
+    who: Option<(&'static str, &'static str)>,
 }
 
 impl CredPort {
+    pub(crate) fn of(login: &'static str, token: &'static str) -> CredPort {
+        CredPort {
+            who: Some((login, token)),
+            ..CredPort::default()
+        }
+    }
+
     fn asked(&self) -> Vec<(String, String)> {
         self.asked.lock().unwrap().clone()
     }
@@ -2811,16 +2820,17 @@ impl tehas_ports::Credentials for CredPort {
             // `signin/exchange` refuses it.
             return Err(tehas_ports::Outcome::Forbidden);
         }
+        let (login, token) = self.who.unwrap_or(("jules", SIGNIN_TOKEN));
         let mut account = tehas_ports::Account::new(
             tehas_ports::Realm::CodeHost,
-            tehas_ports::Login::new("jules"),
+            tehas_ports::Login::new(login),
             tehas_ports::AccountKind::Person,
         );
         account.id = Some(tehas_ports::AccountId::new("7"));
         Ok(tehas_ports::SignedIn::new(
             account,
             tehas_ports::Token::new(
-                tehas_ports::Secret::new(SIGNIN_TOKEN),
+                tehas_ports::Secret::new(token),
                 tehas_ports::At::new(4_000_000_000),
             ),
         ))
@@ -2835,7 +2845,7 @@ impl tehas_ports::Credentials for CredPort {
 
 /// Opens that port again for each trade: one instance per call, as the
 /// row's console socket is one connection per call.
-struct CredOpener(CredPort);
+pub(crate) struct CredOpener(pub(crate) CredPort);
 
 impl workshop::web::CredentialOpener for CredOpener {
     fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
