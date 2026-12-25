@@ -962,7 +962,8 @@ async fn an_annex_s_stream_comes_event_by_event() {
     let session = frame_session(&w, &cookie, w.annexes).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let who = at(w.annexes, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
-    assert_eq!(&who.body[..], br#"{"login":"person-1"}"#);
+    let whose = br#"{"account":"7","code_host":"github.com","login":"person-1"}"#;
+    assert_eq!(&who.body[..], whose);
 
     let events = format!("/annex/obeya/f/{FACTORY}/events");
     let stream = TcpStream::connect(w.annexes).await.unwrap();

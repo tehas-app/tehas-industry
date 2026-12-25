@@ -3,10 +3,10 @@
 # adds; a removal or a changed shape moves the major. Compiled into
 # wire::SERVED_APIS; each version's record is api/versions/<api>/<version>.txt,
 # written by cargo xtask api-versions.
-obeya = "2.1"
+obeya = "2.2"
 view-list = "2.0"
 a2ui = "2.0"
 gateway = "2.0"
 # What every annex has under /annex/<name>/. Not public yet: no industry runs
 # an annex beside Obeya before #3224, so build nothing on it until then.
-door = "2.0"
+door = "2.1"

@@ -211,6 +211,9 @@ impl Rig {
     }
 }
 
+/// What `who` answers of the rig's person.
+const WHO: &str = r#"{"account":"1","code_host":"github.com","login":"jules"}"#;
+
 fn key_of(name: &str) -> &'static str {
     ANNEXES.iter().find(|a| a.0 == name).unwrap().2
 }
@@ -223,7 +226,7 @@ async fn each_annex_signs_a_person_in_and_out_at_its_own_door() {
         for (name, _, _) in &ANNEXES[1..] {
             let session = r.session(name).await;
             let (status, body) = r.who(name, &session).await;
-            assert_eq!((status, body.as_str()), (200, r#"{"login":"jules"}"#));
+            assert_eq!((status, body.as_str()), (200, WHO));
             let out = r
                 .own(name, ("POST", "signout"), Some(&session), Value::Null)
                 .await;
@@ -384,6 +387,48 @@ async fn serves_names_the_factories_that_annex_is_on_for() {
         body.contains("The annex is not on for that factory."),
         "{body}"
     );
+}
+
+/// A person whose account is not known has no `who` at the door of an annex
+/// beside Obeya either: with a factory and without, they sign in first.
+#[tokio::test]
+async fn who_at_an_annex_s_own_door_answers_nobody_without_an_account() {
+    let r = rig().await;
+    let person = |account: &str| {
+        let token = crate::ports_fake::USER_TOKEN.to_owned();
+        Person::signed_in("jules".into(), account.into(), token, i64::MAX)
+    };
+    let (people, asked) = (r.app.people(), challenge(VERIFIER));
+    let at = workshop::Moment {
+        wall: now(),
+        steady: std::time::Instant::now(),
+    };
+    for (account, want) in [("7", 200), ("", 401), ("0", 401)] {
+        let handle = people.open(person(account), at).unwrap();
+        let code = people.frame_code(handle.expose(), "memo", &asked, at);
+        let (status, taken) = r.take("memo", code.unwrap().expose()).await;
+        assert_eq!(status, 200, "{taken}");
+        let taken: Value = serde_json::from_str(&taken).unwrap();
+        let session = taken["session"].as_str();
+        // `memo` is not on for the other factory, which an account hears.
+        for route in ["who".to_owned(), format!("who?factory={OFF}")] {
+            let want = if want == 200 && route != "who" {
+                404
+            } else {
+                want
+            };
+            let (status, body) = r.own("memo", ("GET", &route), session, Value::Null).await;
+            assert_eq!(status, want, "{account:?} {route}: {body}");
+            if want == 401 {
+                let body: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(body["title"], "sign in first");
+                assert!(
+                    body["type"].as_str().unwrap().ends_with(":sign-in"),
+                    "{body}"
+                );
+            }
+        }
+    }
 }
 
 /// `tests/samples/door/` is what an annex beside Obeya is answered, every

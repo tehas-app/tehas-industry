@@ -1,6 +1,8 @@
 {
   "status": 200,
   "body": {
+    "account": "1",
+    "code_host": "github.com",
     "login": "jules"
   }
 }

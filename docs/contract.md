@@ -543,8 +543,8 @@ keeps its `error`.
 | `tickets.left-out.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets`, `left_out` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `tickets.phase.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | recorded only: a row in a plugin's phase, with `state.phase` (tehas-obeya#124) |
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
-| `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
-| `who.json` | 200 | `login` | public, in the MANIFEST |
+| `who.factory.json` | 200 | `account`, `code_host`, `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
+| `who.json` | 200 | `account`, `code_host`, `login` | public, in the MANIFEST |
 | `who.not-on.json` | 404 | `type`, `title`, `status` | public, in the MANIFEST |
 | `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
 
@@ -4197,7 +4197,7 @@ it for yet, and says to restart it.
 
 The four routes are an API of their own, `door`, first at 2.0, beside
 `obeya`, which keeps every route under `/annex/obeya/`: its record is
-`api/versions/door/2.0.txt`, and `x-industry-apis`, `industry status --json`
+`api/versions/door/2.1.txt`, and `x-industry-apis`, `industry status --json`
 and Obeya's `industry_apis` name it with the others. An annex names the
 `door` version it needs in its release's declaration, and goes by a refusal's
 status and the last word of its `type`, such as `key-refused`,
@@ -4875,6 +4875,31 @@ from, and a release is pressed by a person who may write to its repository.
 | `POST /annex/obeya/f/<factory>/queue`, `releases/move` and `releases/apply` answer 403 with a sentence to a person the factory takes no work from, before the body is read | status, words | Obeya, which shows the sentence |
 | `top` on a ticket's `act` answers 409 to that person, and the ticket's view has the press with `enabled` false and the same sentence in `why`. The order changes once the note on the ticket is written. Where it cannot be kept then, the sentence says that the note is there, that the order is as it was, and that pressing again adds a second note: 409 to Obeya, 502 to the pages | status, words | Obeya, the Interface's pages |
 | `releases/prepare`, `releases/release`, and `patch` and `release` on `/factory/<name>/milestones` ask the code host whether the person may write to the repository, before anything is written; a release that is not prepared yet is said first. One who may not gets 409 and "Your account cannot merge in this repository."; without an answer the press fails, and nothing is done. Where the host's word on it does not read, the person's own writes are the host's to judge, and industry writes nothing of its own for the press | status, words | Obeya, the Interface's pages |
+
+### `who` names the person's account
+
+`GET /annex/<name>/who` says whose session it is by the account and its code
+host too, for every annex, with `factory` and without
+(tehas-app/tehas-interface#115). The two belong together: `account` is an id
+at `code_host`.
+
+- `account` is the account's id at the code host, as text. It is to be
+  compared as it is and not read as a number.
+- `code_host` is the code host by the host of its web pages, `github.com`. It
+  is the one the release's adapter names, in lower case and with no port, and
+  no setting of a host or a factory changes it.
+- Both are in each 200, never empty, and `account` is never `0`. They are the
+  same whether the person signed in on the workshop's pages or through the
+  Interface's program.
+- A person whose account is not known gets no `who`, with `factory` or without:
+  the answer is 401 of the kind `sign-in`, the one an annex gets for a session
+  that has ended.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `GET /annex/<name>/who` has `account` and `code_host`; `obeya` is at 2.2 and `door` at 2.1, in `x-industry-apis` and `industry status --json` | field, added | Every annex. One that does not read them goes on as before; one that needs them declares `obeya` 2.2 or `door` 2.1 |
+
+No `factory-api` item changes.
 
 ### A sender's message has a key
 

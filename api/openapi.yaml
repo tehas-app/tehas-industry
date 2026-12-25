@@ -1179,7 +1179,9 @@ paths:
           session: []
       responses:
         "200":
-          description: The login.
+          description: The person's login, `account`, their account's id at
+            the code host as text, and `code_host`, that host. The two are
+            there at each answer.
         "400":
           description: The request is refused, the reason said.
         "401":
