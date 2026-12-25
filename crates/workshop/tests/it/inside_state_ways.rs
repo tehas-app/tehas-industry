@@ -343,9 +343,9 @@ async fn a_sign_in_that_ended_is_over_on_the_pages_of_no_factory_at_both() {
         let mut both = Both::by(w, Who::Reader, copies, SignsIn::Industry).await;
         let cookies = both.cookies(site).await;
         both.r.persons.facts_fail(Some(Outcome::SignedOut));
-        both.r.w.app.rights_run_out();
         let ended = async {
             loop {
+                both.r.w.app.rights_run_out();
                 let asked = (handler, "GET", path);
                 let got = both.ask_at((site, FACTORY), asked, &cookies, &[]).await;
                 assert!(got.iter().all(|got| got.status < 500), "{path}: {got:?}");
