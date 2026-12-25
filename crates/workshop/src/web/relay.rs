@@ -33,6 +33,9 @@ use std::time::Duration;
 use super::ask::{self, Raw, Relay, Relayed};
 use super::*;
 
+mod program;
+pub(crate) use program::{Ended, nobody, read_away};
+
 /// The route's first segment, before the annex's name.
 pub(crate) const SEGMENT: &str = "relay";
 /// The header the route says its own outcome in, the word a view's call
@@ -41,6 +44,11 @@ pub(crate) use settings::view::annex::RELAY_HEADER;
 /// The header a write names its method in: the page sends every write as
 /// a `POST`, so the route's methods are `GET` and `POST` alone.
 pub(crate) const METHOD_HEADER: &str = "x-industry-method";
+/// The header a call names the factory in that its view was opened for. To an
+/// annex it is industry's to set, after it has checked that the annex is on for
+/// that factory and that the person may read it, and it counts only beside the
+/// annex's key. It narrows the call and gives no right.
+pub(crate) const FACTORY_HEADER: &str = "x-industry-factory";
 /// The most bytes of a call's body: the element's `RELAY_MAX`, the relay
 /// contract's cap on a whole call.
 pub(crate) const CALL_MAX: usize = 16 * 1024 * 1024;
@@ -289,7 +297,7 @@ pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
             StatusCode::BAD_GATEWAY,
             "the annex's answer is too large",
         ),
-        Relayed::Failed(_) => said(
+        Relayed::NoConnection | Relayed::Failed(_) => said(
             Said::Down,
             StatusCode::BAD_GATEWAY,
             "the annex cannot be reached",
@@ -317,6 +325,73 @@ fn private(mut r: Response<Out>) -> Response<Out> {
     r
 }
 
+/// The write `named`, one of [`WRITES`].
+fn write_of(named: &[u8]) -> Option<Method> {
+    let known = WRITES.iter().any(|m| m.as_bytes() == named);
+    known.then(|| Method::from_bytes(named).ok()).flatten()
+}
+
+/// What a call of a framed view asks for, nothing of it checked.
+struct Asked<'a> {
+    annex: &'a str,
+    /// The path under the annex's API root, raw, and the query.
+    rest: &'a str,
+    query: Option<&'a str>,
+    /// None for a method the relay does not send.
+    method: Option<Method>,
+    framed: Option<&'a HeaderValue>,
+    /// Whether a read asks for an event stream.
+    events: bool,
+}
+
+/// A call the relay may send, all but its body and its person
+/// ([`App::relay_checked`]).
+struct Checked<'a> {
+    plant: super::Door<'a>,
+    method: Method,
+    target: String,
+    /// The release the view was framed from.
+    framed: Option<String>,
+    stream: bool,
+}
+
+impl Checked<'_> {
+    /// The JSON a write brings, whole and as it came, or None for a write
+    /// without one and for a read, whose body is not looked at.
+    async fn body_of(&self, req: AxumRequest) -> Result<Option<Bytes>, Box<Response<Out>>> {
+        let refused = |status, why| Err(Box::new(said(Said::Refused, status, why)));
+        if self.method == Method::GET {
+            return Ok(None);
+        }
+        let body = match read_body_up_to(req, CALL_MAX).await {
+            Ok(b) => b,
+            Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                return refused(StatusCode::PAYLOAD_TOO_LARGE, "the call is too big");
+            }
+            Err(r) => {
+                let mut unread = said(
+                    Said::Refused,
+                    StatusCode::BAD_REQUEST,
+                    "the call did not read",
+                );
+                // A late body closes its connection.
+                if let Some(close) = r.headers().get(header::CONNECTION) {
+                    let close = close.clone();
+                    unread.headers_mut().insert(header::CONNECTION, close);
+                }
+                return Err(Box::new(unread));
+            }
+        };
+        if body.is_empty() {
+            return Ok(None);
+        }
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_err() {
+            return refused(StatusCode::BAD_REQUEST, "the call's body is not JSON");
+        }
+        Ok(Some(body))
+    }
+}
+
 impl App {
     /// `/relay/<annex>/<rest>` on the landing site: the checks of the
     /// module's doc, then the call to the annex's own door.
@@ -341,102 +416,105 @@ impl App {
         if signed_in().is_none() {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
         }
-        let Some((plant, pinned)) = self.relay_access(annex) else {
-            return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
-        };
         let method = if req.method() == Method::GET {
-            Method::GET
+            Some(Method::GET)
         } else {
-            let named = req
-                .headers()
-                .get(METHOD_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .filter(|m| WRITES.contains(m));
-            match named.map(|m| Method::from_bytes(m.as_bytes())) {
-                Some(Ok(m)) => m,
-                _ => return refused(StatusCode::BAD_REQUEST, "not a method the relay sends"),
-            }
+            let named = req.headers().get(METHOD_HEADER);
+            named.and_then(|v| write_of(v.as_bytes()))
         };
-        let Some(target) = target(rest, req.uri().query()) else {
-            return refused(StatusCode::BAD_REQUEST, "not a path the relay sends");
+        let accept = req.headers().get(header::ACCEPT);
+        let asked = Asked {
+            annex,
+            rest,
+            query: req.uri().query(),
+            method,
+            framed: req.headers().get(settings::view::annex::FRAMED_HEADER),
+            events: accept.is_some_and(|v| v.as_bytes() == b"text/event-stream"),
         };
-        let framed = match req
-            .headers()
-            .get(settings::view::annex::FRAMED_HEADER)
-            .map(|v| v.to_str().ok().filter(|v| framed_word(v)))
-        {
-            None => None,
-            Some(Some(v)) => Some(v.to_owned()),
-            Some(None) => {
-                return refused(StatusCode::BAD_REQUEST, "not a version the relay sends");
-            }
+        let checked = match self.relay_checked(asked) {
+            Ok(checked) => checked,
+            Err(refusal) => return *refusal,
         };
-        // The framed version is the view site's: a page framed from one no
-        // plugin of the annex is served under now was loaded before an
-        // apply, and loads again. The annex is told the release instead.
-        let framed = match framed {
-            None => None,
-            Some(v) if self.serves_framed(annex, &pinned, &v) => Some(pinned),
-            Some(_) => return answer_of(Relayed::Reload),
-        };
-        let stream = method == Method::GET
-            && req
-                .headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v == "text/event-stream");
-        let body = if method == Method::GET {
-            None
-        } else {
-            let body = match read_body_up_to(req, CALL_MAX).await {
-                Ok(b) => b,
-                Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                    return refused(StatusCode::PAYLOAD_TOO_LARGE, "the call is too big");
-                }
-                Err(r) => {
-                    let mut unread = refused(StatusCode::BAD_REQUEST, "the call did not read");
-                    // A late body closes its connection.
-                    if let Some(close) = r.headers().get(header::CONNECTION) {
-                        let close = close.clone();
-                        unread.headers_mut().insert(header::CONNECTION, close);
-                    }
-                    return unread;
-                }
-            };
-            if body.is_empty() {
-                None
-            } else if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_err() {
-                return refused(StatusCode::BAD_REQUEST, "the call's body is not JSON");
-            } else {
-                Some(body)
-            }
+        let body = match checked.body_of(req).await {
+            Ok(body) => body,
+            Err(refusal) => return *refusal,
         };
         // Asked again now that the body is whole: whoever signed out while it
         // came calls nothing, and no session is made for them.
         let Some(person) = signed_in() else {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(session) = self.relay_session(auth, plant.seat, &person) else {
+        let Some(session) = self.relay_session(auth, checked.plant.seat, &person) else {
             return said(
                 Said::Down,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no session can be made",
             );
         };
-        let client = self.relay.client.get_or_init(asker);
-        let call = Relay {
+        answer_of(self.relay_send(checked, &session, None, body).await)
+    }
+
+    /// The checks of a call that wait for nothing: the annex, the method, the
+    /// path and the framed version, in this order.
+    fn relay_checked(&self, asked: Asked<'_>) -> Result<Checked<'_>, Box<Response<Out>>> {
+        let refused = |status, why| Err(Box::new(said(Said::Refused, status, why)));
+        let Some((plant, pinned)) = self.relay_access(asked.annex) else {
+            return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
+        };
+        let Some(method) = asked.method else {
+            return refused(StatusCode::BAD_REQUEST, "not a method the relay sends");
+        };
+        let Some(target) = target(asked.rest, asked.query) else {
+            return refused(StatusCode::BAD_REQUEST, "not a path the relay sends");
+        };
+        // The framed version is the view site's: a page framed from one no
+        // plugin of the annex is served under now was loaded before an
+        // apply, and loads again. The annex is told the release instead.
+        let framed = match asked.framed.map(|v| v.to_str()) {
+            None => None,
+            Some(Ok(v)) if framed_word(v) => {
+                if !self.serves_framed(asked.annex, &pinned, v) {
+                    return Err(Box::new(answer_of(Relayed::Reload)));
+                }
+                Some(pinned)
+            }
+            Some(_) => {
+                return refused(StatusCode::BAD_REQUEST, "not a version the relay sends");
+            }
+        };
+        let stream = method == Method::GET && asked.events;
+        Ok(Checked {
+            plant,
             method,
-            target: &target,
+            target,
+            framed,
+            stream,
+        })
+    }
+
+    /// Asks the annex, once, with its key and `session`, the person's there,
+    /// and tells it `factory`, which is to be checked before.
+    async fn relay_send(
+        &self,
+        checked: Checked<'_>,
+        session: &str,
+        factory: Option<&str>,
+        body: Option<Bytes>,
+    ) -> Relayed {
+        let client = self.relay.client.get_or_init(asker);
+        let Checked { plant, stream, .. } = checked;
+        let call = Relay {
+            method: checked.method,
+            target: &checked.target,
             key: plant.key,
-            session: &session,
-            framed: framed.as_deref(),
+            session,
+            framed: checked.framed.as_deref(),
+            factory,
             stream,
             body,
         };
         let timeout = if stream { STREAM_TIMEOUT } else { CALL_TIMEOUT };
-        answer_of(
-            ask::relay_door(client, plant.at, plant.authority, call, ANSWER_MAX, timeout).await,
-        )
+        ask::relay_door(client, plant.at, plant.authority, call, ANSWER_MAX, timeout).await
     }
 
     /// The access of `annex` when the relay may call it: an annex whose

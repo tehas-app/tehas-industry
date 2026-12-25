@@ -742,6 +742,7 @@ header x-industry-account
 header x-industry-annex
 header x-industry-annex-key
 header x-industry-apis
+header x-industry-factory
 header x-industry-framed
 header x-industry-login
 header x-industry-method

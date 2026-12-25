@@ -234,13 +234,14 @@ impl Workshop {
         w.in_state(state).await
     }
 
-    /// [`Workshop::read`] with the annexes of `annexes`, whose own lists are
-    /// asked for at `door`.
+    /// [`Workshop::read`] of `factories` with the annexes of `annexes`, whose own
+    /// lists are asked for at `door`.
     pub(crate) async fn read_with_lists(
+        factories: &[&str],
         annexes: ViewListAnnexes,
         door: SocketAddr,
     ) -> (Workshop, String) {
-        let w = Workshop::bare(own_uid()).await;
+        let w = Workshop::bare_of(own_uid(), factories).await;
         let access = ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into());
         w.app
             .obeya_with(access.with_factories([FACTORY.to_owned()]).with_door(door));

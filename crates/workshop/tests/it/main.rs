@@ -21,6 +21,7 @@ mod inside_people;
 mod inside_presses;
 mod inside_public;
 mod inside_reads;
+mod inside_relay;
 mod inside_routes;
 mod inside_seen;
 mod issues_kept;

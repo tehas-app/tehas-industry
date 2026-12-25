@@ -1694,7 +1694,7 @@ async fn every_route_wants_the_key_then_the_session() {
 /// stream alike, from the one table industry says them from.
 #[tokio::test]
 async fn every_answer_says_the_served_apis() {
-    let want = "obeya=2.2,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     assert_eq!(
         wire::SERVED_APIS
             .iter()
@@ -1737,7 +1737,7 @@ async fn every_answer_says_the_served_apis() {
 /// not.
 #[tokio::test]
 async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
-    let want = "obeya=2.2,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     let r = rig().await;
     let key = [
         ("x-industry-annex", "obeya"),

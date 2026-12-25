@@ -394,3 +394,149 @@ fn one_of_the_trades_of_a_code_wins() {
 
 /// The limits on sign-ins bound the frames too, so there is no other limit.
 const _: () = assert!(HANDLES_MAX * FRAMES_MAX <= 1 << 20);
+
+fn kept(people: &People, handle: &str, annex: &str, now: Moment) -> String {
+    let id = people.frame_for(handle, annex, now).unwrap();
+    id.expose().to_owned()
+}
+
+#[test]
+fn industry_keeps_one_session_for_a_sign_in_and_an_annex() {
+    let (people, now) = (People::default(), start());
+    let one = open(&people, "1", now);
+    let two = open(&people, "1", now);
+    let room = frame(&people, &one, HERE, now);
+    let id = kept(&people, &one, HERE, now);
+    let others = [
+        room.clone(),
+        kept(&people, &one, THERE, now),
+        kept(&people, &two, HERE, now),
+    ];
+    for _ in 0..3 {
+        assert_eq!(kept(&people, &one, HERE, now), id);
+    }
+    assert!(!others.contains(&id) && others[1] != others[2]);
+    assert_eq!(people.counts(), (2, 0, 4));
+    let person = people.frame_person(HERE, &id, now).unwrap();
+    let of_handle = people.person(&one, now).unwrap();
+    assert_eq!(person.key(), of_handle.key());
+    assert!(!people.frame_alive(THERE, &id, now));
+    // The annex ends it: the next call has a new one, and the room stays.
+    assert!(people.frame_end(HERE, &id));
+    let next = kept(&people, &one, HERE, now);
+    assert!(next != id && next != room);
+    assert!(people.frame_alive(HERE, &room, now) && !people.frame_alive(HERE, &id, now));
+}
+
+#[test]
+fn a_kept_session_ends_with_its_sign_in() {
+    let ends: [fn(&People, &str, &str, Moment); 2] = [
+        |people, handle, _, _| people.end(handle),
+        |people, handle, _, now| {
+            let person = people.person(handle, now).unwrap();
+            assert!(people.end_refused(&person, now));
+        },
+    ];
+    for (n, end) in ends.into_iter().enumerate() {
+        let (people, now) = (People::default(), start());
+        let handle = open(&people, "1", now);
+        let second = open(&people, "1", now);
+        let other = open(&people, "2", now);
+        let ids = [&handle, &second, &other].map(|h| kept(&people, h, HERE, now));
+        let key = people.person(&handle, now).unwrap().key().to_owned();
+        end(&people, &handle, &key, now);
+        // A refused token ends the person's every sign-in; a sign-out its own.
+        let lives = ids.map(|id| people.frame_alive(HERE, &id, now));
+        assert_eq!(lives, [false, n == 0, true]);
+        for odd in [handle.as_str(), "", "person-1", &other[..63]] {
+            let refused = people.frame_for(odd, HERE, now).unwrap_err();
+            assert_eq!(refused, NoCode::SignedOut);
+        }
+        let left = if n == 0 { 2 } else { 1 };
+        assert_eq!(people.counts(), (left, 0, left));
+    }
+}
+
+/// Each call keeps the session from being idle, and a look does not. It is
+/// never older than a frame of its sign-in may be.
+#[test]
+fn a_kept_session_has_the_ends_of_every_frame() {
+    let (people, start) = (People::default(), start());
+    let handle = open(&people, "1", start);
+    let id = kept(&people, &handle, HERE, start);
+    let idle = FRAME_IDLE.as_secs();
+    let then = at(start, idle - 1);
+    assert_eq!(kept(&people, &handle, HERE, then), id);
+    let last = at(start, 2 * idle - 2);
+    assert!(people.frame_alive(HERE, &id, last), "a look");
+    let over = at(start, 2 * idle - 1);
+    assert!(!people.frame_alive(HERE, &id, over));
+    let next = kept(&people, &handle, HERE, over);
+    assert_ne!(next, id);
+    let age = at(start, FRAME_AGE_MAX.as_secs());
+    assert!(!people.frame_alive(HERE, &next, age));
+    let refused = people.frame_for(&handle, HERE, age).unwrap_err();
+    assert_eq!(refused, NoCode::SignedOut);
+}
+
+/// Rooms push the kept session out when it was longest without a call. The
+/// next call makes another, within the limit.
+#[test]
+fn a_kept_session_counts_among_the_frames_of_its_sign_in() {
+    let (people, start) = (People::default(), start());
+    let handle = open(&people, "1", start);
+    let id = kept(&people, &handle, HERE, start);
+    for n in 1..=FRAMES_MAX as u64 {
+        frame(&people, &handle, HERE, at(start, n));
+    }
+    let then = at(start, 200);
+    assert!(!people.frame_alive(HERE, &id, then));
+    assert_ne!(kept(&people, &handle, HERE, then), id);
+    assert_eq!(people.counts(), (1, 0, FRAMES_MAX));
+}
+
+/// Two first calls at once share a session, and an end at that moment leaves
+/// none.
+#[test]
+fn first_calls_at_once_share_a_session_and_an_end_leaves_none() {
+    for ends in [false, true] {
+        for _ in 0..1000 {
+            let (people, now) = (People::default(), start());
+            let handle = open(&people, "1", now);
+            let together = Barrier::new(3);
+            let ask = || {
+                together.wait();
+                let id = people.frame_for(&handle, HERE, now).ok()?;
+                Some(id.expose().to_owned())
+            };
+            let (one, two) = std::thread::scope(|s| {
+                let (one, two) = (s.spawn(ask), s.spawn(ask));
+                together.wait();
+                if ends {
+                    people.end(&handle);
+                }
+                (one.join().unwrap(), two.join().unwrap())
+            });
+            if ends {
+                assert_eq!(people.counts(), (0, 0, 0));
+                for id in [one, two].into_iter().flatten() {
+                    assert!(!people.frame_alive(HERE, &id, now));
+                }
+            } else {
+                assert!(one.is_some() && one == two);
+                assert_eq!(people.counts(), (1, 0, 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_word_of_a_kept_session_is_not_printed() {
+    let (people, now) = (People::default(), start());
+    let handle = open(&people, "1", now);
+    let id = people.frame_for(&handle, HERE, now).unwrap();
+    let printed = format!("{people:?} {id:?} {:?}", people.frame_for("", HERE, now));
+    for hidden in [id.expose(), handle.as_str(), "hush", "person-1", HERE] {
+        assert!(!printed.contains(hidden), "{printed}");
+    }
+}

@@ -748,14 +748,17 @@ async fn a_press_asks_who_may_read_before_anything_else() {
 }
 
 /// What the socket answers that is no read and no press on a factory: how
-/// somebody signs in and out, a frame's code, and what goes to the people's
-/// address as it came.
-const NO_PRESS: [&str; 5] = [
+/// somebody signs in and out, a frame's code, what goes to the people's
+/// address as it came, and a framed view's call, which goes to its annex and
+/// names its factory in a header: inside_relay.rs holds who may make it.
+const NO_PRESS: [&str; 7] = [
     "/v1/people",
     "/v1/people/link",
     "/v1/people/exchange",
     "/v1/people/frame",
     "/v1/public/{*rest}",
+    "/v1/relay/",
+    "/v1/relay/{*rest}",
 ];
 
 /// Every way to a press, of both lists as they are in the program, is closed
@@ -1499,17 +1502,28 @@ impl Rig {
     }
 }
 
-/// A sign-in that ends while the body is on its way presses nothing.
+/// A sign-in that ends between the parts of the body, by a sign-out or a
+/// refused token, presses nothing.
 #[tokio::test]
 async fn a_sign_in_that_ends_meanwhile_presses_nothing() {
-    for p in presses() {
+    for (p, refused) in presses()
+        .into_iter()
+        .flat_map(|p| [(p.clone(), false), (p, true)])
+    {
         let r = rig().await;
         let before = r.all();
         let (mut stream, body) = r.begun(&p).await;
+        let (one, two) = body.split_at(body.len() / 2);
+        stream.write_all(one.as_bytes()).await.unwrap();
         // The head is read, and who it names looked up.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        r.w.app.people().end(r.handle(PERSON));
-        stream.write_all(body.as_bytes()).await.unwrap();
+        let people = r.w.app.people();
+        let person = people.person(r.handle(PERSON), Moment::now()).unwrap();
+        match refused {
+            true => assert!(people.end_refused(&person, Moment::now())),
+            false => people.end(r.handle(PERSON)),
+        }
+        stream.write_all(two.as_bytes()).await.unwrap();
         let mut got = String::new();
         let end = stream.read_to_string(&mut got);
         tokio::time::timeout(SOON, end).await.unwrap().unwrap();

@@ -10,6 +10,11 @@
 //! Neither holds the person: each names the sign-in it came from, and a look
 //! goes through that. So none outlives its sign-in, whichever way that ends.
 //! The making, the trade and the end are each one step under the one lock.
+//!
+//! What a framed view asks its annex goes through industry, in a session of the
+//! person there that industry makes for itself ([`People::frame_for`]) and keeps
+//! for the next call. Its word is kept with it, as it is sent again; every other
+//! session's is not.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -33,7 +38,7 @@ const FRAME_AGE_MAX: Duration = Duration::from_secs(24 * 3600);
 /// longest without a call.
 const FRAMES_MAX: usize = 128;
 
-/// Why no code was made.
+/// Why no code or session was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoCode {
     /// The handle names nobody, or nobody any more.
@@ -64,6 +69,9 @@ pub(super) struct Frame {
     annex: String,
     /// Its last call.
     last: Instant,
+    /// The session's word, of the one industry keeps for its own calls. It is
+    /// here so that it goes with the session.
+    word: Option<Secret>,
 }
 
 impl Frame {
@@ -178,9 +186,39 @@ impl People {
             of,
             annex: code.annex,
             last: now.steady,
+            word: None,
         };
         held.frames.insert(Hashed::of(&id), frame);
         Some(Secret::new(id))
+    }
+
+    /// The session of `annex` that industry keeps for the person `handle`
+    /// names, or a new one: one for each sign-in and annex. The look at the
+    /// handle and the making are one step, so no session is made for one that
+    /// has ended. It is a call of the session.
+    pub fn frame_for(&self, handle: &str, annex: &str, now: Moment) -> Result<Secret, NoCode> {
+        let of = Hashed::of(handle);
+        let mut held = self.held();
+        if held.of_frame(&of, now).is_none() {
+            return Err(NoCode::SignedOut);
+        }
+        let mut frames = held.frames.values_mut();
+        let its = |f: &&mut Frame| f.of == of && f.annex == annex && !f.is_over(now);
+        let kept = frames.find(|f| f.word.is_some() && its(f));
+        if let Some((frame, word)) = kept.and_then(|f| f.word.clone().map(|w| (f, w))) {
+            frame.last = now.steady;
+            return Ok(word);
+        }
+        let id = random_id().map_err(|_| NoCode::NoWord)?;
+        make_room(&mut held.frames, FRAMES_MAX, |f| f.of == of, |f| f.last);
+        let frame = Frame {
+            of,
+            annex: annex.to_owned(),
+            last: now.steady,
+            word: Some(Secret::new(id.clone())),
+        };
+        held.frames.insert(Hashed::of(&id), frame);
+        Ok(Secret::new(id))
     }
 
     /// The person of the session `id` of `annex`, while it lives. It is a call

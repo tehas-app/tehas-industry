@@ -1089,14 +1089,14 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     }
     // The relay of an annex's framed views (#2586): the framed version and
     // the relay's word are the annex module's, as the door's other words
-    // are, and the method a write names is the relay route's own.
+    // are, and the method a write names and the factory an annex is told are
+    // the relay route's own.
     for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
-    all.insert(format!(
-        "header {}",
-        code.str_const(RELAY, "METHOD_HEADER")?
-    ));
+    for name in ["METHOD_HEADER", "FACTORY_HEADER"] {
+        all.insert(format!("header {}", code.str_const(RELAY, name)?));
+    }
     Ok(())
 }
 
