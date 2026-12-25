@@ -24,7 +24,9 @@ import sys
 from xml.sax.saxutils import quoteattr
 
 RUNNING = re.compile(r"^\s+Running .*\((.+)\)$")
-CASE = re.compile(r"^test (.+?)(?: - should panic(?: with .*)?)? \.\.\. (ok|FAILED|ignored)\b")
+# A verdict can follow, on its line, what a program that a test started printed
+# with no newline. RESULT's counts tell a line that only looks like a verdict.
+CASE = re.compile(r"^.*?test (\S+)(?: - should panic(?: with .*)?)? \.\.\. (ok|FAILED|ignored)\b")
 RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed;")
 
 

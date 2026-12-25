@@ -86,10 +86,19 @@ class Roster(unittest.TestCase):
         self.assertFalse(said["a::test::it (run)"])
         self.assertTrue(said["b::test::it m::good"])
 
+    def printed(self, text):
+        """The run with a test that prints `text` past the test harness."""
+        out = f'std::io::Write::write_all(&mut std::io::stderr(), b"{text}").unwrap();'
+        self.write("crates/a/tests/it/m.rs", f"#[test]\nfn good() {{ {out} }}\n")
+        return self.run_it()
+
+    def test_a_verdict_after_half_a_line_is_read(self):
+        code, said = self.printed("half a line")
+        self.assertEqual(code, 0)
+        self.assertTrue(said["a::test::it m::good"])
+
     def test_results_that_do_not_add_up_leave_no_report(self):
-        lost = 'std::io::Write::write_all(&mut std::io::stderr(), b"half a line ").unwrap();'
-        self.write("crates/a/tests/it/m.rs", f"#[test]\nfn good() {{ {lost} }}\n")
-        self.assertEqual(self.run_it(), (2, None))
+        self.assertEqual(self.printed("test invented ... ok\\n"), (2, None))
 
 
 if __name__ == "__main__":
