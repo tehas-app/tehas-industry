@@ -81,6 +81,19 @@ impl Inside {
         Ok(person)
     }
 
+    /// `stream`, the answer of a call with `headers` on factory `f`, for as long
+    /// as the call would be let in: until the handle ends, or until its person,
+    /// or nobody where it names none, may not read `f` any more.
+    pub(super) fn held(self: Arc<Self>, stream: Response, headers: HeaderMap, f: &str) -> Response {
+        let person = match self.asker(&headers) {
+            Ok(person) => person,
+            Err(refused) => return *refused,
+        };
+        let app = Arc::clone(&self.app);
+        let lives = move || matches!(self.asker(&headers), Ok(Some(_)));
+        app.held_for(stream, person, lives, f)
+    }
+
     async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {
         match self.app.press_gate(person, f).await {
             // The code host takes their token no more, and the sign-in that

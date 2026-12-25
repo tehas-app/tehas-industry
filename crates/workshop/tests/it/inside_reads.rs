@@ -559,6 +559,93 @@ async fn a_window_is_here_while_its_stream_is_held() {
     }
 }
 
+/// The chat's stream and a ticket's, each opened by `call` and past what it
+/// says first.
+async fn both(r: &Rig, call: &Call) -> [(&'static str, Events); 2] {
+    let call = call.clone().window(WINDOW);
+    let mut chat = r.inside.events(FACTORY, None, None, &call).await.unwrap();
+    named(&mut chat, "waits").await;
+    let ticket = r.inside.ticket_events(FACTORY, 9, None, &call).await;
+    let mut ticket = ticket.unwrap();
+    let mut parts = std::collections::BTreeSet::new();
+    while parts.len() < workshop::PARTS.len() {
+        parts.insert(next(&mut ticket).await.event);
+    }
+    [("chat", chat), ("ticket", ticket)]
+}
+
+/// The factory says something new on each stream, and each of `streams` ends
+/// without a word of it.
+async fn end_unsaid(r: &Rig, streams: [(&'static str, Events); 2]) {
+    r.w.app.note(FACTORY, "three");
+    r.w.app.issues_fresh_for(-1);
+    let mut moved = issue(9, &["tehas:ready"], vec![]);
+    moved["title"] = json!("Another name");
+    ports_fake::replace(&r.world, &moved);
+    r.w.app.tickets_changed(FACTORY, &[9]);
+    for (what, mut s) in streams {
+        let rest = async {
+            while let Ok(Some(e)) = s.next().await {
+                let new = e.data.contains("three") || e.data.contains("Another name");
+                assert!(!new, "{what}: {}", e.data);
+            }
+        };
+        // An idle one is looked at every 15 seconds.
+        let ended = tokio::time::timeout(Duration::from_secs(20), rest).await;
+        assert!(ended.is_ok(), "{what} went on");
+    }
+}
+
+/// Each stream of a factory ends with the sign-in it was opened with, and the
+/// person's other sign-in keeps its own.
+#[tokio::test]
+async fn a_stream_ends_with_its_sign_in() {
+    let r = rig(false).await;
+    let (one, other) = (both(&r, &of(READER)).await, {
+        let twin = Person::new(PERSON.to_owned(), "made-up".into());
+        r.world.clone().person(twin.key(), PERSON);
+        r.w.people.lock().unwrap().insert("twin".to_owned(), twin);
+        chat_of(&r, "twin").await
+    });
+    r.w.people.lock().unwrap().remove(READER);
+    end_unsaid(&r, one).await;
+    let mut other = other;
+    assert_eq!(texts(&mut other, 1).await, ["three"]);
+}
+
+async fn chat_of(r: &Rig, handle: &str) -> Events {
+    let call = of(handle).window("w1123456789abcdef01234567");
+    r.inside.events(FACTORY, None, None, &call).await.unwrap()
+}
+
+/// Each ends when its person may not read the repository any more, by the next
+/// answer of the code host.
+#[tokio::test]
+async fn a_stream_ends_with_the_right_to_read() {
+    let r = rig(false).await;
+    let streams = both(&r, &of(READER)).await;
+    r.persons.hide(true);
+    r.w.app.rights_run_out();
+    // A page of theirs brings the answer.
+    let queue = r.inside.queue(FACTORY, &of(READER)).await;
+    assert_eq!(said(queue), "403 not-a-reader");
+    end_unsaid(&r, streams).await;
+}
+
+/// Each ends once the last answer is five minutes old, while the code host
+/// gives none.
+#[tokio::test]
+async fn a_stream_ends_where_nobody_knows_who_may_read() {
+    let r = rig(false).await;
+    let streams = both(&r, &of(READER)).await;
+    r.persons.facts_fail(Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    }));
+    r.w.app.rights_run_out();
+    end_unsaid(&r, streams).await;
+}
+
 /// A reader that takes nothing holds up neither the other streams nor the
 /// calls.
 /// It is given more than the channels and the socket hold.
