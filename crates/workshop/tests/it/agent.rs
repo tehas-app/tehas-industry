@@ -333,7 +333,9 @@ fn an_agent_whose_records_are_elsewhere_says_so_and_starts_pi() {
         ("https://acme-web.example.org/mcp", true),
         ("http://192.0.2.9/mcp", true),
         ("http://192.0.2.1/mcp", true),
-        ("http://localhost/mcp", false),
+        // A name to the program, and 127.0.0.1 to every resolver; localhost is ::1
+        // on some machines.
+        ("http://127.1/mcp", false),
     ] {
         let line = format!(
             "{{\"model\":\"m\",\"env\":{{\"MW_FACTORY\":\"acme-web\",\"MW_MCP_URL\":\"{url}\"}}}}\n"
