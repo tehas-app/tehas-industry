@@ -107,6 +107,7 @@ factory-api enum factory::QuestionOutcome
 factory-api enum factory::ReadFailure
 factory-api enum mcp::DecisionKind
 factory-api field Api::repo
+factory-api field Api::store
 factory-api field Api::tehas
 factory-api field Cycle::by
 factory-api field Cycle::cap
@@ -319,16 +320,19 @@ factory-api fn settings_rules::valid_answers
 factory-api fn settings_rules::valid_input
 factory-api fn speaks_v1
 factory-api fn store::store_check_args
+factory-api fn store_id
 factory-api method Api::check_manageable
 factory-api method Api::has
 factory-api method Api::parse
 factory-api method Api::read
+factory-api method Api::store_id
 factory-api method DiskCycles::parse
 factory-api method DiskCycles::read
 factory-api method Drain::parse
 factory-api method Export::read
 factory-api method History::parse
 factory-api method History::read
+factory-api method HistoryLines::cursors
 factory-api method HistoryLines::parse
 factory-api method HistoryLines::read
 factory-api method HostMessageSet::shown_by

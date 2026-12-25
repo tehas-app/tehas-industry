@@ -146,12 +146,16 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   factory archive copy a factory's cycle history into [archive] dir and keep
                   its cursor, so each cycle is copied once: tehas export
                   --json --after <cursor> into a directory mktemp makes under
-                  /tmp on the machine, then incus file pull of its cycles
+                  /var/tmp on the machine, then incus file pull of its cycles
                   into <dir>/history/<project>/, and the cursor written after
                   the copy lands. One run holds <dir>/history/<project>/
                   archive.lock; a second run of the same project exits 75.
-                  With no cursor file the first run starts at tehas's own
-                  start; an export that finds nothing leaves the cursor as it
+                  With no cursor file the first run starts at the factory's
+                  first cycle, and an archive that lacks that one gets it.
+                  An archive of another store, as after a factory was made
+                  again under its name, is moved beside it to
+                  <project>.until-<cursor>, and the new one starts anew;
+                  an export that finds nothing leaves the cursor as it
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
                   machine. Then, when the factory's tehas api names
@@ -1529,7 +1533,7 @@ async fn factory(
                 }
             };
             // The export of a factory's history takes longer than a command:
-            // Runner, with no bound, as move_at runs tehas update.
+            // the archive gives it, and the copy down, bounds of their own.
             let now = u64::try_from(now()).unwrap_or(0);
             provision::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)

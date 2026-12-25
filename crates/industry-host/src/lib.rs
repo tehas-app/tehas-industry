@@ -20,6 +20,7 @@ pub mod preflight;
 pub mod upgrade;
 
 mod adapter_app_setup;
+mod archives;
 mod bootstrap;
 mod check;
 mod front;

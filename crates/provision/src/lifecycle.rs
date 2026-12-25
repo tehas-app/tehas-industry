@@ -54,6 +54,24 @@ const DRAINING: &str = "draining";
 /// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
+/// The way out of an upgrade whose archive fails. Settings with [warehouse]
+/// and no [archive] do not load, so the two go together where both are.
+fn without_archive(settings: &settings::Settings) -> &'static str {
+    match settings.warehouse {
+        Some(_) => {
+            "To upgrade the factory without an archive, take [archive] and [warehouse] out of \
+             industry.toml, both, since [warehouse] alone does not load, and put both back after \
+             the upgrade: while they are out, no factory of this host is archived. The factory keeps the lines of its history, but tehas removes the logs \
+             of its cycles after seven days: archive again before that"
+        }
+        None => {
+            "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
+             put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
+             removes the logs of its cycles after seven days: archive again before that"
+        }
+    }
+}
+
 /// Whether `name`'s machine carries an upgrade's mark: `Ok(false)` when it
 /// carries none, and the failure when the mark does not read, kept apart
 /// from no. The loop reads it once a turn for each factory and sends no
@@ -2747,8 +2765,10 @@ async fn move_at<R: Runner, B: Backend>(
         Some((job, clock)) => {
             say("archive before the upgrade");
             let now = u64::try_from(clock()).unwrap_or(0);
-            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
-                .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
+            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say).map_err(|e| {
+                let without = without_archive(settings);
+                format!("the archive before the upgrade: {e}. {without}{stays}")
+            })?;
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
     }

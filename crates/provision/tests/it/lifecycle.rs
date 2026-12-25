@@ -5358,11 +5358,15 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
     on_incus(f, Some((7, 7)));
-    user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
+    user_says(f, "mktemp -d", 0, "/var/tmp/industry-archive.up\n", "");
+    user_says(f, "du -lsk", 0, "4\tx\n4\tx\n", "");
+    let free = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                /dev/sda2 104857600 1 104857599 1% /\n";
+    f.answer("df -Pk", &[out(0, free, "")]);
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
         line.contains("tehas export --json").then(|| {
-            let cycles = GuestPath::new("/tmp/industry-archive.up/cycles").unwrap();
+            let cycles = GuestPath::new("/var/tmp/industry-archive.up/cycles").unwrap();
             files.insert(cycles, Vec::new());
             ran(0, export_answer("5-1-1").as_bytes())
         })
@@ -5391,9 +5395,9 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
             "port set note a Drain upgrade",
             "tehas@a drain --wait",
             "mktemp -d",
-            "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
+            "tehas export --json --after '0-1' '/var/tmp/industry-archive.up'",
             "port Pull(",
-            "rm -rf -- /tmp/industry-archive.up",
+            "rm -rf -- /var/tmp/industry-archive.up",
             up.as_str(),
             "tehas@a limit clear",
         ],
@@ -5457,8 +5461,9 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     let wrote = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&wrote);
     f.port().guest(move |_, run, _, files| {
-        let copy = "/tmp/industry-archive.up/analytics.db";
-        run.cmd.args().join(" ").contains(copy).then(|| {
+        let copy = "/var/tmp/industry-archive.up/analytics.db";
+        let to = format!("analytics copy --to '{copy}'");
+        run.cmd.args().join(" ").contains(&to).then(|| {
             seen.fetch_add(1, Ordering::SeqCst);
             let copy = GuestPath::new(copy).unwrap();
             files.insert(copy, b"SQLite format 3\0".to_vec());
@@ -5510,30 +5515,43 @@ async fn the_clock_is_not_read_without_an_archive_job() {
 
 #[tokio::test]
 async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    archived(&mut d, &f);
-    user_says(&f, "tehas export --json", 1, "", "export: disk full");
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1, "{e}");
-    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
-    assert!(
-        e.contains("disk full") && e.contains("stays drained"),
-        "{e}"
-    );
-    let calls = f.calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
-        "the factory is not touched after a failed archive: {calls:#?}"
-    );
-    assert!(!f.ran("tehas@a limit clear"));
-    assert!(
-        f.port()
-            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
-    );
+    for warehouse in [false, true] {
+        let mut d = Dirs::release("v2.31.0");
+        let f = upgradable("v2.30.0", "v2.31.0");
+        archived(&mut d, &f);
+        if warehouse {
+            with_warehouse(&mut d);
+        }
+        user_says(&f, "tehas export --json", 1, "", "export: disk full");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{e}");
+        assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+        assert!(
+            e.contains("disk full") && e.contains("stays drained"),
+            "{e}"
+        );
+        // Settings with [warehouse] and no [archive] do not load.
+        let out = match warehouse {
+            true => "take [archive] and [warehouse] out of industry.toml, both",
+            false => "take [archive] out of industry.toml, and put it back",
+        };
+        assert!(e.contains(out), "{e}");
+        assert!(e.contains("no factory of this host is archived"), "{e}");
+        assert_eq!(e.contains("[warehouse]"), warehouse, "{e}");
+        let calls = f.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
+            "the factory is not touched after a failed archive: {calls:#?}"
+        );
+        assert!(!f.ran("tehas@a limit clear"));
+        assert!(
+            f.port()
+                .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+        );
+    }
 }
 
 #[tokio::test]
@@ -5555,17 +5573,22 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
 }
 
-#[tokio::test]
-async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    let dir = archived(&mut d, &f);
+/// Settings with `[warehouse]`, and its key.
+fn with_warehouse(d: &mut Dirs) {
     d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let env = d.secrets.join("industry.env");
     std::fs::write(&env, "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=k\n").unwrap();
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let dir = archived(&mut d, &f);
+    with_warehouse(&mut d);
     // A copy an earlier run left: this fake gives no standard input, so its
     // post does not reach the warehouse.
     let pending = provision::pending_dir(&dir);

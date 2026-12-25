@@ -48,7 +48,7 @@ impl Kind {
     }
 
     /// What stands at `path`, or None when nothing does.
-    fn at(path: &Path) -> Result<Option<Kind>, String> {
+    pub(super) fn at(path: &Path) -> Result<Option<Kind>, String> {
         match fs::symlink_metadata(path) {
             Ok(m) => Ok(Some(Kind::of(m.file_type()))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -73,13 +73,21 @@ fn said(path: &Path, e: &io::Error) -> String {
 }
 
 /// What the folder `at` holds, each name with its kind.
-fn entries(at: &Path) -> Result<Vec<(OsString, Kind)>, String> {
+pub(super) fn entries(at: &Path) -> Result<Vec<(OsString, Kind)>, String> {
     fs::read_dir(at)
         .and_then(|all| {
             all.map(|e| e.and_then(|e| Ok((e.file_name(), Kind::of(e.file_type()?)))))
                 .collect()
         })
         .map_err(|e| said(at, &e))
+}
+
+/// The names in `history` of the folders that cut runs left, each the copy of a
+/// run that did not end.
+pub(super) fn left(history: &Path) -> Result<Vec<OsString>, String> {
+    let ours = |name: &OsString| name.as_encoded_bytes().starts_with(FRESH.as_bytes());
+    let names = entries(history)?.into_iter().map(|(name, _)| name);
+    Ok(names.filter(ours).collect())
 }
 
 /// A copy came down to `at`, and it is `want`.
@@ -99,10 +107,8 @@ impl Arrival {
     /// The run's folder in `history`, made new once the folders that cut
     /// runs left there are gone. One that does not go is said, and stays.
     pub(super) fn new(history: &Path, say: &mut impl FnMut(&str)) -> Result<Arrival, String> {
-        for (name, _) in entries(history)? {
-            if name.as_encoded_bytes().starts_with(FRESH.as_bytes())
-                && let Err(e) = clear(&history.join(name))
-            {
+        for name in left(history)? {
+            if let Err(e) = clear(&history.join(name)) {
                 say(&format!("a folder that a cut run left stays: {e}"));
             }
         }
@@ -117,6 +123,13 @@ impl Arrival {
     /// Where the copy of the machine's `cycles` goes.
     pub(super) fn target(&self) -> PathBuf {
         self.0.join(CYCLES)
+    }
+
+    /// Where a copy of the one cycle `name` goes, its folder made.
+    pub(super) fn place(&self, name: &str) -> Result<PathBuf, String> {
+        let top = self.target();
+        fs::create_dir(&top).map_err(|e| said(&top, &e))?;
+        Ok(top.join(name))
     }
 
     /// Move what arrived into `history`, on the disk once this returns.
@@ -220,6 +233,16 @@ fn takes_copies_by(
         Some(Kind::Link) => Err(in_the_way(&deeper, Kind::Link, Kind::Folder)),
         _ => Ok(false),
     }
+}
+
+/// The names of the folders in the cycles of `history`, which are in one folder
+/// ([`one_layout`]).
+pub(super) fn folders(history: &Path) -> Result<BTreeSet<String>, String> {
+    let all = entries(&history.join(CYCLES))?.into_iter();
+    let folders = all.filter(|(_, kind)| *kind == Kind::Folder);
+    Ok(folders
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect())
 }
 
 /// The cycles of `history` in one folder. An earlier release left the first

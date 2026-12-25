@@ -370,7 +370,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
 | `/var/lib/industry/state/fleet` | `industry-fleet`'s rollout lock, `fleet.lock`, held by the one rollout unit running, the plan file a person is asked about, and `plan.void`, the plan an unlock voided. `industry fleet unlock|status` reads and writes here, as industry, and nowhere else |
-| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor` and `history/<project>/archive.lock` beside it. Nothing prunes it: it grows with the factories |
+| The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor`, `history/<project>/store` and `history/<project>/archive.lock` beside it, and an earlier store's in `history/<project>.until-<cursor>`. Nothing prunes it: it grows with the factories |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
 
@@ -853,8 +853,8 @@ workshop's achievements panel: `lines.jsonl`, the factory's finished cycles
 of the last eight days, `lines.cursor` and `history.lock`. Since 2.3 the
 panel is gone and no command reads, moves or deletes them. Delete the
 three by hand only when 2.2 will not come back to the host: a return to it
-reads them again. `cursor`, `archive.lock` and
-`cycles` beside them are the archive's own and stay.
+reads them again. `cursor`, `store`, `archive.lock` and `cycles` beside them
+are the archive's own and stay.
 
 What it does, in order:
 
@@ -864,15 +864,19 @@ What it does, in order:
 2. asks which Incus client the host has, and stops there with exit 1 when it
    is older than 7.7 or does not say: nothing is asked of the machine and the
    cursor stays (see "Upgrading Incus"). Then it reads the cursor from
-   `<dir>/history/<project>/cursor`, or tehas's own start when there is no
+   `<dir>/history/<project>/cursor`, or the start of the history when there is no
    file (the value is `FIRST_CURSOR` in `crates/provision/src/archive.rs`, and
    the command refuses a line that is not a cursor); then asks the machine for
    its ids, so a factory that is not up is said before anything is written
    here;
-3. makes a directory under `/tmp` on the machine with `mktemp -d`, as the
-   factory's user, and runs `tehas export --json --after <cursor> <tmp>`
-   there as that user. `tehas export` writes nothing under the factory's
-   home, so the machine keeps nothing of the factory once the copy is down;
+3. removes what runs that were cut left on the machine: the factory user's
+   own directories `industry-archive.<ten letters or digits>` in `/var/tmp`
+   and `/tmp` that are older than 2 hours. Then it makes a new one under
+   `/var/tmp`, on the machine's disk, with `mktemp -d` as that user, and runs
+   `tehas export --json --after <cursor> <tmp>` as that user, having said that
+   it may take up to 2 hours. `tehas export` writes nothing under the
+   factory's home, so the machine keeps nothing of the export once the copy
+   is down;
 4. pulls `<tmp>/cycles/` down with `incus file pull --recursive` into a new
    folder of the run's own, `<dir>/history/<project>/.cycles.new.<pid>`, at
    mode 700, checks it, moves it by renames into
@@ -914,6 +918,88 @@ those. An export that found nothing new prints no `next` and leaves the
 cursor as it was. A directory `rm` cannot take off the machine is said and
 not fatal: the copy has arrived and the cursor has moved.
 
+Before 2.3 a factory's first archive left out its first cycle, and a store
+brought back from an older copy can give out places from before the archive's
+cursor. So a run that goes on from a cursor compares the cycles the factory
+holds with those in `cycles/`. Where the archive lacks one, whichever it is,
+the run exports the history once more under `<tmp>` and copies down those that
+are lacking alone; the copies that are there and the cursor stay as they are.
+That export of the whole history takes its time and its room on the machine's
+disk once, and is begun only with 10 GiB free there. Where such a cycle does
+not come, the run says which and why, ends without "nothing new", and the next
+run tries again. So a cycle's folder that you take out of `cycles/` by hand
+comes back as long as the factory holds that cycle. A cycle that the factory
+cleaned away asks for nothing; that its first one is gone is said. So before
+`industry factory destroy`, run `industry factory archive` once with 2.3 and
+read what it says.
+
+Nothing tells beforehand how much an export writes, so its room is looked at
+about each second while it runs, and where `df` is slow with up to some seven
+seconds between two looks. It is ended when the disk that holds the
+machine's `/var/tmp` has less than 10 GiB free, the least with which tehas
+starts a cycle, or less than half of what was free at the start where that was
+under 20 GiB: a cycle may then find less room than it needs while the export
+runs, and wait or stop for it. The run then fails with exit 1, says how much was
+written and how much was free, removes the export and leaves the cursor and the
+copies as they were: make room on that disk, or give the machine a larger one.
+An upgrade stops there too, says that the factory stays drained, and what to
+do; to upgrade without an archive, take `[archive]` out of `industry.toml`, and
+`[warehouse]` with it where it is there, since the settings do not load with
+`[warehouse]` alone; put both back after the upgrade. `industry.toml` is the
+whole host's: while `[archive]` is out, no factory of the host is archived, and
+each run of a timer that is on fails with 78. The factory keeps the lines of
+its history and a later archive copies them, but tehas removes the logs of its
+cycles after seven days, so archive again before that. An export is also ended
+when `df` gives no answer ten times in a row, and it goes when the watch is
+killed. No export of new cycles is refused beforehand. Only the second export,
+for older cycles that the archive lacks, is, with less than 10 GiB free. That
+export never fails the run or an upgrade, also when it is ended for room or its
+copy is refused: the run says so, the cursor moves on, and the next run tries
+again.
+
+The copy of an export needs its size again, on the host's disk that holds
+`<dir>`, and by default that is the same disk as the machine's. So before each
+copy the run compares the size with what is free there, and begins none that
+would leave less than those 10 GiB, or less than half where under 20 GiB are
+free. It then fails with exit 1 and both sizes, removes the export and leaves
+the cursor and the copies as they were. When it is the copy of the analytics
+that is refused, the cycles have been copied already and the cursor has moved:
+the run fails for the analytics alone, and the next run fetches them. When
+others fill that disk while a copy runs, the copy fails, and nothing of it is
+kept.
+
+A factory made again under its name has a new state store, which numbers its
+cycles from 1 again, so the old cursor says nothing of it. The archive keeps
+the id of its store in `history/<project>/store`, and each run with an archive
+compares it with the one `tehas api --json` names. It also reads `tehas history
+--json` and compares the cursors: one number under two cursors is of two
+stores, as after a store was brought back from an older copy, or in an archive
+made before the id was kept. A history of another store is moved aside whole,
+never deleted: `cycles`, `cursor`, `store` and the `.cycles.new.<pid>` of a run
+that was cut, which may be the only copy of its cycles, go to
+`<dir>/history/<project>.until-<its last cursor>` (with `.2`, `.3` and so on
+where that name is taken), the run says so, and this store's history is copied
+from its first cycle. A move that was cut is ended by the next run. Lines that
+tehas cleaned away are no other store, and the archive goes on from its cursor.
+A store brought back from an older copy may be shorter than the archive: the
+run says so and keeps what is there, until the store gives a number out again.
+
+One case cannot be told: an archive with no id on record, as before its first
+run with 2.3, whose factory was made again since, where the new store is longer
+than the old one and has cleaned away every place that the archive holds. The
+archive then goes on as one history and holds cycles of both. Where you know
+that a factory was made again, move `cycles` and `cursor` out of
+`history/<project>` to a place of your own before that first run. The warehouse
+tells no stores apart at all: the analytics of the old and of the new factory
+go there under the one project name.
+
+Where the history cannot be read, two ids that are known are enough: the run goes
+on, or moves the old history aside. With no id on record yet, or none from tehas,
+the run stops with exit 1 and nothing is changed. Then see why `tehas history
+--json` does not answer, or move `cycles` and `cursor` out of
+`history/<project>` to a place of your own: the next run copies the whole
+history.
+
 The history takes folders and plain files. A copy that holds anything else
 fails the run, which names it, and none of that copy is kept. In the history a cycle's folder is joined by
 a later copy of the same cycle, and a later file takes the place of the earlier
@@ -925,10 +1011,13 @@ factory in `cycles` and all later ones in `cycles/cycles`: the next run moves
 those up into `cycles` and says so, and where both hold the same file the later
 one stays.
 
-The export is not given the 20 seconds a factory API command has: it runs
-with no time bound, as `tehas update` does during an upgrade, because a
-factory's history takes longer than a command. The copy down is bounded: a
-pull that has not finished in 4 hours is ended, its cursor left where it was.
+The export is not given the 20 seconds a factory API command has, because a
+factory's history takes longer than a command. An export that has not finished in 2 hours is ended,
+in the machine too, and a pull that has not finished in 4 hours is ended; the
+cursor stays where it was. `industry factory upgrade` waits for both with the
+factory drained, and holds the archive's lock until it ends. The daily run holds
+the lock as long as it works: an upgrade started meanwhile stops before it
+drains and names the lock, and is run again later.
 
 One run of a factory is one export of everything the cursor has not seen, so
 the first run of a factory with a long history is the whole history: one
@@ -978,9 +1067,36 @@ missing `[archive]` (78), an Incus older than 7.7 or a failed export or copy
 last copy older than seven days, as above, so a timer that stopped running is
 seen there too.
 
+`sudo industry doctor` names each factory whose last archive failed, with the
+time of its last good one, where that is on record, and exits 1 for it. A good
+run by hand after the failure ends that. systemd forgets a failure when the
+host starts again, so doctor also exits 1 when the last good archive is older
+than two days, whatever systemd says. After the host was off, the timer brings
+the run it slept through within four hours: until then doctor only says so,
+unless a run after the last good one had failed already.
+
+A factory that never had a good archive counts from its first try. The run
+itself keeps that time once, as it begins, in `<dir>/analytics/<project>.json`
+beside the time of the last good one. A restart, an update of industry and a
+factory made again under its name leave it as it is. Until the two days are
+over doctor only says that no good archive is on record. Releases before 2.3
+kept neither time, so after the update from one, and where a timer is new,
+doctor says that no archive is on record yet and when the timer brings the
+next, and exits 0 for it. If it still says so the day after, the run ended
+before it began to archive: its journal says why. A time on record that is
+still to come is said, and hides nothing.
+
+It also exits 1 for a timer that is not on the host, for one that is enabled
+and does not run, for a masked service, and for a timer that is on for a
+project the settings do not have. It only says a timer that nobody enabled or
+that is masked, and then no failed run, and what a run that did not fail left
+undone, such as a missing cycle with too little room for it. Where `[archive]`
+is not set and a factory's timer is on, as when nobody put `[archive]` back
+after an upgrade, it names the timers and exits 1. It starts nothing.
+
 Stop it for a factory with `sudo systemctl disable --now
 industry-archive@acme-web.timer`. A factory removed from the settings
-keeps its timer until then, and each run of it fails with 78.
+keeps its timer until then, each run of it fails with 78, and doctor names it.
 
 By hand, at any time; a run holds the same lock as the timer's:
 

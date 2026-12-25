@@ -13,7 +13,15 @@
 //! had no bound, ends at 7200 s (`INSTALL_BOUND`) through
 //! `run_last_error_within`. And the copy of the cycles goes to a folder of
 //! the run's own beside them, and from there into them ([`pull_cycles`]). And
-//! an archive asks the host's Incus client first ([`VERSION`]).
+//! an archive asks the host's Incus client first ([`VERSION`]). And since
+//! #3412 a first archive asks from `0-1`, where it asked from `0-1-1`, and the
+//! export has 7200 s (`EXPORT_BOUND`), where it had the 25 s of a question.
+//! Its directory is under `/var/tmp`, where it was under `/tmp`; what cut runs
+//! left is looked for before it ([`left`]), and each export is said ([`EXPORTS`])
+//! and runs inside the watch over its room ([`WATCH`]). And since #3413 what the
+//! factory speaks is asked first, for the id of its store; each copy down asks
+//! its size on the machine and the free room of its folder here first ([`size`],
+//! [`free`]).
 
 use std::io;
 use std::path::Path;
@@ -22,7 +30,7 @@ use super::parity::{Asked, BOOM, Rec, by, m};
 use testing::TestDir;
 
 const NOW: u64 = 1_792_800_000;
-const TMP: &str = "/tmp/industry-archive.x";
+const TMP: &str = "/var/tmp/industry-archive.x";
 const VERSION: &str = "incus --version";
 const ID_U: &str = "incus exec a -- id -u tehas";
 const ID_G: &str = "incus exec a -- id -g tehas";
@@ -58,21 +66,36 @@ fn limited(cwd: &str, cmd: &str, bound: u64) -> String {
     )
 }
 
+fn script(args: &str) -> String {
+    format!("bash -c . /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas {args}")
+}
+
 fn tehas_script(args: &str) -> String {
-    user(
-        "/home/tehas",
-        &format!(
-            "bash -c . /home/tehas/tehas/env.sh; exec /home/tehas/tehas/current/bin/tehas {args}"
-        ),
-    )
+    user("/home/tehas", &script(args))
 }
 
 fn mktemp() -> String {
-    user("/", "mktemp -d -- /tmp/industry-archive.XXXXXXXXXX")
+    user("/", "mktemp -d -- /var/tmp/industry-archive.XXXXXXXXXX")
 }
 
+/// The removal of what cut runs left, over 2 hours old.
+fn left() -> String {
+    let find = "find /var/tmp /tmp -mindepth 1 -maxdepth 1 -regextype posix-extended -type d \
+                -user 1001 -regex (/var)?/tmp/industry-archive\\.[A-Za-z0-9]{10} -mmin +120 \
+                -printf remove %p, left by a run that was cut\\n -exec rm -rf -- {} +";
+    limited("/", find, 1800)
+}
+
+/// The script the machine's bash runs around an export.
+const WATCH: &str = include_str!("../../../src/archive/watch.sh");
+
+/// What is said before each export.
+const EXPORTS: &str = "export the cycles on the machine; this may take up to 2 hours";
+
 fn export() -> String {
-    tehas_script(&format!("export --json --after '0-1-1' '{TMP}'"))
+    let args = format!("export --json --after '0-1' '{TMP}'");
+    let watched = script(&args).replacen("bash -c ", &format!("bash -c {WATCH} watch {TMP} "), 1);
+    limited("/home/tehas", &watched, 7200)
 }
 
 fn api() -> String {
@@ -83,11 +106,26 @@ fn copy() -> String {
     tehas_script(&format!("analytics copy --to '{TMP}/analytics.db' --json"))
 }
 
+/// The question for the size of what a copy brings.
+fn size(on_machine: &str) -> String {
+    let script = "du -lsk -- \"$1\" && du -lsk --apparent-size -- \"$1\"";
+    let cmd = format!("sh -c {script} size {TMP}/{on_machine}");
+    limited("/", &cmd, 1800)
+}
+
+/// The question for the free room of the folder a copy goes into.
+fn free(into: &Path) -> String {
+    format!("df -Pk -- {}", into.display())
+}
+
+fn fresh(d: &Path) -> std::path::PathBuf {
+    d.join(format!("history/a/.cycles.new.{}", std::process::id()))
+}
+
 fn pull_cycles(d: &Path) -> String {
-    let fresh = format!("history/a/.cycles.new.{}/cycles", std::process::id());
     format!(
         "timeout --kill-after=30s 4h incus file pull --recursive a{TMP}/cycles {}",
-        d.join(fresh).display()
+        fresh(d).join("cycles").display()
     )
 }
 
@@ -130,6 +168,9 @@ fn machine() -> Rec {
         .with(ID_G, 0, "1002\n", "")
         .with(&mktemp(), 0, &format!("{TMP}\n"), "")
         .with(&export(), 0, &export_answer("1-2-3"), "")
+        .with(&size("cycles"), 0, "4\tx\n4\tx\n", "")
+        .with(&size("analytics.db"), 0, "4\tx\n4\tx\n", "")
+        .with("df -Pk -- /", 0, "x\n/dev/x 9 1 99999999 1% /\n", "")
         .with(
             &api(),
             0,
@@ -160,12 +201,17 @@ fn the_run(d: &Path) -> Vec<Asked> {
         ("ask", VERSION),
         ("ask", ID_U),
         ("ask", ID_G),
+        ("ask", &api()),
+        ("run_env_within 1800s", &left()),
         ("ask", &mktemp()),
         // Read up to a size of its own.
-        ("ask_within 25s", &export()),
+        ("ask_within 7200s", &export()),
+        ("ask_within 1800s", &size("cycles")),
+        ("ask", &free(&fresh(d))),
         (PULL, &pull_cycles(d)),
-        ("ask", &api()),
         ("ask", &copy()),
+        ("ask_within 1800s", &size("analytics.db")),
+        ("ask", &free(&provision::pending_dir(d))),
         (PULL, &pull_analytics(d)),
         ("run_env_within 1800s", &remove()),
     ])
@@ -182,6 +228,7 @@ fn an_archive_asks_and_says_as_at_a5044f55() {
     assert_eq!(
         said,
         [
+            EXPORTS.to_owned(),
             format!(
                 "copy the cycles to {}",
                 d.path().join("history/a").display()
@@ -225,14 +272,17 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
     ] {
         let (done, said) = run(&r, d.path());
         assert_eq!(done.unwrap_err(), e);
-        assert_eq!(said, [format!("copy the cycles to {to}")]);
-        let asked = r.take();
-        assert_eq!(asked[5], (PULL.to_owned(), pull.clone(), None));
         assert_eq!(
-            asked[6],
+            said,
+            [EXPORTS.to_owned(), format!("copy the cycles to {to}")]
+        );
+        let asked = r.take();
+        assert_eq!(asked[9], (PULL.to_owned(), pull.clone(), None));
+        assert_eq!(
+            asked[10],
             ("run_env_within 1800s".to_owned(), remove(), None)
         );
-        assert_eq!(asked.len(), 7);
+        assert_eq!(asked.len(), 11);
         assert!(!provision::cursor_path(d.path(), "a").exists());
     }
 }
@@ -262,7 +312,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
             )
         );
         assert!(!part(d.path()).exists());
-        assert_eq!(r.take().len(), 10);
+        assert_eq!(r.take().len(), 15);
     }
     let d = fresh();
     let off = machine().with(&copy(), provision::SETTINGS, "", provision::SAYS_OFF);

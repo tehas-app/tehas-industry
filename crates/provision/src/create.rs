@@ -1157,7 +1157,9 @@ pub(crate) fn streamed(run: Run, within: Duration) -> Run {
     }
 }
 
-fn ended_at(run: Run, within: Duration) -> Run {
+/// `run` ended at `within`, and in the machine a little before
+/// ([`guest_limit`]).
+pub(crate) fn ended_at(run: Run, within: Duration) -> Run {
     Run {
         within: Bound::Within(within),
         guest_limit: guest_limit(within),

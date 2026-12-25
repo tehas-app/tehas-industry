@@ -6775,6 +6775,23 @@ fn warehouse_needs_the_archive() {
     );
 }
 
+/// The way out of an upgrade whose archive fails takes both sections out: the
+/// settings load with both and with neither, and not with the warehouse alone
+/// ([`warehouse_needs_the_archive`]).
+#[test]
+fn the_archive_and_the_warehouse_can_go_together() {
+    for (sections, both) in [
+        (format!("{ARCHIVE}{WAREHOUSE}"), true),
+        (String::new(), false),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}{sections}"));
+        let s = repo.load().unwrap();
+        assert_eq!((s.archive.is_some(), s.warehouse.is_some()), (both, both));
+    }
+}
+
 /// The key is a secret and never a setting: a `key` here is refused.
 #[test]
 fn warehouse_refuses_a_key_or_any_other_field() {
