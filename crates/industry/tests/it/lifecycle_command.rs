@@ -364,6 +364,111 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     );
 }
 
+/// The one change that is not committed is the tag that is asked for, in the
+/// file or in the index too: the check lets it through, and lets no other
+/// through beside it. Real git answers.
+#[test]
+fn an_uncommitted_tag_alone_does_not_stop_the_upgrade_to_it() {
+    for (then, passes) in [
+        (":", true),
+        ("git add factories", true),
+        ("echo '# mine' >> factories/a/factory.toml", false),
+        (
+            "git add factories && echo '# mine' >> factories/a/factory.toml",
+            false,
+        ),
+        // The file has the tag alone, and the next commit another change.
+        (
+            "cp factories/a/factory.toml t && echo '# mine' >> factories/a/factory.toml \
+             && git add factories && cp t factories/a/factory.toml && rm t",
+            false,
+        ),
+    ] {
+        let d = Checkout::release("v2.30.0");
+        sh(
+            &d.repo,
+            "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+             && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+        );
+        let toml = factory_toml(&d.client_dir(), "v2.31.0");
+        std::fs::write(d.repo.join("factories/a/factory.toml"), &toml).unwrap();
+        sh(&d.repo, then);
+        let (code, err) = command(&d, "v2.31.0");
+        assert_eq!(!err.contains("commit them or put"), passes, "{then}: {err}");
+        assert_eq!(code != 78, passes, "{then}: {err}");
+        assert!(d.factory().starts_with(&toml), "{then}");
+    }
+}
+
+/// However the committed file writes its tag, what `industry` itself writes
+/// there passes. Another line of the file that looks like the tag is another
+/// change.
+#[test]
+fn the_tag_that_industry_wrote_passes_in_every_spelling() {
+    const OLD: &str = "tag = \"v2.30.0\"";
+    let table = format!("[patrol]\nnote = \"\"\"\n{OLD}\n\"\"\"\n");
+    type Spelt<'a> = &'a dyn Fn(String) -> String;
+    let spelt: [(&str, Spelt); 9] = [
+        ("as add writes it", &|t| t),
+        ("close", &|t| t.replace(OLD, "tag=\"v2.30.0\"")),
+        ("aligned", &|t| t.replace(OLD, "tag      = \"v2.30.0\"")),
+        ("indented", &|t| t.replace(OLD, "  tag = \"v2.30.0\"")),
+        ("single quotes", &|t| t.replace(OLD, "tag = 'v2.30.0'")),
+        ("a quoted key", &|t| t.replace(OLD, "\"tag\" = \"v2.30.0\"")),
+        ("a comment", &|t| t.replace(OLD, &format!("{OLD} # ours"))),
+        ("CRLF", &|t| t.replace('\n', "\r\n")),
+        ("no line end", &|t| t.trim_end().to_owned()),
+    ];
+    let change = settings::FactoryChange {
+        tag: Some("v2.31.0".to_owned()),
+        ..settings::FactoryChange::default()
+    };
+    let passes = |is: &str, last: &str, write: &dyn Fn(&Checkout)| {
+        let d = Checkout::release("v2.30.0");
+        std::fs::write(d.repo.join("factories/a/factory.toml"), last).unwrap();
+        sh(
+            &d.repo,
+            "git init -q -b main . && git add factories/a/factory.toml industry.toml \
+             && git -c user.name=Test -c user.email=test@example.org commit -qm factory",
+        );
+        write(&d);
+        let now = d.factory();
+        assert_ne!(now, last, "{is}");
+        let (code, err) = command(&d, "v2.31.0");
+        assert_eq!(d.factory(), now, "{is}: {err}");
+        assert_eq!(
+            code == 78,
+            err.contains("commit them or put"),
+            "{is}: {err}"
+        );
+        code != 78
+    };
+    let plain = |d: &Checkout| factory_toml(&d.client_dir(), "v2.30.0");
+    let any = Checkout::release("v2.30.0");
+    for (is, spell) in spelt {
+        let last = spell(plain(&any));
+        let own = |d: &Checkout| {
+            settings::set(&d.repo, "a", &change).unwrap();
+        };
+        assert!(passes(is, &last, &own), "{is}");
+    }
+    // The second such line is changed, and the tag itself is as it was.
+    for first in [OLD, "tag=\"v2.30.0\""] {
+        let text = plain(&any).replace(OLD, "");
+        let last = format!("{first}\n{text}{table}");
+        let at = last.rfind(OLD).unwrap();
+        let now = format!(
+            "{}{}",
+            &last[..at],
+            last[at..].replace("v2.30.0", "v2.31.0")
+        );
+        let other = |d: &Checkout| {
+            std::fs::write(d.repo.join("factories/a/factory.toml"), &now).unwrap();
+        };
+        assert!(!passes(first, &last, &other), "{first}");
+    }
+}
+
 /// The check of the settings checkout runs git itself when the process
 /// already is the industry user: that user is what the elevated run of
 /// `sudo industry factory upgrade` becomes on a host, and the machine's

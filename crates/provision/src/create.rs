@@ -5534,7 +5534,7 @@ pub fn no_create_back(name: &str, tag: &str, runs: &str, changed: &str) -> Strin
     format!(
         "{name}: its settings have the tag {tag} and it runs tehas {runs}, which is newer: a \
          create would install the older release over settings that it may not read; {changed}. To \
-         go back, commit that tag and run sudo industry factory upgrade {name} --tag {tag}; to \
+         go back, run sudo industry factory upgrade {name} --tag {tag}; to \
          stay, set the tag to {runs}"
     )
 }

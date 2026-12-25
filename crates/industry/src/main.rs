@@ -96,8 +96,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   factories/<project>/factory.toml first, and the machine
                   then follows the file: a --tag that is not a release tag,
                   and a factory.toml with changes that are not committed,
-                  exit 78 before anything is written, and the new tag is left
-                  for you to commit and open a pull request for. --no-drain,
+                  other than that tag, exit 78 before anything is
+                  written, and the new tag is left for you to commit and
+                  open a pull request for. --no-drain,
                   for a release only, skips the drain, the undrain and the
                   install: just the archive, tehas update --to and the tag
                   check, any limit left as it is. Instance or token changes

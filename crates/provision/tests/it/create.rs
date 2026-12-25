@@ -8283,7 +8283,7 @@ async fn a_create_never_puts_an_older_release_over_a_newer_one() {
             "acme-web: its settings have the tag v2.2.0",
             &format!("runs tehas {runs}, which is newer"),
             "nothing was changed",
-            "commit that tag and run sudo industry factory upgrade acme-web --tag v2.2.0;",
+            "To go back, run sudo industry factory upgrade acme-web --tag v2.2.0;",
         ] {
             assert!(e.contains(part), "{part} in {e}");
         }

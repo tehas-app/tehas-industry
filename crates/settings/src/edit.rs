@@ -70,6 +70,17 @@ fn put(table: &mut dyn TableLike, key: &str, v: impl Into<Value>) {
     }
 }
 
+/// Whether the `factory.toml` `now` is what [`set`] writes for `tag` over
+/// `last`, to the byte.
+pub fn only_the_tag(last: &[u8], now: &[u8], tag: &str) -> bool {
+    let change = FactoryChange {
+        tag: Some(tag.to_owned()),
+        ..FactoryChange::default()
+    };
+    std::str::from_utf8(last)
+        .is_ok_and(|last| edit_factory(last, &change).is_ok_and(|to| to.as_bytes() == now))
+}
+
 /// `factory.toml` with `change` applied.
 pub(crate) fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String> {
     let mut doc = parse(text, "factory.toml")?;
