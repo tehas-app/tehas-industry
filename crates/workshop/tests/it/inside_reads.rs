@@ -2,7 +2,7 @@
 //! program's socket (`src/inside/`): asked with the pinned Interface's own
 //! client, and held to what the same App answers a browser.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -11,14 +11,14 @@ use interface_inside::{Call, Error, Event, Events, Inside, Live, PersonHandle, S
 use interface_model::usage::LiveLine;
 use serde_json::{Value, json};
 use tehas_ports::fake::World;
-use tehas_ports::{AccountKind, Outcome, Passing, Sent, Standing};
+use tehas_ports::{AccountKind, Lost, Outcome, Passing, Refusal, Sent, Standing};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop::web::App;
 use workshop_auth::Person;
 use workshop_sessions::Keep;
 use workshop_sync::ticket_chat::Setup;
 
-use crate::inside::{PERSON, Program, Workshop, cut_run, menu_links};
+use crate::inside::{ACCOUNT, PERSON, Program, State, Workshop, cut_run, cut_seen};
 use crate::ports_fake::{self, Counted, PersonSite};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
@@ -33,28 +33,44 @@ pub(crate) const STRANGER: &str = "handle-of-a-stranger";
 /// The handle of somebody whose token the code host takes no more.
 pub(crate) const GONE: &str = "handle-of-one-gone";
 const WINDOW: &str = "w0123456789abcdef01234567";
+const UNSURE: &str = "urn:tehas:industry:unsure";
 /// Longer than any of these waits takes when all is well.
 const SOON: Duration = Duration::from_secs(10);
 
 pub(crate) struct Rig {
     pub(crate) w: Workshop,
-    cookie: String,
+    pub(crate) cookie: String,
     pub(crate) inside: Inside,
     world: World,
     /// The site as a person reaches it, which can hide its repository.
     pub(crate) persons: PersonSite,
+    /// The same for a second factory, [`SECOND`], which a test makes known.
+    pub(crate) second: PersonSite,
 }
+
+/// A factory that is not known until a test says so.
+pub(crate) const SECOND: &str = "acme-second";
 
 /// A workshop with something to answer to each call, whose one repository is
 /// public or not.
 pub(crate) async fn rig(public: bool) -> Rig {
-    rig_with(public, true).await
+    rig_of(Workshop::read().await, public).await
+}
+
+/// [`rig`] of a workshop that is there already.
+pub(crate) async fn rig_of(read: (Workshop, String), public: bool) -> Rig {
+    rig_with(read, public, true, Default::default()).await
 }
 
 /// [`rig`], where the word whether the repository is public was `heard`
-/// ahead of the calls, or never yet.
-async fn rig_with(public: bool, heard: bool) -> Rig {
-    let (w, cookie) = Workshop::read().await;
+/// ahead of the calls, or never yet, and whose factory takes work from
+/// `markers`.
+pub(crate) async fn rig_with(
+    (w, cookie): (Workshop, String),
+    public: bool,
+    heard: bool,
+    markers: BTreeSet<String>,
+) -> Rig {
     let world = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
     let world = world.with_account("stranger", AccountKind::Person, Standing::None);
     let world = if public { world } else { world.private() };
@@ -77,15 +93,22 @@ async fn rig_with(public: bool, heard: bool) -> Rig {
         &issue(9, &["tehas:ready"], vec![]),
     ));
     let persons = PersonSite::new(site.site());
+    let of_second = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
+    let reader = w.person.as_ref().unwrap();
+    let of_second = of_second.private().person(reader.key(), PERSON);
+    let second = PersonSite::new(Counted::new(&of_second).site());
     w.app.keep_tickets(
         vec![Setup {
             factory: FACTORY.into(),
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
-            markers: Default::default(),
+            markers,
             machine: Default::default(),
         }],
-        BTreeMap::from([(FACTORY.to_owned(), persons.site())]),
+        BTreeMap::from([
+            (FACTORY.to_owned(), persons.site()),
+            (SECOND.to_owned(), second.site()),
+        ]),
     );
     // Read ahead, and not by the person's site, which counts what is asked.
     let ahead = BTreeMap::from([(FACTORY.to_owned(), site.site())]);
@@ -105,6 +128,7 @@ async fn rig_with(public: bool, heard: bool) -> Rig {
         inside,
         world,
         persons,
+        second,
     }
 }
 
@@ -168,7 +192,11 @@ async fn each_read_is_what_a_browser_is_answered() {
     let r = rig(true).await;
     let (i, call) = (&r.inside, of(READER));
     let reads: [(&str, &str, Result<Bytes, Error>); 8] = [
-        (CHAT, "/api/factories", i.factories(&call).await),
+        (
+            CHAT,
+            "/api/factories",
+            i.factories(&call).await.map(|(body, _)| body),
+        ),
         (
             LANDING,
             "/factory/acme-web/milestones.json",
@@ -210,7 +238,7 @@ async fn each_read_is_what_a_browser_is_answered() {
 
 /// The lines after the one named, and what is no number.
 #[tokio::test]
-async fn the_lines_begin_after_since() {
+async fn the_lines_begin_after_the_one_named() {
     let r = rig(true).await;
     let all = json(&r.inside.lines(FACTORY, None, &of(READER)).await.unwrap());
     let all = all.as_array().unwrap();
@@ -218,9 +246,9 @@ async fn the_lines_begin_after_since() {
     let first = all[0]["seq"].as_u64().unwrap();
     let rest = r.inside.lines(FACTORY, Some(first), &of(READER)).await;
     assert_eq!(json(&rest.unwrap()), json!([all[1]]));
-    let (status, body) = r.w.call("GET", "/v1/f/acme-web/lines?since=x").await;
+    let (status, body) = r.w.call("GET", "/v1/f/acme-web/lines?after=x").await;
     assert_eq!(status, 400);
-    assert_eq!(json(&body)["title"], "since is not a number");
+    assert_eq!(json(&body)["title"], "after is not a number");
 }
 
 // --- who is answered ------------------------------------------------------------
@@ -308,17 +336,20 @@ async fn a_person_reads_what_they_may_read() {
     let r = rig(false).await;
     let want = all_but("answered", &[]);
     assert_eq!(every(&r, FACTORY, &of(READER)).await, want);
-    // The tabs are everybody's who is signed in, as on the chat's site.
+    // The list is answered to anybody signed in, with what they may read.
     let nine = (9, "answered");
     r.persons.hide(true);
     let want = all_but("403 not-a-reader", &[nine]);
     assert_eq!(every(&r, FACTORY, &of(STRANGER)).await, want);
     r.persons.hide(false);
-    let want = all_but("signed-out", &[nine]);
+    let want = all_but("signed-out", &[]);
     assert_eq!(every(&r, FACTORY, &of(GONE)).await, want);
     // A name that is no factory is not there for somebody signed in.
     let want = all_but("404 not-found", &[nine]);
     assert_eq!(every(&r, "no-such", &of(READER)).await, want);
+    // Nor is a ticket that there is not. The call is there.
+    let none = r.inside.ticket(FACTORY, 77, &of(READER)).await;
+    assert_eq!(said(none), "404 not-found");
 }
 
 /// A handle that names nobody is refused everywhere, also where nobody
@@ -374,14 +405,10 @@ async fn a_refused_read_ends_the_handles_of_its_person() {
         assert!(lives(&gone).is_none() && lives(&other).is_none());
         assert!(later.iter().all(|handle| lives(handle).is_some()));
         later.push(open());
-        let cookie = [("cookie", r.cookie.as_str())];
-        // A page that asks nothing of the code host.
-        for with in [&cookie[..], &[]] {
-            let (_, _, page) = raw(r.w.addr, "GET", LANDING, "/room", with, None).await;
-            let page = String::from_utf8(page.to_vec()).unwrap();
-            assert_eq!(page.contains(PERSON), !with.is_empty(), "{page}");
-        }
     }
+    let cookie = [("cookie", r.cookie.as_str())];
+    let (status, _, _) = raw(r.w.addr, "GET", CHAT, "/api/factories", &cookie, None).await;
+    assert_eq!(status, 200);
 }
 
 /// What `path` answers the header lines `lines`, sent as they are.
@@ -442,30 +469,64 @@ async fn two_windows_are_none() {
     assert_eq!(tab.presence.lock().unwrap().here(net::now()), 0);
 }
 
-/// Where the code host does not say who may read, nobody reads: a failure
-/// of its own opens a repository to no person, and its silence to nobody
-/// signed in, though the repository is public.
+/// Where the code host does not say who may read, nobody reads: a failure of
+/// its own opens a repository to no person, and its silence to nobody signed
+/// in, though the repository is public. A person hears that it is not known,
+/// whatever was answered in the word's place, and never that they may not.
 #[tokio::test]
 async fn a_code_host_that_does_not_answer_lets_nobody_in() {
     let away = |why| Outcome::Unavailable {
         why,
         sent: Sent::Maybe,
     };
-    for why in [Passing::Server, Passing::Timeout] {
-        let r = rig_with(true, false).await;
-        r.persons.facts_fail(Some(away(why)));
+    // Each with what a page at the people's address has it as.
+    let no_word = [
+        (away(Passing::Server), 502),
+        (away(Passing::Timeout), 502),
+        (Outcome::Forbidden, 403),
+        (Outcome::Conflict(Lost::Changed), 502),
+        (Outcome::Refused(Refusal::Invalid), 422),
+    ];
+    let unsure = all_but("503 unsure", &[(9, "answered")]);
+    let answered = all_but("answered", &[]);
+    for (o, page) in no_word {
+        let read = Workshop::read().await;
+        let r = rig_with(read, true, false, Default::default()).await;
+        r.persons.facts_fail(Some(o.clone()));
         let want = all_but("401 sign-in", &[]);
-        assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{why:?}");
-        let want = all_but("502 bad-gateway", &[(9, "answered")]);
-        assert_eq!(every(&r, FACTORY, &of(READER)).await, want, "{why:?}");
+        assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{o:?}");
+        assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure, "{o:?}");
+        let path = "/v1/live?factory=acme-web";
+        let (status, _, body) = r.w.call_as(READER, "GET", path).await;
+        let kind = json(&body)["type"].clone();
+        assert_eq!((status, kind), (503, json!(UNSURE)), "{o:?}");
+
+        // The sentence is the page's, which keeps its status.
+        let cookie = [("cookie", r.cookie.as_str())];
+        let path = "/factory/acme-web/milestones.json";
+        let (status, _, web) = raw(r.w.addr, "GET", LANDING, path, &cookie, None).await;
+        assert_eq!(status, page, "{o:?}");
+        let path = "/v1/f/acme-web/milestones";
+        let (_, _, body) = r.w.call_as(READER, "GET", path).await;
+        assert_eq!(json(&body)["title"], json(&web)["title"], "{o:?}");
+
         // The person is known then, and what they may do is not.
         r.persons.facts_fail(None);
-        r.persons.standing_fails(Some(away(why)));
-        assert_eq!(every(&r, FACTORY, &of(READER)).await, want, "{why:?}");
+        r.persons.standing_fails(Some(o.clone()));
+        assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure, "{o:?}");
+        // A doubt is not kept as a no.
         r.persons.standing_fails(None);
-        let want = all_but("answered", &[]);
-        assert_eq!(every(&r, FACTORY, &of(READER)).await, want, "{why:?}");
+        assert_eq!(every(&r, FACTORY, &of(READER)).await, answered, "{o:?}");
     }
+    // Whose sign-in it is, is not found; and the App's own was refused.
+    let r = rig(true).await;
+    r.persons.me_fails(Some(Outcome::NotFound));
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
+    r.persons.me_fails(None);
+    r.persons.standing_fails(Some(Outcome::SignedOut));
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, unsure);
+    r.persons.standing_fails(None);
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, answered);
 }
 
 // --- the streams ----------------------------------------------------------------
@@ -720,6 +781,30 @@ fn line(n: u64) -> wire::LiveLine {
     serde_json::from_value(v).unwrap()
 }
 
+/// The first event of a stream of every factory: what its reader may read.
+async fn seen(s: &mut Live) -> String {
+    let got = tokio::time::timeout(SOON, s.next()).await;
+    let event = got.expect("an event in time").unwrap().expect("an event");
+    assert_eq!((event.id.as_ref(), event.event.as_str()), (None, "seen"));
+    let data: Value = serde_json::from_str(&event.data).unwrap();
+    data["seen"].as_str().unwrap().to_owned()
+}
+
+/// `line` as anybody sees it, who may read [`FACTORY`] alone.
+fn anybodys(mut line: LiveLine) -> LiveLine {
+    for f in line.in_flight.iter_mut().flatten() {
+        if f.factory == OFF {
+            f.factory = String::new();
+        }
+    }
+    for r in line.seconds.iter_mut().flat_map(|s| &mut s.rows) {
+        if r.factory == OFF {
+            r.factory = String::new();
+        }
+    }
+    line
+}
+
 async fn second(s: &mut Live) -> LiveLine {
     let got = tokio::time::timeout(SOON, s.next()).await;
     let event = got.expect("a line in time").unwrap().expect("a line");
@@ -736,17 +821,18 @@ fn set_live(app: &App, n: u64) -> LiveLine {
 /// one factory's stream has the rows of that factory alone.
 #[tokio::test]
 async fn the_live_lines_go_over_one_event_each() {
-    let r = rig(false).await;
+    let r = rig(true).await;
     let none = Call::none();
     let first = set_live(&r.w.app, 1);
     let mut all = r.inside.live(None, Some("7"), &none).await.unwrap();
     let mut one = r.inside.live(Some(FACTORY), None, &none).await.unwrap();
-    assert_eq!(second(&mut all).await, first);
+    assert!(seen(&mut all).await.starts_with("whole "));
+    assert_eq!(second(&mut all).await, anybodys(first.clone()));
     let narrow = of_the_factory(&first);
     assert_eq!(second(&mut one).await, narrow);
     assert_eq!(narrow.in_flight.as_ref().unwrap().len(), 1);
     let next = set_live(&r.w.app, 2);
-    assert_eq!(second(&mut all).await, next);
+    assert_eq!(second(&mut all).await, anybodys(next.clone()));
     assert_eq!(second(&mut one).await, of_the_factory(&next));
     let unknown = r.inside.live(Some("no-such"), None, &none).await;
     assert_eq!(said(unknown), "404 not-found");
@@ -756,11 +842,12 @@ async fn the_live_lines_go_over_one_event_each() {
 /// and a reader that takes nothing keeps no line from being heard.
 #[tokio::test]
 async fn a_live_stream_ends_with_its_reader_and_waits_for_none() {
-    let r = rig(false).await;
+    let r = rig(true).await;
     let live = &r.w.app.board().live;
     let first = set_live(&r.w.app, 1);
     let mut s = r.inside.live(None, None, &Call::none()).await.unwrap();
-    assert_eq!(second(&mut s).await, first);
+    seen(&mut s).await;
+    assert_eq!(second(&mut s).await, anybodys(first));
     assert_eq!(live.receiver_count(), 1);
     let soon = async |done: &dyn Fn() -> bool| {
         let wait = async {
@@ -796,16 +883,17 @@ async fn the_program_s_streams_take_no_place_of_the_others() {
     assert_eq!((live.len(), chats.len()), (70, 70));
 }
 
-/// A line too old to draw is none: the stream opens with a comment.
+/// A line too old to draw is none: the stream opens with no line.
 #[tokio::test]
 async fn an_old_live_line_is_not_sent() {
-    let r = rig(false).await;
+    let r = rig(true).await;
     r.w.app.board().set_live(line(1), net::now() - 60);
     let mut s = r.inside.live(None, None, &Call::none()).await.unwrap();
+    seen(&mut s).await;
     let nothing = tokio::time::timeout(Duration::from_millis(300), s.next()).await;
     assert!(nothing.is_err(), "{nothing:?}");
     let next = set_live(&r.w.app, 2);
-    assert_eq!(second(&mut s).await, next);
+    assert_eq!(second(&mut s).await, anybodys(next));
 }
 
 fn of_the_factory(line: &LiveLine) -> LiveLine {
@@ -821,7 +909,7 @@ fn of_the_factory(line: &LiveLine) -> LiveLine {
 /// it: the same blocks for the same line.
 #[tokio::test]
 async fn the_landing_s_stream_is_the_same_from_both() {
-    let (w, cookie) = Workshop::read().await;
+    let (w, cookie) = Workshop::open(State::Read).await;
     set_live(&w.app, 3);
     let program = Program::start(&w).await;
     let theirs = program.sign_in().await;
@@ -867,7 +955,7 @@ async fn blocks(addr: std::net::SocketAddr, cookie: &str, count: usize) -> Vec<S
 /// The room's page, which is drawn from the calls behind every page's bar.
 #[tokio::test]
 async fn the_room_is_the_same_from_both() {
-    let (w, cookie) = Workshop::read().await;
+    let (w, cookie) = Workshop::open(State::Read).await;
     let program = Program::start(&w).await;
     let theirs = program.sign_in().await;
     let ask = async |addr, cookie: &str| {
@@ -875,15 +963,15 @@ async fn the_room_is_the_same_from_both() {
         let (status, _, body) = raw(addr, "GET", LANDING, "/room", &with, None).await;
         (status, String::from_utf8(body.to_vec()).unwrap())
     };
-    let (status, mut ours) = ask(w.addr, &cookie).await;
+    let (status, ours) = ask(w.addr, &cookie).await;
     assert_eq!(status, 200);
-    // The landing page's list of differences has this one and the run's, with why.
-    for link in menu_links() {
-        assert!(ours.contains(&link), "{link}");
-        ours = ours.replace(&link, "");
-    }
+    let link = format!("href=\"/factory/{FACTORY}\">{FACTORY}</a>");
+    assert!(ours.contains(&link), "{ours}");
+    // The landing page's list of differences has the two, with why.
     let (status, mut page) = ask(program.addr, &theirs).await;
-    assert!(cut_run(&mut page), "{page}");
+    assert!(cut_run(&mut page) && cut_seen(&mut page), "{page}");
+    let named = format!(" data-account=\"{ACCOUNT}\"");
+    assert_eq!(ours.matches(&named).count(), 1, "{ours}");
     assert_eq!((status, page), (200, ours));
     program.stop().await;
 }

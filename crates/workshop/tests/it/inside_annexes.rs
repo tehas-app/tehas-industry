@@ -12,14 +12,14 @@ use interface_model::annexes::{Annex, Annexes};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use workshop::web::{App, ViewListAnnexes};
-use workshop_auth::{Auth, Sites};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sync::obeya::ObeyaAccess;
 
 use crate::annex_door::settings_with;
 use crate::inside::{Workshop, own_uid};
-use crate::support::{FACTORY, OBEYA, OFF};
+use crate::support::{FACTORY, OBEYA, OFF, REPO};
 
 const KEYS: [(&str, &str); 3] = [
     ("obeya", "obeya-key-made-up"),
@@ -41,6 +41,11 @@ struct Rig {
 /// - `notes` has a release and a key, and is on for no factory;
 /// - `third` has neither a release nor a key nor a factory.
 async fn rig(door: Option<std::net::SocketAddr>) -> Rig {
+    rig_where(door, true).await
+}
+
+/// The same, where anybody may read `both` factories or the first alone.
+async fn rig_where(door: Option<std::net::SocketAddr>, both: bool) -> Rig {
     let dir = TestDir::new("inside-annexes");
     let own = ["obeya", "memo", "plans"];
     settings_with(&dir, &["memo", "plans", "notes", "third"], Some(&own));
@@ -73,8 +78,11 @@ async fn rig(door: Option<std::net::SocketAddr>) -> Rig {
     let (doors, keys) = workshop::annex_doors(&s, &secrets, obeya.key.as_deref(), obeya.keys);
 
     let w = Workshop::bare_of(own_uid(), &[FACTORY, OFF]).await;
-    let mut access =
-        ObeyaAccess::new(OBEYA.into(), KEYS[0].1.into()).with_factories([FACTORY.to_owned()]);
+    // Beside a factory its reader may not read, the annex is on for that one
+    // too.
+    let on = [FACTORY, OFF].into_iter().take(if both { 1 } else { 2 });
+    let mut access = ObeyaAccess::new(OBEYA.into(), KEYS[0].1.into())
+        .with_factories(on.map(str::to_owned).collect::<Vec<_>>());
     if let Some(door) = door {
         access = access.with_door(door);
     }
@@ -82,17 +90,29 @@ async fn rig(door: Option<std::net::SocketAddr>) -> Rig {
     w.app.annex_keys_with(keys);
     w.app.annexes_with(doors.access);
     w.app.view_list_annexes(ViewListAnnexes::of(&s, &repo));
+    let repos = [(FACTORY, REPO), (OFF, "acme/acme-api")];
+    let repos = repos.map(|(f, r)| (f.to_owned(), r.to_owned()));
+    w.app.set_known(workshop_sync::Known {
+        factories: repos.iter().map(|(f, _)| f.clone()).collect(),
+        repos: repos.into(),
+        endpoints: Vec::new(),
+    });
+    // With no site for the second, nobody can say who reads it.
+    let public = [(FACTORY, REPO), (OFF, "acme/acme-api")];
+    crate::ports_fake::all_public(&w.app, &public[..if both { 2 } else { 1 }], &[]).await;
     Rig { dir, w }
 }
 
-fn sign_in(app: &App) {
-    sign_in_at(app, "http://industry.tehas");
+fn sign_in(app: &App) -> Arc<Auth> {
+    sign_in_at(app, "http://industry.tehas")
 }
 
-fn sign_in_at(app: &App, landing: &str) {
-    app.sign_in_with(Arc::new(Auth::new(Sites {
+fn sign_in_at(app: &App, landing: &str) -> Arc<Auth> {
+    let auth = Arc::new(Auth::new(Sites {
         origin: landing.to_owned(),
-    })));
+    }));
+    app.sign_in_with(Arc::clone(&auth));
+    auth
 }
 
 impl Rig {
@@ -101,20 +121,33 @@ impl Rig {
     }
 
     /// The answer as it came, and as the Interface's model reads it, which
-    /// says all that is in it but each annex's `menu`: no other field goes over
-    /// that the model has not.
+    /// says all that is in it: no field goes over that the model has not.
     async fn ask(&self) -> (String, Annexes) {
         let (status, body) = self.w.call("GET", "/v1/annexes").await;
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert_eq!(status, 200, "{body}");
         let read: Annexes = serde_json::from_str(&body).unwrap();
-        let mut told: serde_json::Value = serde_json::from_str(&body).unwrap();
-        for annex in told["annexes"].as_array_mut().unwrap() {
-            let menu = annex.as_object_mut().unwrap().remove("menu");
-            assert!(menu.is_some_and(|m| m.is_array()), "{body}");
-        }
+        let told: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), told);
         (body, read)
+    }
+
+    /// The bar of the landing page, for somebody signed in by `auth`.
+    async fn bar(&self, auth: &Auth) -> String {
+        let person = Person::new("person-1".into(), "made-up".into());
+        let id = auth.session_for(person, net::now()).unwrap();
+        let head = format!(
+            "GET / HTTP/1.1\r\nhost: industry.tehas\r\n\
+             cookie: industry_session={id}\r\nconnection: close\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(self.w.addr).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).await.unwrap();
+        let page = String::from_utf8_lossy(&got).into_owned();
+        assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
+        let (_, bar) = page.split_once("<header class=\"shell-bar\"").unwrap();
+        bar.split_once("</header>").unwrap().0.to_owned()
     }
 
     async fn annex(&self, name: &str) -> Annex {
@@ -132,6 +165,8 @@ fn annex(name: &str, served: bool, pinned: Option<&str>, factories: &[&str]) -> 
         served,
         pinned: pinned.map(str::to_owned),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+        menu: Vec::new(),
+        page: None,
     }
 }
 
@@ -310,6 +345,52 @@ async fn an_annex_is_told_with_what_its_list_puts_in_the_menu() {
     let drawn = |id: &str, title: &str| json!({"id": id, "title": title, "order": 350, "path": "/memo/{factory}"});
     let want = json!([drawn("b", "<b>Memos</b>"), drawn("a", "More")]);
     assert_eq!(menus().await, [(json!("memo"), want)]);
+}
+
+/// An entry whose address names a factory its reader may not read, plainly or
+/// encoded, is not told, and does not stand in the bar of the workshop's own
+/// pages. A title is the annex's own word.
+#[tokio::test]
+async fn a_menu_leads_to_no_factory_its_reader_may_not_read() {
+    let view = |id: &str, path: &str| {
+        json!({"id": id, "title": format!("The {id} beside {OFF}"),
+            "place": {"kind": "menu", "order": 1},
+            "source": {"kind": "surface", "path": path}, "for": "signed-in"})
+    };
+    let views = [
+        view("own", "/v/memo/wall?factory=acme-web"),
+        view("any", "/memo/{factory}"),
+        view("page", "/factory/acme-api"),
+        view("view", "/v/memo/wall?factory=acme-api"),
+        view("coded", "/v/memo/wall?factory=acme%2Dapi"),
+        view("twice", "/v/memo/wall?factory=acme%252Dapi"),
+        view("repo", "/memo/acme/acme-api/7"),
+    ];
+    let list = json!({"list": 1, "part": "memo", "version": "1.0.0", "views": views});
+    for (both, want) in [
+        (
+            true,
+            &["own", "any", "page", "view", "coded", "twice", "repo"][..],
+        ),
+        (false, &["own", "any"]),
+    ] {
+        let lists = BTreeMap::from([("memo.tehas", list.to_string())]);
+        let r = rig_where(Some(door(lists).await), both).await;
+        let auth = sign_in(&r.w.app);
+        polled(&r).await;
+        let bar = r.bar(&auth).await;
+        let drawn = ["own", "any", "page", "view", "coded", "twice", "repo"];
+        let drawn = drawn.map(|id| (id, bar.contains(&format!("The {id} beside "))));
+        let drawn: Vec<&str> = drawn.iter().filter(|d| d.1).map(|d| d.0).collect();
+        assert_eq!(drawn, want, "{bar}");
+        let told: Value = serde_json::from_str(&r.ask().await.0).unwrap();
+        let annexes = told["annexes"].as_array().unwrap().iter();
+        let obeya = annexes.clone().find(|a| a["name"] == "obeya").unwrap();
+        assert_eq!(obeya["factories"], json!([FACTORY]), "{told}");
+        let menu = annexes.flat_map(|a| a["menu"].as_array().unwrap());
+        let ids: Vec<&str> = menu.map(|m| m["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, want, "{told}");
+    }
 }
 
 /// A workshop whose settings register none says so, and not that it could

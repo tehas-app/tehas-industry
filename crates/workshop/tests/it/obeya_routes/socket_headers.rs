@@ -139,6 +139,7 @@ impl Rig {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
         let (jules, teammate) = (self.jules.clone(), teammate());
+        self.tracker.sign_in(&teammate);
         tokio::spawn(serve_program(
             Arc::clone(&self.app),
             ProgramSocket { listener, uid },

@@ -19,12 +19,14 @@
 //! from the code host when what is kept of it is old. A sign-in whose token the
 //! code host takes no more, or whose time is over, ends with the call that
 //! finds it out. A call that is for a person, or of one factory's repository,
-//! asks first who may read it ([`who`]).
+//! asks first who may read it ([`who`]), and one of every factory is answered
+//! with what its person may read ([`board`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
 //! ([`mill`]).
 
 mod annexes;
+mod board;
 mod chat;
 mod frame;
 mod handed;
@@ -59,12 +61,11 @@ pub use who::{Handles, handles_of};
 
 use workshop_sync::Failure;
 
-use crate::ui::usage::Panel;
 use crate::ui::{self, hello};
-use crate::web::{App, Readable, as_problem, host_name, lock};
+use crate::web::{App, as_problem, host_name};
 
 /// The version of these calls. The program stops on another than its own.
-const API: u32 = 1;
+const API: u32 = 2;
 
 struct Inside {
     app: Arc<App>,
@@ -92,19 +93,19 @@ pub async fn serve_program(
 fn router(state: Arc<Inside>) -> Router {
     Router::new()
         .route("/v1/hello", get(h_hello))
-        .route("/v1/status", get(h_status))
-        .route("/v1/usage", get(h_usage))
+        .route("/v1/status", get(board::of(board::status)))
+        .route("/v1/usage", get(board::of(board::usage)))
         .route("/v1/live", get(live::h_live))
-        .route("/v1/known", get(h_known))
-        .route("/v1/activity", get(h_activity))
-        .route("/v1/line", get(h_line))
-        .route("/v1/annexes", get(annexes::h_annexes))
+        .route("/v1/known", get(board::of(board::known)))
+        .route("/v1/activity", get(board::of(board::activity)))
+        .route("/v1/line", get(board::of(board::line)))
+        .route("/v1/annexes", get(board::of(annexes::answered)))
         .route("/v1/public/{*rest}", any(public::h_public))
         .route("/v1/people", delete(people::h_sign_out))
         .route("/v1/people/link", post(people::h_link))
         .route("/v1/people/exchange", post(people::h_exchange))
         .route("/v1/people/reads/{f}", get(people::h_reads))
-        .route("/v1/factories", get(chat::h_factories))
+        .route("/v1/factories", get(board::h_factories))
         .route("/v1/people/frame", post(frame::h_frame))
         .route(
             "/v1/f/{f}/milestones",
@@ -120,8 +121,8 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/f/{f}/events", get(chat::h_events))
         .route("/v1/f/{f}/queue", get(chat::h_queue).post(presses::h_move))
         .route("/v1/f/{f}/waits", get(chat::h_waits).post(presses::h_wait))
-        .fallback(nothing)
-        .method_not_allowed_fallback(nothing)
+        .fallback(no_such_call)
+        .method_not_allowed_fallback(no_such_method)
         .with_state(state)
 }
 
@@ -146,6 +147,28 @@ fn signed_out() -> Response {
     site::problem(StatusCode::UNAUTHORIZED, "signed-out", title).map(Body::new)
 }
 
+/// The kind of a path or a method that these calls do not have. No other
+/// refusal has it, so a thing that is not there reads otherwise.
+const NO_SUCH_CALL: &str = "no-such-call";
+
+async fn no_such_call(uri: Uri) -> Response {
+    // The bare `/` of a people's site, which is no call but an address.
+    if uri.path() == public::HEAD_ALONE {
+        return nothing().await;
+    }
+    let title = "There is no such call.";
+    site::problem(StatusCode::NOT_FOUND, NO_SUCH_CALL, title).map(Body::new)
+}
+
+/// A path that is one of these calls, asked with a method it has not. The
+/// router says in `Allow` which it has.
+async fn no_such_method() -> Response {
+    let title = "This call has no such method.";
+    site::problem(StatusCode::METHOD_NOT_ALLOWED, NO_SUCH_CALL, title).map(Body::new)
+}
+
+/// What the agent's socket says of a path that is not its own, and a call that
+/// is passed on of an address that is not public.
 async fn nothing() -> Response {
     refuse(StatusCode::NOT_FOUND, "There is no such call.")
 }
@@ -154,7 +177,8 @@ async fn nothing() -> Response {
 /// it has nothing for.
 fn unread(what: &str) -> Response {
     let title = format!("{what} has not been read yet.");
-    refuse(StatusCode::SERVICE_UNAVAILABLE, &title)
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    site::problem(status, ui::NOT_READ_YET, &title).map(Body::new)
 }
 
 /// The header that says the last try of a read failed, of which kind that is
@@ -264,72 +288,6 @@ fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin>
             Some(hello::Origin { host, origin, site })
         })
         .collect()
-}
-
-/// The status as the pages read it, from the loop's last.
-async fn h_status(State(s): State<Arc<Inside>>) -> Response {
-    let Some(status) = s.app.board().status() else {
-        return unread("The status");
-    };
-    match ui::status(&status) {
-        Ok(v) => answer(&v),
-        Err(e) => {
-            eprintln!("industry-workshop: {e}");
-            refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The status does not read.",
-            )
-        }
-    }
-}
-
-/// The gate's last answer of the token use, without `first_error`: its text
-/// can come from any line of the records, and no page draws it. The rows of
-/// each person are in it, as the panel is worked out from them, so what a
-/// page may show of them is the program's to filter. Beside it goes the last
-/// line of seconds, while it is new enough to draw, so that a page has its
-/// graph before its stream begins.
-async fn h_usage(State(s): State<Arc<Inside>>) -> Response {
-    s.app.usage_view(&Readable::all(), |panel, kept| {
-        let last = match panel {
-            Panel::Read {
-                usage, age, live, ..
-            } => {
-                let mut usage = usage.answer().clone();
-                usage.first_error = None;
-                let sent = ui::UsageSent {
-                    answer: &usage,
-                    live_line: *live,
-                };
-                Some((answer(&sent), *age))
-            }
-            Panel::Unread | Panel::Unavailable => None,
-        };
-        reading("the token use", last, kept.failed)
-    })
-}
-
-async fn h_known(State(s): State<Arc<Inside>>) -> Response {
-    let known = ui::known(&lock(&s.app.board().known));
-    answer(&known)
-}
-
-/// What millwright did, of the last read that worked.
-async fn h_activity(State(s): State<Arc<Inside>>) -> Response {
-    let kept = lock(&s.app.board().activity).clone();
-    let now = s.app.drawing_at();
-    let age = kept.last.as_ref().map(|(_, at)| now.saturating_sub(*at));
-    let acts = ui::activity(&kept).acts;
-    let last = acts.zip(age).map(|(acts, age)| (answer(&acts), age.max(0)));
-    reading("millwright's activity", last, kept.failed)
-}
-
-/// The line's table, worked out now from the status's records.
-async fn h_line(State(s): State<Arc<Inside>>) -> Response {
-    match s.app.board().status() {
-        Some(status) => answer(&ui::line_rows(&status, s.app.drawing_at())),
-        None => unread("The status"),
-    }
 }
 
 #[cfg(test)]

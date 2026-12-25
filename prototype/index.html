@@ -76,6 +76,8 @@ body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .shell-nav-btn { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; border: 0; border-radius: 99px; background: none; font-size: 14px; font-weight: 500; color: var(--bar-quiet); text-decoration: none; white-space: nowrap; cursor: pointer; }
 .shell-nav-btn:hover, .shell-nav-btn[aria-current="page"] { background: var(--surface-quiet); color: var(--bar-text); }
 .shell-nav-btn[aria-current="page"] { background: var(--accent); color: var(--text-cool); font-weight: 600; }
+.shell-nav-of { font-size: 11px; font-weight: 500; line-height: 1.4; color: inherit; white-space: nowrap; }
+.shell-nav-btn:has(.shell-nav-of) { flex-direction: column; align-items: flex-start; gap: 0; }
 .shell-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--bar-text); white-space: nowrap; }
 .shell-user i { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--stage-proto-soft); color: var(--stage-proto); }
 @media (max-width: 900px) { .shell-bar { gap: 16px; padding: 0 16px; } .shell-mark .shell-logo { width: 32px; height: 32px; } .shell-mark .shell-wordmark { height: 20px; } }
@@ -1026,8 +1028,8 @@ function world(sample) {
       { name: "acme-api", waiting: false, repo: "acme/acme-api", origin: "acme-api" },
       { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
     ],
+    // The factories that Obeya's room opens for.
     obeya: ["acme-web"],
-    obeyaUrl: "http://obeya.example.org",
     status: {
       at: NOW - 12,
       pools: [
@@ -1225,9 +1227,8 @@ function factoryRow(f) {
   const problem = f.problem ? `<span class="problem">${esc(f.problem)}</span>` : "";
   let links = `<a href="//${e}.${esc(W.domain)}/" target="_blank" rel="noopener">dashboard ↗</a>`;
   if (W.chat.some((c) => c.name === f.name)) links += `<a href="#/chat/${e}">chat</a>`;
-  // Into Obeya, on its own site: the build links there, and the room's
-  // stub is the shell's Room entry, not this link (#2098).
-  if (W.obeya.includes(f.name)) links += `<a href="${W.obeyaUrl}/f/${e}/" target="_blank" rel="noopener">Obeya ↗</a>`;
+  // Obeya's room for the factory, a page of this site, where it opens.
+  if (W.obeya.includes(f.name)) links += `<a href="#/v/obeya/room?factory=${e}">Obeya</a>`;
   if (W.known.includes(f.name)) links += `<a href="#/factory/${e}">tokens</a>`;
   return `<tr><td data-label="Factory"><b>${e}</b>${problem}</td><td data-label="Tag">${tag}</td><td data-label="Priority">${esc(f.priority)}</td><td data-label="Running">${f.running}</td><td data-label="Allowance">${allowance(f)}</td><td data-label="Links">${links}</td></tr>\n`;
 }
@@ -1803,7 +1804,7 @@ function parseRoute(text) {
   const name = (s) => { try { return decodeURIComponent(s); } catch (_) { return ""; } };
   if (path === "" || path === "/") r.view = "landing";
   else if (path === "/signin") r.view = "signin";
-  else if (path === "/room") r.view = "room";
+  else if (path === "/room" || path === "/v/obeya/room") r.view = "room";
   else if ((m = path.match(/^\/chat(?:\/([^/]+)(?:\/([1-9]\d{0,8}))?)?\/?$/))) { r.view = "chat"; r.factory = m[1] ? name(m[1]) : null; r.seq = m[2] ? +m[2] : null; }
   else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
   else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
@@ -1867,7 +1868,9 @@ function drawShell(r) {
   const parts = !W.login || r.view === "signin" ? [] :
     W.views.filter((v) => !core.some((e) => e.label === v.label && e.href === v.href));
   const shown = [...core, ...parts].sort(byOrder);
-  nav.replaceChildren(...shown.map(({ label, href, view }) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  // A part's entry says whose it is, under its title.
+  nav.replaceChildren(...shown.map(({ label, href, view, part }) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null },
+    label, ...(part === CORE ? [] : [" ", el("small", { class: "shell-nav-of", text: "from " + part })]))));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
   for (const s of document.querySelectorAll("style[id^=css-]")) {

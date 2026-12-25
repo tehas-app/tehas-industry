@@ -359,11 +359,13 @@ its menu item and ticket notes join the answer.
   a change here too. An element that breaks a rule is dropped alone.
 - **Note links.** A link Obeya gives is not read. Each note links
   `/host/obeya/ticket/<n>`, which the factory site answers with a 303 to
-  `<[obeya] url>/f/<factory>/t/<n>`, the person's chat about the ticket,
+  `<landing origin>/f/<factory>/t/<n>`, the ticket's page in the shell,
   and 404 where Obeya is not on. tehas takes a note link only as a path
-  under `/host/` or an `https://` address, and Obeya may be on `http://`.
-- **The landing page** links each factory Obeya is on for, beside its
-  dashboard, at `<[obeya] url>/f/<factory>/`.
+  under `/host/` or an `https://` address, and the landing site may be on
+  `http://`.
+- **The landing page** links Obeya's room for each factory Obeya is on for,
+  beside its dashboard, at `/v/obeya/room?factory=<factory>` in the shell,
+  while industry has a copy of the room's view that it vouched for.
 - The notes come from ticket state alone, never from a person's chat:
   the bridge is public.
 

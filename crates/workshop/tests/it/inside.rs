@@ -28,7 +28,7 @@ use testing::{Port, TestDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
-use workshop::web::App;
+use workshop::web::{App, ViewListAnnexes};
 use workshop::{ProgramSocket, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
@@ -37,17 +37,35 @@ use workshop_sync::{
     Act, Failure, FailureKind, Known as Settings, ReadError, Store, keep_activity, keep_usage,
 };
 
+use crate::inside_reads::{Rig, rig_of};
+use crate::ports_fake;
 use crate::route_snapshots::raw;
 use crate::support::{Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
 
 /// Half a minute after the fixture of the token use was made.
 const NOW: i64 = 1_793_534_437;
 pub(crate) const PERSON: &str = "person-1";
+/// The number of their account, which both sides know.
+pub(crate) const ACCOUNT: &str = "7";
+/// The handle of [`PERSON`] in [`Workshop::open`].
+const HANDLE: &str = "handle-of-person-1";
 pub(crate) const FACTORY_SITE: &str = "acme-web.example.org";
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     serde_json::from_str(&std::fs::read_to_string(path.join(name)).unwrap()).unwrap()
+}
+
+/// `usage` with no name in a row that is no factory's.
+fn of_factories(mut usage: Value) -> Value {
+    for rows in usage.as_object_mut().unwrap().values_mut() {
+        for row in rows.as_array_mut().into_iter().flatten() {
+            if row["factory"] == "millwright" {
+                row["factory"] = json!("");
+            }
+        }
+    }
+    usage
 }
 
 /// The status, with the line's records of the published sample in it, as if
@@ -68,7 +86,7 @@ fn status() -> Value {
 
 /// What the workshop has read when the two pages are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
+pub(crate) enum State {
     /// Everything, just now.
     Read,
     /// The gate was not asked for the token use yet.
@@ -198,10 +216,29 @@ impl Workshop {
         Workshop::at(State::Read).await
     }
 
-    /// One in `state`, else as the route snapshots build it, with the
-    /// session cookie of [`PERSON`].
+    /// One in `state`, else as the route snapshots build it, with Obeya in its
+    /// registry and with the session cookie of [`PERSON`].
     async fn at(state: State) -> (Workshop, String) {
-        Workshop::bare(own_uid()).await.in_state(state).await
+        let w = Workshop::bare(own_uid()).await;
+        let dir = TestDir::new("inside-registry");
+        let settings = crate::annex_door::settings_with(&dir, &[], None);
+        let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
+        w.app.view_list_annexes(annexes);
+        w.in_state(state).await
+    }
+
+    /// [`Workshop::read`] with the annexes of `annexes`, whose own lists are
+    /// asked for at `door`.
+    pub(crate) async fn read_with_lists(
+        annexes: ViewListAnnexes,
+        door: SocketAddr,
+    ) -> (Workshop, String) {
+        let w = Workshop::bare(own_uid()).await;
+        let access = ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into());
+        w.app
+            .obeya_with(access.with_factories([FACTORY.to_owned()]).with_door(door));
+        w.app.view_list_annexes(annexes);
+        w.in_state(State::Read).await
     }
 
     async fn in_state(mut self, state: State) -> (Workshop, String) {
@@ -265,7 +302,7 @@ impl Workshop {
         if !matches!(state, State::GateDown | State::UsageNeverRead) {
             app.board().set_live(live, net::now());
         }
-        let person = Person::new(PERSON.into(), "made-up".into());
+        let person = Person::signed_in(PERSON.into(), ACCOUNT.into(), "made-up".into(), i64::MAX);
         let id = auth.session_for(person.clone(), net::now()).unwrap();
         let cookie = format!("{}={id}", workshop_auth::cookie_names(&origin).0);
         w.person = Some(person);
@@ -273,22 +310,27 @@ impl Workshop {
         (self, cookie)
     }
 
-    /// Lets the person read every factory of the status, so that the landing
-    /// page shows all that the workshop has.
-    fn reads_all(&self) {
-        let person = self.person.as_ref().unwrap();
-        let world = tehas_ports::fake::World::new().private();
-        world.clone().person(person.key(), PERSON);
-        let site = Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>;
-        let all = [FACTORY, OFF, "acme-docs"].map(str::to_owned);
-        self.app.keep_tickets(
-            Vec::new(),
-            all.clone().map(|f| (f, Arc::clone(&site))).into(),
-        );
-        let mut known = self.app.board().known.lock().unwrap().clone();
-        known.factories = all.clone().into();
-        known.repos = all.map(|f| (f, REPO.to_owned())).into();
-        self.app.set_known(known);
+    /// The same, whose factories have public repositories, and take work from
+    /// [`PERSON`].
+    pub(crate) async fn open(state: State) -> (Workshop, String) {
+        let (w, cookie) = Workshop::at(state).await;
+        let repos = [
+            (FACTORY, REPO),
+            (OFF, "acme/acme-api"),
+            ("acme-docs", "acme/acme-docs"),
+        ];
+        let known = Settings {
+            factories: repos.map(|(f, _)| f.to_owned()).into(),
+            repos: repos.map(|(f, r)| (f.to_owned(), r.to_owned())).into(),
+            ..w.app.board().known.lock().unwrap().clone()
+        };
+        w.app.set_known(known);
+        ports_fake::all_public(&w.app, &repos, &[w.person.as_ref().unwrap()]).await;
+        w.people
+            .lock()
+            .unwrap()
+            .insert(HANDLE.to_owned(), w.person.clone().unwrap());
+        (w, cookie)
     }
 
     /// One call on the socket: the status and the body.
@@ -302,6 +344,16 @@ impl Workshop {
         method: &str,
         path: &str,
     ) -> (u16, HeaderMap, Bytes) {
+        self.call_as("", method, path).await
+    }
+
+    /// The same for the person of `handle`, or for nobody where it is empty.
+    pub(crate) async fn call_as(
+        &self,
+        handle: &str,
+        method: &str,
+        path: &str,
+    ) -> (u16, HeaderMap, Bytes) {
         let stream = UnixStream::connect(&self.socket).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -310,9 +362,12 @@ impl Workshop {
         let req = Request::builder()
             .method(method)
             .uri(path)
-            .header("host", "ui.sock")
-            .body(Full::new(Bytes::new()))
-            .unwrap();
+            .header("host", "ui.sock");
+        let req = match handle {
+            "" => req,
+            handle => req.header("x-industry-person", handle),
+        };
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let got = tx.send_request(req).await.unwrap();
         let status = got.status().as_u16();
         let headers = got.headers().clone();
@@ -335,9 +390,12 @@ impl Workshop {
         (status, got.into_body().collect().await.unwrap().to_bytes())
     }
 
-    /// The answer of a call, as the program reads it.
+    /// The answer of a call, as the program reads it, for [`HANDLE`] where it
+    /// is somebody's.
     async fn model<T: serde::de::DeserializeOwned>(&self, path: &str) -> T {
-        let (status, body) = self.call("GET", path).await;
+        let here = self.people.lock().unwrap().contains_key(HANDLE);
+        let handle = if here { HANDLE } else { "" };
+        let (status, _, body) = self.call_as(handle, "GET", path).await;
         assert_eq!(status, 200, "{path}");
         serde_json::from_slice(&body).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
@@ -398,15 +456,20 @@ async fn a_foreign_uid_is_refused_before_any_answer() {
 
 #[tokio::test]
 async fn each_call_answers_its_model() {
-    let (w, _) = Workshop::read().await;
-    let want: status::View = serde_json::from_value(status()).unwrap();
+    let (w, _) = Workshop::open(State::Read).await;
+    let mut want: status::View = serde_json::from_value(status()).unwrap();
+    // The whole pool's running cycles, which the pages draw beside its limit.
+    for pool in &mut want.pools {
+        pool.running = Some(pool.factories.iter().map(|f| u64::from(f.running)).sum());
+    }
     assert_eq!(w.model::<status::View>("/v1/status").await, want);
 
-    let want: usage::Answer = serde_json::from_value(fixture("usage.json")).unwrap();
+    let want: usage::Answer = serde_json::from_value(of_factories(fixture("usage.json"))).unwrap();
     assert_eq!(*w.model::<usage::Usage>("/v1/usage").await, want);
 
     let known: KnownModel = w.model("/v1/known").await;
-    assert_eq!(known.factories, [OFF, FACTORY].map(str::to_owned).into());
+    let all = [OFF, "acme-docs", FACTORY].map(str::to_owned);
+    assert_eq!(known.factories, all.into());
     assert_eq!(known.repos[FACTORY], REPO);
     assert_eq!(known.endpoints[0].models, ["small"]);
 
@@ -466,7 +529,7 @@ async fn hello_names_a_milestones_view_only_where_there_is_one() {
 /// the machine's: each age in it is counted from there, and what is stale.
 #[tokio::test]
 async fn the_line_s_rows_are_worked_out_at_the_page_s_moment() {
-    let (w, _) = Workshop::read().await;
+    let (w, _) = Workshop::open(State::Read).await;
     let cell = |line: &LineRows, label: &str, at: usize| {
         let row = line.rows.iter().find(|(l, _)| l == label);
         row.unwrap_or_else(|| panic!("{label}: {line:?}")).1[at].clone()
@@ -495,17 +558,17 @@ async fn the_line_s_rows_are_worked_out_at_the_page_s_moment() {
 /// here. The count beside it, which the pages draw, and the rows go over.
 #[tokio::test]
 async fn the_token_use_goes_over_without_the_text_of_a_record() {
-    let (w, _) = Workshop::read().await;
+    let (w, _) = Workshop::open(State::Read).await;
     let mut used = fixture("usage.json");
     used["unreadable"] = json!(3);
     used["first_error"] = json!("line 7: what somebody wrote");
     let kept = serde_json::from_value(used.clone()).unwrap();
     w.app.set_usage(kept, NOW).unwrap();
-    let (status, body) = w.call("GET", "/v1/usage").await;
+    let (status, _, body) = w.call_as(HANDLE, "GET", "/v1/usage").await;
     assert_eq!(status, 200);
     let got: usage::Answer = serde_json::from_slice(&body).unwrap();
     used["first_error"] = Value::Null;
-    let want: usage::Answer = serde_json::from_value(used).unwrap();
+    let want: usage::Answer = serde_json::from_value(of_factories(used)).unwrap();
     assert_eq!(got, want);
 }
 
@@ -552,10 +615,10 @@ async fn how_old_a_read_is_and_what_failed_since_go_over() {
         let (w, _) = Workshop::at(state).await;
         let inside = Inside::new(&w.socket);
         let got = inside.usage(&Call::none()).await.unwrap();
-        let got = (got.last.map(|_| ()), got.age, got.failed);
+        let got = (got.0.last.map(|_| ()), got.0.age, got.0.failed);
         assert_eq!(got, used, "{state:?}: the token use");
         let got = inside.activity(&Call::none()).await.unwrap();
-        let got = (got.last.map(|_| ()), got.age, got.failed);
+        let got = (got.0.last.map(|_| ()), got.0.age, got.0.failed);
         assert_eq!(got, acted, "{state:?}: the activity");
         // A read there is none of is refused by one type, tried or not.
         for (path, (last, _, failed)) in [("/v1/usage", used), ("/v1/activity", acted)] {
@@ -573,6 +636,32 @@ async fn how_old_a_read_is_and_what_failed_since_go_over() {
             let problem: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(problem["type"], "urn:tehas:industry:not-read-yet", "{path}");
         }
+    }
+}
+
+/// Before the first read each call that has one says so by one kind, and
+/// nothing of an age or of a failure.
+#[tokio::test]
+async fn a_read_that_was_not_made_yet_has_one_kind() {
+    let w = Workshop::bare(own_uid()).await;
+    for (path, title) in [
+        ("/v1/hello", "The sign-in has not been read yet."),
+        ("/v1/status", "The status has not been read yet."),
+        ("/v1/usage", "There is no good read of the token use yet."),
+        (
+            "/v1/activity",
+            "There is no good read of millwright's activity yet.",
+        ),
+        ("/v1/line", "The status has not been read yet."),
+    ] {
+        let (status, headers, body) = w.call_with_headers("GET", path).await;
+        let said: Value = serde_json::from_slice(&body).unwrap();
+        let want = json!({
+            "type": "urn:tehas:industry:not-read-yet", "title": title, "status": 503,
+        });
+        assert_eq!((status, said), (503, want), "{path}");
+        assert!(!headers.contains_key("age"), "{path}");
+        assert!(!headers.contains_key(READ_FAILED), "{path}");
     }
 }
 
@@ -596,9 +685,9 @@ async fn the_last_failure_is_the_one_that_is_said() {
     let last = Some(reading::Failure { kind, at: Some(at) });
     let inside = Inside::new(&w.socket);
     let used = inside.usage(&Call::none()).await.unwrap();
-    assert_eq!(used.failed, last, "the token use");
+    assert_eq!(used.0.failed, last, "the token use");
     let acted = inside.activity(&Call::none()).await.unwrap();
-    assert_eq!(acted.failed, last, "the activity");
+    assert_eq!(acted.0.failed, last, "the activity");
 }
 
 /// A clock that went back since a read makes it no younger than now.
@@ -638,7 +727,7 @@ async fn a_good_read_ends_the_word_of_a_failed_one() {
 /// one too old to draw does not.
 #[tokio::test]
 async fn the_token_use_carries_the_last_line_of_seconds() {
-    let (w, _) = Workshop::at(State::Seconds).await;
+    let (w, _) = Workshop::open(State::Seconds).await;
     let line = |v: &Value| v.get("live_line").cloned();
     let sent: Value = w.model("/v1/usage").await;
     assert_eq!(line(&sent), Some(live_line(true)));
@@ -701,8 +790,7 @@ async fn no_text_of_an_error_reaches_either_page() {
         for said in [of_gate, of_memory.to_string()] {
             assert!(said.contains(WORD), "{said}: it shows nothing");
         }
-        let (w, cookie) = Workshop::at(State::UsageUnread).await;
-        w.reads_all();
+        let (w, cookie) = Workshop::open(State::UsageUnread).await;
         let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
         let activity = keep_activity(Arc::clone(&w.app), memory.clone());
         let passes = [tokio::spawn(usage), tokio::spawn(activity)];
@@ -810,7 +898,7 @@ async fn what_is_not_read_or_not_there_is_a_problem() {
         ("GET", "/v1/activity", 503),
         ("GET", "/v1/achievements", 404),
         ("GET", "/", 404),
-        ("POST", "/v1/status", 404),
+        ("POST", "/v1/status", 405),
     ] {
         let (status, body) = w.call(method, path).await;
         assert_eq!(status, want, "{method} {path}");
@@ -836,11 +924,11 @@ impl Exchange for Provider {
 
     async fn person(&self, _: &str, code: &Secret) -> Result<interface_auth::Person, String> {
         match code.expose() {
-            "good" => Ok(interface_auth::Person::new(
-                PERSON.into(),
-                Secret::new("made-up"),
-                None,
-            )),
+            "good" => {
+                let handle = Secret::new("made-up");
+                let person = interface_auth::Person::new(PERSON.into(), handle, None);
+                Ok(person.with_account(Some(ACCOUNT.to_owned())))
+            }
             _ => Err("no such code".to_owned()),
         }
     }
@@ -883,7 +971,8 @@ impl Program {
             let stopped = async move {
                 let _ = stopped.await;
             };
-            interface_program::run_with(&socket, stopped, mount).await
+            let listener = interface_program::Listener::BindsItself;
+            interface_program::run_with(&socket, &listener, stopped, mount).await
         });
         for _ in 0..200 {
             if TcpStream::connect(w.listen).await.is_ok() {
@@ -921,7 +1010,7 @@ impl Program {
 }
 
 /// The one cookie `headers` set and do not clear, as a browser sends it back.
-fn cookie_of(headers: &HeaderMap) -> String {
+pub(crate) fn cookie_of(headers: &HeaderMap) -> String {
     headers
         .get_all("set-cookie")
         .iter()
@@ -935,8 +1024,7 @@ fn cookie_of(headers: &HeaderMap) -> String {
 #[derive(Debug)]
 struct Side {
     html: String,
-    /// Every header but the date, the length and the tag of the bytes, which
-    /// only has to be there.
+    /// Every header but the date and the length.
     headers: BTreeMap<String, String>,
     /// The status of a factory's own site, asked for the host bridge.
     factory_site: u16,
@@ -947,10 +1035,12 @@ async fn side(addr: SocketAddr, cookie: &str) -> Side {
     let (status, headers, body) = raw(addr, "GET", LANDING, "/", &with, None).await;
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert_eq!(status, 200, "{html}");
-    assert!(headers.contains_key("etag"));
+    // A person's page is kept by nobody, so it has no tag to be asked by.
+    assert_eq!(headers["cache-control"], "private, no-store");
+    assert_eq!(headers.get("etag"), None);
     let headers = headers
         .iter()
-        .filter(|(k, _)| !["date", "content-length", "etag"].contains(&k.as_str()))
+        .filter(|(k, _)| !["date", "content-length"].contains(&k.as_str()))
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
         .collect();
     let (factory_site, _, _) = raw(addr, "GET", FACTORY_SITE, "/host/bridge.json", &[], None).await;
@@ -974,22 +1064,22 @@ pub(crate) fn cut_run(html: &mut String) -> bool {
     marked(html).map(|at| html.drain(at)).is_some()
 }
 
-/// The menu's entries of [`FACTORY`], each a line of the page.
-pub(crate) fn menu_links() -> [String; 2] {
-    let link = |at: &str, says: &str| {
-        format!("    <a class=\"shell-nav-btn\" href=\"/factory/{FACTORY}{at}\">{says}</a>\n")
+/// Takes the mark of the rights that the program's page is drawn by off its bar,
+/// and says whether there was one: of a person whose rights are all known.
+pub(crate) fn cut_seen(html: &mut String) -> bool {
+    let marked = |html: &str| {
+        let bar = html.find("<header class=\"shell-bar\"")?;
+        let tag = &html[bar..bar + html[bar..].find('>')?];
+        let start = " data-seen=\"";
+        let from = tag.find(start)?;
+        let value = &tag[from + start.len()..];
+        let value = &value[..value.find('"')?];
+        let hex = value.strip_prefix("whole ")?;
+        let is = hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        let from = bar + from;
+        is.then(|| from..from + start.len() + value.len() + 1)
     };
-    [link("", FACTORY), link("/releases", "Releases")]
-}
-
-impl Side {
-    /// Takes the first piece of the page from `start` to the `end` after it
-    /// out, and gives it back.
-    fn cut(&mut self, [start, end]: [&str; 2]) -> Option<String> {
-        let from = self.html.find(start)?;
-        let len = self.html[from..].find(end)? + end.len();
-        Some(self.html.drain(from..from + len).collect())
-    }
+    marked(html).map(|at| html.drain(at)).is_some()
 }
 
 /// One way the two sides differ, and why.
@@ -1019,16 +1109,12 @@ const KNOWN: &[Known] = &[
         undo: |ours, theirs| !cut_run(&mut ours.html) && cut_run(&mut theirs.html),
     },
     Known {
-        name: "Obeya's links",
-        why: "the workshop links Obeya's page beside each factory it is on \
-              for; the socket does not say which annex has a page for people, \
-              nor where it is, so the program has no link to give",
-        mends: "tehas-app/tehas-industry#3311",
+        name: "the mark of the rights",
+        why: "the program's page asks by it whether something changed that \
+              it was drawn by; the workshop's own pages do not ask",
+        mends: "tehas-app/tehas-interface#115",
         states: State::ALL,
-        undo: |ours, theirs| {
-            let link = ["<a href=\"http://obeya.tehas/f/acme-web/\"", "</a>"];
-            ours.cut(link).is_some() && theirs.cut(link).is_none()
-        },
+        undo: |ours, theirs| !cut_seen(&mut ours.html) && cut_seen(&mut theirs.html),
     },
 ];
 
@@ -1040,10 +1126,10 @@ async fn the_landing_page_is_the_same_from_both_but_for_the_list() {
 }
 
 async fn the_same_but_for_the_list(state: State) {
-    let (w, cookie) = Workshop::at(state).await;
-    w.reads_all();
-    let program = Program::start(&w).await;
-    let mut ours = side(w.addr, &cookie).await;
+    // Its repository says who may read it, for the menu.
+    let Rig { w, cookie, .. } = &rig_of(Workshop::at(state).await, false).await;
+    let program = Program::start(w).await;
+    let mut ours = side(w.addr, cookie).await;
     let mut theirs = side(program.addr, &program.sign_in().await).await;
     program.stop().await;
     for k in KNOWN.iter().filter(|k| k.states.contains(&state)) {

@@ -47,13 +47,13 @@ async fn reads<const N: usize>(r: &Rig, f: &str, who: [&str; N]) -> [Reads; N] {
 /// the code host lets them; and a handle comes before the factory.
 #[tokio::test]
 async fn who_may_read_a_repository_is_one_word() {
-    use Reads::{No, SignedOut, Unsure, Yes};
+    use Reads::{No, NoFactory, SignedOut, Yes};
     let r = rig(true).await;
     let who = ["", READER, "no-such"];
     assert_eq!(reads(&r, FACTORY, who).await, [Yes, Yes, SignedOut]);
-    for f in [OFF, "no-such"] {
-        assert_eq!(reads(&r, f, who).await, [No, Unsure, SignedOut], "{f}");
-    }
+    // A factory with no known repository has a list of its own, here none.
+    assert_eq!(reads(&r, OFF, who).await, [No, No, SignedOut]);
+    assert_eq!(reads(&r, "no-such", who).await, [No, NoFactory, SignedOut]);
 
     let r = rig(false).await;
     assert_eq!(reads(&r, FACTORY, who).await, [No, Yes, SignedOut]);
@@ -75,7 +75,8 @@ async fn nobody_hears_the_same_of_all_that_is_not_public() {
 }
 
 /// What the code host does not say of a person is never a no and never a yes,
-/// and not kept. Nobody signed in goes by the word read ahead.
+/// and is not asked again at once. Nobody signed in goes by the word read
+/// ahead.
 #[tokio::test]
 async fn what_the_code_host_does_not_say_is_no_no() {
     let quiet = |why| Outcome::Unavailable {
@@ -86,20 +87,40 @@ async fn what_the_code_host_does_not_say_is_no_no() {
         pool: Pool::Calls,
         until: At::new(net::now() + 600),
     };
-    let r = rig(true).await;
     for o in [
         quiet(Passing::Timeout),
         quiet(Passing::Unreachable),
         spent,
         Outcome::Forbidden,
     ] {
+        let r = rig(true).await;
         r.persons.facts_fail(Some(o.clone()));
         let said = reads(&r, FACTORY, [READER, ""]).await;
         assert_eq!(said, [Reads::Unsure, Reads::Yes], "{o:?}");
+        let asked = r.persons.facts_asked();
+        r.persons.facts_fail(None);
+        let said = reads(&r, FACTORY, [READER, ""]).await;
+        assert_eq!(said, [Reads::Unsure, Reads::Yes], "{o:?}");
+        assert_eq!(r.persons.facts_asked(), asked, "{o:?}");
     }
-    r.persons.facts_fail(None);
-    let who = [READER, ""];
-    assert_eq!(reads(&r, FACTORY, who).await, [Reads::Yes; 2]);
+}
+
+/// A person is told `none` of a name that is no factory, in a word of its own.
+#[tokio::test]
+async fn a_person_is_told_which_name_is_no_factory() {
+    let r = rig(false).await;
+    for (f, handle, said) in [
+        ("no-such", READER, "none"),
+        ("no-such", STRANGER, "none"),
+        ("no-such", "", "no"),
+        (OFF, READER, "no"),
+        (OFF, "", "no"),
+    ] {
+        let path = format!("/v1/people/reads/{f}");
+        let want = format!(r#"{{"reads":"{said}"}}"#).into_bytes();
+        let (status, _, body) = r.w.call_as(handle, "GET", &path).await;
+        assert_eq!((status, body.to_vec()), (200, want), "{f} {handle}");
+    }
 }
 
 /// Who asks waits eight seconds for the code host. Those who ask the same share
@@ -125,8 +146,13 @@ async fn a_slow_code_host_is_asked_once() {
     settle().await;
     assert!(both.iter().all(|asked| !asked.is_finished()));
     tokio::time::advance(Duration::from_millis(200)).await;
-    settle().await;
-    assert!(both.iter().all(|asked| asked.is_finished()));
+    // The clock stands at 8.1 seconds until each has heard.
+    let began = std::time::Instant::now();
+    while !both.iter().all(|asked| asked.is_finished()) {
+        let waited = began.elapsed();
+        assert!(waited < Duration::from_secs(10), "no word after 8 seconds");
+        tokio::task::yield_now().await;
+    }
     for asked in both {
         assert_eq!(asked.await.unwrap(), Reads::Unsure);
     }
@@ -522,6 +548,7 @@ async fn a_person_signs_in_and_out() {
 
     let who = r.exchange("good").await.unwrap();
     assert_eq!((who.login.as_str(), who.ends_at), ("person-3", Some(FAR)));
+    assert_eq!(who.account.as_deref(), Some("9"));
     assert_eq!(*row.asked.lock().unwrap(), [("good".to_owned(), back)]);
     let people = r.w.app.people();
     let person = people.person(who.handle.expose(), Moment::now()).unwrap();

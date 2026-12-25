@@ -738,6 +738,7 @@ gateway-status 404
 gateway-status 413
 gateway-status 502
 gateway-status 503
+header x-industry-account
 header x-industry-annex
 header x-industry-annex-key
 header x-industry-apis

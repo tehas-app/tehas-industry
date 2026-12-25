@@ -918,6 +918,15 @@ fn a_comment_key_pending_ages_out_past_the_pending_window() {
             .unwrap(),
         CommentKey::Pending
     );
+    // Looking at the key says the same of its age, and takes nothing.
+    for (at, seen) in [
+        (t + PENDING_STALE - 1, CommentKey::Pending),
+        (t + PENDING_STALE, CommentKey::Claimed),
+        (t + PENDING_STALE, CommentKey::Claimed),
+    ] {
+        let peek = store.claim("alpha", 7, "ann", "chat-9", at, true);
+        assert_eq!(peek.unwrap(), seen, "{at}");
+    }
     assert_eq!(
         store
             .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE, false)

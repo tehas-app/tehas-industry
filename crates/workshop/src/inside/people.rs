@@ -136,6 +136,7 @@ async fn exchange(s: &Inside, req: Request) -> Result<Response, Box<Response>> {
     };
     let now = Moment::now();
     let (login, ends) = (person.login.clone(), person.ends());
+    let account = Some(person.account().to_owned()).filter(|a| !a.is_empty());
     let handle = people.open(person, now).map_err(|why| match why {
         NoHandle::Full => full(),
         NoHandle::Ending | NoHandle::NoWord => {
@@ -146,12 +147,13 @@ async fn exchange(s: &Inside, req: Request) -> Result<Response, Box<Response>> {
     // The first page asks this of every factory at once.
     if let Some(person) = people.person(handle.expose(), now) {
         let app = Arc::clone(&s.app);
-        tokio::spawn(async move { app.readable(Some(person)).await });
+        tokio::spawn(async move { app.readable(Some(&person)).await });
     }
     Ok(answer(&Exchanged {
         login,
         handle: Secret::new(handle.expose()),
         ends_at: Some(ends),
+        account,
     }))
 }
 
@@ -165,7 +167,8 @@ pub(super) async fn h_sign_out(State(s): State<Arc<Inside>>, headers: HeaderMap)
 }
 
 /// Endpoint 27: whether the person of the call, or anybody for a call with
-/// none, may read `f`'s repository. A handle that names nobody is refused
+/// none, may read `f`'s repository. A person hears `none` of a name that is
+/// no factory; nobody hears `no` of it, as of a private one. A handle that names nobody is refused
 /// before the factory is looked at.
 pub(super) async fn h_reads(
     State(s): State<Arc<Inside>>,
@@ -179,7 +182,9 @@ pub(super) async fn h_reads(
     let reads = match s.app.reads(person.as_ref(), &f, None).await {
         Reads::Yes => ReadsWord::Yes,
         Reads::No => ReadsWord::No,
-        Reads::Unsure => ReadsWord::Unsure,
+        Reads::Unsure | Reads::Shut => ReadsWord::Unsure,
+        // The pinned model has no word for it yet.
+        Reads::NoFactory => return answer(&serde_json::json!({"reads": "none"})),
         Reads::SignedOut => return signed_out(),
     };
     answer(&ReadsAnswer { reads })

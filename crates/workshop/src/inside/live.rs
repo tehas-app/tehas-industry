@@ -1,24 +1,70 @@
-//! The gate's live lines, a stream for the whole industry or one factory.
-//! The socket lets in the program alone, which shows it to whoever may see
-//! it, like the token use beside it.
+//! The gate's live lines, a stream for the whole industry or one factory, for
+//! the person of the call.
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 
-use super::{Inside, refuse};
-use crate::web::lock;
+use super::board::marked;
+use super::{Inside, refuse, signed_out};
+use crate::web::{Reads, UNSURE};
 
 /// One event for each line, the last one first. They have no id: each line
 /// is the whole of the last seconds, so there is nothing to catch up on.
-pub(super) async fn h_live(State(s): State<Arc<Inside>>, RawQuery(query): RawQuery) -> Response {
+/// Without a factory each has the rows the person may see that second, and
+/// what they may read goes before the first and when it changes. The stream
+/// ends with the sign-in, and one of a factory with the right to read it.
+pub(super) async fn h_live(
+    State(s): State<Arc<Inside>>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let person = match s.asker(&headers) {
+        Ok(person) => person,
+        Err(refused) => return *refused,
+    };
+    // The person of the call as they are now; None once their sign-in is over.
+    let again = {
+        let s = Arc::clone(&s);
+        let somebody = person.is_some();
+        move || {
+            let person = s.asker(&headers).ok()?;
+            (person.is_some() == somebody).then_some(person)
+        }
+    };
     let factory = query.as_deref().and_then(|q| site::param(q, "factory"));
-    if let Some(f) = factory
-        && !lock(&s.app.board().known).factories.contains(f)
-    {
-        return refuse(StatusCode::NOT_FOUND, "There is no such factory.");
+    let Some(f) = factory.map(str::to_owned) else {
+        let first = match s.seen(person.as_ref()).await {
+            Ok(seen) => seen,
+            Err(refused) => return *refused,
+        };
+        let stream = Arc::clone(&s.app).live_seen(move |app| {
+            let person = again()?;
+            Some(app.seen_now(person.as_ref()))
+        });
+        return marked(stream, &first);
+    };
+    let not = |p| s.app.not_a_labeller(p, &f);
+    if let Some(refused) = person.as_ref().and_then(not) {
+        return refused;
     }
-    Arc::clone(&s.app).live_lines(factory.map(str::to_owned))
+    match s.app.reads(person.as_ref(), &f, None).await {
+        Reads::Yes => {}
+        Reads::SignedOut => return signed_out(),
+        Reads::Unsure | Reads::Shut => {
+            let title = "Industry could not find out who may read this factory. Try again.";
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            return site::problem(status, UNSURE, title).map(Body::new);
+        }
+        Reads::No | Reads::NoFactory => {
+            return refuse(StatusCode::NOT_FOUND, "There is no such factory.");
+        }
+    }
+    let name = f.clone();
+    Arc::clone(&s.app).live_lines(f, move |app| {
+        again().is_some_and(|person| app.readable_now(person.as_ref()).has(&name))
+    })
 }

@@ -13,15 +13,15 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use interface_model::reading;
-use interface_model::status::View;
+pub use interface_model::status::View;
 use interface_model::usage::{LiveLine, Usage};
 use interface_model::{Endpoint, Known, LineRows, activity as acts};
 
 use workshop_sync::{ActivityKept, FailureKind};
 
 pub use interface_model::reading::NOT_READ_YET;
-pub use interface_model::usage::Sent as UsageSent;
-pub use interface_model::{ObeyaLinks, TicketLinks, hello};
+pub use interface_model::usage::{self as spent, Sent as UsageSent};
+pub use interface_model::{AnnexPage, TicketLinks, hello};
 pub use interface_pages::{ASSETS_DIR, activity_panel, assets, pages, ticket_parts, usage};
 
 /// Names the release the pages belong to, which their foot writes: the

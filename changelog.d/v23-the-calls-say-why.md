@@ -1,0 +1,3 @@
+### Changes
+
+- The workshop tells the Interface's program over its own socket why a call has no answer. Where it cannot be found out who may read a factory, the answer is 503 of the kind `unsure`. A 403 says that the person may not, and never that the code host gave no answer; for a factory without a chat it also comes when the list of the people it answers could not be read. A read that was not made yet is of the kind `not-read-yet` on every call that has one. A path that is no call is of the kind `no-such-call`, and a method that a call does not have is a 405 that names the ones it has. A press whose check ran out of time before the press began is a 503: nothing was done (tehas-app/tehas-interface#115).

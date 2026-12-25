@@ -46,8 +46,8 @@ pub(crate) const MEMO_KEY: [(&str, &str); 2] = [
     ("x-industry-annex", "memo"),
     ("x-industry-annex-key", "memo-key-made-up"),
 ];
-/// What the socket says of a call it does not have.
-pub(crate) const NO_CALL: &str = "There is no such call.";
+/// What the socket says of a public address it does not pass on.
+const NO_CALL: &str = "There is no such call.";
 
 /// The public routes that are not passed on, by the public list's line, and
 /// why. A new public route is on neither list: it fails
@@ -63,6 +63,16 @@ const KEPT: [(&str, &str); 5] = [
     ("GET /v/<part>/<view>", "a person's page"),
     ("POST /relay/<annex>/<path>", "a person's session"),
 ];
+
+/// What the program says of a call that a program makes with a key: its address
+/// is for people alone.
+const NOT_FOR_PROGRAMS: &str = "interface.tehas/problems/not-for-programs";
+
+/// Whether the route of `path` is one that a program calls with a key: the
+/// workshop has it, and the Interface's program does not pass it on.
+fn of_programs(path: &str) -> bool {
+    path.starts_with("/annex/") || (path.starts_with("/api/") && path.contains("/messages"))
+}
 
 /// A workshop whose public routes all have what they ask for, and the
 /// session cookie of [`PERSON`].
@@ -173,7 +183,10 @@ impl Said {
 
     fn is_no_call(&self) -> bool {
         let v: Value = serde_json::from_slice(&self.body).unwrap_or_default();
-        self.status == 404 && v["title"] == NO_CALL && self.headers.len() == 1
+        let said = (&v["type"], &v["title"]);
+        self.status == 404
+            && said == (&json!("urn:tehas:industry:not-found"), &json!(NO_CALL))
+            && self.headers.len() == 1
     }
 }
 
@@ -303,11 +316,18 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
         let head = format!("{method} /v1/public{path} HTTP/1.1\r\n");
         let bytes = sent.lock().unwrap().clone();
         let went = String::from_utf8_lossy(&bytes).contains(&head);
-        assert_eq!(went, !kept, "{line}: what the program sends");
+        let programs = of_programs(path);
+        assert_eq!(went, !kept && !programs, "{line}: what the program sends");
         if !kept {
             let direct = at(w.addr, ask, &[], "").await;
             assert_eq!(got, direct, "{line}");
-            assert_eq!(through, direct, "{line}: through the program");
+            if programs {
+                assert_eq!(through.status, 404, "{line}: {through:?}");
+                let said = String::from_utf8_lossy(&through.body);
+                assert!(said.contains(NOT_FOR_PROGRAMS), "{line}: {said}");
+            } else {
+                assert_eq!(through, direct, "{line}: through the program");
+            }
             let direct = at(w.addr, ask, &KEY, "").await;
             assert_eq!(passed(&w, ask, &KEY, "").await, direct, "{line}: a key");
         }
@@ -500,7 +520,9 @@ async fn a_path_that_is_not_plain_is_refused() {
         let ask = ("GET", host, path);
         let got = passed(&w, ask, &with, "").await;
         assert_eq!(got.status, 400, "{path}: {got:?}");
-        assert_eq!(got, at(w.addr, ask, &with, "").await, "{path}");
+        // At the people's address the cookie would sign somebody in, whose
+        // answers are marked as theirs.
+        assert_eq!(got, at(w.addr, ask, &KEY, "").await, "{path}");
     }
 }
 
@@ -651,8 +673,13 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
     assert_eq!(own("/v1/factories", &two).await.0, 401);
     let annexes = own("/v1/annexes", &[]).await;
     assert_eq!(annexes.0, 200);
-    assert_eq!(own("/v1/annexes", &handle).await, annexes);
-    assert_eq!(own("/v1/annexes", &two).await, annexes);
+    // A call of the program's own names the person, and tells them the factory
+    // they may read.
+    let theirs = own("/v1/annexes", &handle).await;
+    assert_eq!(theirs.0, 200);
+    let told = |got: &Bytes| String::from_utf8_lossy(got).contains(FACTORY);
+    assert_eq!([told(&annexes.1), told(&theirs.1)], [false, true]);
+    assert_eq!(own("/v1/annexes", &two).await.0, 401);
 
     let bearer = format!("Bearer {SENDER_KEY}");
     let sender = ("authorization", bearer.as_str());
@@ -700,25 +727,22 @@ async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
     let socket = std::mem::replace(&mut w.socket, tap);
     let program = Program::start(&w).await;
     w.socket = socket;
-    let bearer = format!("Bearer {SENDER_KEY}");
     let with = [
-        ("authorization", bearer.as_str()),
         ("x-industry-press", "made-up-id"),
+        ("x-of-the-call", "stays"),
     ];
-    let post = ("POST", CHAT, "/api/acme-web/messages");
-    let text = r#"{"text":"hold #9"}"#;
+    let ask = ("GET", FACTORY_SITE, "/host/bridge.json");
     sent.lock().unwrap().clear();
-    let got = at(program.addr, post, &with, text).await;
-    assert_eq!(got.status, 202, "{got:?}");
+    let got = at(program.addr, ask, &with, "").await;
+    assert_eq!(got.status, 200, "{got:?}");
     let bytes = sent.lock().unwrap().clone();
     let went = String::from_utf8_lossy(&bytes).to_lowercase();
-    assert!(went.contains("post /v1/public/api/acme-web/messages "));
-    assert!(went.contains("authorization: "), "{went}");
+    assert!(went.contains("get /v1/public/host/bridge.json "), "{went}");
+    assert!(went.contains("x-of-the-call: "), "{went}");
     assert!(!went.contains("x-industry-press"), "{went}");
     assert!(!went.contains("made-up-id"), "{went}");
     program.stop().await;
-    let ask = ("GET", FACTORY_SITE, "/host/bridge.json");
-    let named = passed(&w, ask, &with[1..], "").await;
+    let named = passed(&w, ask, &with[..1], "").await;
     assert_eq!(named, passed(&w, ask, &[], "").await);
 }
 
@@ -814,26 +838,19 @@ async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
     }
 }
 
-/// A whole visit of an annex, through the program: the code of its frame is
-/// traded by its key, its calls carry its session, and its stream comes
+/// A whole visit of an annex, over the program's socket: the code of its frame
+/// is traded by its key, its calls carry its session, and its stream comes
 /// event by event while it stays open.
 #[tokio::test]
-async fn an_annex_s_stream_comes_event_by_event_through_the_program() {
+async fn an_annex_s_stream_comes_event_by_event_over_the_socket() {
     let (w, cookie) = workshop().await;
-    let program = Program::start(&w).await;
-    let session = frame_session(&w, &cookie, program.addr).await;
+    let session = frame_session(&w, &cookie, w.addr).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
-    let who = at(
-        program.addr,
-        ("GET", LANDING, "/annex/obeya/who"),
-        &with,
-        "",
-    )
-    .await;
+    let who = passed(&w, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
     assert_eq!(&who.body[..], br#"{"login":"person-1"}"#);
 
-    let events = format!("/annex/obeya/f/{FACTORY}/events");
-    let stream = TcpStream::connect(program.addr).await.unwrap();
+    let events = format!("/v1/public/annex/obeya/f/{FACTORY}/events");
+    let stream = UnixStream::connect(&w.socket).await.unwrap();
     let nothing = Full::new(Bytes::new());
     let got = send(stream, ("GET", LANDING, &events), &with, nothing);
     let got = tokio::time::timeout(Duration::from_secs(20), got).await;
@@ -851,8 +868,6 @@ async fn an_annex_s_stream_comes_event_by_event_through_the_program() {
     );
     // Hints of what else changed come on the same stream.
     while !piece(&mut body).await.starts_with("event: refill\n") {}
-    drop(body);
-    program.stop().await;
 }
 
 /// The next piece of an open answer.

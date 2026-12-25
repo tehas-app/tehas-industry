@@ -109,7 +109,7 @@ impl Inside {
     }
 
     async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {
-        match self.app.press_gate(person, f).await {
+        match self.app.program_gate(person, f).await {
             // The code host takes their token no more, and the sign-in that
             // held it has ended.
             Some(r) if r.status() == StatusCode::UNAUTHORIZED => Err(Box::new(signed_out())),

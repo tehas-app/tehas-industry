@@ -1,62 +1,46 @@
 // Copyright 2026 Jani Tarvainen
 // SPDX-License-Identifier: Apache-2.0
 
-// The boot glue for the built pages, for kit/driver-built.js. The server's
-// own HTML arrives in jsdom with its scripts not run; this module boots
-// the workshop's served scripts against it, as the page's own script tags
-// would in a browser: the chat's islands on #app[data-start], the ticket
-// on #ticket[data-factory], the milestones' loader on main.milestones, the
-// landing's panels on #usage. The scripts are the very files the build
-// serves, never copies: they are the Interface's (tehas-app/tehas-interface),
-// and the fixture says where the crate it was built with keeps them on disk.
+// The boot glue for the built pages, for kit/driver-built.js. The workshop's
+// own HTML arrives in jsdom with its scripts not run; this module runs the
+// scripts that the page's own tags name, as a browser would. They are the ones
+// it serves, each asked for at the address the page or another script
+// gives (served-modules.js), never the files they were made from.
 //
 // The pages have no client-side router: a link is a link. So this glue
 // gives the window what a browser gives it: a click on an anchor fetches
 // that address and replaces the document, the way a page load would, and
-// re-boots the islands on it; the back and forward buttons re-render the
-// address in the history when it is another document's, and leave an
-// address the page itself wrote (the chat's tabs) to the page. What the islands fetch goes through the
-// driver's fetch, so the waits count the calls; a cross-site link
-// (a factory's own origin in a queue row) is taken by its path, which is
-// where the fixture serves it.
+// runs the scripts of it; the back and forward buttons draw the address in
+// the history again when it is another document's, and leave an address the
+// page itself wrote (the chat's tabs) to the page. What the scripts fetch goes
+// through the driver's fetch, so the waits count the calls; a link to another
+// site is taken by its path, which is where the fixture serves it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { realpathSync } from "node:fs";
 import { register } from "node:module";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 
-// Where the pages' scripts are, as a file URL that ends in "/": asked of the
-// fixture once in a run, and kept on the process's global object for the
-// reason the boot count below is. The Interface's repository lies outside
-// this one, so the kit's hook (kit/fresh.js) does not mark what its modules
-// import; fresh-pages.js does, for that repository's root. Node names a
-// module by its real path, so the root is the real one too.
-const SCRIPTS = Symbol.for("tehas-industry.oracle.scripts");
-const scripts = (ask, origin) => (globalThis[SCRIPTS] ||= (async () => {
-  const r = await ask(origin + "/__oracle/scripts");
-  if (!r.ok) throw new Error("the fixture does not say where the pages' scripts are: " + r.status);
-  const { dir } = await r.json();
-  const href = pathToFileURL(realpathSync(dir) + path.sep).href;
-  register("./fresh-pages.js", import.meta.url, { data: { root: new URL("../../../", href).href } });
-  return href;
-})());
-
-// The boot epochs count across the whole run, never per page. The module
-// registry lives as long as the run, while this module is itself loaded
-// afresh for every page (kit/page.js), so a counter kept here would restart
-// with each page and hand a later page the first page's already-run island,
-// which draws nothing a second time. The count is kept on the process's
-// global object instead, and every page and every re-render takes its own.
+// This module is itself loaded afresh for every page (kit/page.js), so what
+// lasts for the whole run is kept once, on the process's global object: the
+// count of the page loads, the document that a piece of code belongs to, and
+// Node's own clocks.
 //
-// An island is imported under the kit's page mark (kit/fresh.js), with the
-// boot's number as its value: the mark passes on to every module of the
-// repository the island imports, so its elements, its stores and the
-// islands it defines are made again on the window that is there, as a page
-// load makes them.
-const EPOCH = Symbol.for("tehas-industry.oracle.boot-epoch");
-const nextBoot = () => (globalThis[EPOCH] = (globalThis[EPOCH] || 0) + 1);
-const freshly = (dir, name, bootNo) => dir + name + "?oracle-page=boot-" + bootNo;
+// A script is imported with the kit's page mark (kit/fresh.js), with the
+// count as its value: the mark passes on to every module the script imports, so
+// its elements, its stores and the islands it defines are made again on the
+// window that is there, as a page load makes them.
+const RUN = Symbol.for("tehas-industry.oracle.run");
+if (!globalThis[RUN]) {
+  register("./served-modules.js", import.meta.url);
+  const { setInterval, setTimeout } = globalThis;
+  globalThis[RUN] = { loads: 0, whose: new AsyncLocalStorage(), setInterval, setTimeout };
+}
+const run = globalThis[RUN];
+
+// One document, from its load to when it is left. A browser ends all of its
+// calls, its streams among them, and its clocks with it.
+const load = () => ({ no: ++run.loads, left: new AbortController(), clocks: new Set() });
+/** A promise of what a document that is left never hears. */
+const never = () => new Promise(() => {});
 
 /**
  * Start the islands of the served document, and keep the page moving:
@@ -68,14 +52,16 @@ export function start(o) {
   const w = o.window;
   const doc = o.document;
   const baseFetch = o.fetch;
-  const ctrl = new AbortController();
-  const timers = new Set();
+  let page = load();
 
   // The fetch the islands use: the driver's, which resolves paths against
-  // the fixture and counts the calls, plus this page's abort on close. A
+  // the fixture and counts the calls, ended when the document is left. A
   // link out to a factory's own site is fetched by its path: the fixture
   // serves the whole world on one address and names the site itself.
   const fetchPage = (url, init = {}) => {
+    const mine = run.whose.getStore() || page;
+    const left = mine.left.signal;
+    if (left.aborted) return never();
     let at;
     try {
       at = new URL(url, w.location.href);
@@ -84,7 +70,7 @@ export function start(o) {
     }
     if (at.origin !== w.location.origin) at = new URL(at.pathname + (at.search || ""), w.location.origin);
     const i = { ...(init || {}) };
-    if (!i.signal) i.signal = ctrl.signal;
+    i.signal = i.signal ? AbortSignal.any([i.signal, left]) : left;
     // Sign-in is a chain of redirects whose last hops carry the session:
     // the walk goes hop by hop, each one through the fixture, which keeps
     // the cookies it sees as the world's jar (the fixture's book). Each
@@ -113,7 +99,7 @@ export function start(o) {
     return walk(at.href, i).catch((e) => {
       // The page ended: the calls still out simply never come back. The
       // islands then draw nothing further, and nothing throws behind us.
-      if (ctrl.signal.aborted) return new Promise(() => {});
+      if (left.aborted) return never();
       throw e;
     });
   };
@@ -123,42 +109,31 @@ export function start(o) {
   globalThis.location = w.location;
   globalThis.confirm = () => true;
   globalThis.alert = () => {};
-  // The landing and the milestones poll on their own clocks; the page
-  // keeps the handles its islands create, so it can stop them when the
-  // driver closes it or a render loads another page. Only those: the
-  // oracle paces its own waits with setTimeout on this same global, and a
-  // stopPage that cleared one of those timers would end the wait that was
-  // in flight. So a clock is the page's by the async context it is set in:
-  // an island's boot runs in this page's context, and so does what its
-  // boot's own async chain goes on to start (its later clocks, its
-  // fetches' answers), while the oracle's waits run in the scenario's,
-  // even during a boot. A handler an island registered runs in the
-  // context of whoever dispatches its event: a scenario's press or the
-  // driver's popstate. A clock set there, or in what that handler awaits,
-  // is not tracked and is not stopped with the page; it can only run late
-  // against an old window, and never cuts a wait short.
-  const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
-  const island = new AsyncLocalStorage();
-  const track = (set) => (f, ms, ...a) => {
+  // The pages poll on their own clocks, which are the document's: they stop
+  // when it is left, and none is set after. The oracle paces its own waits with
+  // setTimeout on this same global, and to stop one of those would end the wait
+  // in flight. So a clock is a document's by the async context it is set in:
+  // its scripts run in its context, and so does what they go on to start (later
+  // clocks, the answers of calls), while the oracle's waits run in the
+  // scenario's. A handler that a script registered runs in the context of
+  // whoever dispatches its event: a scenario's press or the driver's popstate. A
+  // clock set there is no document's and is not stopped; it can only run late
+  // against an old document, and never cuts a wait short.
+  const clock = (set) => (f, ms, ...a) => {
+    const mine = run.whose.getStore();
+    if (mine?.left.signal.aborted) return undefined;
     const t = set(f, ms, ...a);
-    if (island.getStore() === island) timers.add(t);
+    mine?.clocks.add(t);
     return t;
   };
-  globalThis.setInterval = track(real.setInterval);
-  globalThis.setTimeout = track(real.setTimeout);
-  // The same clocks on the window's side: an island reading them off the
-  // window gets the handles tracked too.
-  w.setInterval = track(w.setInterval.bind(w));
-  w.setTimeout = track(w.setTimeout.bind(w));
+  globalThis.setInterval = clock(run.setInterval);
+  globalThis.setTimeout = clock(run.setTimeout);
+  // The same clocks on the window's side.
+  w.setInterval = clock(w.setInterval.bind(w));
+  w.setTimeout = clock(w.setTimeout.bind(w));
 
-  const has = (sel) => !!doc.querySelector(sel);
-  let loaded = new Set();
-  let bootNo = nextBoot();
-  // A render is a page load: the old page's clocks stop, its loaded marks
-  // clear, and the scripts run again on the new document, past a name the
-  // import cache has never seen.
-  const stopPage = () => {
-    for (const t of timers) {
+  const leave = () => {
+    for (const t of page.clocks) {
       try {
         clearInterval(t);
         clearTimeout(t);
@@ -166,30 +141,19 @@ export function start(o) {
         /* a clock of the other kind */
       }
     }
-    timers.clear();
-    loaded = new Set();
-    bootNo = nextBoot();
-  };
-  const once = async (name) => {
-    if (loaded.has(name)) return;
-    loaded.add(name);
-    const no = bootNo;
-    const dir = await scripts(baseFetch, w.location.origin);
-    await import(freshly(dir, name, no));
+    page.clocks.clear();
+    page.left.abort();
   };
 
-  /** Boot the islands the served document asks for, as its script tags would. */
+  /** Runs the scripts of the document, one after another, as its tags name them,
+   * for as long as it is there. */
   async function boot() {
-    const app = doc.querySelector("#app");
-    if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
-      // chat.js boots itself on this mark, reading `fetch`, storage, the
-      // location and the clocks from the window: hand it those first.
-      w.sessionStorage || (w.sessionStorage = memoryStore());
-      await once("chat.js");
+    const { no, left } = page;
+    if (!w.sessionStorage) w.sessionStorage = memoryStore();
+    for (const tag of doc.querySelectorAll('script[type="module"][src]')) {
+      if (left.signal.aborted) return;
+      await import(new URL(tag.getAttribute("src"), w.location.origin).href + "?oracle-page=boot-" + no);
     }
-    if (has("#ticket[data-factory]")) await once("ticket.js");
-    if (has("main.milestones")) await once("milestones.js");
-    else if (has("#usage")) await once("landing.js");
   }
 
   // A boot that fails is a defect with a name, never a silence. The reason
@@ -197,7 +161,7 @@ export function start(o) {
   // rejection still goes on, unawaited, to the kit, which fails the
   // scenario that started it (kit/run.js, its unhandledRejection).
   const booted = () =>
-    island.run(island, boot).catch((e) => {
+    run.whose.run(page, boot).catch((e) => {
       const why = String((e && (e.stack || e.message)) || e);
       (w.__bootErrors = w.__bootErrors || []).push(why);
       throw e;
@@ -233,7 +197,8 @@ export function start(o) {
       const html = await r.text();
       const fresh = new w.DOMParser().parseFromString(html, "text/html");
       const old = doc.documentElement;
-      stopPage();
+      leave();
+      page = load();
       doc.replaceChild(fresh.documentElement, old);
       documentNo = no;
       // The address that goes into the history is the fixture's own:
@@ -290,8 +255,7 @@ export function start(o) {
   return {
     ready: started,
     stop() {
-      stopPage();
-      ctrl.abort();
+      leave();
     },
   };
 }

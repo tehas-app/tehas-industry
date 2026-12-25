@@ -1,4 +1,4 @@
-//! The chat of a factory: the tabs, its lines, its queue, what waits for a
+//! The chat of a factory: its lines, its queue, what waits for a
 //! person, and the stream that keeps a window in step.
 
 use std::sync::Arc;
@@ -10,16 +10,7 @@ use axum::response::Response;
 use super::who::VIEWER;
 use super::{Inside, said};
 
-/// The tabs of the factories the person may read, each with what waits in
-/// it, and 202 while some of that is still being asked.
-pub(super) async fn h_factories(State(s): State<Arc<Inside>>, headers: HeaderMap) -> Response {
-    said(match s.person(&headers) {
-        Ok(person) => Ok(s.app.factories(&s.app.readable(Some(person)).await)),
-        Err(refused) => Err(refused),
-    })
-}
-
-/// The lines after `?since=`, or from the first.
+/// The lines after `?after=`, or from the first, as at the people's address.
 pub(super) async fn h_lines(
     State(s): State<Arc<Inside>>,
     Path(f): Path<String>,
@@ -28,7 +19,7 @@ pub(super) async fn h_lines(
 ) -> Response {
     let query = query.unwrap_or_default();
     let may = s.may_read(&headers, &f).await;
-    said(may.map(|()| s.app.lines(&f, &query, "since")))
+    said(may.map(|()| s.app.lines(&f, &query, "after")))
 }
 
 pub(super) async fn h_queue(

@@ -1,7 +1,6 @@
 //! What the pages that show every factory say to whom: the landing page,
 //! its usage file and its stream, and the chat's list. Each shows the
-//! factories the person may read. The bar names every factory to whoever is
-//! signed in.
+//! factories the person may read, and so does the bar.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -36,7 +35,7 @@ pub(crate) const SHUT: &str = "acme-shut";
 /// The workshop knows no repository of it; jules is on its list.
 pub(crate) const ALONE: &str = "acme-alone";
 const SAID: &str = "Industry is still finding out which factories you may read. \
-                    Load the page again in a moment to see what is missing.";
+                    What is missing comes by itself.";
 
 /// A press on a ticket that any reader may make.
 const NOTE: &str = r#"{"kind":"log","text":"Noted."}"#;
@@ -328,7 +327,7 @@ impl Rig {
         page
     }
 
-    /// What of it is not the bar, which names every factory.
+    /// What of it is not the bar.
     async fn cards(&self, who: &Person) -> String {
         beside_the_bar(&self.page(who).await)
     }
@@ -531,16 +530,16 @@ impl Rig {
     }
 }
 
-/// The bar names every factory with a chat to whoever is signed in, and
-/// the sentence of the page rests on that.
+/// The bar names the factories with a chat that a person may read.
 #[tokio::test]
-async fn the_bar_names_the_factories_to_whoever_is_signed_in() {
+async fn the_bar_names_the_factories_a_person_may_read() {
     let r = rig().await;
     let page = r.page(&r.stranger).await;
     let bar = page.split_once("</header>").unwrap().0;
-    for f in [OPEN, SHUT] {
-        assert!(
+    for (f, named) in [(OPEN, true), (SHUT, false)] {
+        assert_eq!(
             bar.contains(&format!("href=\"/factory/{f}\">{f}</a>")),
+            named,
             "{bar}"
         );
     }
@@ -586,8 +585,8 @@ async fn the_landing_page_shows_what_a_person_may_read() {
         // The parts and annexes that fail, and the lines that are missing.
         ("3 of 4 failing", "7 of 8 failing"),
         ("0 stale, 1 missing", "0 stale, 3 missing"),
-        // The cycles of the pool are those of the factories the page shows.
-        ("1 of 8 cycles running", "5 of 8 cycles running"),
+        // A total of the pool names nobody.
+        ("5 of 8 cycles running", "5 of 8 cycles running"),
     ];
     for (few, all) in counts {
         if !not.contains(few) {
@@ -621,7 +620,7 @@ async fn a_person_who_may_read_no_factory_is_told_so() {
         page.contains("No factory here that you may read."),
         "{page}"
     );
-    for not in ["id=\"activity\"", SAID, "acme-"] {
+    for not in ["No pools", "id=\"activity\"", SAID, "acme-"] {
         assert!(!page.contains(not), "{not}: {page}");
     }
 }

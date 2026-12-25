@@ -560,14 +560,16 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         xtask::surface::Code::load(root, &[RELAY])?.str_const(RELAY, "METHOD_HEADER")?
     );
     // A page's press names its person to industry alone: the check that
-    // reads the header leaves an annex's calls alone, and the relay does not
-    // send it on (#3129).
-    let page_header = format!("header {}", settings::view::annex::LOGIN_HEADER);
+    // reads the headers leaves an annex's calls alone, and the relay does not
+    // send them on (#3129).
+    let account = xtask::surface::Code::load(root, &[SHELL])?.str_const(SHELL, "ACCOUNT_HEADER")?;
+    let page_headers = [settings::view::annex::LOGIN_HEADER, account.as_str()]
+        .map(|name| format!("header {name}"));
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || (n.starts_with("header ") && **n != own_header && **n != page_header)
+                || (n.starts_with("header ") && **n != own_header && !page_headers.contains(n))
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -1679,17 +1681,22 @@ mod tests {
         );
     }
 
-    /// The header a page's press names its person in is industry's own: it is
-    /// on the surface, and no annex's record has it.
+    /// The headers a page's press names its person in are industry's own: they
+    /// are on the surface, and no annex's record has them.
     #[test]
     fn no_annexs_record_holds_the_header_of_a_pages_press() {
-        let line = format!("header {}", annex::LOGIN_HEADER);
         let surface = xtask::surface::generate(&root())
             .unwrap_or_else(|e| panic!("{e}"))
             .names;
-        assert!(surface.contains(&line), "the surface has no `{line}`");
-        for (api, made) in &real().made {
-            assert!(!made.contains(&line), "the {api} API names `{line}`");
+        let account = xtask::surface::Code::load(&root(), &[SHELL])
+            .and_then(|code| code.str_const(SHELL, "ACCOUNT_HEADER"))
+            .unwrap();
+        for header in [annex::LOGIN_HEADER, account.as_str()] {
+            let line = format!("header {header}");
+            assert!(surface.contains(&line), "the surface has no `{line}`");
+            for (api, made) in &real().made {
+                assert!(!made.contains(&line), "the {api} API names `{line}`");
+            }
         }
     }
 

@@ -7,35 +7,39 @@
 //! What the client asks is read off a socket it calls, not off a list, and
 //! whether a call is answered is asked of the router itself.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Method;
-use interface_inside::{Call, Inside, PersonHandle, PublicRequest};
+use interface_inside::{Ask, CALLS, Call, Inside, PersonHandle, PublicRequest, Relay};
 use interface_model::people::Secret;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::inside::{FACTORY_SITE, Workshop};
-use crate::inside_public::{NO_CALL, send};
+use crate::inside_public::send;
 use crate::support::FACTORY;
 
 /// The Interface's tag that [`every_call`] was written from. When the pin
 /// moves, look which calls its client has gained or lost, and bring
 /// `every_call` and [`NOT_SERVED`] up to it with this.
-const CLIENT: &str = "v2.3.0-alpha.9";
+const CLIENT: &str = "v2.3.0-alpha.11";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
-const NOT_SERVED: &[(&str, &str)] = &[];
+const NOT_SERVED: &[(&str, &str)] = &[("33 relay", "tehas-app/tehas-interface#141")];
 
 /// The lines of the router that the pinned client does not ask yet, each with
 /// the ticket it was made for. The pin that brings the client's functions
 /// takes them off, and puts the functions into [`every_call`].
 const AHEAD: &[(&str, &str, &str)] = &[];
+
+/// What the router says of a path or a method it does not have.
+const NO_CALL: &str = "urn:tehas:industry:no-such-call";
 
 const HANDLE: &str = "handle-made-up";
 const WINDOW: &str = "w0123456789abcdef01234567";
@@ -63,6 +67,14 @@ async fn every_call() -> Vec<Asked> {
     let site = "https://industry.example.org";
     let (word, sum) = (Secret::new("made-up"), Secret::new("s".repeat(43)));
     let json = || Bytes::from_static(b"{}");
+    let relayed = Relay {
+        annex: "obeya",
+        path: "f/notes",
+        query: None,
+        factory: Some(f),
+        framed: None,
+        ask: Ask::Read,
+    };
     let mut all = Vec::new();
     // The answer is a 404 of nothing and does not matter here.
     macro_rules! asks {
@@ -101,6 +113,7 @@ async fn every_call() -> Vec<Asked> {
         "29 people frame" => i.frame_code(site, &sum, c);
         "30 annexes" => i.annexes(c);
         "32 public" => i.public(PublicRequest::new(Method::GET, FACTORY_SITE, "/host/bridge.json"));
+        "33 relay" => i.relay(relayed, c);
     }
     all
 }
@@ -151,7 +164,7 @@ fn heard(name: &'static str, heads: &Mutex<Vec<String>>) -> Asked {
     }
 }
 
-/// Whether the router has the call: any answer but the one it gives for a
+/// Whether the router has the call: any answer but the two it gives for a
 /// call that there is not.
 async fn is_answered(socket: &Path, a: &Asked) -> bool {
     let stream = UnixStream::connect(socket).await.unwrap();
@@ -159,12 +172,12 @@ async fn is_answered(socket: &Path, a: &Asked) -> bool {
     let ask = (a.method.as_str(), a.host.as_str(), a.path.as_str());
     let got = send(stream, ask, &headers, Full::default()).await;
     // A stream has no end to read to.
-    if got.status() != 404 {
+    if ![404, 405].contains(&got.status().as_u16()) {
         return true;
     }
     let body = got.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-    body["title"] != NO_CALL
+    body["type"] != NO_CALL
 }
 
 /// The router's own lines, as method and pattern; `ANY` is every method. A
@@ -192,6 +205,10 @@ pub(crate) fn routes() -> Vec<(String, String)> {
         let mut methods = 0;
         for before in answers.split('(').rev().skip(1) {
             let word = before.rsplit([')', '.', ',']).next().unwrap().trim();
+            // What makes the handler, and no method.
+            if word == "board::of" {
+                continue;
+            }
             assert!(
                 ["get", "post", "put", "patch", "delete", "any"].contains(&word),
                 "{path}: this test knows no `{word}`"
@@ -285,8 +302,66 @@ async fn every_call_of_the_client_is_answered_or_named() {
         let answered = is_answered(&w.socket, &a).await;
         calls.push((a, answered));
     }
+    let number = |name: &str| name.split(' ').next().unwrap().parse::<u8>().unwrap();
+    let asked: Vec<_> = calls.iter().map(|(a, _)| number(a.name)).collect();
+    let mut all: Vec<_> = CALLS.iter().map(|call| call.number).collect();
+    all.dedup();
+    assert_eq!(asked, all, "the numbers of the client's own list");
     let wrong = wrong(&calls, &routes(), NOT_SERVED, AHEAD);
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A path of the router asked with a method it has not is told which it has,
+/// and a path that is none is told so. Neither reads as a thing that is not
+/// there.
+#[tokio::test]
+async fn a_call_that_is_not_there_says_so() {
+    let (w, _) = Workshop::read().await;
+    let ask = async |method: &str, path: &str| {
+        let (status, headers, body) = w.call_with_headers(method, path).await;
+        let allow = headers.get("allow").map(|v| v.to_str().unwrap());
+        let mut allow: Vec<_> = allow.into_iter().flat_map(|a| a.split(',')).collect();
+        allow.sort_unstable();
+        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+        (status, allow.join(" "), body)
+    };
+    let said =
+        |status: u16, title: &str| json!({"type": NO_CALL, "title": title, "status": status});
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (method, path) in routes() {
+        let has = paths.entry(path).or_default();
+        // Who may ask with GET may ask for the head alone.
+        has.extend((method == "GET").then(|| "HEAD".to_owned()));
+        has.push(method);
+    }
+    let mut asked = 0;
+    for (pattern, mut has) in paths {
+        // The public addresses take their methods themselves.
+        if has == ["ANY"] {
+            continue;
+        }
+        has.sort_unstable();
+        let path = pattern.replace("{f}", FACTORY).replace("{n}", "9");
+        for method in ["DELETE", "GET", "OPTIONS", "PATCH", "POST", "PUT"] {
+            if has.iter().any(|m| m == method) {
+                continue;
+            }
+            let want = said(405, "This call has no such method.");
+            assert_eq!(
+                ask(method, &path).await,
+                (405, has.join(" "), want),
+                "{method} {path}"
+            );
+            asked += 1;
+        }
+    }
+    assert!(asked > 0, "no path was asked");
+    for path in ["/", "/v1", "/v1/no-such", "/v1/f/acme-web", "/v1/status/"] {
+        for method in ["GET", "POST"] {
+            let want = (404, String::new(), said(404, "There is no such call."));
+            assert_eq!(ask(method, path).await, want, "{method} {path}");
+        }
+    }
 }
 
 /// The pin and [`every_call`] move together.

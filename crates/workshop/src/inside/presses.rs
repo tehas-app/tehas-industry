@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 use super::who::VIEWER;
 use super::{Inside, refuse, said, signed_out};
-use crate::web::{Call, LOOK_FIRST, PRESS_TIME, Pressed, is_viewer};
+use crate::web::{Call, LOOK_FIRST, Pressed, is_viewer};
 
 type S = State<Arc<Inside>>;
 
@@ -76,7 +76,8 @@ async fn press(
         true => window(&parts.headers)?,
         false => String::new(),
     };
-    let body = whole(body, what.body_max(), until).await?;
+    let until_whole = until.min(Instant::now() + what.body_time());
+    let body = whole(body, what.body_max(), until_whole).await?;
     let call = Caller(Arc::default());
     let its = Arc::clone(&call.0);
     let mut done = tokio::spawn(async move {
@@ -132,7 +133,6 @@ fn window(headers: &HeaderMap) -> Result<String, Box<Response>> {
 }
 
 async fn whole(body: axum::body::Body, max: usize, until: Instant) -> Result<Bytes, Box<Response>> {
-    let until = until.min(Instant::now() + PRESS_TIME);
     let no = |status, title| Err(Box::new(refuse(status, title)));
     match tokio::time::timeout_at(until, Limited::new(body, max).collect()).await {
         Ok(Ok(body)) => Ok(body.to_bytes()),

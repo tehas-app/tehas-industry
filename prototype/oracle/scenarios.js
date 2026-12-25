@@ -54,7 +54,7 @@ scenario("the landing page draws its panels, and Industry leads to it", async (p
   check("the top bar's tabs name the sections", texts(p, ".topbar .tabs .tab").includes("Liveness"));
   check("the links say Chat and Sign out", !!p.byText(".topbar .links a", "Chat") && !!p.byText(".topbar .links button", "Sign out"));
   check("a factory's problem is text, never markup", !!p.byText(".problem", "<script>alert(1)</script>") && !view(p).querySelector("script"));
-  check("each factory row has its links", !!p.byText("td a", "tokens") && !!p.byText("td a", "Obeya ↗"));
+  check("each factory row has its links", !!p.byText("td a", "tokens") && !!p.byText("td a", "chat"));
 });
 
 // The bar offers Sign in only to a person not signed in (#2098).
@@ -128,7 +128,7 @@ scenario("a factory's page draws its tokens, and acme-web leads to it", async (p
 });
 
 scenario("the milestones draw the releases and the presses, and Milestones leads to them", async (p, check) => {
-  await byNav(p, check, "/", "Milestones", "/factory/acme-web/milestones");
+  await byNav(p, check, "/", "Milestones from obeya", "/factory/acme-web/milestones");
   await p.find("h1.factory-name", "Milestones");
   check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 Rohkea Karhu first"));
   check("Current and Next name their milestones", p.d.querySelector("#ms-current .panel-head span").textContent === "0.9 Ripeä Ilves" && p.d.querySelector("#ms-next .panel-head span").textContent === "0.10 Rohkea Karhu");
@@ -184,13 +184,13 @@ designed("a part's view at 350 sits between Chat and acme-web", "the fixture's p
   await p.goto("/", "part-350");
   await p.find("main h2", "Pool main");
   const bar = texts(p, ".shell-nav a");
-  check("the part's view is drawn", bar.includes("Plant view"));
-  check("it stands after Chat and before acme-web", bar.indexOf("Chat") < bar.indexOf("Plant view") && bar.indexOf("Plant view") < bar.indexOf("acme-web"));
-  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Room, Releases", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Room,Releases");
+  check("the part's view is drawn", bar.includes("Plant view from plant-a"));
+  check("it stands after Chat and before acme-web", bar.indexOf("Chat") < bar.indexOf("Plant view from plant-a") && bar.indexOf("Plant view from plant-a") < bar.indexOf("acme-web"));
+  check("the bar has one order, and names whose a part's entry is", bar.join(",") === "Industry,Chat,Plant view from plant-a,acme-web,Milestones from obeya,Room,Releases");
   // Today's world, with no view at 350, keeps today's order.
   await p.goto("/");
   await p.find("main h2", "Pool main");
-  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Room,Releases");
+  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones from obeya,Room,Releases");
 });
 
 scenario("walk: the landing page, a factory, its milestones, and back", async (p, check) => {
@@ -263,10 +263,11 @@ scenario("a page of a repository the person may not read is refused", async (p, 
   check("a repository they may read is still shown", !!(await p.find("h1.factory-name", "acme-web")));
 });
 
-designed("walk: the landing page links Obeya on its own site", "Obeya is another service: this fixture does not stand it, so the walk into Obeya's own pages waits (#2098: the landing links there, and the room's stub is the shell's Room entry)", async (p, check) => {
+designed("walk: the landing page links Obeya's room where it opens", "the fixture has no copy of the room's view, so its rows have no link: the workshop's tests of the landing page hold it", async (p, check) => {
   await p.find("main h2", "Pool main");
-  const a = p.byText("td a", "Obeya ↗");
-  check("the link goes to Obeya, on its own site", !!a && a.getAttribute("href").startsWith("http://obeya.example.org/f/acme-web/"));
+  const a = p.byText("td a", "Obeya");
+  check("the link goes to the room, on this site", !!a && a.getAttribute("href") === "#/v/obeya/room?factory=acme-web");
+  check("it opens in its place", !!a && !a.hasAttribute("target"));
   check("the row keeps its chat link", !!p.byText("td a", "chat"));
 });
 
@@ -308,7 +309,8 @@ scenario("a person sends a line and it joins the stream", async (p, check) => {
   // line as `.msg` and today's build as `.note`, which the shell's move
   // settles; the words are the check meanwhile.
   check("the line is in the stream", !!(await p.find(".stream", words)));
-  check("the box is empty again", (p.d.querySelector(".compose textarea").value || "") === "");
+  // Its answer may come after the line.
+  check("the box is empty again", !!(await p.until(() => p.d.querySelector(".compose textarea").value === "")));
 });
 
 scenario("a person moves the chat to another factory and back", async (p, check) => {

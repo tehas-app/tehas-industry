@@ -152,7 +152,7 @@ pub(crate) fn target(rest: &str, query: Option<&str>) -> Option<String> {
 
 /// `s` with each `%XX` decoded once, as UTF-8, or None for a `%` that is
 /// not followed by two hex digits or bytes that are not UTF-8.
-fn decode_once(s: &str) -> Option<String> {
+pub(super) fn decode_once(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -875,6 +875,17 @@ mod tests {
         );
     }
 
+    /// A 409 with the word `refused` tells the page that somebody else is
+    /// signed in now, and it loads anew: an annex's own 409 never has the word,
+    /// whatever the annex says beside it.
+    #[tokio::test]
+    async fn an_annexs_own_409_is_never_the_relays_refusal() {
+        let word_of_its_own = format!("{RELAY_HEADER}: refused\r\n");
+        let r = rig(json_answer(409, "{}", &word_of_its_own)).await;
+        let a = read(&r, "/relay/obeya/a").await;
+        assert_eq!((a.status(), word(&a)), (StatusCode::CONFLICT, None));
+    }
+
     #[tokio::test]
     async fn an_annex_that_does_not_serve_the_framed_version_ends_the_call_reload() {
         let r = rig(json_answer(
@@ -1513,18 +1524,30 @@ mod tests {
         // however the browser writes the header.
         let press = |as_: &str| {
             let named = settings::view::annex::LOGIN_HEADER.to_uppercase();
+            let account = crate::web::ACCOUNT_HEADER.to_uppercase();
             call(&r, Method::POST, "/relay/plant-b/a")
                 .header(METHOD_HEADER, "POST")
                 .header(named, as_)
+                .header(account, "1")
         };
         let a = ask(&r, press("jules"), b"{}".to_vec()).await;
         assert_eq!(a.status(), StatusCode::OK);
         let last = heads(&others_heard).pop().unwrap();
         assert!(last.starts_with("POST /api/a "), "{last}");
-        assert!(!last.to_ascii_lowercase().contains("login"), "{last}");
+        for gone in ["login", crate::web::ACCOUNT_HEADER] {
+            assert!(!last.to_ascii_lowercase().contains(gone), "{gone}: {last}");
+        }
         // One made as somebody else is refused before the annex hears of it.
         let before = heads(&others_heard).len();
         let a = ask(&r, press("robin"), b"{}".to_vec()).await;
+        assert_eq!(
+            (a.status(), word(&a)),
+            (StatusCode::CONFLICT, Some("refused"))
+        );
+        // So is a view's read on a page of somebody else's.
+        let named = settings::view::annex::LOGIN_HEADER;
+        let a = call(&r, Method::GET, "/relay/plant-b/a").header(named, "robin");
+        let a = ask(&r, a, Vec::new()).await;
         assert_eq!(
             (a.status(), word(&a)),
             (StatusCode::CONFLICT, Some("refused"))
@@ -1827,8 +1850,12 @@ mod tests {
         }
         assert!(wire.contains(&format!("const ROUTE = \"/{SEGMENT}/\";")));
         // The person a press names, which every page writes in one way.
-        let login = settings::view::annex::LOGIN_HEADER;
-        let line = format!("export const LOGIN_HEADER = \"{login}\";");
-        assert!(served(assets::PAGE_PRESS_WIRE_JS).contains(&line), "{line}");
+        for (name, value) in [
+            ("LOGIN_HEADER", settings::view::annex::LOGIN_HEADER),
+            ("ACCOUNT_HEADER", crate::web::ACCOUNT_HEADER),
+        ] {
+            let line = format!("export const {name} = \"{value}\";");
+            assert!(served(assets::PAGE_PRESS_WIRE_JS).contains(&line), "{line}");
+        }
     }
 }

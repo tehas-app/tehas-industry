@@ -60,6 +60,18 @@ pub(super) fn is_untouched(r: &Response<Out>) -> bool {
     r.extensions().get::<Untouched>().is_some()
 }
 
+/// Marks the refusal of a press that did nothing itself, sent again while
+/// the first under its key may be on its way. It stays in the server.
+#[derive(Clone, Copy)]
+struct FirstPending;
+
+/// What the program is told of a press marked by [`FirstPending`]: the same as
+/// where the right to read is not in doubt.
+pub(super) fn first_pending(r: &Response<Out>) -> Option<Box<Response<Out>>> {
+    r.extensions().get::<FirstPending>()?;
+    Some(refuse(StatusCode::BAD_GATEWAY, ON_ITS_WAY))
+}
+
 /// The refusal `r` as said to the person: as it is, or as
 /// [`after_writing`] when it is marked by [`begun`].
 pub(super) async fn as_said(r: Box<Response<Out>>) -> Box<Response<Out>> {
@@ -91,8 +103,13 @@ pub(super) async fn with_status(
     status: StatusCode,
     or: &str,
 ) -> Box<Response<Out>> {
+    refuse(status, &sentence(r, or).await)
+}
+
+/// The sentence of the refusal `r`, or `or` when it has none.
+pub(super) async fn sentence(r: Response<Out>, or: &str) -> String {
     let why = refusal(r).await;
-    refuse(status, why["error"].as_str().unwrap_or(or))
+    why["error"].as_str().unwrap_or(or).to_owned()
 }
 
 /// The box's text and its key, read from the press.
@@ -189,7 +206,7 @@ impl App {
     }
 
     async fn log_whole(
-        &self,
+        self: &Arc<Self>,
         f: &str,
         n: u64,
         a: &Asker,
@@ -210,12 +227,23 @@ impl App {
         // The page shows the ticket to those who may read its repository,
         // and so does the answer of a press.
         if let Some(r) = self.press_gate(&a.person, f).await {
-            let r = Box::new(r);
-            return Err(if posted {
-                after_writing(r).await
-            } else {
-                wrote_nothing(r)
-            });
+            let mut r = Box::new(r);
+            if posted {
+                return Err(after_writing(r).await);
+            }
+            // A doubt says nothing of the first press under the key, which
+            // may have written.
+            if let Some(key) = &c.key
+                && reader::is_doubt(&r)
+                && !matches!(
+                    self.key_claim(f, n, login, key, true).await,
+                    Ok(CommentKey::Claimed)
+                )
+            {
+                r.extensions_mut().insert(FirstPending);
+                return Err(r);
+            }
+            return Err(wrote_nothing(r));
         }
         if !posted {
             self.log_once(t, setup, n, &a.person, &c).await?;

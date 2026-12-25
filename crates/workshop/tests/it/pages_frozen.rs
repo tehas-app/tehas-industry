@@ -38,6 +38,8 @@
 //!   sign-in's sites trim it first, so only the loss of both is seen;
 //! - a landing page whose bar frames a plugin's view: the router needs an
 //!   annex's vouched copy for that, so the bar is drawn on the other pages;
+//! - the link to Obeya's room in a factory's row, for the same reason: its
+//!   own test is with the vouched copies (`src/web/view_lists.rs`);
 //! - the pop-up that hands a frame its code, which is `web.rs`'s own and
 //!   holds a random code (`route_snapshots.rs` pins its answer).
 
@@ -277,10 +279,9 @@ async fn dump_the_frozen_pages() {
     if std::env::var("PAGES_FROZEN").as_deref() != Ok("write") {
         return;
     }
-    let v = json!({
-        "pages": pages_drawn().await.0,
-        "assets": assets_served(paths_written()).await,
-    });
+    let mut assets = assets_served(paths_written()).await;
+    assets.retain(|path, _| !added(path));
+    let v = json!({"pages": pages_drawn().await.0, "assets": assets});
     let text = serde_json::to_string_pretty(&v).unwrap();
     std::fs::write(file(), format!("{text}\n")).unwrap();
 }
@@ -310,13 +311,8 @@ fn platform() -> String {
         .to_owned()
 }
 
-/// Every path of a file that the sources of [`DRAWING`] write whole, and the
-/// fonts': what a site could serve, so a file it came to serve is found.
-fn paths_written() -> BTreeSet<String> {
-    const ENDS: [&str; 13] = [
-        ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".txt", ".map",
-        ".wasm", ".json",
-    ];
+/// The folder of the sources of each of `crates`, as cargo builds them here.
+pub(crate) fn sources(crates: &[&str]) -> Vec<PathBuf> {
     let cargo = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--format-version=1", "--offline", "--locked"])
         // A build fetches the crates of its own platform alone.
@@ -330,13 +326,23 @@ fn paths_written() -> BTreeSet<String> {
         String::from_utf8_lossy(&cargo.stderr)
     );
     let cargo: Value = serde_json::from_slice(&cargo.stdout).unwrap();
-    let mut folders: Vec<PathBuf> = cargo["packages"]
+    cargo["packages"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|p| DRAWING.iter().any(|d| p["name"] == *d))
+        .filter(|p| crates.iter().any(|c| p["name"] == *c))
         .map(|p| Path::new(p["manifest_path"].as_str().unwrap()).with_file_name("src"))
-        .collect();
+        .collect()
+}
+
+/// Every path of a file that the sources of [`DRAWING`] write whole, and the
+/// fonts': what a site could serve, so a file it came to serve is found.
+fn paths_written() -> BTreeSet<String> {
+    const ENDS: [&str; 13] = [
+        ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".txt", ".map",
+        ".wasm", ".json",
+    ];
+    let mut folders = sources(&DRAWING);
     let mut out: BTreeSet<String> = [site::theme::LICENCE_NAME]
         .into_iter()
         .chain(site::theme::FONTS.map(|(n, _)| n))
@@ -395,6 +401,37 @@ async fn assets_served(paths: BTreeSet<String>) -> Map<String, Value> {
 
 // --- the server the pages are asked of -----------------------------------------
 
+/// The code host of every factory of [`known`], all in `world`.
+fn sites(world: &tehas_ports::fake::World) -> BTreeMap<String, Arc<dyn tehas_ports::Site>> {
+    let site = |f: &str| -> (String, Arc<dyn tehas_ports::Site>) {
+        let site = tehas_ports::fake::FakeSite::new(world);
+        (f.to_owned(), Arc::new(site))
+    };
+    [
+        WEB,
+        API,
+        ODD,
+        "plans",
+        "broken",
+        "gone",
+        "stuck",
+        "stuck-too",
+    ]
+    .map(site)
+    .into()
+}
+
+/// The ticket pages of `factory`, which takes work from `people`.
+fn taking(factory: &str, people: &[&str]) -> workshop_sync::ticket_chat::Setup {
+    workshop_sync::ticket_chat::Setup {
+        factory: factory.into(),
+        repo: REPO.into(),
+        tickets: settings::Tickets::Labels,
+        markers: people.iter().map(|p| (*p).to_owned()).collect(),
+        machine: Default::default(),
+    }
+}
+
 struct Rig {
     _dir: TestDir,
     app: Arc<App>,
@@ -435,30 +472,7 @@ impl Rig {
             cookie = Some(format!("industry_session={id}"));
             app.sign_in_with(Arc::new(auth));
             world.clone().ticket(42, |t| t.title("Pressed here"));
-            app.keep_tickets(
-                vec![workshop_sync::ticket_chat::Setup {
-                    factory: WEB.into(),
-                    repo: REPO.into(),
-                    tickets: settings::Tickets::Labels,
-                    markers: Default::default(),
-                    machine: Default::default(),
-                }],
-                [
-                    WEB,
-                    API,
-                    ODD,
-                    "plans",
-                    "broken",
-                    "gone",
-                    "stuck",
-                    "stuck-too",
-                ]
-                .map(|f| {
-                    let site = tehas_ports::fake::FakeSite::new(&world);
-                    (f.to_owned(), Arc::new(site) as Arc<dyn tehas_ports::Site>)
-                })
-                .into(),
-            );
+            app.keep_tickets(vec![taking(WEB, &["jules"])], sites(&world));
         }
         // The workshop knows no repository of this one: its pages are its
         // labellers'.
@@ -582,7 +596,14 @@ async fn pages_drawn() -> Drawn {
 async fn signed_in(d: &mut Drawn) {
     let r = Rig::new(true).await;
     let app = &r.app;
-    app.set_known(known());
+    let mut all = known();
+    all.repos.insert(API.to_owned(), REPO.to_owned());
+    let settings = all.clone();
+    for stuck in ["stuck", "stuck-too"].map(str::to_owned) {
+        all.repos.insert(stuck.clone(), REPO.to_owned());
+        all.factories.insert(stuck);
+    }
+    app.set_known(all);
     app.set_status(status(full_status()));
     app.set_usage(serde_json::from_value(full_usage()).unwrap(), NOW - 20)
         .unwrap();
@@ -642,7 +663,7 @@ async fn signed_in(d: &mut Drawn) {
 
     // An origin that ends in `/` gives a ticket's link no second one.
     let slashed = Rig::of(Some(format!("http://{INDUSTRY}/")), &[WEB]).await;
-    slashed.app.set_known(known());
+    slashed.app.set_known(settings);
     slashed
         .app
         .board()
@@ -879,6 +900,7 @@ fn each_page(d: &mut Drawn) {
         label: label.to_owned(),
         href: href.to_owned(),
         current,
+        annex: None,
         view,
     };
     let frame = PluginFrame {

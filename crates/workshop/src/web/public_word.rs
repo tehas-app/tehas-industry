@@ -214,6 +214,21 @@ impl App {
             .is_some_and(|(at, public)| *public && at.elapsed() < KEEP)
     }
 
+    /// Whether `f`'s word is still to come for somebody not signed in: none was
+    /// read yet, or the last one, that it is public, counts no more. Not so of
+    /// one that nothing reaches.
+    pub(super) fn public_word_to_come(&self, f: &str) -> bool {
+        let Some(repo) = lock(&self.board.known).repos.get(f).cloned() else {
+            return false;
+        };
+        let reached = self.tickets.get().is_some_and(|t| t.sites.contains_key(f));
+        let words = lock(&self.public_words.0);
+        reached
+            && words
+                .get(&(f.to_owned(), repo))
+                .is_none_or(|(at, public)| *public && at.elapsed() >= KEEP)
+    }
+
     /// Each repository whose word is kept: those of the factories that the
     /// workshop is on for and `sites` has a site for.
     fn words_wanted(&self, sites: &Sites) -> BTreeMap<Of, Arc<dyn tehas_ports::Site>> {

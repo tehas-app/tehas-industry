@@ -174,11 +174,11 @@ async fn another_method_is_no_call() {
     let with = [("x-industry-person", handle.as_str())];
     let whole = ask(OBEYA, &challenge(VERIFIER));
     for (method, want) in [
-        ("GET", 404),
-        ("PUT", 404),
-        ("PATCH", 404),
-        ("DELETE", 404),
-        ("OPTIONS", 404),
+        ("GET", 405),
+        ("PUT", 405),
+        ("PATCH", 405),
+        ("DELETE", 405),
+        ("OPTIONS", 405),
         ("POST", 200),
     ] {
         let stream = UnixStream::connect(&w.socket).await.unwrap();

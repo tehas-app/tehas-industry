@@ -740,20 +740,30 @@ async fn the_bridge_answers_while_a_poll_of_obeya_waits() {
 }
 
 #[tokio::test]
-async fn an_obeya_note_link_goes_on_to_the_tickets_chat() {
+async fn an_obeya_note_link_goes_on_to_the_tickets_page() {
     let origin = "http://obeya.example.org";
     let host = format!("{FACTORY}.example.org");
-    let (_d, addr, _app) = server_obeya_at(origin, None, OBEYA_KEY, &[FACTORY]).await;
+    let ticketed = async |on: &[&str]| {
+        let (d, addr, app) = server_obeya_at(origin, None, OBEYA_KEY, on).await;
+        app.sign_in_with(Arc::new(workshop_auth::Auth::new(workshop_auth::Sites {
+            origin: "http://industry.example.org".to_owned(),
+        })));
+        let setup = crate::landing_reads::setup_of(FACTORY, "acme/web");
+        app.keep_tickets(vec![setup], std::collections::BTreeMap::new());
+        (d, addr)
+    };
+    let (_d, addr) = ticketed(&[FACTORY]).await;
     let (status, headers, _) = get(addr, &host, "/host/obeya/ticket/42").await;
     assert_eq!(status, 303);
     assert_eq!(
         headers["location"],
-        "http://obeya.example.org/f/acme-web/t/42"
+        "http://industry.example.org/f/acme-web/t/42"
     );
     for path in [
         "/host/obeya/ticket/",
         "/host/obeya/ticket/4x",
         "/host/obeya/ticket/-1",
+        "/host/obeya/ticket/0",
         "/host/obeya/ticket/42/more",
         "/host/obeya/",
     ] {
@@ -761,12 +771,15 @@ async fn an_obeya_note_link_goes_on_to_the_tickets_chat() {
         assert_eq!(status, 404, "{path}: {body}");
     }
     // Obeya on for other factories only, or not run at all.
-    let (_d, addr, _app) = server_obeya_at(origin, None, OBEYA_KEY, &["other"]).await;
+    let (_d, addr) = ticketed(&["other"]).await;
+    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
+    // Where the factory has no ticket pages there is none to go to.
+    let (_d, addr, _app) = server_obeya_at(origin, None, OBEYA_KEY, &[FACTORY]).await;
     assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
     let (_d, addr) = server().await;
     assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
     // Never on the industry site.
-    let (_d, addr, _app) = server_obeya_at(origin, None, OBEYA_KEY, &[FACTORY]).await;
+    let (_d, addr) = ticketed(&[FACTORY]).await;
     assert_ne!(
         get(addr, "industry.example.org", "/host/obeya/ticket/42")
             .await

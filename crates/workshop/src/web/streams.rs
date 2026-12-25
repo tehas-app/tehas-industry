@@ -125,7 +125,7 @@ impl App {
             if let Some(r) = &*failed {
                 return Err(r.clone());
             }
-            let got = app.right_within(&person, &f, old).await;
+            let got = app.right_asked(&person, &f, old).await;
             *failed = got.as_ref().err().cloned();
             got
         });
@@ -521,7 +521,7 @@ mod tests {
         async fn open(&self) -> Out {
             let mut req = Request::new(());
             req.headers_mut().clone_from(&self.headers);
-            let answer = Arc::clone(&self.app).live_stream(Some(WEB.to_owned()), &req);
+            let answer = Arc::clone(&self.app).live_stream(WEB.to_owned(), &req);
             let path = "/factory/acme-web/live";
             let held = Arc::clone(&self.app).held(
                 answer,

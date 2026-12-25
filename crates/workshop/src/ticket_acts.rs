@@ -485,6 +485,15 @@ fn refused(o: &Outcome, what: &str) -> Reply {
 fn unread(o: &Outcome, what: &str) -> Reply {
     match o {
         Outcome::SignedOut | Outcome::Forbidden => not_known(o, what),
+        o => not_read(o, what),
+    }
+}
+
+/// [`refused`] of a read. Nothing was to change, so a conflict tells nothing: a
+/// page takes a 409 at a read as somebody else's sign-in and loads anew.
+fn not_read(o: &Outcome, what: &str) -> Reply {
+    match o {
+        Outcome::Conflict(_) => not_known(o, what),
         o => refused(o, what),
     }
 }
@@ -576,7 +585,7 @@ async fn standing_within(
             triage: false,
             id: None,
         },
-        Err(o) => return Err(refused(&o, "read the repository")),
+        Err(o) => return Err(not_read(&o, "read the repository")),
     };
     // The clock is read under the lock: others were answered during the wait.
     let swept = net::now();
