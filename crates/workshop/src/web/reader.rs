@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::*;
 #[cfg(test)]
 use tests::now;
+use ticket_acts::KEEP;
 use tokio::sync::watch;
 use workshop_auth::Served;
 use workshop_sync::obeya::NOT_A_READER;
@@ -502,6 +503,23 @@ impl App {
         person: &auth::Person,
         f: &str,
     ) -> Result<Option<bool>, ticket_acts::Reply> {
+        // Not in line behind who asks again before the kept word ends.
+        let known = lock(&self.board.known).clone();
+        let on = OnFor(known.factories);
+        match ticket_acts::kept_triage(&self.read_env(&known.repos, &on), person, f) {
+            Some(kept) => Ok(kept),
+            None => self.right_within(person, f, KEEP).await,
+        }
+    }
+
+    /// [`App::right_to`], by a word that is not `old` seconds old yet, or else
+    /// asked now.
+    pub(super) async fn right_within(
+        &self,
+        person: &auth::Person,
+        f: &str,
+        old: i64,
+    ) -> Result<Option<bool>, ticket_acts::Reply> {
         let came = tokio::time::Instant::now();
         let _turn = self.rights.turn(f, person).await;
         if let Some(r) = self.rights.unsure(f, person, came.elapsed()) {
@@ -511,7 +529,7 @@ impl App {
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
         let person = &person.looked_up();
-        let got = ticket_acts::triage(&env, person, f).await;
+        let got = ticket_acts::triage_within(&env, person, f, old).await;
         // Ended here, by whom this question was asked for, before any who
         // share its answer have it: they came later, as other sign-ins may.
         if let Err(r) = &got
@@ -611,8 +629,6 @@ impl App {
     /// may not read `f`'s repository, or of anybody but the labellers where
     /// the workshop knows none. What the code host said of the person is kept for [`KEEP`], so a
     /// press costs no question of its own.
-    ///
-    /// [`KEEP`]: ticket_acts::KEEP
     pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
         self.auth.get()?;
         let known = lock(&self.board.known).clone();

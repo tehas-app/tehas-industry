@@ -506,16 +506,28 @@ fn not_known(o: &Outcome, what: &str) -> Reply {
 /// GitHub hides from them is one they may not read, and private. When it refuses the person, what it
 /// said before of them is forgotten. The read ends within [`LIMIT`].
 async fn standing(env: &Env<'_>, person: &Person, factory: &str) -> Result<Standing, Reply> {
+    standing_within(env, person, factory, KEEP).await
+}
+
+/// The word on the person and `factory` while it is not `old` seconds old yet.
+fn kept_standing(env: &Env<'_>, person: &Person, factory: &str, old: i64) -> Option<Standing> {
     let key = (factory.to_owned(), person.key().to_owned());
-    if let Some((at, s)) = env
-        .kept
-        .who
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        && within(*at, net::now(), KEEP)
-    {
-        return Ok(s.clone());
+    let who = env.kept.who.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, s) = who.get(&key)?;
+    within(*at, net::now(), old).then(|| s.clone())
+}
+
+/// [`standing`], by a word that is not `old` seconds old yet or else as the
+/// code host says it now.
+async fn standing_within(
+    env: &Env<'_>,
+    person: &Person,
+    factory: &str,
+    old: i64,
+) -> Result<Standing, Reply> {
+    let key = (factory.to_owned(), person.key().to_owned());
+    if let Some(s) = kept_standing(env, person, factory, old) {
+        return Ok(s);
     }
     let site = site_of(env, factory)?;
     let me = person_actor(person);
@@ -758,8 +770,26 @@ pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
 /// the person is kept for [`KEEP`]. It needs no read of the issue, so the
 /// page reads it alongside the issue.
 pub async fn triage(env: &Env<'_>, person: &Person, factory: &str) -> Result<Option<bool>, Reply> {
+    triage_within(env, person, factory, KEEP).await
+}
+
+/// What [`triage`] says by the kept word alone, without a question.
+pub(crate) fn kept_triage(env: &Env<'_>, person: &Person, factory: &str) -> Option<Option<bool>> {
+    repo_of(env, factory).ok()?;
+    let s = kept_standing(env, person, factory, KEEP)?;
+    Some(s.can_read.then_some(s.triage))
+}
+
+/// [`triage`], by a word that is not `old` seconds old yet or else as the code
+/// host says it now, for who asks again before the kept word ends.
+pub(crate) async fn triage_within(
+    env: &Env<'_>,
+    person: &Person,
+    factory: &str,
+    old: i64,
+) -> Result<Option<bool>, Reply> {
     repo_of(env, factory)?;
-    let s = standing(env, person, factory).await?;
+    let s = standing_within(env, person, factory, old).await?;
     Ok(s.can_read.then_some(s.triage))
 }
 

@@ -14,6 +14,12 @@
 //! [`ASK_EVERY`] for all windows of one sign-in on one factory. A stream
 //! that is asked for again at the door shares that ask. While it
 //! cannot be read, the last answer counts for [`CANNOT_TELL`].
+//!
+//! The streams of a factory that the Interface's program opens on its socket
+//! are held in the same way ([`App::held_for`]), each by the handle it was
+//! opened with. For them an answer counts for [`ticket_acts::KEEP`] and no
+//! longer, as for every call of the program, so it is asked again from
+//! [`AHEAD`] on.
 
 use std::collections::HashMap;
 
@@ -25,6 +31,10 @@ use ticket_acts::{CANNOT_TELL, within};
 
 /// The least time from one ask about a person and a factory to the next.
 const ASK_EVERY: Duration = Duration::from_secs(60);
+
+/// How old an answer is when a stream of the program asks again: two asks fit
+/// in before it ends.
+const AHEAD: i64 = ticket_acts::KEEP - 2 * ASK_EVERY.as_secs().cast_signed();
 
 /// The asks of the last [`ASK_EVERY`] by factory and sign-in: when each
 /// began, and its answer where it failed.
@@ -54,6 +64,19 @@ pub(super) enum Session {
     Door { site: String, cookie: String },
     /// Obeya's frame session of this id.
     Frame(String),
+    /// A sign-in of the program: whether its handle still names somebody.
+    Handle(Box<dyn Fn() -> bool + Send + Sync>),
+}
+
+impl Session {
+    /// How old, in seconds, what the code host said of the person is when it
+    /// is asked again, and when it counts no more.
+    fn ages(&self) -> (i64, i64) {
+        match self {
+            Session::Door { .. } | Session::Frame(_) => (ticket_acts::KEEP, CANNOT_TELL),
+            Session::Handle(_) => (AHEAD, ticket_acts::KEEP),
+        }
+    }
 }
 
 /// The last word of a frame session's stream whose session is over.
@@ -80,8 +103,19 @@ impl App {
         person: &auth::Person,
         f: &str,
     ) -> Result<Option<bool>, ticket_acts::Reply> {
+        self.right_ahead(person, f, ticket_acts::KEEP).await
+    }
+
+    /// [`App::right_shared`], by an answer that is not `old` seconds old yet,
+    /// or else asked now.
+    async fn right_ahead(
+        self: &Arc<Self>,
+        person: &auth::Person,
+        f: &str,
+        old: i64,
+    ) -> Result<Option<bool>, ticket_acts::Reply> {
         let word = self.obeya_kept.may_read(f, person.key());
-        if word.is_some_and(|(at, _)| within(at, now(), ticket_acts::KEEP)) {
+        if word.is_some_and(|(at, _)| within(at, now(), old)) {
             return self.right_to(person, f).await;
         }
         let (_, failed) = self.asked.ask(f, person.key());
@@ -91,7 +125,7 @@ impl App {
             if let Some(r) = &*failed {
                 return Err(r.clone());
             }
-            let got = app.right_to(&person, &f).await;
+            let got = app.right_within(&person, &f, old).await;
             *failed = got.as_ref().err().cloned();
             got
         });
@@ -157,6 +191,55 @@ impl App {
         // A place the stream holds is in `body`, and goes back with it.
         Response::from_parts(parts, Out::new(Sse(rx, None)))
     }
+
+    /// `answer` to a call of the program, an event stream of factory `f`, for
+    /// as long as its caller may read it: `person` while `lives` says that the
+    /// handle of the call names them, or anybody where it is None.
+    pub(crate) fn held_for(
+        self: Arc<Self>,
+        answer: Response<Out>,
+        person: Option<auth::Person>,
+        lives: impl Fn() -> bool + Send + Sync + 'static,
+        f: &str,
+    ) -> Response<Out> {
+        if answer.status() != StatusCode::OK {
+            return answer;
+        }
+        let person = person.map(|p| (p, Session::Handle(Box::new(lives))));
+        let watch = Arc::new(Watch {
+            app: Arc::clone(&self),
+            person,
+            page: Some(FactoryPage {
+                factory: f.to_owned(),
+                signed_in: false,
+            }),
+        });
+        let (parts, body) = answer.into_parts();
+        let (tx, rx) = mpsc::channel(1);
+        tokio::spawn(Arc::clone(&watch).pass_on(body, tx));
+        let last = Sse(rx, None);
+        Response::from_parts(parts, Out::new(LastLook { last, watch }))
+    }
+}
+
+/// The body of a stream of the program. A block may wait here for a caller who
+/// reads slowly, so there is one more look when it is taken.
+struct LastLook {
+    last: Sse,
+    watch: Arc<Watch>,
+}
+
+impl Body for LastLook {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: StdPin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let block = std::task::ready!(StdPin::new(&mut self.last).poll_frame(cx));
+        Poll::Ready(block.filter(|_| self.watch.goes_on()))
+    }
 }
 
 impl Watch {
@@ -209,9 +292,13 @@ impl Watch {
 
     /// Whether the session that the stream was opened with is live.
     fn signed_in(&self, person: &auth::Person, session: &Session) -> bool {
+        if let Session::Handle(lives) = session {
+            return lives();
+        }
         self.app.auth.get().is_some_and(|a| match session {
             Session::Door { site, cookie } => a.alive(site, cookie, now()),
             Session::Frame(id) => self.app.frame_alive(a, Seat::Obeya, id) && !person.ended(now()),
+            Session::Handle(_) => false,
         })
     }
 
@@ -235,7 +322,7 @@ impl Watch {
         self.app
             .obeya_kept
             .may_read(f, person.key())
-            .is_some_and(|(at, may)| may && within(at, now(), CANNOT_TELL))
+            .is_some_and(|(at, may)| may && within(at, now(), session.ages().1))
     }
 
     /// Whether the workshop knows the repository of `f`: it does for each
@@ -247,12 +334,13 @@ impl Watch {
     /// Whether the code host is to be asked about the person now. A yes
     /// counts as the ask.
     fn asks(&self) -> bool {
-        let (Some((person, ..)), Some(FactoryPage { factory: f, .. })) = (&self.person, &self.page)
+        let (Some((person, session)), Some(FactoryPage { factory: f, .. })) =
+            (&self.person, &self.page)
         else {
             return false;
         };
         let word = self.app.obeya_kept.may_read(f, person.key());
-        if !self.has_chat(f) || word.is_some_and(|(at, _)| within(at, now(), ticket_acts::KEEP)) {
+        if !self.has_chat(f) || word.is_some_and(|(at, _)| within(at, now(), session.ages().0)) {
             return false;
         }
         self.app.asked.ask(f, person.key()).0
@@ -262,10 +350,10 @@ impl Watch {
     /// leaves the answer where [`Watch::goes_on`] reads it. The question
     /// itself ends the sign-in of a token that is not taken, as at the door.
     async fn ask(&self) {
-        if let (Some((person, ..)), Some(FactoryPage { factory: f, .. })) =
+        if let (Some((person, session)), Some(FactoryPage { factory: f, .. })) =
             (&self.person, &self.page)
         {
-            let _ = self.app.right_shared(person, f).await;
+            let _ = self.app.right_ahead(person, f, session.ages().0).await;
         }
     }
 }
@@ -981,6 +1069,36 @@ mod tests {
         assert!(auth.alive(here, &beside, now()), "the other sign-in went");
     }
 
+    /// The same for a stream of the program. What its question was answered is
+    /// told once: a second time would count as another question's, and end the
+    /// person's other sign-in.
+    #[tokio::test(start_paused = true)]
+    async fn one_question_of_a_stream_of_the_program_counts_once() {
+        let r = rig(1).await;
+        let people = r.app.people();
+        let open = || {
+            let token = "gho_fakeprogram".to_owned();
+            let who = auth::Person::signed_in("jules".into(), "7".into(), token, i64::MAX);
+            people.open(who, Moment::now()).unwrap()
+        };
+        let (own, beside) = (open(), open());
+        let named = |handle: &redact::Secret| people.person(handle.expose(), Moment::now());
+        let person = named(&own).unwrap();
+        let watch = Watch {
+            app: Arc::clone(&r.app),
+            person: Some((person.clone(), Session::Handle(Box::new(|| true)))),
+            page: Some(FactoryPage {
+                factory: WEB.to_owned(),
+                signed_in: false,
+            }),
+        };
+        people.end(own.expose());
+        // What the lender answers. The site knows no such person after it.
+        assert!(people.person_by_key(person.key(), Moment::now()).is_none());
+        watch.ask().await;
+        assert!(named(&beside).is_some(), "the other sign-in went");
+    }
+
     async fn shared(first_left: bool, signs_out: bool) {
         let gate = Gate::new();
         let mut r = rig_with(1, FACTS, Fault::Held(gate)).await;
@@ -1202,5 +1320,152 @@ mod tests {
         assert!(auth.alive(here, cookie, later));
         assert!(!auth.alive(here, cookie, later + 60));
         assert!(auth.person_at(here, Some(cookie), later + 60).is_none());
+    }
+
+    /// A stream of the program for the rig's person, whose handle lives until
+    /// the test says otherwise.
+    struct OfProgram {
+        lives: Arc<AtomicBool>,
+        says: mpsc::Sender<Bytes>,
+        body: Out,
+    }
+
+    impl OfProgram {
+        async fn open(r: &Rig) -> OfProgram {
+            let auth = r.app.auth.get().unwrap();
+            let cookie = r.headers[header::COOKIE].to_str().unwrap();
+            let person = auth.person(Some(cookie), now());
+            let lives = Arc::new(AtomicBool::new(true));
+            let (says, rx) = mpsc::channel(1);
+            let answer = Response::new(Out::new(Sse(rx, None)));
+            let still = Arc::clone(&lives);
+            let app = Arc::clone(&r.app);
+            let held = app.held_for(answer, person, move || still.load(Relaxed), WEB);
+            let body = held.into_body();
+            OfProgram { lives, says, body }
+        }
+
+        /// What it still says: the factory says `line` before the look.
+        async fn after(mut self, line: &'static str) -> Vec<Bytes> {
+            let _ = self.says.send(Bytes::from_static(line.as_bytes())).await;
+            let mut said = Vec::new();
+            while let Some(b) = self.body.frame().await {
+                said.push(b.unwrap().into_data().unwrap());
+            }
+            said
+        }
+    }
+
+    /// While the code host says nothing, a stream of the program goes on for
+    /// five minutes from the last answer about its person, and has asked twice
+    /// by then.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_of_the_program_ends_five_minutes_after_the_last_answer() {
+        let r = rig(1).await;
+        let mut s = OfProgram::open(&r).await;
+        let before = r.site.calls(FACTS);
+        r.older(AHEAD - 5);
+        assert!(!ends(&mut s.body, 1).await, "it ended before");
+        assert_eq!(r.site.calls(FACTS), before, "it asked too early");
+        r.older(5);
+        assert!(!ends(&mut s.body, 80).await, "it ended before");
+        assert_eq!(r.site.calls(FACTS), before + 2);
+        r.older(ticket_acts::KEEP - AHEAD - 5);
+        assert!(!ends(&mut s.body, 1).await, "it ended before");
+        r.older(5);
+        assert!(ends(&mut s.body, 16).await, "it went on");
+    }
+
+    /// While the code host answers, it is asked again before the five minutes
+    /// are over, and the stream goes on.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_of_the_program_goes_on_with_a_new_answer() {
+        let r = rig(9).await;
+        let mut s = OfProgram::open(&r).await;
+        for _ in 0..3 {
+            let before = r.site.calls(FACTS);
+            r.older(AHEAD);
+            assert!(!ends(&mut s.body, 70).await, "it ended");
+            assert_eq!(r.site.calls(FACTS), before + 1);
+        }
+    }
+
+    /// A call of the person does not wait for the question that a stream of
+    /// theirs asks ahead, while the last answer still counts.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_asked_ahead_holds_up_no_call() {
+        let gate = Gate::new();
+        let r = rig_with(1, FACTS, Fault::Held(gate)).await;
+        let before = r.site.calls(FACTS);
+        r.older(AHEAD);
+        // Its first look comes at once.
+        let _s = OfProgram::open(&r).await;
+        let began = std::time::Instant::now();
+        while r.site.calls(FACTS) == before {
+            assert!(began.elapsed() < Duration::from_secs(10), "nothing asked");
+            tokio::task::yield_now().await;
+        }
+        let cookie = r.headers[header::COOKIE].to_str().unwrap();
+        let person = r.app.auth.get().unwrap().person(Some(cookie), now());
+        let (app, person) = (Arc::clone(&r.app), person.unwrap());
+        let call = tokio::spawn(async move { app.press_gate(&person, WEB).await.is_none() });
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        let waits = !call.is_finished();
+        gate.open();
+        assert!(!waits && call.await.unwrap());
+    }
+
+    /// Nothing is sent once the person may not read the factory or their
+    /// handle has ended: not a line that comes then, and not one that was
+    /// waiting to be taken.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_of_the_program_sends_nothing_after_its_end() {
+        type End = fn(&Rig, &OfProgram);
+        let ends: [(&str, End); 3] = [
+            ("the right", |r, _| r.app.obeya_kept.answered(false)),
+            ("the time", |r, _| r.older(ticket_acts::KEEP)),
+            ("the handle", |_, s| s.lives.store(false, Relaxed)),
+        ];
+        for (what, end) in ends {
+            for waiting in [0, 1, 3] {
+                let r = rig(1).await;
+                let mut s = OfProgram::open(&r).await;
+                s.says.send(Bytes::from_static(b"one")).await.unwrap();
+                let one = s.body.frame().await.unwrap().unwrap();
+                assert_eq!(one.into_data().unwrap(), "one", "{what}");
+                for _ in 0..waiting {
+                    s.says.send(Bytes::from_static(b"waits")).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                end(&r, &s);
+                let all = tokio::time::timeout(Duration::from_secs(16), s.after("late"));
+                let all = all.await.expect("it went on");
+                assert!(all.is_empty(), "{what}, {waiting} waiting: {all:?}");
+            }
+        }
+    }
+
+    /// A stream of the program that nobody signed in opened goes by the word
+    /// that the repository is public.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_of_nobody_goes_by_the_public_word() {
+        let r = rig(9).await;
+        let open = || {
+            let (says, rx) = mpsc::channel(1);
+            let answer = Response::new(Out::new(Sse(rx, None)));
+            let held = Arc::clone(&r.app).held_for(answer, None, || false, WEB);
+            (says, held.into_body())
+        };
+        let (_says, mut private) = open();
+        assert!(ends(&mut private, 1).await, "it is not public");
+        let open_to_all: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+        let sites = [(WEB.to_owned(), open_to_all)].into();
+        r.app.read_public_words(&sites).await;
+        let (_says, mut public) = open();
+        assert!(!ends(&mut public, 16).await, "it ended before");
+        r.app.public_words.age(ticket_acts::KEEP);
+        assert!(ends(&mut public, 16).await, "it went on");
     }
 }

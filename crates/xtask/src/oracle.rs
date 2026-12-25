@@ -120,6 +120,10 @@ impl CredentialOpener for HomeRow {
     fn open(&self) -> Result<Box<dyn Credentials>, String> {
         Ok(Box::new(FakeSite::new(&self.0)))
     }
+
+    fn home_row(&self) -> workshop::web::HomeRow {
+        workshop::web::HomeRow::Takes
+    }
 }
 
 /// From now on the made-up site acts for `person` by their session's key,

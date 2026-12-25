@@ -2841,6 +2841,10 @@ impl workshop::web::CredentialOpener for CredOpener {
     fn open(&self) -> Result<Box<dyn tehas_ports::Credentials>, String> {
         Ok(Box::new(self.0.clone()))
     }
+
+    fn home_row(&self) -> workshop::web::HomeRow {
+        workshop::web::HomeRow::Takes
+    }
 }
 
 /// `server` that signs in: the credential port answers the codes, and the
@@ -2967,6 +2971,10 @@ impl workshop::web::CredentialOpener for GatedOpener {
         self.held.fetch_sub(1, SeqCst);
         assert!(!self.breaks.load(SeqCst), "the test's own panic");
         Ok(Box::new(self.port.clone()))
+    }
+
+    fn home_row(&self) -> workshop::web::HomeRow {
+        workshop::web::HomeRow::Takes
     }
 }
 

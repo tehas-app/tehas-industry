@@ -11,9 +11,10 @@
 //! that is no text, is not. The socket is internal: both sides come of one
 //! release, and nothing outside it may lean on these paths.
 //!
-//! What writes is a person's presses ([`presses`]) and the public addresses
-//! that are passed on ([`public`]): both do what they do at the people's
-//! address. The code for an annex's page is kept in memory alone ([`frame`]).
+//! What writes is a person's presses ([`presses`]), the public addresses that
+//! are passed on ([`public`]), and a person's sign-in and sign-out
+//! ([`people`]): the first two do what they do at the people's address. The
+//! code for an annex's page is kept in memory alone ([`frame`]).
 //! The chat's stream has its window here while it is held, and a ticket is read
 //! from the code host when what is kept of it is old. A sign-in whose token the
 //! code host takes no more, or whose time is over, ends with the call that
@@ -46,7 +47,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post};
 use serde::Serialize;
 
 pub use handed::{
@@ -99,6 +100,9 @@ fn router(state: Arc<Inside>) -> Router {
         .route("/v1/line", get(h_line))
         .route("/v1/annexes", get(annexes::h_annexes))
         .route("/v1/public/{*rest}", any(public::h_public))
+        .route("/v1/people", delete(people::h_sign_out))
+        .route("/v1/people/link", post(people::h_link))
+        .route("/v1/people/exchange", post(people::h_exchange))
         .route("/v1/people/reads/{f}", get(people::h_reads))
         .route("/v1/factories", get(chat::h_factories))
         .route("/v1/people/frame", post(frame::h_frame))

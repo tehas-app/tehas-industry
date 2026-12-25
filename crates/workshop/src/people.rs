@@ -150,6 +150,23 @@ impl People {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether one more sign-in could be held at `now`, for one account at the
+    /// least: one that has [`ACCOUNT_MAX`] changes its oldest for it, so with
+    /// such a one the table is not shut.
+    pub fn has_room(&self, now: Moment) -> bool {
+        let mut held = self.held();
+        held.end(now, |_, s| s.is_over(now));
+        if held.sign_ins.len() < HANDLES_MAX {
+            return true;
+        }
+        let mut each: HashMap<&str, usize> = HashMap::new();
+        held.sign_ins.values().any(|s| {
+            let count = each.entry(s.person.account()).or_default();
+            *count += 1;
+            *count >= ACCOUNT_MAX
+        })
+    }
+
     /// A new handle for `person`, who has just signed in: 64 lower-case hex
     /// digits.
     pub fn open(&self, person: Person, now: Moment) -> Result<Secret, NoHandle> {
@@ -493,6 +510,23 @@ mod tests {
         assert!(people.end_refused(&asked, then));
         assert_eq!(people.count(), 1);
         assert!(people.person(two.expose(), then).is_some());
+    }
+
+    /// The same where the sign-in was given back while the code host was asked,
+    /// lately enough that its end is still known.
+    #[test]
+    fn a_token_that_ran_out_after_its_sign_in_ends_no_other() {
+        for (after, lives) in [(400, true), (100, false)] {
+            let (people, start) = (People::default(), Moment::now());
+            let one = people.open(person("1", start.wall + 600), start).unwrap();
+            let two = people.open(person("1", FAR), start).unwrap();
+            let asked = people.person(one.expose(), start).unwrap();
+            people.end(one.expose());
+            let then = at(start, after);
+            assert_eq!(people.end_refused(&asked, then), !lives, "{after}");
+            let named = people.person(two.expose(), then);
+            assert_eq!(named.is_some(), lives, "{after}");
+        }
     }
 
     /// A token refused just before its end is one that ran out, on a clock that

@@ -61,10 +61,11 @@ pub(super) async fn h_events(
 ) -> Response {
     let query = query.unwrap_or_default();
     let may = s.may_read(&headers, &f).await;
-    said(may.map(|()| {
+    let stream = said(may.map(|()| {
         let one = headers.get_all(VIEWER).iter().count() == 1;
         let viewer = headers.get(VIEWER).filter(|_| one);
         let viewer = viewer.and_then(|v| v.to_str().ok());
         Arc::clone(&s.app).events(&f, viewer, &query, &headers, None)
-    }))
+    }));
+    s.held(stream, headers, &f)
 }

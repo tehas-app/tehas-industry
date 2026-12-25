@@ -30,5 +30,7 @@ pub(super) async fn h_events(
     headers: HeaderMap,
 ) -> Response {
     let person = s.reader(&headers, &f).await;
-    said(person.map(|person| Arc::clone(&s.app).ticket_events(&f, &n, Ok(Asker { person }))))
+    let of = |person| Arc::clone(&s.app).ticket_events(&f, &n, Ok(Asker { person }));
+    let stream = said(person.map(of));
+    s.held(stream, headers, &f)
 }

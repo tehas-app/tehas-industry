@@ -55,6 +55,20 @@ impl Inside {
         person.map(Some).ok_or_else(|| Box::new(signed_out()))
     }
 
+    /// Ends the sign-in a call names, there or not. More than one handle and
+    /// each of them ends.
+    pub(super) fn sign_out(&self, headers: &HeaderMap) -> Result<(), Box<Response>> {
+        let mut handles = headers.get_all(PERSON).iter().peekable();
+        if handles.peek().is_none() {
+            return Err(sign_in());
+        }
+        let people = self.app.people();
+        handles
+            .filter_map(|h| h.to_str().ok())
+            .for_each(|h| people.end(h));
+        Ok(())
+    }
+
     /// The person of a call that is for somebody signed in.
     pub(super) fn person(&self, headers: &HeaderMap) -> Result<Person, Box<Response>> {
         self.asker(headers)?.ok_or_else(sign_in)
@@ -79,6 +93,19 @@ impl Inside {
         let person = self.person(headers)?;
         self.reads(&person, f).await?;
         Ok(person)
+    }
+
+    /// `stream`, the answer of a call with `headers` on factory `f`, for as long
+    /// as the call would be let in: until the handle ends, or until its person,
+    /// or nobody where it names none, may not read `f` any more.
+    pub(super) fn held(self: Arc<Self>, stream: Response, headers: HeaderMap, f: &str) -> Response {
+        let person = match self.asker(&headers) {
+            Ok(person) => person,
+            Err(refused) => return *refused,
+        };
+        let app = Arc::clone(&self.app);
+        let lives = move || matches!(self.asker(&headers), Ok(Some(_)));
+        app.held_for(stream, person, lives, f)
     }
 
     async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {

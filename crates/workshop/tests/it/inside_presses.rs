@@ -421,32 +421,55 @@ async fn each_press_does_its_own_work_alone() {
     }
 }
 
-/// A pull over the socket is of a person who may write to the repository, as
-/// one on the web is. For another nothing is written and the handle lives on.
+/// A pull over the socket is of a person on the factory's list who may write
+/// to the repository, as one on the web is. For another nothing is written and
+/// the handle lives on.
 #[tokio::test]
-async fn a_pull_over_the_socket_asks_whether_the_person_may_write() {
-    for (standing, want) in [
-        (Standing::Read, 409),
-        (Standing::Triage, 409),
-        (Standing::Write, 200),
+async fn a_pull_over_the_socket_is_of_a_person_on_the_list_who_may_write() {
+    for (login, standing, want) in [
+        (PERSON, Standing::Read, 409),
+        (PERSON, Standing::Triage, 409),
+        (READER, Standing::Write, 403),
+        (PERSON, Standing::Write, 200),
     ] {
         let r = rig().await;
-        let _ = r
-            .world
-            .clone()
-            .with_account(PERSON, AccountKind::Person, standing);
-        let (status, body) = r.pressed(PERSON, &press(18)).await;
-        assert_eq!(status, want, "{standing:?}: {body}");
-        assert_eq!(r.targets() > 0, want == 200, "{standing:?}");
+        let world = r.world.clone();
+        let _ = world.with_account(login, AccountKind::Person, standing);
+        let (status, body) = r.pressed(login, &press(18)).await;
+        let what = format!("{login} {standing:?}: {body}");
+        assert_eq!(status, want, "{what}");
+        assert_eq!(r.targets() > 0, want == 200, "{what}");
         if want == 409 {
-            let said = body.to_string();
             assert!(
-                said.contains(workshop_sync::milestones::MAY_NOT_PULL),
-                "{said}"
+                what.contains(workshop_sync::milestones::MAY_NOT_PULL),
+                "{what}"
             );
         }
-        let (status, _) = r.pressed(PERSON, &press(22)).await;
-        assert_eq!(status, 200, "{standing:?}: signed out");
+        let people = r.w.app.people();
+        assert!(
+            people.person(r.handle(login), Moment::now()).is_some(),
+            "{what}"
+        );
+    }
+}
+
+/// What a person pressed on a ticket is kept with the number of their
+/// account, by whichever way it came.
+#[tokio::test]
+async fn a_press_is_kept_with_the_account_of_either_way() {
+    for by_program in [true, false] {
+        let r = rig().await;
+        let (status, body) = match by_program {
+            true => r.pressed(PERSON, &press(20)).await,
+            false => r.on_the_web(PERSON, &press(20)).await,
+        };
+        assert_eq!(status, 200, "{by_program}: {body}");
+        let kept = r.w.store.presses(FACTORY, 9).unwrap();
+        let of: Vec<_> = kept
+            .iter()
+            .map(|p| (&*p.login, p.account.as_deref()))
+            .collect();
+        assert_eq!(of, [(PERSON, Some("1"))], "{by_program}");
     }
 }
 
@@ -707,9 +730,16 @@ async fn a_press_asks_who_may_read_before_anything_else() {
     }
 }
 
-/// What the socket answers that is no read and no press on a factory: a
-/// frame's code, and what goes to the people's address as it came.
-const NO_PRESS: [&str; 2] = ["/v1/people/frame", "/v1/public/{*rest}"];
+/// What the socket answers that is no read and no press on a factory: how
+/// somebody signs in and out, a frame's code, and what goes to the people's
+/// address as it came.
+const NO_PRESS: [&str; 5] = [
+    "/v1/people",
+    "/v1/people/link",
+    "/v1/people/exchange",
+    "/v1/people/frame",
+    "/v1/public/{*rest}",
+];
 
 /// Every way to a press, of both lists as they are in the program, is closed
 /// to who may not read the repository. A press added to either is walked here
