@@ -89,6 +89,17 @@ impl Host {
         all.iter().filter(|a| **a == actor(p)).count()
     }
 
+    /// Waits until it is asked with the sign-in of `p`.
+    async fn until_asked(&self, p: &Person) {
+        let asked = async {
+            while self.asked(p) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        asked.expect("the code host is not asked with this sign-in");
+    }
+
     fn answer(&self, by: &Actor) -> Option<Outcome> {
         let says = || {
             let all = self.says.lock().unwrap();
@@ -791,8 +802,8 @@ async fn a_new_sign_in_stays_after_one_that_was_refused() {
 }
 
 /// A question asked with one sign-in is under way when the person signs in
-/// again. Its refusal ends the session that asked, and the newer one asks with
-/// its own sign-in.
+/// again. The newer one asks with its own sign-in while the older question is
+/// still open, and the refusal that comes then ends the session that asked.
 #[tokio::test]
 async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     let r = rig().await;
@@ -802,7 +813,7 @@ async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     r.ask(LANDING, "/", vec![("cookie", old.clone())]).await;
     let new = r.cookie(&r.again);
     let refused = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        r.host.until_asked(&r.again).await;
         r.host.say(&r.jules, Says::Refuses);
     };
     tokio::join!(r.stays(&new), refused);

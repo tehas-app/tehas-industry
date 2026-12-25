@@ -667,7 +667,8 @@ mod tests {
         }));
         app.sign_in_with(Arc::clone(&auth));
         let (at, heard) = door(answer).await;
-        app.obeya_with(ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned()).with_door(at));
+        let access = ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned());
+        app.obeya_with(access.with_factories(["acme-web".to_owned()]).with_door(at));
         app.view_list_annexes(annexes);
         // The set beside the annex's copy, as the apply writes it: its one
         // plugin's package digest gives the version it is served under.
@@ -1567,6 +1568,87 @@ mod tests {
             assert_eq!(account(&one, at + 61), None, "its token's end");
             assert!(auth.person(Some(&second), at + 61).is_some(), "signed in");
             assert_eq!(account(&two, at + 61).as_deref(), Some("2"));
+        }
+    }
+
+    /// An annex reads the account of the sign-in that calls, by the session a
+    /// relayed call carries and by the one of its own sign-in: asked plainly,
+    /// for a factory, and for a ticket of it.
+    #[tokio::test]
+    async fn who_names_the_account_of_either_session() {
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{AccountKind, Standing};
+        let obeya = settings::view::annex::NAME;
+        let answer = || json_answer(200, "{}", "");
+        let (mut r, others) = rig_of_two(answer(), answer()).await;
+        let mut keys = workshop_sync::obeya::AnnexKeys::new();
+        for (annex, key) in [(obeya, KEY), (OTHER, OTHER_KEY)] {
+            let grants = workshop_sync::obeya::Grants::of_words(&["person"]);
+            keys = keys.with_key(annex.to_owned(), key.to_owned());
+            keys = keys.with_grants(annex.to_owned(), grants);
+        }
+        r.app.annex_keys_with(keys);
+        r.app.set_known(workshop_sync::Known {
+            factories: ["acme-web".to_owned()].into(),
+            repos: [("acme-web".to_owned(), "acme/acme-web".to_owned())].into(),
+            endpoints: Vec::new(),
+        });
+        let world =
+            World::new()
+                .private()
+                .with_account("jules", AccountKind::Person, Standing::Write);
+        let _ = world.clone().ticket(7, |t| t.title("Issue 7"));
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(FakeSite::new(&world));
+        r.app
+            .keep_tickets(Vec::new(), [("acme-web".to_owned(), site)].into());
+        let auth = Arc::clone(&r.auth);
+        let mut sessions = Vec::new();
+        for account in ["1001", "1002"] {
+            let token = format!("token-of-{account}");
+            let p = auth::Person::signed_in("jules".into(), account.into(), token, i64::MAX);
+            let _ = world.clone().person(p.key(), "jules");
+            let id = auth.session_for(p.clone(), now()).unwrap();
+            r.cookie = format!("{}={id}", auth::COOKIE);
+            for (annex, seat, key, heard) in [
+                (obeya, Seat::Obeya, KEY, &r.heard),
+                (OTHER, Seat::Annex(OTHER), OTHER_KEY, &others),
+            ] {
+                let verifier = "v".repeat(43);
+                let asked = auth::challenge(&verifier);
+                let code = auth.frame_code(seat, &p, &asked, now()).unwrap();
+                let own = auth.frame_take(seat, &code, &verifier, now()).unwrap();
+                let relayed = relayed_as(&r, annex, heard).await;
+                assert_ne!(own, relayed);
+                sessions.extend([own, relayed].map(|s| (annex, key, s, account)));
+            }
+            // The first one's sessions are asked again beside the second one's.
+            for (annex, key, session, account) in &sessions {
+                for (asked, more) in [
+                    ("", vec![]),
+                    ("?factory=acme-web", vec!["can_read"]),
+                    (
+                        "?factory=acme-web&number=7",
+                        vec!["can_read", "may_withdraw"],
+                    ),
+                ] {
+                    let who = Request::builder()
+                        .uri(format!("/annex/{annex}/who{asked}"))
+                        .header(header::HOST, "industry.tehas")
+                        .header(settings::view::annex::ANNEX_HEADER, *annex)
+                        .header(settings::view::annex::ANNEX_KEY_HEADER, *key)
+                        .header(SESSION_HEADER, session);
+                    let a = ask(&r, who, Vec::new()).await;
+                    let status = a.status();
+                    let body = text(a).await;
+                    assert_eq!(status, StatusCode::OK, "{annex} {asked}: {body}");
+                    let who: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(who["login"], "jules", "{annex} {asked}: {body}");
+                    assert_eq!(who["account"], *account, "{annex} {asked}: {body}");
+                    for word in more {
+                        assert_eq!(who[word], true, "{annex} {asked}: {body}");
+                    }
+                }
+            }
         }
     }
 

@@ -61,6 +61,16 @@ const SERVED_NOW: &[(&str, &str)] = &[
     ("a2ui", "2.0"),
     ("gateway", "2.0"),
 ];
+
+/// `door` is left out, which no annex builds on yet, as `api/versions.toml`
+/// says there.
+#[test]
+fn the_samples_are_written_with_the_apis_that_are_served_now() {
+    let served = wire::SERVED_APIS.iter().filter(|(api, _)| *api != "door");
+    let served: Vec<_> = served.copied().collect();
+    assert_eq!(SERVED_NOW, served, "SERVED_NOW and api/versions.toml");
+}
+
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// The program in the release's tarball.
