@@ -23,6 +23,7 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -7184,7 +7185,12 @@ pub(crate) fn release_labels(dir: &Path, tag: &str) -> Result<String, String> {
 /// A directory of this run's own, removed when dropped: the copy of
 /// `instance.env` an upgrade pushes before `tehas update` is written here.
 /// Only `create` mints one, so only `create` deletes a directory it made.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// Its lock is held as long as it is, so that [`clear_scratch`] of another
+/// run leaves it.
+pub(crate) struct Scratch(pub(crate) PathBuf, Option<File>);
+
+/// What the name of each [`Scratch`] begins with.
+const SCRATCH: &str = "industry-create-";
 
 impl Scratch {
     pub fn new(name: &str) -> io::Result<Scratch> {
@@ -7194,20 +7200,115 @@ impl Scratch {
         // at a path a caller composed.
         let name = if settings::is_name(name) { name } else { "-" };
         let dir = std::env::temp_dir().join(format!(
-            "industry-create-{name}-{}-{}",
+            "{SCRATCH}{name}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         // Made new, never one found there: it gets the tokens' neighbours.
         std::fs::create_dir(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        Ok(Scratch(dir))
+        // Where no lock can be had, the process id in the name still holds it.
+        let lock = open_scratch(&dir).ok().filter(|f| f.try_lock().is_ok());
+        Ok(Scratch(dir, lock))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        drop(self.1.take());
+    }
+}
+
+/// The folder at `dir`, opened to lock it, with no link followed.
+fn open_scratch(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)
+}
+
+/// The process id in `name`, if it is the name of a [`Scratch`]. It is read
+/// from the right, as a factory's name may hold hyphens and numbers.
+fn scratch_pid(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix(SCRATCH)?.rsplitn(3, '-');
+    let n: u32 = parts.next()?.parse().ok()?;
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let of = parts.next()?;
+    // Written again, so that `+7` and `007` are no numbers of ours.
+    ((of == "-" || settings::is_name(of)) && name == format!("{SCRATCH}{of}-{pid}-{n}"))
+        .then_some(pid)
+}
+
+/// Remove the temporary folders that an earlier `create` or `upgrade` of
+/// this user left, as a killed run does, and say so. Nothing here stops the
+/// command: what cannot be removed is said and stays.
+pub fn clear_scratch(say: &mut impl FnMut(&str)) {
+    let me = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .as_deref()
+        .and_then(crate::layout::effective_uid);
+    clear_scratch_in(&std::env::temp_dir(), me, say);
+}
+
+/// [`clear_scratch`] in the folder `tmp` for the user `me`, None where
+/// `/proc` does not say who that is: it tells of no process then either.
+///
+/// Anybody may make names in `tmp`, so only a real folder of `me` goes. It
+/// goes once its process is gone and its lock is free. The id alone holds
+/// the folder of a run that has not locked it yet; the lock alone holds that
+/// of a run in another pid namespace, whose id says nothing here. Where runs
+/// share `tmp` and the user but not the pid namespace, only the lock keeps
+/// the folder of one that lives. An id that
+/// another program has been given since keeps the folder too: the safe side.
+fn clear_scratch_in(tmp: &Path, me: Option<u32>, say: &mut impl FnMut(&str)) {
+    let mut say = |line: String| say(&crate::releases::plain(&line));
+    let shown = tmp.display();
+    let unread = |e: &dyn std::fmt::Display| {
+        format!("{shown}: not looked through for temporary folders of earlier runs: {e}")
+    };
+    let Some(me) = me else {
+        return say(unread(&"/proc does not say who runs this"));
+    };
+    let entries = match std::fs::read_dir(tmp) {
+        Ok(entries) => entries,
+        Err(e) => return say(unread(&e)),
+    };
+    let mut gone = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((name, pid)) = name.to_str().and_then(|n| Some((n, scratch_pid(n)?))) else {
+            continue;
+        };
+        let at = entry.path();
+        let ours = std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir() && m.uid() == me);
+        // Only a clear no is one: any other error may be a process.
+        let ended = matches!(Path::new(&format!("/proc/{pid}")).try_exists(), Ok(false));
+        if !ours || !ended {
+            continue;
+        }
+        let removed = open_scratch(&at).and_then(|lock| match lock.try_lock() {
+            Ok(()) => std::fs::remove_dir_all(&at).map(|()| true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(e)) => Err(e),
+        });
+        match removed {
+            Ok(true) => gone.push(name.to_owned()),
+            Ok(false) => {}
+            // Another run removed it meanwhile.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => say(format!(
+                "{}: a temporary folder that an earlier run left stays: {e}",
+                at.display()
+            )),
+        }
+    }
+    if !gone.is_empty() {
+        gone.sort();
+        say(format!(
+            "removed from {shown} the temporary folders that an earlier run left: {}",
+            gone.join(", ")
+        ));
     }
 }
 
@@ -7215,11 +7316,216 @@ impl Drop for Scratch {
 mod tests {
     use super::{
         ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH,
-        Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs,
-        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, takes_login,
-        takes_repo, takes_upstream, trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
+        Upstream, WORK_SH, WORK_TEMPLATE, clear_scratch_in, has_plugins_part, is_plain_path,
+        named_work_dirs, open_scratch, parent_chain, plugins_argv, plugins_due, refuse_pair,
+        runs_behind_gateway, scratch_pid, takes_login, takes_repo, takes_upstream,
+        trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
     };
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    /// A process id no process has: above the most the kernel gives.
+    const NO_PID: u32 = (1 << 22) + 1;
+
+    /// This user, as the clearing reads it.
+    fn me() -> Option<u32> {
+        crate::layout::effective_uid(&std::fs::read_to_string("/proc/self/status").unwrap())
+    }
+
+    /// The lines of a clearing of `tmp` for the user `me`.
+    fn cleared(tmp: &Path, me: Option<u32>) -> Vec<String> {
+        let mut lines = Vec::new();
+        clear_scratch_in(tmp, me, &mut |line| lines.push(line.to_owned()));
+        lines
+    }
+
+    /// A folder `name` in `tmp` with a file in it.
+    fn folder(tmp: &Path, name: &str) -> PathBuf {
+        let at = tmp.join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("file"), "text").unwrap();
+        at
+    }
+
+    /// Not a law: the process that the next law runs and kills. It does
+    /// nothing in a run of the tests.
+    #[test]
+    fn helper_keeps_a_temporary_folder_until_it_ends() {
+        use std::io::Write;
+        if std::env::var_os("INDUSTRY_SCRATCH_HELPER").is_none() {
+            return;
+        }
+        let kept = Scratch::new("acme-web-2").unwrap();
+        std::fs::write(kept.0.join("file"), "text").unwrap();
+        // Straight to the pipe: the test harness captures `println!`.
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "\nkept {}", kept.0.display()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    fn a_temporary_folder_stays_while_its_run_lives_and_goes_once_it_was_killed() {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let tmp = testing::TestDir::new("industry-clear-killed");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "create::tests::helper_keeps_a_temporary_folder_until_it_ends",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("INDUSTRY_SCRATCH_HELPER", "1")
+            .env("TMPDIR", tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let kept = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.unwrap().strip_prefix("kept ").map(PathBuf::from))
+            .expect("the helper made its folder");
+        let while_it_lives = cleared(&tmp, me());
+        let stayed = kept.join("file").exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stayed, "the folder of a run that lives was removed");
+        assert_eq!(while_it_lives, [""; 0]);
+        assert!(kept.join("file").exists(), "a killed run leaves its folder");
+
+        let lines = cleared(&tmp, me());
+        assert!(
+            !kept.exists(),
+            "the folder of a killed run stays: {lines:?}"
+        );
+        let name = kept.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            lines,
+            [format!(
+                "removed from {} the temporary folders that an earlier run left: {name}",
+                tmp.display()
+            )]
+        );
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+    }
+
+    /// Each of the two signs of a run that lives keeps its folder alone.
+    #[test]
+    fn a_process_or_a_lock_alone_keeps_a_temporary_folder() {
+        let tmp = testing::TestDir::new("industry-clear-lives");
+        let fresh = folder(&tmp, &format!("industry-create-a-{}-0", std::process::id()));
+        let locked = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        let lock = open_scratch(&locked).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+        assert!(fresh.join("file").exists(), "its process lives");
+        assert!(locked.join("file").exists(), "its lock is held");
+    }
+
+    #[test]
+    fn a_temporary_folder_is_locked_as_long_as_it_is_held() {
+        let held = Scratch::new("a").unwrap();
+        let again = open_scratch(&held.0).unwrap();
+        assert!(again.try_lock().is_err(), "no lock is on the folder");
+    }
+
+    #[test]
+    fn only_a_real_folder_of_this_user_and_of_our_name_is_removed() {
+        let tmp = testing::TestDir::new("industry-clear-ours");
+        let elsewhere = testing::TestDir::new("industry-clear-elsewhere");
+        let behind = folder(&elsewhere, "behind").join("file");
+        let mut stay = Vec::new();
+        for name in [
+            format!("industry-create-a-{NO_PID}"),
+            format!("industry-create-{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-0-old"),
+            format!("industry-create-a-{NO_PID}-0.bak"),
+            format!("industry-create-a-+{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-00"),
+            format!("industry-create-A b-{NO_PID}-0"),
+            format!("my-industry-create-a-{NO_PID}-0"),
+            format!("industry-settings.{NO_PID}.0"),
+        ] {
+            stay.push(folder(&tmp, &name).join("file"));
+        }
+        let file = tmp.join(format!("industry-create-file-{NO_PID}-0"));
+        std::fs::write(&file, "text").unwrap();
+        stay.push(file);
+        let link = tmp.join(format!("industry-create-link-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), &link).unwrap();
+        // A link inside a folder that does go is not followed either.
+        let ours = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), ours.join("link")).unwrap();
+
+        let other = me().map(|uid| uid + 1);
+        assert_eq!(cleared(&tmp, other), [""; 0]);
+        assert!(ours.exists(), "the folder of another user was removed");
+
+        let lines = cleared(&tmp, me());
+        assert!(!ours.exists(), "{lines:?}");
+        for at in stay {
+            assert!(at.exists(), "{} was removed", at.display());
+        }
+        assert!(link.symlink_metadata().is_ok(), "the link was removed");
+        assert!(behind.exists(), "a link was followed");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn the_process_is_read_from_the_right_of_a_temporary_folder_s_name() {
+        assert_eq!(scratch_pid("industry-create-acme-7-12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create---12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create-12-3"), None);
+        assert_eq!(scratch_pid("industry-create--12-3"), None);
+    }
+
+    /// What cannot be removed or read is said, and the rest still goes.
+    #[test]
+    fn a_temporary_folder_that_cannot_be_removed_is_said_and_stops_nothing() {
+        let tmp = testing::TestDir::new("industry-clear-shut");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        let shut = folder(&tmp, &format!("industry-create-shut-{NO_PID}-0"));
+        let open = folder(&tmp, &format!("industry-create-open-{NO_PID}-0"));
+        std::fs::set_permissions(&shut, mode(0o000)).unwrap();
+        let lines = cleared(&tmp, me());
+        std::fs::set_permissions(&shut, mode(0o700)).unwrap();
+        assert!(!open.exists(), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{}: a temporary folder that an earlier run left stays: \
+                     Permission denied (os error 13)",
+                    shut.display()
+                ),
+                format!(
+                    "removed from {} the temporary folders that an earlier run left: \
+                     industry-create-open-{NO_PID}-0",
+                    tmp.display()
+                ),
+            ]
+        );
+
+        let none = tmp.join("none\u{1b}[31m");
+        for (lines, why) in [
+            (
+                cleared(&none, me()),
+                "No such file or directory (os error 2)",
+            ),
+            (cleared(&none, None), "/proc does not say who runs this"),
+        ] {
+            assert_eq!(
+                lines,
+                [format!(
+                    "{}/none\\u{{1b}}[31m: not looked through for temporary folders of \
+                     earlier runs: {why}",
+                    tmp.display()
+                )]
+            );
+        }
+    }
 
     /// An upstream as the push gives it, with no client bytes.
     fn upstream() -> Upstream {

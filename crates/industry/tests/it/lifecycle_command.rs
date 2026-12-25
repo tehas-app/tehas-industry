@@ -88,6 +88,13 @@ impl Checkout {
         }
     }
 
+    /// The temporary folder of the command, made when it is not there.
+    fn tmp(&self) -> PathBuf {
+        let tmp = self.root.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        tmp
+    }
+
     /// Where the test's `logger` writes, one line per call.
     fn journal_path(&self) -> PathBuf {
         self.root.join("journal")
@@ -293,6 +300,7 @@ fn typed(
         .arg(&d.secrets)
         .args(last)
         .env("PATH", format!("{}:{path}", bin.display()))
+        .env("TMPDIR", d.tmp())
         .output()
         .expect("the command runs");
     (
@@ -314,6 +322,73 @@ fn sh(dir: &Path, script: &str) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A create and an upgrade begin with the temporary folders that an earlier
+/// run left, before anything refuses them, and one that stays changes
+/// nothing of how they end.
+#[test]
+fn a_create_and_an_upgrade_remove_the_temporary_folders_an_earlier_run_left() {
+    // Above the most the kernel gives, so no process has it.
+    let pid = (1 << 22) + 1;
+    let shut_mode = std::fs::Permissions::from_mode;
+    for verb in ["create", "upgrade"] {
+        let d = Checkout::release("v2.30.0");
+        let machines = "echo 'Error: not allowed in this test' >&2\nexit 1\n";
+        let run = || typed(&d, &[verb, "a"], &[], machines, my_uid());
+        let (plain_code, plain) = run();
+        let left = d.tmp().join(format!("industry-create-a-{pid}-0"));
+        let shut = d.tmp().join(format!("industry-create-a-{pid}-1"));
+        for at in [&left, &shut] {
+            std::fs::create_dir(at).unwrap();
+            std::fs::write(at.join("file"), "text").unwrap();
+        }
+        std::fs::set_permissions(&shut, shut_mode(0o000)).unwrap();
+        let (code, err) = run();
+        std::fs::set_permissions(&shut, shut_mode(0o700)).unwrap();
+        let said = [
+            format!(
+                "a: {}: a temporary folder that an earlier run left stays: ",
+                shut.display()
+            ),
+            format!(
+                "a: removed from {} the temporary folders that an earlier run left: \
+                 industry-create-a-{pid}-0",
+                d.tmp().display()
+            ),
+        ];
+        for line in &said {
+            assert!(err.contains(line.as_str()), "{verb}: {line}: {err}");
+        }
+        assert!(!left.exists(), "{verb}: {err}");
+        assert_eq!(code, plain_code, "{verb}: {err}");
+        let last = |text: &str| text.lines().last().map(str::to_owned);
+        assert_eq!(last(&err), last(&plain), "{verb}");
+    }
+}
+
+/// Settings that do not read refuse the command early, and what an earlier
+/// run left is gone by then, and named.
+#[test]
+fn a_command_its_settings_refuse_still_removes_the_temporary_folders_left() {
+    // Above the most the kernel gives, so no process has it.
+    let name = format!("industry-create-a-{}-0", (1 << 22) + 1);
+    for verb in ["create", "upgrade"] {
+        let d = Checkout::release("v2.30.0");
+        std::fs::write(d.repo.join("industry.toml"), "[backend\n").unwrap();
+        let left = d.tmp().join(&name);
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("file"), "text").unwrap();
+        let (code, err) = typed(&d, &[verb, "a"], &[], "exit 1\n", my_uid());
+        let line = format!(
+            "a: removed from {} the temporary folders that an earlier run left: {name}",
+            d.tmp().display()
+        );
+        assert!(err.contains(&line), "{verb}: no line of the removal: {err}");
+        assert!(!left.exists(), "{verb}: the folder stays: {err}");
+        assert_eq!(code, 78, "{verb}: {err}");
+        assert!(err.contains("industry.toml"), "{verb}: {err}");
+    }
 }
 
 #[test]
