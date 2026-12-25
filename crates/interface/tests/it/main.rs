@@ -5,20 +5,30 @@
 //! says loudly that it was skipped; `MW_REQUIRE_SANDBOX=1` makes that a failure.
 
 use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_industry-interface");
 
-/// `program` with `run` as its `/run/industry`, ended after 30 seconds.
+/// What systemd does for the program: the people's socket is its descriptor 3,
+/// and the environment says so.
+const HANDED: &str = "LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=people \
+                      exec \"$0\" 3<&0 </dev/null";
+
+/// `program` with `run` as its `/run/industry` and a listener handed to it,
+/// ended after 30 seconds.
 fn in_sandbox(run: &Path, program: &str) -> std::io::Result<Output> {
+    let people = TcpListener::bind("127.0.0.1:0")?;
     Command::new("timeout")
         .args(["-k", "5", "30", "bwrap", "--die-with-parent"])
         .args(["--unshare-user", "--dev-bind", "/", "/", "--tmpfs", "/run"])
         .arg("--bind")
         .arg(run)
-        .args(["/run/industry", program])
+        .args(["/run/industry", "sh", "-c", HANDED, program])
+        .stdin(Stdio::from(OwnedFd::from(people)))
         .output()
 }
 

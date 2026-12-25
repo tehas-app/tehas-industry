@@ -13,11 +13,12 @@ use http_body_util::{BodyExt, Full};
 use interface_inside::{Call, Inside, PersonHandle, PressError};
 use serde_json::{Value, json};
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Gate, Op, TicketsOp, World};
-use tehas_ports::{AccountKind, Outcome, PersonKey, PortName, Site, Standing};
+use tehas_ports::{AccountKind, Lost, Outcome, PersonKey, PortName, Refusal, Site, Standing};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use workshop::Moment;
 use workshop::web::BODY_MAX;
+use workshop_auth::presence::Window;
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
@@ -26,6 +27,7 @@ use workshop_sync::{AnswerFault, Answering, Floor, Known};
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::send;
 use crate::ports_fake::PersonSite;
+use crate::route_snapshots::raw;
 use crate::route_snapshots::{hand_off, take_hand_off};
 use crate::support::{FACTORY, LANDING, REPO, item, post_late};
 use crate::web::{managed, milestones_world, report};
@@ -35,6 +37,8 @@ const CHAT: &str = "chat.example.org";
 const PERSON: &str = "person-1";
 /// Reads the repository and is no operator.
 const READER: &str = "person-2";
+/// Another who may press everything.
+const SECOND: &str = "person-3";
 /// The window that has control when a test starts, and another.
 const WINDOW: &str = "w0123456789abcdef01234567";
 const OTHER: &str = "wother";
@@ -195,7 +199,7 @@ async fn rig_with(
         factory: (*f).into(),
         repo: REPO.into(),
         tickets: settings::Tickets::Managed,
-        markers: [who.to_owned()].into(),
+        markers: [who.to_owned(), SECOND.to_owned()].into(),
         machine: Default::default(),
     };
     let own: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
@@ -211,7 +215,8 @@ async fn rig_with(
     w.store.set_waits(FACTORY, &held).unwrap();
     // By no press: one would ask of the person before the test does.
     let tab = &w.app.board().tabs[FACTORY];
-    tab.presence.lock().unwrap().take(WINDOW, net::now());
+    let held = Window::of(WINDOW, Some(&person(who)));
+    tab.presence.lock().unwrap().take(held.as_str(), net::now());
     Rig {
         w,
         world,
@@ -257,6 +262,17 @@ impl Rig {
         let body = Full::new(Bytes::from(body));
         let call = send(stream, ("POST", "ui.sock", &path), headers, body);
         answer(tokio::time::timeout(SOON, call).await.unwrap()).await
+    }
+
+    /// `p` as [`Rig::pressed`] sends it for [`PERSON`], waited for however far
+    /// a test moves the clock.
+    async fn press_of(&self, p: &Press) -> Answer {
+        let mut headers = vec![("x-industry-person", self.handle(PERSON))];
+        headers.extend(p.window.map(|w| ("x-industry-viewer", w)));
+        let stream = UnixStream::connect(&self.w.socket).await.unwrap();
+        let path = format!("/v1/f/{FACTORY}/{}", p.path);
+        let body = Full::new(Bytes::from(p.text()));
+        answer(send(stream, ("POST", "ui.sock", &path), &headers, body).await).await
     }
 
     /// `p` as the program sends it for `login`.
@@ -1152,6 +1168,48 @@ async fn a_page_of_a_factory_of_no_known_repository_is_its_labellers_alone() {
     }
 }
 
+/// A factory without a chat says the same to a person who is not on its list
+/// at both doors: what is read there is not theirs, and there is nothing to
+/// press.
+#[tokio::test]
+async fn both_doors_say_the_same_of_a_factory_without_a_chat() {
+    let r = rig().await;
+    r.w.app.set_known(no_repository());
+    let reads = [
+        ("milestones", LANDING, "/factory/acme-web/milestones.json"),
+        ("releases", LANDING, "/factory/acme-web/releases.json"),
+        ("ticket/9", LANDING, "/api/acme-web/ticket/9"),
+        ("ticket/9/events", LANDING, "/api/acme-web/ticket/9/events"),
+        ("lines", CHAT, "/api/acme-web/lines"),
+        ("events", CHAT, "/api/acme-web/events"),
+        // The queue is left out: the agent's program reads it on the loopback,
+        // and this test runs as its user.
+        ("waits", CHAT, "/api/acme-web/waits"),
+    ];
+    let socket = reads.map(|(path, ..)| format!("/v1/f/{FACTORY}/{path}"));
+    let mut reads: Vec<_> = socket
+        .into_iter()
+        .zip(reads.map(|(_, h, p)| (h, p)))
+        .collect();
+    let live = (LANDING, "/factory/acme-web/live");
+    reads.push((format!("/v1/live?factory={FACTORY}"), live));
+    let (handle, cookie) = &r.people[PERSON];
+    for (path, (host, page)) in reads {
+        let (status, _, body) = r.w.call_as(handle, "GET", &path).await;
+        let inside: Value = serde_json::from_slice(&body).unwrap();
+        let headers = [("cookie", &**cookie)];
+        let (status_of_page, _, body) = raw(r.w.addr, "GET", host, page, &headers, None).await;
+        let web: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((status, status_of_page), (403, 403), "{path}");
+        assert_eq!(inside["title"], web["title"], "{path}");
+        assert_eq!(web["title"], workshop::web::NOT_A_LABELLER, "{path}");
+    }
+    for p in presses() {
+        let ways = [r.by(false, &p).await, r.by(true, &p).await];
+        assert_eq!(ways.map(|(status, _)| status), [404, 404], "{p:?}");
+    }
+}
+
 /// The refusal does not wait for the body, by either way.
 #[tokio::test]
 async fn a_press_is_refused_before_its_body() {
@@ -1178,6 +1236,31 @@ async fn a_press_is_refused_before_its_body() {
         end.expect("the web waits").unwrap();
         assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
     }
+}
+
+/// In doubt the socket's refusal does not wait for the body either. A press on
+/// a ticket is read whole first, as its note may have been posted before.
+#[tokio::test]
+async fn a_press_in_doubt_is_refused_before_its_body() {
+    let (r, persons) = rig_of_readers().await;
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let before = r.all();
+    for p in presses() {
+        let (mut stream, body) = r.begun(&p).await;
+        let mut got = String::new();
+        if p.n == 20 {
+            let early = tokio::time::timeout(Duration::from_millis(500), stream.read_u8());
+            assert!(early.await.is_err(), "the ticket's press is not read");
+            stream.write_all(body.as_bytes()).await.unwrap();
+        }
+        let end = tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut got));
+        let end = end.await;
+        end.unwrap_or_else(|_| panic!("{} waits for its body", p.n))
+            .unwrap();
+        assert!(got.starts_with("HTTP/1.1 503 "), "{}: {got}", p.n);
+        assert!(got.contains("unsure"), "{}: {got}", p.n);
+    }
+    assert_eq!(r.all(), before);
 }
 
 /// A ticket has one press, `act`: a post to it by another word is nothing.
@@ -1215,6 +1298,126 @@ async fn a_press_from_another_window_names_who_has_control() {
     let mut p = press(21);
     p.window = Some(OTHER);
     assert_eq!(r.pressed(PERSON, &p).await.0, 200);
+}
+
+/// Control of a chat is a person's: who signs in after somebody else in the
+/// same window is another viewer and takes control first, at both doors, and the
+/// stream of theirs does not keep the other one's. The person themselves goes
+/// on after a new sign-in.
+#[tokio::test]
+async fn control_is_a_persons_and_not_a_windows() {
+    for web in [false, true] {
+        let mut r = rig().await;
+        let at = |n: u8| {
+            let mut p = press(n);
+            p.window = Some(OTHER);
+            p
+        };
+        assert_eq!(r.by(web, &at(24)).await.0, 200);
+        r.next_signs_in(PERSON, "1");
+        let (status, v) = r.by(web, &at(21)).await;
+        assert_eq!(status, 200, "{web}: {v}");
+
+        let first = Window::of(OTHER, Some(&account(PERSON, "1")));
+        let second = Window::of(OTHER, Some(&account(SECOND, "3")));
+        r.next_signs_in(SECOND, "3");
+        let _open = r.stream_of(web, OTHER).await;
+        // The stream alone makes them a viewer of their own.
+        assert_ne!(r.name_of(&first), r.name_of(&second), "{web}");
+        let before = r.all();
+        for n in [21, 22, 23] {
+            let (status, v) = r.by(web, &at(n)).await;
+            assert_eq!(status, 423, "{web} {n}: {v}");
+        }
+        assert_eq!(r.all(), before, "{web}");
+        {
+            let tab = &r.w.app.board().tabs[FACTORY];
+            let p = tab.presence.lock().unwrap();
+            let names = [&first, &second].map(|w| p.name(w.as_str()).unwrap());
+            assert_ne!(names[0], names[1], "{web}");
+            assert_eq!(p.here(net::now()), 1, "{web}");
+            assert_eq!(p.holder(net::now()).as_ref(), Some(&names[0]), "{web}");
+            let later = net::now() + workshop_auth::presence::GONE + 2;
+            assert_eq!(p.holder(later), None, "{web}: the stream kept it");
+        }
+        assert_eq!(r.by(web, &at(24)).await.0, 200);
+        let taken = r.lines().last().unwrap().1.clone();
+        assert!(taken.ends_with(" took control"), "{web}: {taken}");
+        // Now it is theirs, and their open stream keeps it.
+        {
+            let tab = &r.w.app.board().tabs[FACTORY];
+            let p = tab.presence.lock().unwrap();
+            let later = net::now() + workshop_auth::presence::GONE + 2;
+            assert_eq!(p.holder(later), p.name(second.as_str()), "{web}");
+        }
+        for n in [21, 22, 23] {
+            let (status, v) = r.by(web, &at(n)).await;
+            assert_eq!(status, 200, "{web} {n}: {v}");
+        }
+        // The move of the queue is theirs, by their own number and their login.
+        let lines = r.lines();
+        let moved: Vec<_> = lines.iter().filter(|l| l.1.contains(" moved ")).collect();
+        assert_eq!(moved.len(), 1, "{web}: {lines:?}");
+        let own = format!("{} ({SECOND}) moved ", r.name_of(&second));
+        assert!(moved[0].1.starts_with(&own), "{web}: {moved:?}");
+        let said = r.lines().into_iter().rfind(|l| l.0 == Kind::Admin);
+        assert_eq!(said.unwrap().2.as_deref(), Some(SECOND), "{web}");
+    }
+}
+
+/// A sign-in of `login`, whose account has this number.
+fn account(login: &str, number: &str) -> Person {
+    Person::signed_in(login.into(), number.into(), "made-up".into(), i64::MAX)
+}
+
+impl Rig {
+    /// Who sat at [`PERSON`]'s place signs out at both doors, and `login` signs
+    /// in there.
+    fn next_signs_in(&mut self, login: &'static str, number: &str) {
+        let (handle, cookie) = &self.people[PERSON];
+        self.w.app.people().end(handle);
+        self.auth.sign_out(Some(cookie), net::now());
+        let (by_handle, by_cookie) = (account(login, number), account(login, number));
+        let world = self.world.clone();
+        let world = world.with_account(login, AccountKind::Person, Standing::Write);
+        for p in [&by_handle, &by_cookie] {
+            world.clone().person(p.key(), login);
+        }
+        let handle = self.w.app.people().open(by_handle, Moment::now()).unwrap();
+        let id = self.auth.session_for(by_cookie, net::now()).unwrap();
+        let there = (handle.expose().to_owned(), format!("industry_session={id}"));
+        self.people.insert(PERSON, there);
+    }
+
+    /// What the chat calls `window`.
+    fn name_of(&self, window: &Window) -> String {
+        let tab = &self.w.app.board().tabs[FACTORY];
+        let name = tab.presence.lock().unwrap().name(window.as_str());
+        name.unwrap()
+    }
+
+    /// Their stream of the chat in `window`, past its first word.
+    async fn stream_of(&self, web: bool, window: &str) -> hyper::body::Incoming {
+        let (handle, cookie) = &self.people[PERSON];
+        let body = Full::new(Bytes::new());
+        let got = if web {
+            let stream = TcpStream::connect(self.w.addr).await.unwrap();
+            let path = format!("/api/{FACTORY}/events?viewer={window}");
+            send(stream, ("GET", CHAT, &path), &[("cookie", cookie)], body).await
+        } else {
+            let stream = UnixStream::connect(&self.w.socket).await.unwrap();
+            let path = format!("/v1/f/{FACTORY}/events");
+            let with = [
+                ("x-industry-person", handle.as_str()),
+                ("x-industry-viewer", window),
+            ];
+            send(stream, ("GET", "ui.sock", &path), &with, body).await
+        };
+        assert_eq!(got.status(), 200);
+        let mut got = got.into_body();
+        got.frame().await.unwrap().unwrap();
+        got
+    }
 }
 
 /// The longest body of each press, and one byte over it.
@@ -1747,6 +1950,22 @@ async fn a_slow_press_is_not_known_and_goes_on() {
     tokio::time::timeout(SOON, done).await.unwrap();
 }
 
+/// The body of a press has the time it has at the people's address: one on a
+/// ticket, which may hold a long text, has more than the others.
+#[tokio::test]
+async fn a_long_text_has_more_time_to_come() {
+    let r = rig().await;
+    let (mut milestone, _) = r.begun(&press(18)).await;
+    let (mut ticket, _) = r.begun(&press(20)).await;
+    let mut got = String::new();
+    let end = milestone.read_to_string(&mut got);
+    let soon = Duration::from_secs(20);
+    tokio::time::timeout(soon, end).await.unwrap().unwrap();
+    assert!(got.starts_with("HTTP/1.1 408 "), "{got}");
+    let still = tokio::time::timeout(Duration::from_secs(2), ticket.read_u8());
+    assert!(still.await.is_err(), "it has more time");
+}
+
 /// A failure that surely wrote nothing says so, by a 503 with its sentence.
 #[tokio::test]
 async fn a_failure_before_the_first_write_says_that_nothing_was_done() {
@@ -1789,6 +2008,234 @@ async fn a_failure_before_the_first_write_says_that_nothing_was_done() {
         assert!(!v["title"].as_str().unwrap().is_empty(), "{v}");
     }
     assert_eq!(r.all(), before);
+}
+
+/// Where the code host does not say who may read the repository, every press
+/// is told so and does nothing, whatever was answered in the word's place.
+#[tokio::test]
+async fn a_press_in_doubt_of_its_reader_is_no_refusal_of_them() {
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    for o in [
+        Fault::Timeout.outcome(),
+        Outcome::Forbidden,
+        Outcome::Conflict(Lost::Changed),
+        Outcome::Refused(Refusal::Invalid),
+        // Whose sign-in it is, is not found.
+        Outcome::NotFound,
+    ] {
+        let mut persons = None;
+        let r = rig_on(false, |site| {
+            let site = PersonSite::new(Arc::new(site));
+            persons.insert(site).site()
+        })
+        .await;
+        let persons = persons.unwrap();
+        match o {
+            Outcome::NotFound => persons.me_fails(Some(o.clone())),
+            _ => persons.facts_fail(Some(o.clone())),
+        }
+        let before = r.all();
+        for p in presses().into_iter().chain([hold.clone()]) {
+            let (status, v) = r.pressed(PERSON, &p).await;
+            assert_eq!((status, kind(&v)), (503, "unsure"), "{o:?} {}: {v}", p.n);
+            assert!(!v["title"].as_str().unwrap().is_empty(), "{v}");
+        }
+        assert_eq!(r.all(), before, "{o:?}");
+    }
+}
+
+/// A press whose question of who may read the repository runs out of time did
+/// nothing, and says so. A note for the logbook asks once more when its body
+/// is here, since it may have been posted before.
+#[tokio::test]
+async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
+    for (p, questions) in [(press(20), 2), (press(23), 1)] {
+        let mut persons = None;
+        let r = rig_on(false, |site| {
+            let site = PersonSite::new(Arc::new(site));
+            persons.insert(site).site()
+        })
+        .await;
+        let persons = persons.unwrap();
+        let before = r.all();
+        let hold = persons.hold();
+        // The clock moves by this test alone while the question waits.
+        tokio::time::pause();
+        let over = async {
+            let began = std::time::Instant::now();
+            while persons.facts_asked() == 0 {
+                assert!(began.elapsed() < SOON, "{}: nothing asked", p.n);
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..questions {
+                // The question's own end, long before the press's.
+                tokio::time::advance(Duration::from_secs(31)).await;
+                // The next one waits behind the first, which is still held.
+                let began = std::time::Instant::now();
+                while began.elapsed() < Duration::from_millis(200) {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let ((status, v), ()) = tokio::join!(r.press_of(&p), over);
+        assert_eq!(status, 503, "{}: {v}", p.n);
+        let title = "The code host gave no answer in time. Try again in a moment.";
+        assert_eq!(
+            (kind(&v), &v["title"]),
+            ("unsure", &json!(title)),
+            "{}",
+            p.n
+        );
+        drop(hold);
+        tokio::time::resume();
+        assert_eq!(r.all(), before, "{}", p.n);
+        // It was no refusal of the person: their sign-in stands, and the next
+        // press asks anew.
+        let (status, v) = r.press_of(&p).await;
+        assert_eq!(status, 200, "{}: {v}", p.n);
+    }
+}
+
+/// Where it cannot be found out who may read the repository, both doors refuse
+/// every press with the same sentence, and nothing is done. Each has its own
+/// status for it.
+#[tokio::test]
+async fn both_doors_refuse_every_press_in_doubt() {
+    let (r, persons) = rig_of_readers().await;
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let before = r.all();
+    for p in presses() {
+        let (inside, of_the_socket) = r.by(false, &p).await;
+        let (web, of_the_web) = r.by(true, &p).await;
+        assert_eq!((inside, web), (503, 502), "{p:?}: {of_the_web}");
+        assert_eq!(kind(&of_the_socket), "unsure", "{p:?}");
+        assert_eq!(of_the_socket["title"], of_the_web["title"], "{p:?}");
+    }
+    assert_eq!(r.all(), before);
+}
+
+/// The key of [`press`]'s note as the workshop keeps it.
+async fn key_of_the_note() -> String {
+    let r = rig().await;
+    assert_eq!(r.pressed(PERSON, &press(20)).await.0, 200);
+    let db = rusqlite::Connection::open(r.w.socket.with_file_name("chat.db")).unwrap();
+    let sql = "SELECT key FROM comment_keys";
+    db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+/// A note sent again under its key, while the first may be on its way, is told
+/// so where it is not found out who may read the repository. Another note of the
+/// person, the same one of somebody else, and one by who may not read it are
+/// told what they were.
+#[tokio::test]
+async fn a_note_sent_again_in_doubt_is_told_that_the_first_is_on_its_way() {
+    let key = key_of_the_note().await;
+    let mut persons = None;
+    let r = rig_on(false, |site| {
+        let site = PersonSite::new(Arc::new(site));
+        persons.insert(site).site()
+    })
+    .await;
+    let persons = persons.unwrap();
+    let claimed = r.w.store.claim(FACTORY, 9, PERSON, &key, net::now(), false);
+    claimed.unwrap();
+    let before = r.all();
+    let other = press(20).with(json!({"kind": "log", "text": "Another.", "key": "log-1"}));
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let (status, v) = r.pressed(PERSON, &press(20)).await;
+    let title = v["title"].as_str().unwrap();
+    assert_eq!(status, 502, "{v}");
+    assert!(title.contains("still on its way"), "{v}");
+    for (login, p) in [(PERSON, &other), (READER, &press(20))] {
+        let (status, v) = r.pressed(login, p).await;
+        assert_eq!((status, kind(&v)), (503, "unsure"), "{login}: {v}");
+    }
+    // The page at the people's address is told of the doubt.
+    let (status, v) = r.on_the_web(PERSON, &press(20)).await;
+    assert_eq!(status, 502, "{v}");
+    assert!(!v.to_string().contains("still on its way"), "{v}");
+    persons.hide(true);
+    let (status, v) = r.pressed(PERSON, &press(20)).await;
+    assert_eq!(status, 403, "{v}");
+    assert!(!v.to_string().contains("still on its way"), "{v}");
+    assert_eq!(r.all(), before);
+}
+
+/// In doubt a key is only looked at: a free one stays free however often it is
+/// sent, and one whose first press is too old to be on its way is free as well.
+/// Without the doubt each note is made, once.
+#[tokio::test]
+async fn a_key_sent_in_doubt_is_free_after_it() {
+    let past = net::now() - ticket_chat::PENDING_STALE;
+    for aged in [false, true] {
+        let key = key_of_the_note().await;
+        let mut persons = None;
+        let r = rig_on(false, |site| {
+            let site = PersonSite::new(Arc::new(site));
+            persons.insert(site).site()
+        })
+        .await;
+        let persons = persons.unwrap();
+        if aged {
+            let claimed = r.w.store.claim(FACTORY, 9, PERSON, &key, past, false);
+            claimed.unwrap();
+        }
+        persons.facts_fail(Some(Fault::Timeout.outcome()));
+        for _ in 0..2 {
+            let (status, v) = r.pressed(PERSON, &press(20)).await;
+            assert_eq!((status, kind(&v)), (503, "unsure"), "{aged}: {v}");
+        }
+        persons.facts_fail(None);
+        let wrote = r.world.wrote().len();
+        for _ in 0..2 {
+            let (status, v) = r.pressed(PERSON, &press(20)).await;
+            assert_eq!(status, 200, "{aged}: {v}");
+            assert_eq!(r.world.wrote().len(), wrote + 1, "{aged}");
+        }
+    }
+}
+
+/// A hold that may be written, whole or in part, is told as one that is not
+/// known, by the press that wrote and by the one that finishes it. Once the
+/// ticket was read and has no note of it, nothing was done.
+#[tokio::test]
+async fn a_hold_that_may_be_written_is_never_told_as_not_done() {
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    let apply = Op::Tickets(TicketsOp::Apply);
+    let ready = |r: &Rig| {
+        // The code host's clock is ours, as a press's time is read against it.
+        r.world.set_now(tehas_ports::At::new(net::now()));
+        let mark = queue::ticket::mark_of("tehas:ready");
+        let world = r.world.clone();
+        world.ticket(9, |t| t.title("Issue 9").author(PERSON).mark(mark));
+    };
+    // The code host does not say whether it took the note, and nothing of
+    // what is left is taken after it.
+    for (applied, then) in [(true, 502), (false, 503)] {
+        let r = rig_on(false, |site| {
+            let site = Faulty::new(site).on(apply, Fault::TimeoutMaybe { applied });
+            Arc::new(site.times(1).on(apply, Fault::Timeout).after(1))
+        })
+        .await;
+        ready(&r);
+        let (status, v) = r.pressed(PERSON, &hold).await;
+        assert_eq!(status, 502, "{applied}: {v}");
+        let wrote = r.world.wrote().len();
+        assert_eq!(wrote > 0, applied);
+        let (status, v) = r.pressed(PERSON, &hold).await;
+        assert_eq!(status, then, "{applied}, again: {v}");
+        assert_eq!(r.world.wrote().len(), wrote, "{applied}");
+    }
+    // It takes the note, and not the change of the marks.
+    let r = rig().await;
+    ready(&r);
+    let world = r.world.clone();
+    world.with_account(PERSON, AccountKind::Person, Standing::Read);
+    for again in [false, true] {
+        let (status, v) = r.pressed(PERSON, &hold).await;
+        assert_eq!(status, 502, "{again}: {v}");
+        assert_eq!(r.world.wrote().len(), 1, "{again}");
+    }
 }
 
 /// A factory whose planning question waits, and whose answer command ends as

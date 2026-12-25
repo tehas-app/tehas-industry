@@ -1,10 +1,36 @@
 //! Who is looking at a factory's chat, and who is at its controls (spec,
 //! "Shared, with one person at the controls").
 //!
-//! Pure: the clock comes in as seconds. A viewer is a browser window, by
-//! the random id its page makes; the id is not a secret and proves nothing.
+//! Pure: the clock comes in as seconds. A viewer is a browser window as one
+//! person has it ([`Window`]).
 
 use std::collections::BTreeMap;
+
+use crate::Person;
+
+/// A browser window of a person: by the random id its page makes, which is not
+/// a secret and proves nothing, and by the account of who is signed in, or their
+/// login where its number is not known. Whoever signs in after somebody else in
+/// the same window is another viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window(String);
+
+impl Window {
+    /// The window `id` of `person`, or of nobody.
+    pub fn of(id: &str, person: Option<&Person>) -> Window {
+        // No id has a space, so no two of these are the same by chance.
+        Window(match person.map(|p| (p.account(), &p.login)) {
+            None => id.to_owned(),
+            Some(("", login)) => format!("{id} login {}", login.to_ascii_lowercase()),
+            Some((number, _)) => format!("{id} account {number}"),
+        })
+    }
+
+    /// What a [`Presence`] knows it by.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// A holder whose window has been gone this long holds nothing.
 pub const GONE: i64 = 60;

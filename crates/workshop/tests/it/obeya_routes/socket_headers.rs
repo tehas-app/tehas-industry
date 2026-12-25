@@ -8,6 +8,7 @@ use interface_inside::{Call, Inside, PersonHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop::web::ViewListAnnexes;
 use workshop::{ProgramSocket, serve_program};
+use workshop_auth::presence::Window;
 
 const PERSON: &str = "x-industry-person";
 const VIEWER: &str = "x-industry-viewer";
@@ -139,6 +140,7 @@ impl Rig {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
         let (jules, teammate) = (self.jules.clone(), teammate());
+        self.tracker.sign_in(&teammate);
         tokio::spawn(serve_program(
             Arc::clone(&self.app),
             ProgramSocket { listener, uid },
@@ -202,7 +204,9 @@ fn teammate() -> Person {
 fn no_window(r: &Rig) {
     let tab = &r.app.board().tabs[FACTORY];
     let p = tab.presence.lock().unwrap();
-    assert_eq!(p.name(NAMED), None);
+    for person in [None, Some(&r.jules), Some(&teammate())] {
+        assert_eq!(p.name(Window::of(NAMED, person).as_str()), None);
+    }
     assert_eq!(p.here(now()), 0);
 }
 
@@ -223,7 +227,7 @@ async fn the_two_headers_count_on_the_socket() {
         let tab = &r.app.board().tabs[FACTORY];
         let p = tab.presence.lock().unwrap();
         assert_eq!(p.here(now()), 1);
-        assert!(p.name(NAMED).is_some());
+        assert!(p.name(Window::of(NAMED, Some(&r.jules)).as_str()).is_some());
     })
     .await;
 }

@@ -279,10 +279,11 @@ async fn a_press_in_the_chat_whose_body_comes_late_asks_again() {
             let app = Arc::clone(&s.app);
             let (auth, cookie) = (Arc::clone(&s.auth), s.cookie.clone());
             let tab = s.app.board.tabs.get(F).unwrap();
-            lock(&tab.presence).join("window-1", now());
+            let jules = s.auth.person(Some(&s.cookie), now()).unwrap();
+            let window = Window::of("window-1", Some(&jules));
+            lock(&tab.presence).join(window.as_str(), now());
             let taken = s.press("control", String::new()).await;
             assert_eq!(taken.status(), StatusCode::OK);
-            let jules = s.auth.person(Some(&s.cookie), now()).unwrap();
             assert_eq!(s.app.right_to(&jules, F).await.ok(), Some(Some(false)));
             let came = move || {
                 app.obeya_kept.age(ticket_acts::KEEP + 1);

@@ -124,12 +124,12 @@ paths:
           type: string
     get:
       operationId: getHostObeyaTicketN
-      summary: Redirect the Obeya note's link for a ticket to the Obeya ticket page.
+      summary: Redirect the Obeya note's link for a ticket to its page in the shell.
       responses:
         "303":
-          description: The redirect to the Obeya ticket page.
+          description: The redirect to the ticket page in the shell.
         "404":
-          description: Obeya does not serve this factory, or the ticket is not a number.
+          description: Obeya does not serve this factory, no sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
   /host/ticket/{n}:
     parameters:
       - name: n

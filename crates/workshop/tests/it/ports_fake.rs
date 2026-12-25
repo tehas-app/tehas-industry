@@ -18,15 +18,43 @@ use std::time::Duration;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
-    Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason, CommentId, Got,
-    Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker, Outcome,
-    Passing, QuestionKind, Realm, Report, Reports, Sent, Site, TicketKey, WorkItem,
+    AccountKind, Actor, At, BlueprintNo, Board, BoardAsk, Caller, ChangeState, CloseReason,
+    CommentId, Got, Happened, Identity, Mark, MarkName, Marker, MillwrightAction, MillwrightMarker,
+    Outcome, Passing, QuestionKind, Realm, Report, Reports, Sent, Site, Standing, TicketKey,
+    WorkItem,
 };
+
+use workshop::web::App;
+use workshop_auth::Person;
+use workshop_sync::ticket_chat::Setup;
 
 /// The user token string the laws give a person when they sign a session.
 /// The value is its own: the port hands each sign in its own credential,
 /// so only its being set and distinct matters to the rig.
 pub const USER_TOKEN: &str = "gho_fakeuser";
+
+/// The code host for `repos`, each a factory and its repository, all of them
+/// public: anybody reads them, and so do `people`, whom their factories take
+/// work from. The workshop is told of the factories beside it.
+pub async fn all_public(app: &App, repos: &[(&str, &str)], people: &[&Person]) {
+    let world = people.iter().fold(World::new(), |world, p| {
+        let world = world.with_account(&p.login, AccountKind::Person, Standing::Read);
+        world.person(p.key(), p.login.as_str())
+    });
+    let setup = |(f, repo): &(&str, &str)| Setup {
+        factory: (*f).to_owned(),
+        repo: (*repo).to_owned(),
+        tickets: settings::Tickets::Labels,
+        markers: people.iter().map(|p| p.login.clone()).collect(),
+        machine: Default::default(),
+    };
+    let site = |(f, _): &(&str, &str)| -> (String, Arc<dyn Site>) {
+        ((*f).to_owned(), Arc::new(FakeSite::new(&world)))
+    };
+    let sites: BTreeMap<String, Arc<dyn Site>> = repos.iter().map(site).collect();
+    app.keep_tickets(repos.iter().map(setup).collect(), sites.clone());
+    app.read_public_words(&sites).await;
+}
 
 /// What a [`Counted`] site and its boards share.
 #[derive(Default)]
@@ -612,6 +640,7 @@ pub struct PersonSite {
     pass: Arc<crate::ports_forward::PassSite>,
     standing: Arc<Mutex<Option<tehas_ports::Standing>>>,
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
+    me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
     asked: Arc<Mutex<Option<After>>>,
@@ -629,6 +658,7 @@ impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
         let standing: Arc<Mutex<Option<tehas_ports::Standing>>> = Arc::default();
         let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
+        let me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
         let asked: Arc<Mutex<Option<After>>> = Arc::default();
@@ -659,6 +689,7 @@ impl PersonSite {
         {
             let standing = Arc::clone(&standing);
             let fails = Arc::clone(&standing_fails);
+            let me_fails = Arc::clone(&me_fails);
             let logins = Arc::clone(&logins);
             let standings = Arc::clone(&standings);
             hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
@@ -666,6 +697,7 @@ impl PersonSite {
                     inner: site.identity(by, c)?,
                     standing: *standing.lock().unwrap(),
                     fails: fails.lock().unwrap().clone(),
+                    me_fails: me_fails.lock().unwrap().clone(),
                     logins: Arc::clone(&logins),
                     standings: Arc::clone(&standings),
                 }))
@@ -704,6 +736,7 @@ impl PersonSite {
             pass: Arc::new(crate::ports_forward::PassSite::with(inner, hooks)),
             standing,
             standing_fails,
+            me_fails,
             facts,
             after,
             asked,
@@ -758,6 +791,11 @@ impl PersonSite {
         *self.standing_fails.lock().unwrap() = o;
     }
 
+    /// Every question of whose sign-in it is answered with `o`.
+    pub fn me_fails(&self, o: Option<tehas_ports::Outcome>) {
+        *self.me_fails.lock().unwrap() = o;
+    }
+
     /// How many accounts were asked for by login.
     pub fn logins_asked(&self) -> u32 {
         self.logins.load(std::sync::atomic::Ordering::SeqCst)
@@ -788,6 +826,7 @@ struct PersonIdentity {
     inner: Box<dyn Identity + Send>,
     standing: Option<tehas_ports::Standing>,
     fails: Option<tehas_ports::Outcome>,
+    me_fails: Option<tehas_ports::Outcome>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     standings: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -800,6 +839,9 @@ impl Reports for PersonIdentity {
 
 impl Identity for PersonIdentity {
     fn me(&mut self) -> Got<tehas_ports::Account> {
+        if let Some(o) = &self.me_fails {
+            return Err(o.clone());
+        }
         self.inner.me()
     }
     fn standing(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Standing> {

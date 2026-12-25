@@ -102,12 +102,18 @@ sign-out on either site ends both sessions.
 - The history and every comment name the signed-in login, not a typed name.
   The unverified viewer name (`crates/foreman/src/presence.rs`) is no longer
   used for anything that writes.
-- Nothing of foreman is served without a sign-in: the landing page, every
-  factory's pages, their JSON and their streams. A request without one gets
-  the sign-in page, or 401 for JSON and streams. This holds whatever a
-  factory's `tickets` setting is.
-- Any GitHub account may sign in. Who may change work is still tehas's rule
-  (its allowed labellers), applied to the person's own account. The chat's
+- The landing page, every chat, and a ticket's JSON and stream need a sign-in.
+  So do all pages of a factory with a private repository, their JSON and their
+  streams. A request without one gets the sign-in page, or 401 for JSON and
+  streams. Of a public repository anybody reads the factory's page, its
+  milestones, releases and token use, and a ticket's page, which has nothing
+  of the ticket in it before a sign-in. This holds whatever a factory's
+  `tickets` setting is.
+- Who can sign in is GitHub's rule for industry's App: of a private App the
+  members of the organization that owns it, of a public one every GitHub
+  account. GitHub does not say it for an App that a personal account owns:
+  there, count on every GitHub account. Who may change work is still
+  tehas's rule (its allowed labellers), applied to the person's own account. The chat's
   acts, which go out as the administrator's word and not under the person's
   token, need an allowed labeller themselves (#1154; the chat spec, "Who may
   act").

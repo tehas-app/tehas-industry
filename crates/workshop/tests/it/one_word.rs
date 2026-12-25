@@ -5,16 +5,19 @@
 //! word reaches the first alone.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt;
 use queue::{Epic, Item, State, View};
+use tehas_ports::Site;
+use tehas_ports::fake::{FakeSite, World};
 use workshop_auth::Person;
 use workshop_sessions::{Keep, Kind, Line, WaitRow};
 use workshop_sync::obeya::ObeyaAccess;
 
 use crate::landing_reads::{ALONE, CHAT, LANDING, OPEN, Rig, SHUT, futures_all, rig, word};
-use crate::route_snapshots::{frame_session, hand_off, take_hand_off};
+use crate::route_snapshots::{frame_session, hand_off, raw, take_hand_off};
 use crate::support::{OBEYA, OBEYA_KEY, obeya_keys, seconds_now};
 
 /// Who asks: somebody signed in, or nobody.
@@ -294,4 +297,85 @@ async fn the_word_of_a_factory_reaches_its_readers_alone() {
 #[tokio::test]
 async fn the_word_of_a_factory_with_no_known_repository_reaches_its_list_alone() {
     the_word_of(ALONE).await;
+}
+
+/// Nobody signed in finds the word of a factory with a public repository on
+/// the pages that such a repository shows to anybody, and on nothing of its
+/// chat: not its lines, its queue or its questions, and not its name on the
+/// chat's list. Everybody signed in may read it, and finds it on all that has it.
+#[tokio::test]
+async fn the_chat_of_a_public_repository_reaches_who_is_signed_in_alone() {
+    let r = told().await;
+    let w = word(OPEN);
+    for (at, says, said) in answers(&r, OPEN, Some(&r.stranger)).await {
+        assert_eq!(says, said.contains(&w), "the stranger, {at}: {said:.700}");
+    }
+    let public: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+    let sites = BTreeMap::from([(OPEN.to_owned(), public)]);
+    r.app.read_public_words(&sites).await;
+    let page = format!("{LANDING}/factory/{OPEN}");
+    let shown = ["", "/milestones.json", "/releases.json", "/usage.json"];
+    let shown = shown.map(|rest| format!("{page}{rest}"));
+    let all = answers(&r, OPEN, None).await;
+    let found = all.iter().filter(|(_, _, said)| said.contains(&w));
+    let mut found: Vec<_> = found.map(|(at, ..)| at.clone()).collect();
+    found.sort_unstable();
+    assert_eq!(found, shown);
+    let api = format!("{CHAT}/api/{OPEN}/");
+    for (at, _, said) in &all {
+        let chat = at.strip_prefix(&api).is_some_and(|rest| {
+            let parts = ["lines", "events", "queue", "waits"];
+            parts.contains(&rest.split('?').next().unwrap())
+        });
+        let page = at.ends_with(&format!("/chat/{OPEN}"));
+        assert!(!chat || said.starts_with("401 "), "{at}: {said:.300}");
+        assert!(
+            !page || said.contains("/auth/signin") || said.starts_with("303 "),
+            "{at}"
+        );
+    }
+}
+
+/// The chat's site and the way there tell nobody signed in which names are
+/// factories: one with a public repository, one with a private one, one without
+/// a chat and a name that is none are answered the same.
+#[tokio::test]
+async fn the_chat_tells_nobody_which_names_are_factories() {
+    let r = told().await;
+    let public: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+    let sites = BTreeMap::from([(OPEN.to_owned(), public)]);
+    r.app.read_public_words(&sites).await;
+    for (host, path) in [
+        (LANDING, "/chat/{f}"),
+        (CHAT, "/chat/{f}"),
+        (CHAT, "/api/{f}/lines"),
+        (CHAT, "/api/{f}/events?viewer=w1"),
+        (CHAT, "/api/{f}/queue"),
+        (CHAT, "/api/{f}/waits"),
+    ] {
+        let mut all = Vec::new();
+        for f in [OPEN, SHUT, ALONE, "acme-none"] {
+            let path = path.replace("{f}", f);
+            let with = [("x-viewer", "w1")];
+            let (status, headers, body) = raw(r.addr, "GET", host, &path, &with, None).await;
+            // The name is the visitor's own word, and the state and the nonce
+            // of a hand-off are new ones each time.
+            let own = |text: &str| {
+                let text = text.replace(f, "<name>");
+                let ends = ["state=", "industry_signin="];
+                let end = ends.iter().find_map(|m| Some(text.find(m)? + m.len()));
+                text[..end.unwrap_or(text.len())].to_owned()
+            };
+            let headers: Vec<_> = headers
+                .iter()
+                .filter(|(k, _)| !["date", "content-length", "etag"].contains(&k.as_str()))
+                .map(|(k, v)| (k.to_string(), own(v.to_str().unwrap())))
+                .collect();
+            let body = String::from_utf8_lossy(&body).replace(f, "<name>");
+            all.push((f, (status, headers, body)));
+        }
+        for (f, got) in &all {
+            assert_eq!(*got, all[0].1, "{host}{path} of {f}");
+        }
+    }
 }

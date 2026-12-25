@@ -17,6 +17,8 @@ use crate::web::App;
 
 /// What the call's own path begins with. The rest is the public address.
 const HEAD: &str = "/v1/public";
+/// The same with the shortest address, which the router's `{*rest}` is not.
+pub(super) const HEAD_ALONE: &str = "/v1/public/";
 
 pub(super) async fn h_public(State(s): State<Arc<Inside>>, req: Request) -> Response {
     let (mut parts, body) = req.into_parts();

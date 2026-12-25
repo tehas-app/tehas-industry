@@ -522,7 +522,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
     s.app.board().usage_failed(no_answer());
-    let v = s.app.usage_json();
+    let v = s.app.usage_json().await;
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
     assert_eq!(v["at"], usage()["at"]);
     let panel = v["panel"].as_str().unwrap();
@@ -533,7 +533,10 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     );
 
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = s.app.usage_json().await["panel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!panel.contains("not available"), "{panel}");
 }
 
@@ -545,7 +548,7 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
     assert!(html.contains("1 of 4 cycles running"), "the factories stay");
-    let v = s.app.usage_json();
+    let v = s.app.usage_json().await;
     assert_eq!(v["age_seconds"], Value::Null);
     let panel = v["panel"].as_str().unwrap();
     assert!(panel.contains("Token use is not available."), "{panel}");
@@ -555,13 +558,13 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
-    let before = unaged(&s.app.usage_json());
+    let before = unaged(&s.app.usage_json().await);
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
     bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
-    assert_eq!(s.app.usage_json()["at"], usage()["at"]);
-    assert_eq!(unaged(&s.app.usage_json()), before);
+    assert_eq!(s.app.usage_json().await["at"], usage()["at"]);
+    assert_eq!(unaged(&s.app.usage_json().await), before);
 }
 
 /// The panel without its "Read N s ago", which a second can tick between
@@ -657,8 +660,8 @@ async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
     assert!(script_const(&script, "WAIT_MS") < script_const(&script, "EVERY_MS"));
 }
 
-#[test]
-fn colours_survive_a_restart() {
+#[tokio::test]
+async fn colours_survive_a_restart() {
     let d = dir();
     let open = || {
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
@@ -681,7 +684,7 @@ fn colours_survive_a_restart() {
     let mut after = usage();
     after["hours"].as_array_mut().unwrap().push(z(1));
     app.feed_usage(after, 1793280000).unwrap();
-    let panel = app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = app.usage_json().await["panel"].as_str().unwrap().to_owned();
     assert!(
         panel.contains("<li><i class=\"swatch m1\"></i>z</li>"),
         "{panel}"
@@ -699,21 +702,21 @@ fn with_error() -> Value {
     v
 }
 
-/// The landing page is not signed in: it shows the count of lines that did
-/// not read, and never their error text, which can come from any line of the
+/// The landing page is not signed in: it says that lines did
+/// not read, not how many, and never their error text, which can come from any line of the
 /// records (#1133). The factory's page drops it by narrowing; the landing
 /// must not need narrowing to hide it.
 #[tokio::test]
-async fn the_landing_page_shows_the_count_and_not_the_error_text() {
+async fn the_landing_page_says_that_lines_are_missing_and_not_the_error_text() {
     let s = server().await;
     s.app.feed_status(status());
     s.app.feed_usage(with_error(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
-    assert!(html.contains("1 line did not read"), "{html}");
+    assert!(html.contains("These totals are incomplete"), "{html}");
     assert!(!html.contains(HIDDEN_ERROR), "{html}");
     let a = s.get("/usage.json", "industry.example.org").await;
     let text = String::from_utf8_lossy(&a.body).to_string();
-    assert!(text.contains("1 line did not read"), "{text}");
+    assert!(text.contains("These totals are incomplete"), "{text}");
     assert!(!text.contains(HIDDEN_ERROR), "{text}");
 }
 
@@ -1159,7 +1162,10 @@ async fn an_old_line_of_seconds_draws_no_line() {
     s.app
         .feed_live(&live_line(&[("acme-web", 7)]), seconds_now() - 31)
         .unwrap();
-    let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
+    let panel = s.app.usage_json().await["panel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!panel.contains("<polyline"), "{panel}");
     assert!(panel.contains("No line"), "{panel}");
 }

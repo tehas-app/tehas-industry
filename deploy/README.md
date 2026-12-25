@@ -2812,10 +2812,10 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    makes it, the members of the organization that owns it; for a public App,
    every GitHub account. GitHub does not say it for an App that a personal
    account owns: there, count on every GitHub account. So write nothing private
-   there. What is not a page of one repository stays behind the sign-in. The
-   landing page, its usage and the chat's list show a person the factories whose repository
-   they may read; the names of all factories stand in the menu for whoever is
-   signed in. The pages of a factory whose repository the workshop does not
+   in the chat of a public repository. What is not a page of one repository
+   stays behind the sign-in. The
+   landing page, its usage, the chat's list and the menu show a person the
+   factories they may read. The pages of a factory whose repository the workshop does not
    know, one that `[workshop] factories` does not name, answer the people on
    its `TEHAS_ALLOWED_LABELERS`. The sign-in needs two
    callback URLs on the App: `<url>/auth/callback` and the

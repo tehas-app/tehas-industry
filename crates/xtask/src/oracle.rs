@@ -22,9 +22,6 @@
 //! and every following request answers from it; the body may name a
 //! sample: "default", "empty-chat", "unread", "signed-out",
 //! "not-a-reader".
-//! `GET /__oracle/scripts` says where the pages' scripts are on disk, the
-//! folder of the Interface crate this program is built with, which it also
-//! prints as it starts: the oracle runs those files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -49,7 +46,6 @@ use tehas_ports::{
     Credentials, Got, Identity, Mark, MeterRow, Named, Outcome, Realm, Scope, Site, SitePage,
     Standing, TicketWrites, Tickets, WebLink,
 };
-use workshop::ASSETS_DIR;
 use workshop::web::{App, Chatless, CredentialOpener, ViewListAnnexes};
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Keep as _, Line, Sink, WaitRow, Waits};
@@ -670,7 +666,6 @@ async fn serve(dir: &Path) -> Result<(), String> {
     let obeya_url = Arc::new((obeya_origin, obeya_door));
     let first = build(dir, public, "default", next(&counter), &obeya_url).await?;
     let current = Arc::new(RwLock::new(first));
-    eprintln!("oracle-fixture: the pages' scripts are in {ASSETS_DIR}");
     eprintln!("oracle-fixture: listening on http://127.0.0.1:{public}");
 
     let client: Client<hyper_util::client::legacy::connect::HttpConnector, Incoming> =
@@ -755,10 +750,6 @@ async fn serve(dir: &Path) -> Result<(), String> {
                             }
                             Err(e) => Ok(answer(error(StatusCode::INTERNAL_SERVER_ERROR, &e))),
                         };
-                    }
-                    if path == "/__oracle/scripts" {
-                        let said = json!({"dir": ASSETS_DIR}).to_string();
-                        return Ok(answer(json_answer(StatusCode::OK, &said)));
                     }
                     if path == SIGN_IN_STEP {
                         return Ok(answer(signed_in_there(query.as_deref())));

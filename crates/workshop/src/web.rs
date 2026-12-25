@@ -54,7 +54,7 @@ use net::now;
 use site::markdown::{Refs, render};
 use site::param;
 use wire::View as Status;
-use workshop_auth::presence::Act;
+use workshop_auth::presence::{Act, Window};
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
@@ -76,7 +76,7 @@ mod fragments;
 mod framed;
 mod from_program;
 pub(crate) use framed::NoFrame;
-pub(crate) use from_program::{Call, LOOK_FIRST, Pressed};
+pub(crate) use from_program::{Call, LOOK_FIRST, Pressed, UNSURE};
 use logbook::untouched;
 mod lender;
 mod logbook;
@@ -96,14 +96,17 @@ mod public_word;
 mod readable;
 mod reader;
 mod relay;
+mod seen;
 mod streams;
 mod trade;
 mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
-pub(crate) use readable::Readable;
+use readable::Reader;
+pub(crate) use readable::SignedOut;
 pub(crate) use reader::Reads;
+pub(crate) use seen::Seen;
 pub use trade::HomeRow;
 pub(crate) use trade::NoTrade;
 /// What a release from the program is told that names no version.
@@ -132,6 +135,14 @@ pub use ticket_port::{page_ask, says};
 /// The header a person's frame session rides in: on an annex's calls of
 /// the door, and on the relay's calls of an annex.
 const SESSION_HEADER: &str = "x-industry-session";
+/// The header beside [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER) with
+/// the number of that person's account, which a page has where industry knows
+/// it. No annex sends or is sent it.
+const ACCOUNT_HEADER: &str = "x-industry-account";
+/// The header, `true`, by which a page tells the 409 that says that somebody else
+/// is signed in now from every other. [`App::check_named`] alone says it, and no
+/// answer of an annex or a factory is passed on with it.
+const OTHER_PERSON_HEADER: &str = "x-industry-other-person";
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -161,6 +172,8 @@ const LINES_MAX: u32 = 500;
 pub const TAIL_MAX: u32 = 10_000;
 /// How often an open stream checks who has control and keeps itself open.
 const STREAM_TICK: Duration = Duration::from_secs(15);
+/// How often a stream of live lines looks who it is for while none comes.
+const LOOK_EACH: Duration = Duration::from_secs(1);
 
 /// The body every arm answers with: axum's boxed body, which is what the
 /// route table answers with too, so an answer passes through it unchanged
@@ -929,16 +942,42 @@ fn asset_reply(
     if !pages::hashed(path) {
         let tag = tag_of(&bytes);
         let mut r = full(StatusCode::OK, kind, bytes);
+        r.extensions_mut().insert(File);
         r.headers_mut().insert(header::ETAG, tag);
         return unless_held(request.get(header::IF_NONE_MATCH), r);
     }
     let body = PACKED.body(path, request, bytes);
     let mut r = full(StatusCode::OK, kind, body.bytes.clone());
     body.mark(r.headers_mut());
+    r.extensions_mut().insert(File);
     r.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
+    r
+}
+
+/// Marks the answer of [`asset_reply`]: a file of the pages, the same for
+/// everybody.
+#[derive(Clone)]
+struct File;
+
+fn is_file(r: &Response<Out>) -> bool {
+    r.extensions().get::<File>().is_some()
+}
+
+/// `r` for a person who is signed in: no cache keeps it, the browser's own
+/// neither. A browser asks for nothing again when it goes back or restores a
+/// tab, also not for what says `no-cache`, and somebody else may be signed in by
+/// then. So there is no tag by which it could ask either. What nobody keeps
+/// anyway stays as it is.
+fn of_one(mut r: Response<Out>) -> Response<Out> {
+    let h = r.headers_mut();
+    if h.get(header::CACHE_CONTROL).is_none_or(|v| v != "no-store") {
+        let one = HeaderValue::from_static("private, no-store");
+        h.insert(header::CACHE_CONTROL, one);
+    }
+    h.remove(header::ETAG);
     r
 }
 
@@ -1266,14 +1305,6 @@ fn lower_first(s: &str) -> String {
     }
 }
 
-/// The reads of the token use that a [`Panel`] is made of.
-pub(crate) struct UsageRead<'a> {
-    /// The last that went well, and how many seconds ago it was.
-    pub(crate) last: Option<(&'a Usage, i64)>,
-    /// The last, when it failed.
-    pub(crate) failed: Option<Failure>,
-}
-
 /// An SSE body fed from a channel: the stream's task writes, hyper reads.
 /// When the window goes, hyper drops this and the task sees the channel
 /// closed.
@@ -1348,6 +1379,82 @@ fn pressed(mut v: Value) -> Response<Out> {
 fn event(name: &str, id: Option<&str>, data: &dyn std::fmt::Display) -> Bytes {
     let id = id.map(|i| format!("id: {i}\n")).unwrap_or_default();
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
+}
+
+/// What a stream says when it looks at the board.
+enum Tick {
+    /// It is over.
+    End,
+    Send(Bytes),
+    /// A live line came and there is nothing to say of it: a comment.
+    Nothing,
+    /// None came: a comment, once in a while.
+    Quiet,
+}
+
+impl Tick {
+    fn of(block: Option<Bytes>) -> Tick {
+        block.map_or(Tick::Nothing, Tick::Send)
+    }
+}
+
+/// The blocks that move each second: requests in flight and the graph.
+fn second((flight, graph): (String, String)) -> Bytes {
+    event("second", None, &json!({ "flight": flight, "html": graph }))
+}
+
+/// The token use as [`App::usage_kept`] found it.
+struct UsageKept {
+    /// The gate's last answer that read, and how old it is.
+    read: Option<(ui::TokenUse, i64)>,
+    book: ui::spent::Book,
+    failed: Option<Failure>,
+    live: Option<Arc<ui::spent::LiveLine>>,
+}
+
+/// The landing page, of what its reader may see.
+fn landing(seen: &Seen, domain: Option<&str>) -> Response<Out> {
+    let at = seen.at();
+    let status = seen.status();
+    // A status the pages cannot read is drawn as one not read yet.
+    let drawn = status.as_ref().and_then(|s| {
+        s.drawn()
+            .map_err(|e| eprintln!("industry-workshop: {e}"))
+            .ok()
+    });
+    let known = seen.known();
+    let chat: Vec<String> = seen.tabs();
+    let site = seen.landing_site();
+    let shell = seen.bar();
+    let policy = shell_policy(&shell);
+    let opts = pages::Landing {
+        now: at,
+        domain: domain.map(str::to_owned),
+        usage: seen.usage_view(|view, _| usage::section(view)),
+        activity: match seen.none() {
+            true => String::new(),
+            false => activity_panel::section(
+                &ui::activity(&seen.activity()),
+                &known.factories,
+                &ui::ticket_links(site, &known),
+                at,
+            ),
+        },
+        login: seen.login(),
+        line: status.as_ref().map(|s| ui::line_rows(&s.view, at)),
+        annexes: seen.rooms(),
+        shell: Some(shell),
+    };
+    let page = pages::landing(drawn.as_ref(), &ui::known(&known), &chat, &opts);
+    page_under(&policy, page)
+}
+
+/// The chat's tabs, of those its reader may see.
+pub(crate) fn factories(seen: &Seen) -> Response<Out> {
+    match seen.factories() {
+        Ok(tabs) => json_answer(StatusCode::OK, &json!(tabs)),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 /// The App as the passes reach it ([`workshop_sync::Hub`]): each call is the
@@ -1887,7 +1994,7 @@ fn shell_entries<'a>(
         (a.0, a.1.as_bytes(), a.2.as_bytes()).cmp(&(b.0, b.1.as_bytes(), b.2.as_bytes()))
     });
     let mut entries: Vec<pages::MenuEntry> = Vec::new();
-    for (_, _, _, label, at, here, view) in run {
+    for (_, part, _, label, at, here, view) in run {
         let href = if here {
             format!("{prefix}{at}")
         } else {
@@ -1896,11 +2003,20 @@ fn shell_entries<'a>(
         if entries.iter().any(|e| e.label == label && e.href == href) {
             continue;
         }
+        // A part's own Releases view stands in the core's place.
+        let annex = match part {
+            CORE_PART => claims
+                .iter()
+                .find(|c| c.title == label && c.at == at)
+                .map(|c| c.part),
+            _ => Some(part),
+        };
         let current = here && (path == at || (at == P_CHAT && path.starts_with("/chat/")));
         entries.push(pages::MenuEntry {
             label,
             href,
             current,
+            annex: annex.map(str::to_owned),
             view,
         });
     }
@@ -1996,8 +2112,22 @@ fn site_router() -> Router<Arc<App>> {
         .fallback(h_asset)
 }
 
+/// The files a host site serves: the ticket page's, and those that its bar
+/// names: the script that looks again while something may be missing, and the
+/// two of a framed view, with what they import. It goes once
+/// [`pages::ticket_asset`] knows the bar's files too.
+fn host_site_file(path: &str) -> Option<(&'static str, &'static [u8])> {
+    use ui::assets::{
+        PAGE_SEEN_JS_IMPORTS, PLUGIN_VIEW_JS, SHELL_RELAY_WIRE_JS, SHELL_RELAY_WIRE_JS_IMPORTS,
+    };
+    let of_the_bar = ["/page-seen.js", PLUGIN_VIEW_JS, SHELL_RELAY_WIRE_JS].contains(&path)
+        || PAGE_SEEN_JS_IMPORTS.contains(&path)
+        || SHELL_RELAY_WIRE_JS_IMPORTS.contains(&path);
+    pages::ticket_asset(path).or_else(|| of_the_bar.then(|| pages::asset(path))?)
+}
+
 /// A host site's table: the ticket page's files, which need no session
-/// (#2090). The door asks it only for a file `pages::ticket_asset` knows,
+/// (#2090). The door asks it only for a file `host_site_file` knows,
 /// and the fallback reads it there again.
 fn host_router() -> Router<Arc<App>> {
     Router::new().fallback(h_ticket_asset)
@@ -2332,7 +2462,7 @@ async fn h_asset(req: AxumRequest) -> Response<Out> {
 }
 
 async fn h_ticket_asset(req: AxumRequest) -> Response<Out> {
-    asset_arm(&req, pages::ticket_asset)
+    asset_arm(&req, host_site_file)
 }
 
 async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -2386,9 +2516,12 @@ async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let (domain, person) = (domain_of(host), app.person(&req));
-    let may = app.readable(person.clone()).await;
-    app.landing(domain.as_deref(), person.map(|p| p.login), &may)
+    let domain = domain_of(host);
+    match app.seen_here(app.person(&req).as_ref()).await {
+        Ok(seen) => landing(&seen, domain.as_deref()),
+        // Their sign-in is over, and the gate answers the next one.
+        Err(SignedOut) => redirect(P_LANDING, &[]),
+    }
 }
 
 /// A factory's ticket page inside the shell (#2098, spec 5's table), as
@@ -2399,23 +2532,42 @@ async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
 /// the factory's page does.
 async fn h_shell_ticket(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     match landing_binds(req.uri().path(), P_SHELL_TICKET).as_deref() {
-        Some([f, n]) => app.shell_ticket_page(f, n, app.login(&req)),
+        Some([f, n]) => app.shell_ticket_page(f, n, &app.reader(app.person(&req)).await),
         _ => not_found(),
     }
 }
 
 /// The usage file of every factory, from the table (#2090).
 async fn h_usage_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let person = app.person(&req);
-    drop(req);
-    let may = app.readable(person).await;
-    json_answer(StatusCode::OK, &json!(app.usage_page(&may)))
+    match app.seen_here(app.person(&req).as_ref()).await {
+        Ok(seen) => json_answer(StatusCode::OK, &json!(seen.usage_json())),
+        Err(SignedOut) => error(StatusCode::UNAUTHORIZED, "sign in first"),
+    }
 }
 
 /// The landing site's stream, from the table: it rides axum as a plain
 /// response, as every arm answers one (#2090).
 async fn h_landing_live(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    Arc::clone(&app).live_stream(None, &req)
+    let place = match app.stream_place(&req) {
+        Ok(place) => place,
+        Err(r) => return *r,
+    };
+    let person = app.person(&req);
+    // Asked here, so that the first block has what they may read.
+    if app.seen_here(person.as_ref()).await.is_err() {
+        return error(StatusCode::UNAUTHORIZED, "sign in first");
+    }
+    // The door ends it with the sign-in (`streams.rs`).
+    app.each_second(place, move |app, came| {
+        if !came {
+            return Tick::Quiet;
+        }
+        let seen = app.seen_here_now(person.as_ref());
+        Tick::of(
+            seen.live_view(|view, _| usage::live_parts(view))
+                .map(second),
+        )
+    })
 }
 
 /// A factory's page. The handler reads the raw path again, not the
@@ -2424,7 +2576,7 @@ async fn h_landing_live(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
 /// them (#2090, read 1 of #2146).
 async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     match landing_shape(req.uri().path(), P_FACTORY_PAGE) {
-        Some(name) => app.factory_page(name, app.login(&req)),
+        Some(name) => app.factory_page(name, &app.reader(app.person(&req)).await),
         None => not_found(),
     }
 }
@@ -2432,7 +2584,7 @@ async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
 /// The shell's sign-in page, at an address of its own (#2098): the card,
 /// whether or not a person is signed in; the shell's menu leads to it.
 async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let shell = app.shell_bar(P_SIGNIN, app.login(&req).as_deref(), "");
+    let shell = app.shell_bar(P_SIGNIN, &app.reader(app.person(&req)).await, "");
     page_under(
         &shell_policy(&shell),
         pages::signin("/auth/signin", Some(&shell)),
@@ -2446,13 +2598,13 @@ async fn h_view_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<
         return not_found();
     };
     let query = req.uri().query().unwrap_or("");
-    app.view_page(b[0], b[1], query, app.login(&req).as_deref())
+    app.view_page(b[0], b[1], query, &app.reader(app.person(&req)).await)
 }
 
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
 /// available until #2103's view replaces it.
 async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let shell = app.shell_bar(P_ROOM, app.login(&req).as_deref(), "");
+    let shell = app.shell_bar(P_ROOM, &app.reader(app.person(&req)).await, "");
     page_under(&shell_policy(&shell), pages::room(Some(&shell)))
 }
 
@@ -2483,8 +2635,8 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     };
     match app.milestone_setup(name) {
         Some(_) => {
-            let login = app.login(&req);
-            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
+            let who = app.reader(app.person(&req)).await;
+            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), &who, "");
             page_under(
                 &shell_policy(&shell),
                 pages::milestones(name, app.shell_ticket_base(name).as_deref(), Some(&shell)),
@@ -3104,10 +3256,18 @@ impl App {
     }
 
     /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
-    /// [`shell_entries`] makes of the shell's own views, the factories and
-    /// every part's kept list, each view with the part that names it.
-    fn shell_bar(&self, path: &str, login: Option<&str>, prefix: &str) -> pages::Shell {
-        let kept: Vec<(String, wire::view_list::View)> = self
+    /// [`shell_entries`] makes of the shell's own views, the factories `who`
+    /// may read and every part's kept list, each view with the part that names
+    /// it. The views of an annex that is on only for factories they may not
+    /// read are left out. While it is not known yet which factories they may
+    /// read, the bar says so, and the page looks again by itself.
+    fn shell_bar(&self, path: &str, who: &Reader, prefix: &str) -> pages::Shell {
+        let login = who.login.as_deref();
+        let theirs = |annex: &str| {
+            let on = self.annex_factories(annex);
+            on.is_empty() || on.iter().any(|f| who.may.has(f))
+        };
+        let mut kept: Vec<(String, wire::view_list::View)> = self
             .view_lists
             .fresh(now())
             .into_iter()
@@ -3116,16 +3276,23 @@ impl App {
         // The vouched plugin views are read only where the bar draws them:
         // for a person signed in, off the sign-in (#2528).
         let plugins = if login.is_some() && path != P_SIGNIN {
-            let plugins = self.plugin_views();
+            let mut plugins = self.plugin_views();
             self.view_lists.say_unvouched(&kept, &plugins);
+            plugins.retain(|p| theirs(&p.annex));
             plugins
         } else {
             Vec::new()
         };
+        kept.retain(|(part, v)| theirs(part) && !self.leads_off(who, &v.source.path));
         let factories = self.board.tabs.keys().map(String::as_str);
+        let factories = factories.filter(|f| who.may.has(f));
         let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
         let entries = shell_entries(path, login, prefix, factories, &offers, &kept, &plugins);
-        pages::Shell::bar(login, self.page_links(entries, &plugins, path, prefix))
+        let entries = self.page_links(entries, &plugins, path, prefix, who);
+        pages::Shell {
+            waiting: who.may.asking,
+            ..pages::Shell::bar(login, entries).of_account(who.account.as_deref())
+        }
     }
 
     /// Where factory `f` offers `offer`'s page, as the host bridge offers
@@ -3602,7 +3769,7 @@ impl App {
             if matches!(site, Site::Chat | Site::Industry) && asked_of_table(path) {
                 return None;
             }
-            if matches!(site, Site::Host(_)) && pages::ticket_asset(path).is_some() {
+            if matches!(site, Site::Host(_)) && host_site_file(path).is_some() {
                 return None;
             }
         }
@@ -3689,7 +3856,7 @@ impl App {
             });
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
-        let shell = self.shell_bar(path, None, "");
+        let shell = self.shell_bar(path, &Reader::default(), "");
         Some(page_under(
             &shell_policy(&shell),
             pages::signin(&href, Some(&shell)),
@@ -3773,8 +3940,12 @@ impl App {
                     parts.extensions.insert(from);
                     let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
                     let keeps = app.keeps(&areq);
+                    let signed_in = app.person(&areq).is_some();
                     let r = app.ask_door(areq).await;
-                    let mut r = unless_held(asked.as_ref(), r);
+                    let mut r = match signed_in && !is_file(&r) {
+                        true => of_one(r),
+                        false => unless_held(asked.as_ref(), r),
+                    };
                     if !keeps {
                         let close = HeaderValue::from_static("close");
                         r.headers_mut().insert(header::CONNECTION, close);
@@ -3887,10 +4058,10 @@ impl App {
     /// does not read changes nothing and is the caller's failed read.
     pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
-        let drawn = Arc::new(ui::usage_read(read.answer())?);
+        let drawn = ui::usage_read(read.answer())?;
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();
-        usage::keep_colours(&mut k.book, &drawn);
+        usage::keep_colours(&mut k.book, &drawn.whole);
         if k.book != before
             && let Err(e) = self.store.set_colours(&k.book)
         {
@@ -3905,39 +4076,46 @@ impl App {
         Ok(())
     }
 
-    /// `then`, on the panel as it stands, with the reads it is made of. A
-    /// person is named for their local work on a factory of `may` alone.
-    pub(crate) fn usage_view<T>(
-        &self,
-        may: &readable::Readable,
-        then: impl FnOnce(&Panel<'_>, UsageRead<'_>) -> T,
-    ) -> T {
+    /// The token use as the board keeps it now. Drawing from it holds up
+    /// nobody: the lock is for the copy alone.
+    fn usage_kept(&self) -> UsageKept {
         let k = lock(&self.board.usage);
-        let failed = k.failed;
-        let none = UsageRead { last: None, failed };
-        let named = match (&k.last, may.whole()) {
-            (Some((read, _)), false) => ui::usage_read(read.naming(|f| may.has(f)).answer())
-                .map_err(|e| eprintln!("industry-workshop: {e}"))
-                .ok()
-                .map(Arc::new),
-            _ => self.drawn.usage(),
-        };
-        match (&k.last, named) {
-            (Some((read, at)), Some(drawn)) => {
-                let age = self.drawing_at().saturating_sub(*at).max(0);
-                let live = k.live().and_then(|l| self.drawn.live(l));
+        // Under the same lock as the answer's time, so the two belong together.
+        let read = k.last.as_ref().zip(self.drawn.usage());
+        let read = read.map(|((_, at), read)| (read, *at));
+        let (book, failed, live) = (k.book.clone(), k.failed, k.live().cloned());
+        drop(k);
+        UsageKept {
+            read: read.map(|(read, at)| (read, self.drawing_at().saturating_sub(at).max(0))),
+            book,
+            failed,
+            live: live.and_then(|l| self.drawn.live(&l)),
+        }
+    }
+
+    /// `then`, on the panel of every factory as it stands, drawn from what
+    /// `part` takes, and when its last read failed: [`Seen::usage_view`] is
+    /// what may be shown of it.
+    fn usage_view<T>(
+        &self,
+        part: fn(&ui::TokenUse) -> &ui::spent::Usage,
+        then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T,
+    ) -> T {
+        let kept = self.usage_kept();
+        let failed = kept.failed;
+        match &kept.read {
+            Some((read, age)) => {
                 let view = Panel::Read {
-                    usage: &drawn,
-                    book: &k.book,
-                    age,
+                    usage: part(read),
+                    book: &kept.book,
+                    age: *age,
                     failed: failed.is_some(),
-                    live: live.as_deref(),
+                    live: kept.live.as_deref(),
                 };
-                let last = Some((read, age));
-                then(&view, UsageRead { last, failed })
+                then(&view, failed)
             }
-            _ if failed.is_some() => then(&Panel::Unavailable, none),
-            _ => then(&Panel::Unread, none),
+            None if failed.is_some() => then(&Panel::Unavailable, failed),
+            None => then(&Panel::Unread, failed),
         }
     }
 
@@ -3947,53 +4125,33 @@ impl App {
     /// stored. If the narrowed answer does not read it is not available: the
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
-        let k = lock(&self.board.usage);
-        let (Some((_, at)), Some(drawn)) = (&k.last, self.drawn.usage()) else {
-            return then(if k.failed.is_some() {
-                &Panel::Unavailable
-            } else {
-                &Panel::Unread
+        let kept = self.usage_kept();
+        let failed = kept.failed.is_some();
+        let Some((read, age)) = kept.read else {
+            return then(match failed {
+                true => &Panel::Unavailable,
+                false => &Panel::Unread,
             });
         };
-        let read = drawn.narrow(factory);
-        let mut book = k.book.clone();
+        let read = read.whole.narrow(factory);
+        let mut book = kept.book;
         usage::keep_colours(&mut book, &read);
-        let live = k.live().and_then(|l| self.drawn.live(l));
-        let live = live.map(|l| usage::live_of(&l, factory));
+        let live = kept.live.map(|l| usage::live_of(&l, factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
-            age: self.drawing_at().saturating_sub(*at).max(0),
-            failed: k.failed.is_some(),
+            age,
+            failed,
             live: live.as_ref(),
         })
     }
 
-    /// What `/usage.json` answers: when the gate's answer was made and how
-    /// long ago it was read, and the panel drawn from it, which the page
-    /// swaps in. None of the answer's rows: they name every factory and
-    /// every person whose local work went through the gateway, and the
-    /// error text in `first_error` can come from any line of the records
-    /// (#1132). The page draws only the panel, as a factory's page does.
-    pub fn usage_json(&self) -> Value {
-        json!(self.usage_page(&readable::Readable::all()))
-    }
-
-    /// [`App::usage_json`] as somebody sees it who may read `may`.
-    fn usage_page(&self, may: &readable::Readable) -> readable::UsagePage {
-        self.usage_view(may, |view, kept| readable::UsagePage {
-            read: kept.last.map(|(u, _)| {
-                let a = u.answer();
-                readable::UsageAnswer {
-                    at: a.at.clone(),
-                    live_at: a.live_at.clone(),
-                    behind_bytes: a.behind_bytes,
-                    unreadable: a.unreadable,
-                }
-            }),
-            age_seconds: kept.last.map(|(_, age)| age),
-            panel: usage::body(view),
-        })
+    /// What `/usage.json` answers to nobody signed in, whole where there is no
+    /// sign-in.
+    pub async fn usage_json(self: &Arc<Self>) -> Value {
+        // There is no sign-in of theirs to end.
+        let seen = self.seen_here(None).await.ok();
+        seen.map_or(Value::Null, |seen| json!(seen.usage_json()))
     }
 
     /// A quiet note in `factory`'s chat.
@@ -4202,7 +4360,7 @@ impl App {
         if let Site::Host(f) = &site {
             // The ticket page's files need no session: the route table
             // answers them; the rest goes to the old path (#2090).
-            if method == Method::GET && pages::ticket_asset(&path).is_some() {
+            if method == Method::GET && host_site_file(&path).is_some() {
                 return self.ask_host(req).await;
             }
             return self.host_site(f, &method, &path, req).await;
@@ -4257,7 +4415,7 @@ impl App {
                     if !lock(&self.board.known).factories.contains(*name) {
                         return not_found();
                     }
-                    Arc::clone(&self).live_stream(Some((*name).to_owned()), &req)
+                    Arc::clone(&self).live_stream((*name).to_owned(), &req)
                 }
                 _ => not_found(),
             };
@@ -4298,21 +4456,39 @@ impl App {
     {
         let parts = site::segments(path);
         match (method, parts.as_slice()) {
-            (&Method::GET, [""]) => self.chat_page(self.login(&req), "/"),
+            (&Method::GET, [""]) => {
+                let person = self.person(&req);
+                self.chat_page(&self.reader(person).await, "/")
+            }
             // The shell's address for a chat tab (#2098, spec 5's table):
             // the bar's open() writes the path back as a person moves tabs,
             // and a reload of it opens that tab again.
-            (&Method::GET, ["chat"]) => self.chat_page(self.login(&req), "/chat"),
+            (&Method::GET, ["chat"]) => {
+                let person = self.person(&req);
+                self.chat_page(&self.reader(person).await, "/chat")
+            }
             (&Method::GET, ["chat", f]) if self.board.tabs.contains_key(*f) => {
-                self.chat_page(self.login(&req), path)
+                let person = self.person(&req);
+                self.chat_page(&self.reader(person).await, path)
             }
             (&Method::GET, ["api", "factories"]) => {
                 let person = self.person(&req);
-                drop(req);
-                let may = self.readable(person).await;
-                self.factories(&may)
+                match self.seen_here(person.as_ref()).await {
+                    // The chat looks again while something is missing.
+                    Ok(seen) => {
+                        let mut r = factories(&seen);
+                        if seen.may().asking && r.status() == StatusCode::OK {
+                            *r.status_mut() = StatusCode::ACCEPTED;
+                        }
+                        r
+                    }
+                    Err(SignedOut) => error(StatusCode::UNAUTHORIZED, "sign in first"),
+                }
             }
-            (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
+            (&Method::GET, [f, "ticket", n]) => {
+                let person = self.person(&req);
+                self.ticket_page(f, n, &self.reader(person).await)
+            }
             (&Method::GET, ["api", f, "ticket", n]) => {
                 let (f, n) = ((*f).to_owned(), (*n).to_owned());
                 self.ticket_json(&f, &n, req).await
@@ -4339,6 +4515,8 @@ impl App {
                         let viewer = param(query, "viewer");
                         match self.stream_place(&req) {
                             Ok(place) => {
+                                let person = self.person(&req);
+                                let viewer = (viewer, person.as_ref());
                                 Arc::clone(&self).events(&f, viewer, query, req.headers(), place)
                             }
                             Err(r) => *r,
@@ -4404,13 +4582,14 @@ impl App {
         r
     }
 
-    /// An Obeya note's link for ticket `n`: tehas takes a note link only as
-    /// a path under /host/ or an https:// address, and Obeya may be on
-    /// http://.
+    /// An Obeya note's link for ticket `n`, which goes on to the ticket's page
+    /// in the shell as [`App::host_ticket_link`] does, while Obeya is on for
+    /// `f`: tehas takes a note link only as a path under /host/ or an https://
+    /// address, and the landing site may be on http://.
     fn obeya_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
         match self.obeya.get().filter(|o| o.serves(f)) {
-            Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
-            _ => not_found(),
+            Some(_) => self.host_ticket_link(f, n),
+            None => not_found(),
         }
     }
 
@@ -4450,14 +4629,14 @@ impl App {
         req: AxumRequest,
     ) -> Response<Out> {
         if *method == Method::GET
-            && let Some((kind, bytes)) = pages::ticket_asset(path)
+            && let Some((kind, bytes)) = host_site_file(path)
         {
             return asset_reply(path, kind, Bytes::from_static(bytes), req.headers());
         }
         match (method, site::segments(path).as_slice()) {
             (&Method::GET, ["ticket", n]) => {
-                let login = self.login(&req);
-                self.host_ticket_page(f, n, login)
+                let person = self.person(&req);
+                self.host_ticket_page(f, n, &self.reader(person).await)
             }
             (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, req).await,
             (_, ["api", "ticket", n, rest]) => {
@@ -4539,12 +4718,6 @@ impl App {
         }
     }
 
-    /// The GitHub login of who signed in with `req`'s cookie, when the site
-    /// has a sign-in.
-    fn login<B>(&self, req: &Request<B>) -> Option<String> {
-        self.person(req).map(|p| p.login)
-    }
-
     /// Who signed in with `req`'s cookie, when the site has a sign-in. A
     /// host site reads its own cookie; a factory site has none.
     fn person<B>(&self, req: &Request<B>) -> Option<auth::Person> {
@@ -4592,42 +4765,72 @@ impl App {
         }
     }
 
-    /// Refuses a press that was made as another person than the one signed
-    /// in now. A page names whom it was drawn for in
-    /// [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER); the cookie is
+    /// Refuses a request that a page makes as another person than the one
+    /// signed in now. A page names whom it was drawn for in
+    /// [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER) and, where it
+    /// knows it, the number of their account in
+    /// [`ACCOUNT_HEADER`]. Where the
+    /// page names no number, or an empty one, the login alone decides; a number
+    /// that the sign-in does not have is another account's. The cookie is
     /// the browser's of the moment, so after a change of person in another
-    /// tab it would write as somebody else. Asked once, at the door,
-    /// for every request that is no read, so no press can be without it. The
-    /// header is no proof of anything and gives nobody a right: a press
-    /// without it, a program's among them, goes on as before. The sign-in's
-    /// own routes are no presses, and a call under `/annex/` comes from an
+    /// tab a press would write as somebody else. A page names them for all it
+    /// reads too, its live stream among it: a 409 there makes it load anew.
+    /// Asked once, at the door,
+    /// for every request, so no press can be without it. The
+    /// headers are no proof of anything and give nobody a right: a request
+    /// without them, a program's among them, goes on as before. The sign-in's
+    /// own routes are left alone, and a call under `/annex/` comes from an
     /// annex, whose person is in its session and not in a cookie. Nothing
-    /// else reads the header or sends it on: who somebody is, the session
+    /// else reads the headers or sends them on: who somebody is, the session
     /// says alone. Under the relay the answer is said as the relay's
-    /// `refused`, or the view would take it for the annex's own.
+    /// `refused`, or the view would take it for the annex's own. The page knows
+    /// the answer by [`OTHER_PERSON_HEADER`].
     fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
         let path = req.uri().path();
-        if matches!(*req.method(), Method::GET | Method::HEAD)
-            || path.starts_with("/auth/")
-            || path.starts_with("/annex/")
-        {
+        if path.starts_with("/auth/") || path.starts_with("/annex/") {
             return None;
         }
-        let named = req.headers().get(settings::view::annex::LOGIN_HEADER)?;
-        let login = self.login(req)?;
-        let same = named
-            .to_str()
-            .is_ok_and(|n| queue::login::same_login(n.trim(), &login));
-        (!same).then(|| {
-            let why = format!(
+        let named = req.headers().get(settings::view::annex::LOGIN_HEADER);
+        let account = req.headers().get(ACCOUNT_HEADER);
+        // An empty one is a number that the page does not know.
+        let account = account.filter(|number| !number.is_empty());
+        named.or(account)?;
+        let person = self.person(req)?;
+        let login = &person.login;
+        let other_login = named.is_some_and(|named| {
+            let same = |n: &str| queue::login::same_login(n.trim(), login);
+            !named.to_str().is_ok_and(same)
+        });
+        // One that the sign-in does not know is not known to be theirs.
+        let other_account =
+            account.is_some_and(|named| named.as_bytes() != person.account().as_bytes());
+        if !other_login && !other_account {
+            return None;
+        }
+        let reads = matches!(*req.method(), Method::GET | Method::HEAD);
+        let why = match (other_login, reads) {
+            (true, true) => format!(
+                "You are signed in as {login} now, and this page was drawn for \
+                 somebody else. Load the page again to go on as {login}."
+            ),
+            (true, false) => format!(
                 "You are signed in as {login} now, so nothing was posted. \
                  Load the page again to go on as {login}."
-            );
-            if relay_route(path) {
-                return relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why);
-            }
-            error(StatusCode::CONFLICT, &why)
-        })
+            ),
+            (false, true) => "You are signed in to another account now, and this page was \
+                              drawn for a different one. Load the page again to go on."
+                .to_owned(),
+            (false, false) => "You are signed in to another account now, so nothing was \
+                               posted. Load the page again to go on."
+                .to_owned(),
+        };
+        let mut r = match relay_route(path) {
+            true => relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why),
+            false => error(StatusCode::CONFLICT, &why),
+        };
+        let yes = HeaderValue::from_static("true");
+        r.headers_mut().insert(OTHER_PERSON_HEADER, yes);
+        Some(r)
     }
 
     /// The landing site's origin, which names each factory's own site,
@@ -4980,15 +5183,15 @@ impl App {
         Ok((v, now_is, epic))
     }
 
-    fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+    fn ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/{}/ticket/{n}", setup.factory);
-                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                let shell = self.shell_bar(&path, who, &prefix);
                 page_under(
                     &shell_policy(&shell),
-                    pages::ticket(&setup.factory, n, login.as_deref(), Some(&shell)),
+                    pages::ticket(&setup.factory, n, who.login.as_deref(), Some(&shell)),
                 )
             }
             Err(r) => *r,
@@ -4999,21 +5202,21 @@ impl App {
     /// (#2098). The gate asked for a live session; a workshop with no
     /// sign-in has no shell ticket page, as it has no host site. The page
     /// reads and presses through `/api/<f>/ticket/<n>` on the same site.
-    fn shell_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+    fn shell_ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
         if self.auth.get().is_none() {
             return not_found();
         }
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
                 let path = shell_ticket_path(&setup.factory, &n.to_string());
-                let shell = self.shell_bar(&path, login.as_deref(), "");
+                let shell = self.shell_bar(&path, who, "");
                 page_under(
                     &shell_policy(&shell),
                     pages::ticket_at(
                         pages::TicketHome::Chat,
                         &setup.factory,
                         n,
-                        login.as_deref(),
+                        who.login.as_deref(),
                         Some(&shell),
                     ),
                 )
@@ -5023,19 +5226,19 @@ impl App {
     }
 
     /// The ticket page of `f` on its host site.
-    fn host_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+    fn host_ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/ticket/{n}");
-                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                let shell = self.shell_bar(&path, who, &prefix);
                 page_under(
                     &shell_policy(&shell),
                     pages::ticket_at(
                         pages::TicketHome::Host,
                         &setup.factory,
                         n,
-                        login.as_deref(),
+                        who.login.as_deref(),
                         Some(&shell),
                     ),
                 )
@@ -5309,7 +5512,7 @@ impl App {
             // The same press was made, so nothing is said of what was not.
             return Err(refused);
         }
-        if refused.status().is_server_error() && what.asked["kind"] == "log" {
+        if reader::is_doubt(&refused) && what.asked["kind"] == "log" {
             // It asks this itself, and knows whether its key has posted.
             return Ok(());
         }
@@ -6177,68 +6380,13 @@ impl App {
         r
     }
 
-    /// The landing page as somebody sees who may read `may`: each panel is
-    /// drawn from a copy that holds those factories alone.
-    fn landing(
-        &self,
-        domain: Option<&str>,
-        login: Option<String>,
-        may: &readable::Readable,
-    ) -> Response<Out> {
-        let status = self.board.status().map(|s| may.status(s));
-        let known = lock(&self.board.known).clone();
-        let count = known.factories.len();
-        let known = may.known(known);
-        let none = known.factories.is_empty() && count > 0;
-        let chat: Vec<String> = self.board.tabs.keys().cloned().collect();
-        let at = self.drawing_at();
-        // A status the pages cannot read is drawn as one not read yet.
-        let drawn = status.as_ref().and_then(|s| {
-            ui::status(s)
-                .map_err(|e| eprintln!("industry-workshop: {e}"))
-                .ok()
-        });
-        let activity = if none {
-            String::new()
-        } else {
-            activity_panel::section(
-                &ui::activity(&may.activity(&lock(&self.board.activity))),
-                &known.factories,
-                &ui::ticket_links(self.landing_site(), &known),
-                at,
-            )
-        };
-        let opts = pages::Landing {
-            now: at,
-            domain: domain.map(str::to_owned),
-            usage: readable::said(may.asking, none)
-                + &self.usage_view(may, |view, _| usage::section(view)),
-            activity,
-            login: login.clone(),
-            line: status.as_ref().map(|s| ui::line_rows(s, at)),
-            obeya: self.obeya.get().map(|o| ui::ObeyaLinks {
-                origin: o.origin.clone(),
-                factories: o.served().map(str::to_owned).collect(),
-            }),
-            shell: Some(self.shell_bar("/", login.as_deref(), "")),
-        };
-        let policy = opts
-            .shell
-            .as_ref()
-            .map_or_else(|| POLICY.to_owned(), shell_policy);
-        page_under(
-            &policy,
-            pages::landing(drawn.as_ref(), &ui::known(&known), &chat, &opts),
-        )
-    }
-
     /// `name`'s page, when the settings have such a factory. A name that is
     /// only in the usage rows gets no page.
-    fn factory_page(&self, name: &str, login: Option<String>) -> Response<Out> {
+    fn factory_page(&self, name: &str, who: &Reader) -> Response<Out> {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
-        let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
+        let shell = self.shell_bar(&format!("/factory/{name}"), who, "");
         page_under(
             &shell_policy(&shell),
             pages::factory(
@@ -6385,18 +6533,6 @@ impl App {
         json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
-    /// The blocks that move each second, on the landing page or
-    /// `factory`'s: requests in flight and the graph. Both add up by model:
-    /// they name no factory and no person, whoever reads them.
-    fn second_block(&self, factory: Option<&str>) -> Option<(String, String)> {
-        match factory {
-            None => self.usage_view(&readable::Readable::all(), |view, _| {
-                usage::live_parts(view)
-            }),
-            Some(f) => self.factory_view(f, usage::live_parts),
-        }
-    }
-
     /// The place of a new stream that `req` asks for: none for somebody
     /// signed in, who is never counted, and one of [`STREAMS_SIGNED_OUT`] for
     /// anybody else, or the answer when all are taken.
@@ -6415,74 +6551,111 @@ impl App {
         })
     }
 
-    /// The page's live stream: the blocks of requests in flight and tokens
-    /// per second each time a live line comes, and a comment when none has for a while, so a
-    /// proxy does not close a quiet stream.
-    fn live_stream<B>(self: Arc<Self>, factory: Option<String>, req: &Request<B>) -> Response<Out> {
+    /// `name`'s live stream: the blocks of requests in flight and tokens per
+    /// second each time a live line comes, and a comment when none has for a
+    /// while, so a proxy does not close a quiet stream.
+    fn live_stream<B>(self: Arc<Self>, name: String, req: &Request<B>) -> Response<Out> {
         let place = match self.stream_place(req) {
             Ok(place) => place,
             Err(r) => return *r,
         };
-        self.each_second(place, move |app| {
-            let (flight, graph) = app.second_block(factory.as_deref())?;
-            let blocks = json!({ "flight": flight, "html": graph });
-            Some(event("second", None, &blocks))
+        self.each_second(place, move |app, came| match came {
+            true => Tick::of(app.factory_view(&name, usage::live_parts).map(second)),
+            false => Tick::Quiet,
         })
     }
 
-    /// The gate's live lines as they come, each as the pages read it, or
-    /// with the rows of `factory` alone. It is for the Interface's program,
-    /// which counts its own callers, so it takes none of
+    /// The gate's live lines as they come, each as the pages read it, with the
+    /// rows of `factory` alone, for as long as `goes_on`. It is for the
+    /// Interface's program, which counts its own callers, so it takes none of
     /// [`STREAMS_SIGNED_OUT`].
-    pub(crate) fn live_lines(self: Arc<Self>, factory: Option<String>) -> Response<Out> {
-        self.each_second(None, move |app| {
-            let line = lock(&app.board.usage).live().cloned()?;
-            let line = app.drawn.live(&line)?;
-            let said = match &factory {
-                Some(f) => serde_json::to_string(&usage::live_of(&line, f)),
-                None => serde_json::to_string(&*line),
+    pub(crate) fn live_lines(
+        self: Arc<Self>,
+        factory: String,
+        goes_on: impl Fn(&Arc<App>) -> bool + Send + Sync + 'static,
+    ) -> Response<Out> {
+        self.each_second(None, move |app, came| {
+            if !goes_on(app) {
+                return Tick::End;
+            }
+            let line = || {
+                let line = lock(&app.board.usage).live().cloned()?;
+                let line = app.drawn.live(&line)?;
+                serde_json::to_string(&usage::live_of(&line, &factory)).ok()
             };
-            Some(event("second", None, &said.ok()?))
+            match came {
+                true => Tick::of(line().map(|said| event("second", None, &said))),
+                false => Tick::Quiet,
+            }
         })
     }
 
-    /// A stream of what `block` makes of the board: now, and each time a
-    /// live line comes. A comment stands for a block there is none of. It
-    /// holds `place` for as long as it is.
+    /// The gate's live lines of every factory as `seen` has them, for as long
+    /// as it gives any. What it holds goes first, and again when it changes.
+    pub(crate) fn live_seen(
+        self: Arc<Self>,
+        seen: impl Fn(&Arc<App>) -> Option<Seen> + Send + Sync + 'static,
+    ) -> Response<Out> {
+        let mut last = String::new();
+        self.each_second(None, move |app, came| {
+            let Some(seen) = seen(app) else {
+                return Tick::End;
+            };
+            let mark = seen.may().mark();
+            let mut out = Vec::new();
+            if mark != last {
+                out.extend_from_slice(&event("seen", None, &json!({ "seen": mark })));
+                last = mark;
+            }
+            if came && let Some(line) = seen.live().and_then(|l| serde_json::to_string(&l).ok()) {
+                out.extend_from_slice(&event("second", None, &line));
+            }
+            match out.is_empty() {
+                true if came => Tick::Nothing,
+                true => Tick::Quiet,
+                false => Tick::Send(out.into()),
+            }
+        })
+    }
+
+    /// A stream of what `block` makes of the board: now, each time a live line
+    /// comes, and each second none does. It hears whether one came,
+    /// and holds `place` for as long as it is.
     fn each_second(
         self: Arc<Self>,
         place: Option<OwnedSemaphorePermit>,
-        block: impl Fn(&App) -> Option<Bytes> + Send + Sync + 'static,
+        mut block: impl FnMut(&Arc<App>, bool) -> Tick + Send + 'static,
     ) -> Response<Out> {
         let mut lines = self.board.live.subscribe();
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
-            let send = |block: Option<Bytes>| {
-                let tx = tx.clone();
-                async move {
-                    let b = block.unwrap_or(Bytes::from_static(b": keep\n\n"));
-                    tx.send(b).await.is_ok()
-                }
-            };
-            if !send(block(&self)).await {
-                return;
-            }
+            let mut said = tokio::time::Instant::now();
+            let mut came = true;
             loop {
-                let next = tokio::select! {
+                // A slow page skips a second rather than holding the rest.
+                if tx.capacity() > 0 {
+                    let keep = || Bytes::from_static(b": keep\n\n");
+                    let next = match block(&self, came) {
+                        Tick::End => return,
+                        Tick::Send(b) => Some(b),
+                        Tick::Nothing => Some(keep()),
+                        Tick::Quiet => (said.elapsed() >= STREAM_TICK).then(keep),
+                    };
+                    if let Some(b) = next {
+                        if tx.send(b).await.is_err() {
+                            return;
+                        }
+                        said = tokio::time::Instant::now();
+                    }
+                }
+                came = tokio::select! {
                     () = tx.closed() => return,
-                    r = tokio::time::timeout(STREAM_TICK, lines.recv()) => match r {
-                        Err(_) => None,
+                    r = tokio::time::timeout(LOOK_EACH, lines.recv()) => match r {
+                        Err(_) => false,
                         Ok(Err(broadcast::error::RecvError::Closed)) => return,
-                        Ok(_) => block(&self),
+                        Ok(_) => true,
                     },
                 };
-                // A slow page skips a second rather than holding the rest.
-                if tx.capacity() == 0 {
-                    continue;
-                }
-                if !send(next).await {
-                    return;
-                }
             }
         });
         let mut r = Response::new(axum::body::Body::new(Sse(rx, place)));
@@ -6495,42 +6668,17 @@ impl App {
         r
     }
 
-    fn chat_page(&self, login: Option<String>, path: &str) -> Response<Out> {
+    fn chat_page(&self, who: &Reader, path: &str) -> Response<Out> {
         // The menu leads to pages of the landing site from here, so its
         // entries carry that site's origin.
         let prefix = self.landing_site().unwrap_or_default();
         // The chat site's root is the chat, so the bar marks Chat there.
         let at = if path == "/" { P_CHAT } else { path };
-        let shell = self.shell_bar(at, login.as_deref(), &prefix);
+        let shell = self.shell_bar(at, who, &prefix);
         page_under(
             &shell_policy(&shell),
-            pages::chat(login.as_deref(), Some(&shell)),
+            pages::chat(who.login.as_deref(), Some(&shell)),
         )
-    }
-
-    /// The factories of `may` that have a chat: 202 while the person's rights
-    /// are still being asked for, and the chat looks again.
-    pub(crate) fn factories(&self, may: &readable::Readable) -> Response<Out> {
-        let mut out = Vec::new();
-        for f in self.board.tabs.keys().filter(|f| may.has(f)) {
-            let waiting = match self.store.waits_for_admin(f) {
-                Ok(w) => w,
-                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            };
-            let repo = lock(&self.board.known).repos.get(f).cloned();
-            // Its own site, null without a sign-in.
-            let origin = self.factory_origin(f);
-            // Where its tickets link: the shell's ticket page without the
-            // number, null without a sign-in or ticket pages (#2098).
-            let tickets = self.shell_ticket_base(f);
-            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin, "tickets": tickets}));
-        }
-        let status = if may.asking {
-            StatusCode::ACCEPTED
-        } else {
-            StatusCode::OK
-        };
-        json_answer(status, &Value::Array(out))
     }
 
     /// `f`'s lines after the one the field `from` of `query` numbers, or
@@ -6705,13 +6853,13 @@ impl App {
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    /// The presence rule for an act of `viewer`: refused when someone else
+    /// The presence rule for an act from `window`: refused when someone else
     /// has control, noted when it takes free control.
-    fn act(&self, f: &str, tab: &Tab, viewer: &str) -> Result<(), Box<Response<Out>>> {
+    fn act(&self, f: &str, tab: &Tab, window: &Window) -> Result<(), Box<Response<Out>>> {
         let (act, name) = {
             let mut p = lock(&tab.presence);
-            let act = p.act(viewer, now());
-            (act, p.name(viewer).unwrap_or_default())
+            let act = p.act(window.as_str(), now());
+            (act, p.name(window.as_str()).unwrap_or_default())
         };
         match act {
             Act::Locked { holder } => Err(Box::new(problem(
@@ -6733,10 +6881,14 @@ impl App {
     /// one of the factory's allowed labellers (`TEHAS_ALLOWED_LABELERS`).
     /// What goes in is the administrator's word to an agent that holds the
     /// factory's credentials, so any GitHub account is not enough, and the
-    /// window's `X-Viewer` names a window, never a person. Gives the login,
+    /// window's `X-Viewer` names a window, never a person. Gives the person,
     /// or none when this server has no sign-in at all: then the gate lets
     /// everything through, as it does every route, and only a test runs so.
-    fn operator<B>(&self, f: &str, req: &Request<B>) -> Result<Option<String>, Box<Response<Out>>> {
+    fn operator<B>(
+        &self,
+        f: &str,
+        req: &Request<B>,
+    ) -> Result<Option<auth::Person>, Box<Response<Out>>> {
         if self.auth.get().is_none() {
             return Ok(None);
         }
@@ -6746,12 +6898,16 @@ impl App {
         self.operator_as(f, person).map(Some)
     }
 
-    /// The login of `person`, who may act on `f`'s chat, or the refusal.
-    fn operator_as(&self, f: &str, person: auth::Person) -> Result<String, Box<Response<Out>>> {
+    /// `person`, who may act on `f`'s chat, or the refusal.
+    fn operator_as(
+        &self,
+        f: &str,
+        person: auth::Person,
+    ) -> Result<auth::Person, Box<Response<Out>>> {
         if !self.allowed(f, &person.login) {
             return Err(refuse(StatusCode::FORBIDDEN, NOT_AN_OPERATOR));
         }
-        Ok(person.login)
+        Ok(person)
     }
 
     async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
@@ -6759,8 +6915,8 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let login = match self.operator(f, &req) {
-            Ok(l) => l,
+        let person = match self.operator(f, &req) {
+            Ok(p) => p,
             Err(r) => return *r,
         };
         let viewer = match Self::viewer(req.headers()) {
@@ -6771,10 +6927,11 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.say_as(f, tab, login, &viewer, &body)
+        let window = Window::of(&viewer, person.as_ref());
+        self.say_as(f, tab, person.map(|p| p.login), &window, &body)
     }
 
-    /// The message `body` of the operator `login`, from the window `viewer`.
+    /// The message `body` of the operator `login`, from their `window`.
     /// One whose text was said under the same `key` before is answered as it
     /// was then, and nothing more is said: not even who has control matters.
     fn say_as(
@@ -6782,7 +6939,7 @@ impl App {
         f: &str,
         tab: &Tab,
         login: Option<String>,
-        viewer: &str,
+        window: &Window,
         body: &[u8],
     ) -> Response<Out> {
         let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
@@ -6807,7 +6964,7 @@ impl App {
                 Err(e) => return not_said(f, &e),
             }
         }
-        if let Err(r) = self.act(f, tab, viewer) {
+        if let Err(r) = self.act(f, tab, window) {
             return *r;
         }
         let line = Line {
@@ -7032,9 +7189,10 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Err(r) = self.operator(f, &req) {
-            return *r;
-        }
+        let person = match self.operator(f, &req) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
         let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
@@ -7043,13 +7201,13 @@ impl App {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.press_wait_as(f, tab, &viewer, &body)
+        self.press_wait_as(f, tab, &Window::of(&viewer, person.as_ref()), &body)
     }
 
-    /// The row that `body` names, pressed by an operator from the window
-    /// `viewer`. Its `question` is the sentence the page showed: a row that
+    /// The row that `body` names, pressed by an operator from their `window`.
+    /// Its `question` is the sentence the page showed: a row that
     /// asks another now stays, and the page sends no choice for it.
-    fn press_wait_as(&self, f: &str, tab: &Tab, viewer: &str, body: &[u8]) -> Response<Out> {
+    fn press_wait_as(&self, f: &str, tab: &Tab, window: &Window, body: &[u8]) -> Response<Out> {
         let asked = serde_json::from_slice::<Value>(body).unwrap_or_default();
         let Some(issue) = asked["issue"].as_u64().filter(|n| *n > 0) else {
             return error(StatusCode::BAD_REQUEST, "the wait has no issue");
@@ -7073,7 +7231,7 @@ impl App {
         }
         // Pressing a row is an act on the factory, so it follows the same
         // rule as sending a message: one person at the controls.
-        if let Err(r) = self.act(f, tab, viewer) {
+        if let Err(r) = self.act(f, tab, window) {
             return *r;
         }
         match self.pressed(f, issue) {
@@ -7087,31 +7245,49 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        if let Who::Viewer(_) = who
-            && let Err(r) = self.operator(f, &req)
-        {
-            return *r;
-        }
+        let by = match who {
+            Who::Millwright => None,
+            Who::Viewer(viewer) => match self.operator(f, &req) {
+                Ok(person) => Some((
+                    Window::of(&viewer, person.as_ref()),
+                    person.map(|p| p.login),
+                )),
+                Err(r) => return *r,
+            },
+        };
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.move_queue_as(f, tab, who, &body).await
+        self.move_queue_as(f, tab, by, &body).await
     }
 
-    /// The move `body` of `who`, who may make it.
-    async fn move_queue_as(&self, f: &str, tab: &Tab, who: Who, body: &[u8]) -> Response<Out> {
+    /// The move `body`, `by` an operator from their window, with their login
+    /// where the site has a sign-in, or by millwright where it is None. The log
+    /// says both.
+    async fn move_queue_as(
+        &self,
+        f: &str,
+        tab: &Tab,
+        by: Option<(Window, Option<String>)>,
+        body: &[u8],
+    ) -> Response<Out> {
         let Ok(m) = serde_json::from_slice::<Move>(body) else {
             return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
         };
-        let name = match &who {
-            Who::Viewer(v) => {
-                if let Err(r) = self.act(f, tab, v) {
+        let name = match &by {
+            Some((window, login)) => {
+                if let Err(r) = self.act(f, tab, window) {
                     return *r;
                 }
-                lock(&tab.presence).name(v).unwrap_or_default()
+                let name = lock(&tab.presence).name(window.as_str());
+                let name = name.unwrap_or_default();
+                match login {
+                    Some(login) => format!("{name} ({login})"),
+                    None => name,
+                }
             }
-            Who::Millwright => "Millwright".to_owned(),
+            None => "Millwright".to_owned(),
         };
         let note = {
             let _moves = tab.moves.lock().await;
@@ -7136,7 +7312,7 @@ impl App {
         };
         self.note(f, &note);
         // Millwright made its own move; it need not hear of it.
-        if let Who::Viewer(_) = who {
+        if by.is_some() {
             tab.sink.input(Input::Moved(note));
         }
         tab.sync.notify_one();
@@ -7151,22 +7327,23 @@ impl App {
     }
 
     fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
-        if let Err(r) = self.operator(f, req) {
-            return *r;
-        }
+        let person = match self.operator(f, req) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
         let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
         };
-        self.control_as(f, tab, &viewer)
+        self.control_as(f, tab, &Window::of(&viewer, person.as_ref()))
     }
 
-    /// Control of `f`'s chat, taken by an operator for the window `viewer`.
-    fn control_as(&self, f: &str, tab: &Tab, viewer: &str) -> Response<Out> {
+    /// Control of `f`'s chat, taken by an operator for their `window`.
+    fn control_as(&self, f: &str, tab: &Tab, window: &Window) -> Response<Out> {
         let (lost, name) = {
             let mut p = lock(&tab.presence);
-            let lost = p.take(viewer, now());
-            (lost, p.name(viewer).unwrap_or_default())
+            let lost = p.take(window.as_str(), now());
+            (lost, p.name(window.as_str()).unwrap_or_default())
         };
         if lost.is_some() {
             self.note(f, &format!("{name} took control"));
@@ -7175,13 +7352,14 @@ impl App {
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
-    /// The stream of `f`'s chat for the window `viewer`, which is here for
+    /// The stream of `f`'s chat for the window `viewer` of a person or of
+    /// nobody, which is here for
     /// as long as it is open: from where `headers` or `query` say. It holds
     /// `place` for as long, which the program's window has none of.
     pub(crate) fn events(
         self: Arc<Self>,
         f: &str,
-        viewer: Option<&str>,
+        (viewer, person): (Option<&str>, Option<&auth::Person>),
         query: &str,
         headers: &HeaderMap,
         place: Option<OwnedSemaphorePermit>,
@@ -7192,6 +7370,7 @@ impl App {
                 "viewer is missing or not a viewer id",
             );
         };
+        let window = Window::of(viewer, person);
         // A reconnecting EventSource says where it got to.
         let after = headers
             .get("last-event-id")
@@ -7222,7 +7401,7 @@ impl App {
         let lines = self.board.notify.subscribe();
         let changes = self.board.changes.subscribe();
         let name = match self.board.tabs.get(f) {
-            Some(tab) => lock(&tab.presence).join(viewer, now()),
+            Some(tab) => lock(&tab.presence).join(window.as_str(), now()),
             None => return not_found(),
         };
         let _ = self.board.changes.send(Change::Presence(f.to_owned()));
@@ -7230,7 +7409,7 @@ impl App {
         let stream = Stream {
             app: Arc::clone(&self),
             factory: f.to_owned(),
-            viewer: viewer.to_owned(),
+            window,
             name,
             last: start,
             presence: Value::Null,
@@ -7375,7 +7554,7 @@ const BODY_TIME: Duration = Duration::from_secs(600);
 
 /// How long the body of a press may take in all: a page, an annex and the
 /// Interface's program have it whole before they send it.
-pub(crate) const PRESS_TIME: Duration = Duration::from_secs(10);
+const PRESS_TIME: Duration = Duration::from_secs(10);
 
 /// The `Cookie` header's readable pairs. One that is not, of another script
 /// or program under the same name, leaves the others as they are.
@@ -7393,7 +7572,7 @@ fn cookies(headers: &HeaderMap) -> Option<String> {
 struct Stream {
     app: Arc<App>,
     factory: String,
-    viewer: String,
+    window: Window,
     name: String,
     /// The last line sent.
     last: i64,
@@ -7412,7 +7591,7 @@ impl Stream {
     ) {
         let _ = self.go(&mut lines, &mut changes).await;
         if let Some(tab) = self.app.board.tabs.get(&self.factory) {
-            lock(&tab.presence).leave(&self.viewer, now());
+            lock(&tab.presence).leave(self.window.as_str(), now());
         }
         let _ = self
             .app
@@ -8542,12 +8721,13 @@ mod tests {
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let app = App::new(store, broadcast::channel(1).0, Vec::new());
         let made = std::sync::atomic::AtomicU32::new(0);
-        let r = app.each_second(None, move |app| {
+        let r = app.each_second(None, move |app, came| {
+            assert!(came, "not for a second that brought none");
             let n = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if n == 0 {
                 app.board.live.send(()).ok();
             }
-            Some(Bytes::from(n.to_string()))
+            Tick::Send(Bytes::from(n.to_string()))
         });
         let mut body = r.into_body();
         for want in ["0", "1"] {
@@ -8721,6 +8901,7 @@ mod tests {
                     label: "Room".to_owned(),
                     href: src.clone(),
                     current: false,
+                    annex: None,
                     view: Some(pages::PluginFrame {
                         name: "room".to_owned(),
                         origin: (*o).to_owned(),
@@ -8746,6 +8927,7 @@ mod tests {
                     label: (*n).to_owned(),
                     href: src.clone(),
                     current: false,
+                    annex: None,
                     view: Some(pages::PluginFrame {
                         name: (*n).to_owned(),
                         origin: (*o).to_owned(),
@@ -9099,6 +9281,56 @@ mod tests {
         assert!(!plain.contains("plugin-view"), "{plain}");
     }
 
+    /// A ticket page on a host site, whose bar may frame a view and say that
+    /// something may be missing, names no file that the site does not serve, nor
+    /// does a script of it import one.
+    #[test]
+    fn a_host_site_serves_every_file_its_page_names() {
+        let mut shell = framing(&["http://obeya-view.tehas"]);
+        shell.waiting = true;
+        let page = pages::ticket_at(
+            pages::TicketHome::Host,
+            "acme-web",
+            9,
+            Some("jules"),
+            Some(&shell),
+        );
+        let is_file = |p: &str| {
+            [".js", ".css", ".svg", ".woff2"]
+                .iter()
+                .any(|e| p.ends_with(e))
+        };
+        let mut named: Vec<String> = ["src=\"", "href=\""]
+            .iter()
+            .flat_map(|by| page.split(by).skip(1))
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|p| p.starts_with('/') && is_file(p))
+            .map(str::to_owned)
+            .collect();
+        for of_the_bar in ["/page-seen.", "/plugin-view.", "/shell-relay."] {
+            assert!(named.iter().any(|p| p.starts_with(of_the_bar)), "{named:?}");
+        }
+        let mut seen = BTreeSet::new();
+        while let Some(path) = named.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let (_, bytes) =
+                host_site_file(&path).unwrap_or_else(|| panic!("{path} is not served"));
+            if !path.ends_with(".js") {
+                continue;
+            }
+            let (folder, _) = path.rsplit_once('/').unwrap();
+            let script = std::str::from_utf8(bytes).unwrap();
+            for by in ["from \"./", "import \"./", "import(\"./"] {
+                let imports = script.split(by).skip(1);
+                let imports = imports.filter_map(|rest| rest.split('"').next());
+                named.extend(imports.map(|file| format!("{folder}/{file}")));
+            }
+        }
+        assert!(seen.len() > 12, "{seen:?}");
+    }
+
     /// The bar tells each framed view the annex its relay names, its view,
     /// the theme and the locale, and no factory, as the bar is no
     /// factory's; it loads the relay with the element, and hands the
@@ -9112,7 +9344,7 @@ mod tests {
             "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
              src=\"http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html\" \
              data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
-             aria-label=\"Room\"></tehas-plugin-view>",
+             aria-label=\"Room from plant-a\"></tehas-plugin-view>",
             pages::VIEW_THEME,
             pages::VIEW_LOCALE
         );

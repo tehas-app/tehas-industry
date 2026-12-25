@@ -51,6 +51,12 @@ pub(crate) enum Reads {
     No,
     /// It could not be found out about a person.
     Unsure,
+    /// There is no factory of this name. Only a person hears it.
+    NoFactory,
+    /// It cannot be found out, and asking again tells no more: the code host
+    /// refuses the question, or nothing reaches it. [`App::reads`] says
+    /// `Unsure` of it.
+    Shut,
     /// The code host takes the person's token no more, and the sign-in that
     /// held it has ended.
     SignedOut,
@@ -61,9 +67,27 @@ const READS_WAIT: Duration = Duration::from_secs(8);
 /// How long one question of it may take. Its answer is kept for the next.
 const READS_ASKING: Duration = Duration::from_secs(30);
 
-/// Who a question is about, by [`auth::Person::key`] or None for nobody
-/// signed in, and the factory.
-type About = (Option<String>, String);
+/// Who a question is about, by [`auth::Person::key`], and the factory.
+type About = (String, String);
+
+/// Marks the refusal of a page of which nobody could find out who may read it:
+/// it says nothing of the person. It stays in the server.
+#[derive(Clone, Copy)]
+struct InDoubt;
+
+pub(super) fn is_doubt(r: &Response<Out>) -> bool {
+    r.extensions().get::<InDoubt>().is_some()
+}
+
+/// What a question stands for that got no yes and no no, by the status of its
+/// answer. The code host lets the person ask for nothing there, the repository
+/// has no name, or nothing reaches it: asking again tells no more.
+fn doubt_of(status: u16) -> Reads {
+    match status {
+        403 | 404 | 503 => Reads::Shut,
+        _ => Reads::Unsure,
+    }
+}
 
 /// The questions of [`App::reads`] under way, each with its answer to come.
 #[derive(Default)]
@@ -195,7 +219,7 @@ const fn of(site: &'static str, shape: &'static str) -> AtDoor {
 
 /// How long a text for a logbook may take: the longest, of [`LOG_MAX`]
 /// characters at three bytes each, is 180 KB, which is 29 s at 50 kbit/s.
-const LOG_TIME: Duration = Duration::from_secs(30);
+pub(super) const LOG_TIME: Duration = Duration::from_secs(30);
 
 /// A press on a ticket, which may hold a text for its logbook.
 const fn on_a_ticket(site: &'static str, shape: &'static str) -> AtDoor {
@@ -361,30 +385,8 @@ impl App {
         if person.is_none() && method != Method::GET {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
-        let Known {
-            repos, factories, ..
-        } = lock(&self.board.known).clone();
-        if !repos.contains_key(f) {
-            if view.is_some() {
-                // The arm itself answers a view of a factory without a chat,
-                // which has none, and of a name that is no factory's.
-                return None;
-            }
-            if !factories.contains(f) {
-                // There is no factory of that name.
-                return Some(nothing(path));
-            }
-            // A factory without a chat: its labellers alone.
-            return match person {
-                Some(p) if self.shows_labeller(f, &p.login) => None,
-                Some(_) if method != Method::GET => Some(nothing(path)),
-                Some(_) => Some(error(StatusCode::FORBIDDEN, NOT_A_LABELLER)),
-                None => Some(
-                    self.gate_tail(auth, &site, path, &headers, from.0)
-                        .unwrap_or_else(not_found),
-                ),
-            };
-        }
+        // Who somebody is comes before the name, so that the answer without a
+        // sign-in does not say whether there is a factory of that name.
         let Some(person) = person else {
             // Nobody is signed in: public stays public, the chat aside, and
             // only the kept word of a public repository opens a page, as it
@@ -399,6 +401,28 @@ impl App {
             let refused = self.gate_tail(auth, &site, path, &headers, from.0);
             return Some(refused.unwrap_or_else(not_found));
         };
+        let Known {
+            repos, factories, ..
+        } = lock(&self.board.known).clone();
+        if !repos.contains_key(f) {
+            if view.is_some() {
+                // The arm itself answers a view of a factory without a chat,
+                // which has none, and of a name that is no factory's.
+                return None;
+            }
+            if !factories.contains(f) {
+                // There is no factory of that name.
+                return Some(nothing(path));
+            }
+            // A factory without a chat: its labellers alone.
+            if self.shows_labeller(f, &person.login) {
+                return None;
+            }
+            return Some(match method {
+                Method::GET => error(StatusCode::FORBIDDEN, NOT_A_LABELLER),
+                _ => nothing(path),
+            });
+        }
         let read = match parts.last() {
             // A page whose stream is refused asks for it again by itself.
             Some(&("events" | "live")) if method == Method::GET => {
@@ -486,18 +510,21 @@ impl App {
         match read {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(refuse(StatusCode::FORBIDDEN, NOT_A_READER)),
-            Err(r) => Err(Box::new(replied(
-                r.status,
-                StatusCode::BAD_GATEWAY,
-                &r.body,
-            ))),
+            Err(r) => {
+                let mut refused = replied(r.status, StatusCode::BAD_GATEWAY, &r.body);
+                if !r.signed_out {
+                    refused.extensions_mut().insert(InDoubt);
+                }
+                Err(Box::new(refused))
+            }
         }
     }
+
     /// What the code host says of `person` and the repository of `f`, as
     /// [`ticket_acts::triage`] keeps it for [`ticket_acts::KEEP`]: None when
     /// they may not read it. One question is asked at a time for each sign-in
     /// and factory: whoever comes meanwhile waits for it and takes how it
-    /// ended.
+    /// ended. One without an answer after [`READS_ASKING`] is a doubt.
     pub(super) async fn right_to(
         &self,
         person: &auth::Person,
@@ -508,13 +535,26 @@ impl App {
         let on = OnFor(known.factories);
         match ticket_acts::kept_triage(&self.read_env(&known.repos, &on), person, f) {
             Some(kept) => Ok(kept),
-            None => self.right_within(person, f, KEEP).await,
+            None => self.right_asked(person, f, KEEP).await,
         }
+    }
+
+    /// [`App::right_within`], with an end: a question without an answer after
+    /// [`READS_ASKING`] is a doubt.
+    pub(super) async fn right_asked(
+        &self,
+        person: &auth::Person,
+        f: &str,
+        old: i64,
+    ) -> Result<Option<bool>, ticket_acts::Reply> {
+        let asked = self.right_within(person, f, old);
+        let said = tokio::time::timeout(READS_ASKING, asked).await;
+        said.unwrap_or_else(|_| Err(self.rights.ran_out(f, person)))
     }
 
     /// [`App::right_to`], by a word that is not `old` seconds old yet, or else
     /// asked now.
-    pub(super) async fn right_within(
+    async fn right_within(
         &self,
         person: &auth::Person,
         f: &str,
@@ -548,13 +588,19 @@ impl App {
     /// sends something of a factory.
     ///
     /// Nobody signed in hears `Yes` of a public repository and `No` of
-    /// everything else, a name that is no factory among it. A person hears
-    /// `No` only where the code host says so, or the annex is not on for `f`;
-    /// what cannot be found out in [`READS_WAIT`] is `Unsure`.
+    /// everything else, a name that is no factory among it. That `Yes` is of the
+    /// pages that follow the repository. Its chat is none of them
+    /// ([`needs_a_sign_in`]): whoever answers a chat asks for a person first, as
+    /// `Inside::reader` does. A person hears
+    /// `No` only where the code host says so, or the annex is not on for `f`,
+    /// and `NoFactory` of a name that is none; what cannot be found out in
+    /// [`READS_WAIT`] is `Unsure`, and so is everything while the workshop has
+    /// not read which factories there are.
     ///
     /// Those who ask the same at once share one question of the code host. It
     /// goes on when none of them waits any more, so a slow answer is there
-    /// for the next one.
+    /// for the next one. One that got no word is asked again after
+    /// [`readable::UNSURE`].
     pub(crate) async fn reads(
         self: &Arc<Self>,
         person: Option<&auth::Person>,
@@ -564,26 +610,57 @@ impl App {
         if access.is_some_and(|access| !access.serves(f)) {
             return Reads::No;
         }
-        let doubt = person.map_or(Reads::No, |_| Reads::Unsure);
-        if !lock(&self.board.known).repos.contains_key(f) {
-            return doubt;
+        let Some(person) = person else {
+            return match self.open_to_anyone(f) {
+                true => Reads::Yes,
+                false => Reads::No,
+            };
+        };
+        {
+            let known = lock(&self.board.known);
+            if !known.factories.contains(f) {
+                return match known.factories.is_empty() {
+                    true => Reads::Unsure,
+                    false => Reads::NoFactory,
+                };
+            }
+            if !known.repos.contains_key(f) {
+                // One without a chat answers its labellers.
+                return match self.shows_labeller(f, &person.login) {
+                    true => Reads::Yes,
+                    false => Reads::No,
+                };
+            }
         }
-        let mut answer = self.asking_of(person, f);
+        if let Some((_, may)) = self.word(person, f) {
+            return if may { Reads::Yes } else { Reads::No };
+        }
+        let mut answer = self.asking_of(person, f, KEEP);
         let said = answer.wait_for(Option::is_some);
         match tokio::time::timeout(READS_WAIT, said).await {
-            Ok(Ok(said)) => said.unwrap_or(doubt),
-            Ok(Err(_)) | Err(_) => doubt,
+            Ok(Ok(said)) => said.filter(|r| *r != Reads::Shut).unwrap_or(Reads::Unsure),
+            Ok(Err(_)) | Err(_) => Reads::Unsure,
         }
     }
 
     /// The question of the code host about `person` and `f`: the one under
-    /// way, or a new one.
-    fn asking_of(
+    /// way, the last one where it got no word a moment ago or its word is not
+    /// `old` seconds old yet, or a new one.
+    pub(super) fn asking_of(
         self: &Arc<Self>,
-        person: Option<&auth::Person>,
+        person: &auth::Person,
         f: &str,
+        old: i64,
     ) -> watch::Receiver<Option<Reads>> {
-        let about = (person.map(|p| p.key().to_owned()), f.to_owned());
+        if let Some((at, may)) = self.word(person, f)
+            && ticket_acts::within(at, now(), old)
+        {
+            return watch::channel(Some(if may { Reads::Yes } else { Reads::No })).1;
+        }
+        if let Some(r) = self.rights.unsure(f, person, readable::UNSURE) {
+            return watch::channel(Some(doubt_of(r.status))).1;
+        }
+        let about = (person.key().to_owned(), f.to_owned());
         let mut asking = lock(&self.asking.0);
         if let Some(answer) = asking.get(&about) {
             return answer.clone();
@@ -594,34 +671,35 @@ impl App {
             app: Arc::clone(self),
             about,
         };
-        let person = person.cloned();
+        let person = person.clone();
         tokio::spawn(async move {
             let (app, f) = (&question.app, question.about.1.as_str());
-            let asked = app.ask_reads(person.as_ref(), f);
-            match (tokio::time::timeout(READS_ASKING, asked).await, &person) {
-                (Ok(said), _) => {
-                    tell.send_replace(Some(said));
+            let asked = app.right_within(&person, f, old);
+            let said = match tokio::time::timeout(READS_ASKING, asked).await {
+                Ok(Ok(Some(_))) => Reads::Yes,
+                Ok(Ok(None)) => Reads::No,
+                Ok(Err(r)) if r.signed_out => Reads::SignedOut,
+                Ok(Err(r)) => doubt_of(r.status),
+                Err(_) => {
+                    app.rights.ran_out(f, &person);
+                    Reads::Unsure
                 }
-                (Err(_), Some(person)) => app.rights.ran_out(f, person),
-                (Err(_), None) => {}
-            }
+            };
+            tell.send_replace(Some(said));
         });
         answer
     }
 
-    async fn ask_reads(&self, person: Option<&auth::Person>, f: &str) -> Reads {
-        let Some(person) = person else {
-            return match self.open_to_anyone(f) {
-                true => Reads::Yes,
-                false => Reads::No,
-            };
+    /// What a read of `f` on the program's socket is refused with where `f` has
+    /// no chat and `person` is not on its list: the word of its page
+    /// ([`App::page_gate`]).
+    pub(crate) fn not_a_labeller(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
+        let chatless = {
+            let known = lock(&self.board.known);
+            known.factories.contains(f) && !known.repos.contains_key(f)
         };
-        match self.right_to(person, f).await {
-            Ok(Some(_)) => Reads::Yes,
-            Ok(None) => Reads::No,
-            Err(r) if r.signed_out => Reads::SignedOut,
-            Err(_) => Reads::Unsure,
-        }
+        (chatless && !self.shows_labeller(f, &person.login))
+            .then(|| error(StatusCode::FORBIDDEN, NOT_A_LABELLER))
     }
 
     /// [`App::page_gate`]'s rule for a person who is known already, as the
@@ -642,7 +720,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::Cell;
 
     use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World};
@@ -656,7 +734,7 @@ mod tests {
 
     /// The gate's clock in this file's tests: the time one set, else the
     /// clock's.
-    pub(super) fn now() -> i64 {
+    pub(in crate::web) fn now() -> i64 {
         TIME.get().unwrap_or_else(net::now)
     }
 
@@ -702,18 +780,19 @@ mod tests {
         assert_eq!(app.reads(person, &f, None).await, Reads::Unsure);
     }
 
+    /// Opens with the end of the test, also of one that fails: the runtime
+    /// waits for the call the gate holds.
+    struct Opened(Gate);
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
     /// A question that has no answer in its time is kept as one that ended
     /// so, for the lists to go by, and nobody asks it again at once.
     #[tokio::test(start_paused = true)]
     async fn a_question_without_an_answer_is_kept_as_not_known() {
-        /// Opens with the end of the test, also of one that fails: the runtime
-        /// waits for the call the gate holds.
-        struct Opened(Gate);
-        impl Drop for Opened {
-            fn drop(&mut self) {
-                self.0.open();
-            }
-        }
         let dir = testing::TestDir::new("reader-late");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(1);
@@ -761,6 +840,31 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(kept(&app), Some(504));
+    }
+
+    /// A question of a gate that has no answer in its time lets nobody by. It is
+    /// a doubt, and says nothing of the person.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_out_of_time_is_a_doubt() {
+        let d = testing::TestDir::new("reader-out-of-time");
+        let jules = auth::Person::new("jules".into(), "made-up".into());
+        let world = World::new().person(jules.key(), "jules");
+        let gate = Opened(Gate::new());
+        let held = gate.0;
+        let site = Faulty::new(FakeSite::new(&world))
+            .on(Op::CodeHost(CodeHostOp::Facts), Fault::Held(held));
+        let (app, _) = shop(&d, site);
+        let asks = tokio::spawn({
+            let (app, jules) = (Arc::clone(&app), jules.clone());
+            async move { app.press_gate(&jules, "acme-web").await }
+        });
+        tokio::task::spawn_blocking(move || held.arrived())
+            .await
+            .unwrap();
+        tokio::time::advance(READS_ASKING).await;
+        let refused = asks.await.unwrap().expect("nobody is let by");
+        assert_eq!(refused.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(is_doubt(&refused));
     }
 
     /// An annex that is not on for the factory is a no, and nobody is asked.
@@ -986,30 +1090,34 @@ mod tests {
         );
         let id = auth.session_for(kim.clone(), now()).unwrap();
         let landing = || async {
-            let may = app.readable(Some(kim.clone())).await;
-            let page = app.landing(None, Some("kim".to_owned()), &may).into_body();
+            let seen = app.seen_here(Some(&kim)).await.unwrap();
+            let page = landing(&seen, None).into_body();
             let page = axum::body::to_bytes(axum::body::Body::new(page), usize::MAX).await;
             String::from_utf8_lossy(&page.unwrap()).contains("marmalade")
         };
-        let page = |cookie: Option<String>| {
+        let asked = |host: &str, path: &str, cookie: Option<String>| {
             let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, "industry.tehas".parse().unwrap());
+            headers.insert(header::HOST, host.parse().unwrap());
             if let Some(c) = cookie {
                 headers.insert(header::COOKIE, c.parse().unwrap());
             }
             app.page_gate(
                 headers,
-                "/factory/acme-web".to_owned(),
+                path.to_owned(),
                 String::new(),
                 Method::GET,
                 caller::CameFrom::default(),
             )
         };
+        let page = |cookie| asked("industry.tehas", "/factory/acme-web", cookie);
+        let chat = |cookie| asked("chat.tehas", "/api/acme-web/lines", cookie);
         let kims = format!("{}={id}", auth::COOKIE);
         app.read_public_words(&app.tickets.get().unwrap().sites)
             .await;
         assert_eq!(app.reads(None, "acme-web", None).await, Reads::Yes);
-        assert!(page(None).await.is_none(), "public answers anyone");
+        assert!(page(None).await.is_none(), "a public page answers anyone");
+        let refused = chat(None).await.map(|r| r.status());
+        assert_eq!(refused, Some(StatusCode::UNAUTHORIZED), "a chat is no page");
         assert!(landing().await, "public shows to anyone");
         let _ = world.clone().private();
         app.public_words.age(ticket_acts::KEEP - 10);
@@ -1021,6 +1129,143 @@ mod tests {
         assert!(page(None).await.is_some(), "its page after the word");
         let answer = page(Some(kims)).await.map(|r| r.status());
         assert_eq!(answer, Some(StatusCode::FORBIDDEN));
+    }
+
+    /// A workshop with one factory, whose repository `site` reaches, and a
+    /// person the code host knows.
+    fn one_factory(
+        d: &testing::TestDir,
+        site: impl Fn(&World) -> Faulty<FakeSite>,
+    ) -> (Arc<App>, auth::Person) {
+        let person = auth::Person::new("person-1".into(), "made-up".into());
+        let world = World::new().private().person(person.key(), "person-1");
+        (shop(d, site(&world)).0, person)
+    }
+
+    /// A question that got no word is asked again after half a minute.
+    #[tokio::test]
+    async fn no_word_is_kept_for_half_a_minute() {
+        let d = testing::TestDir::new("reader-doubt");
+        let (app, person) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
+        let late = ticket_acts::Reply {
+            status: 502,
+            body: Value::Null,
+            signed_out: false,
+        };
+        let f = "acme-web";
+        tokio::time::pause();
+        app.rights.ended(f, &person, Err(&late));
+        for (more, said) in [(0, Reads::Unsure), (29, Reads::Unsure), (2, Reads::Yes)] {
+            tokio::time::advance(Duration::from_secs(more)).await;
+            assert_eq!(app.reads(Some(&person), f, None).await, said, "{more}");
+        }
+    }
+
+    /// A page asks for a word again beside, a minute before its end, and shows
+    /// the factory meanwhile. Before that minute it asks nothing.
+    #[tokio::test]
+    async fn a_page_has_a_word_asked_for_again_before_its_end() {
+        let d = testing::TestDir::new("reader-beside");
+        let site = OnceLock::new();
+        let (app, person) = one_factory(&d, |world| {
+            let counts = site.get_or_init(|| Faulty::new(FakeSite::new(world)));
+            counts.clone()
+        });
+        let asked = || site.get().unwrap().calls(Op::CodeHost(CodeHostOp::Facts));
+        let (f, start) = ("acme-web", net::now() - 1000);
+        TIME.set(Some(start));
+        assert!(app.readable(Some(&person)).await.unwrap().has(f));
+        for (after, at, questions) in [(239, 0, 1), (240, 240, 2), (479, 240, 2), (480, 480, 3)] {
+            TIME.set(Some(start + after));
+            let began = std::time::Instant::now();
+            loop {
+                assert!(app.readable_now(Some(&person)).has(f), "{after}");
+                // One is under way from the look that asks it.
+                if at != after {
+                    assert!(lock(&app.asking.0).is_empty(), "asked at {after}");
+                }
+                if app.word(&person, f).unwrap().0 == start + at {
+                    break;
+                }
+                let waited = began.elapsed();
+                assert!(waited < Duration::from_secs(10), "no new word at {after}");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(asked(), questions, "{after}");
+        }
+    }
+
+    /// Who needs a word that is still kept does not wait behind the question
+    /// that asks for it again.
+    #[tokio::test]
+    async fn a_kept_word_is_not_waited_for() {
+        let d = testing::TestDir::new("reader-turn");
+        let (app, person) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
+        assert!(app.press_gate(&person, "acme-web").await.is_none());
+        let _asks_again = app.rights.turn("acme-web", &person).await;
+        let gate = app.press_gate(&person, "acme-web");
+        let soon = tokio::time::timeout(Duration::from_secs(5), gate).await;
+        assert!(soon.expect("it waits for the question").is_none());
+    }
+
+    /// A token the code host refuses is no doubt that is kept: the same person
+    /// may sign in again at once.
+    #[tokio::test]
+    async fn a_refused_token_is_not_kept_for_the_next_sign_in() {
+        let d = testing::TestDir::new("reader-refused");
+        let (app, person) = one_factory(&d, |world| {
+            let refused = Faulty::new(FakeSite::new(world));
+            refused.on(Op::CodeHost(CodeHostOp::Facts), Fault::SignedOut)
+        });
+        let f = "acme-web";
+        assert_eq!(app.reads(Some(&person), f, None).await, Reads::SignedOut);
+        let kept = app.rights.unsure(f, &person, Duration::MAX);
+        assert!(kept.is_none());
+    }
+
+    /// What the code host says in place of a word is a doubt, whatever its
+    /// status, and the program is told so.
+    #[tokio::test]
+    async fn a_question_without_a_word_is_a_doubt() {
+        let d = testing::TestDir::new("reader-second");
+        let (app, person) = one_factory(&d, |world| {
+            let no_word = Faulty::new(FakeSite::new(world));
+            no_word.on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
+        });
+        let refused = app.press_gate(&person, "acme-web").await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(is_doubt(&refused));
+        let told = app.program_gate(&person, "acme-web").await.unwrap();
+        assert_eq!(told.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// A name that is no factory is said to a person alone, and not before
+    /// the factories are read.
+    #[tokio::test]
+    async fn a_name_that_is_no_factory_is_told_to_a_person() {
+        let d = testing::TestDir::new("reader-none");
+        let (app, person) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
+        let reads = async |who, f| app.reads(who, f, None).await;
+        assert_eq!(reads(Some(&person), "no-such").await, Reads::NoFactory);
+        assert_eq!(reads(None, "no-such").await, Reads::No);
+        app.set_known(Known::default());
+        for f in ["no-such", "acme-web"] {
+            assert_eq!(reads(Some(&person), f).await, Reads::Unsure);
+            assert_eq!(reads(None, f).await, Reads::No);
+        }
+    }
+
+    /// Somebody not signed in is told that something is still to come while the
+    /// word of a repository was not read yet, and not of a private one.
+    #[tokio::test]
+    async fn a_public_word_that_is_not_read_yet_is_still_to_come() {
+        let d = testing::TestDir::new("reader-ahead");
+        let (app, _) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
+        assert!(app.readable(None).await.unwrap().asking);
+        let sites = &app.tickets.get().unwrap().sites;
+        app.read_public_words(sites).await;
+        let may = app.readable(None).await.unwrap();
+        assert!(!may.asking && !may.has("acme-web"));
     }
 
     /// The workshop of acme-web, whose repository is public, and of
@@ -1343,6 +1588,60 @@ mod tests {
                 let (status, body) = answer(&app, host, &path, "192.0.2.7:9", &with).await;
                 assert_eq!(status, StatusCode::OK, "{host}{path}: {body}");
                 assert_eq!(held(&body), seen, "{host}{path}: {body}");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The read gate asks who somebody is before it looks for the factory:
+    /// nobody signed in has the sign-in's answer for a private repository, for
+    /// a factory without a chat and for a name that is none, on every site and
+    /// for a view, though no gate stands before this one here.
+    #[tokio::test]
+    async fn the_read_gate_asks_who_it_is_before_it_looks_for_the_factory() {
+        let d = testing::TestDir::new("workshop-gate-order");
+        let (app, _) = door(&d).await;
+        let mut known = lock(&app.board.known).clone();
+        known.factories.insert("acme-none".to_owned());
+        app.set_known(known);
+        let mut wrong = Vec::new();
+        for (host, shape, query) in [
+            (LANDING, "/factory/{f}", ""),
+            (LANDING, "/factory/{f}/releases.json", ""),
+            (LANDING, "/factory/{f}/live", ""),
+            (LANDING, "/f/{f}/t/9", ""),
+            (LANDING, "/chat/{f}", ""),
+            (LANDING, "/v/obeya/board", "factory={f}"),
+            (CHAT, "/chat/{f}", ""),
+            (CHAT, "/{f}/ticket/9", ""),
+            (CHAT, "/api/{f}/lines", ""),
+            (CHAT, "/api/{f}/events", ""),
+            (CHAT, "/api/{f}/queue", ""),
+            (CHAT, "/api/{f}/waits", ""),
+        ] {
+            let mut said = Vec::new();
+            for f in ["acme-api", "acme-none", "nowhere"] {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::HOST, host.parse().unwrap());
+                let [path, query] = [shape, query].map(|t| t.replace("{f}", f));
+                let from = caller::CameFrom::default();
+                let got = app.page_gate(headers, path, query, Method::GET, from).await;
+                said.push(match got {
+                    None => "let by".to_owned(),
+                    Some(r) => {
+                        let status = r.status();
+                        let body = r.into_body().collect().await.unwrap().to_bytes();
+                        let body = String::from_utf8_lossy(&body);
+                        format!("{status} {}", body.replace(f, "{f}"))
+                    }
+                });
+            }
+            let shut = said[0].starts_with("401")
+                || said[0].starts_with("303")
+                || said[0].contains("/auth/signin");
+            if !shut || said.iter().any(|other| *other != said[0]) {
+                let said = said.iter().map(|s| s.chars().take(60).collect::<String>());
+                wrong.push(format!("{host}{shape}: {:?}", said.collect::<Vec<_>>()));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));

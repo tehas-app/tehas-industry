@@ -75,7 +75,8 @@ impl Inside {
     }
 
     /// Refuses a call for whoever may not read `f`'s repository. Nobody
-    /// signed in may read a public one.
+    /// signed in may read a public one: this is for what is shown of it to
+    /// anybody, and [`Inside::reader`] for its chat and its tickets.
     pub(super) async fn may_read(&self, headers: &HeaderMap, f: &str) -> Result<(), Box<Response>> {
         match self.asker(headers)? {
             Some(person) => self.reads(&person, f).await,
@@ -96,10 +97,10 @@ impl Inside {
     }
 
     /// `stream`, the answer of a call with `headers` on factory `f`, for as long
-    /// as the call would be let in: until the handle ends, or until its person,
-    /// or nobody where it names none, may not read `f` any more.
+    /// as the call would be let in: until the handle ends, or until its person
+    /// may not read `f` any more. Nobody has such a stream.
     pub(super) fn held(self: Arc<Self>, stream: Response, headers: HeaderMap, f: &str) -> Response {
-        let person = match self.asker(&headers) {
+        let person = match self.person(&headers) {
             Ok(person) => person,
             Err(refused) => return *refused,
         };
@@ -109,7 +110,7 @@ impl Inside {
     }
 
     async fn reads(&self, person: &Person, f: &str) -> Result<(), Box<Response>> {
-        match self.app.press_gate(person, f).await {
+        match self.app.program_gate(person, f).await {
             // The code host takes their token no more, and the sign-in that
             // held it has ended.
             Some(r) if r.status() == StatusCode::UNAUTHORIZED => Err(Box::new(signed_out())),

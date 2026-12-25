@@ -400,6 +400,18 @@ struct Server {
     ghost_key: String,
 }
 
+/// Tells the workshop the repositories of both factories, which its people
+/// may read.
+fn know_repos(app: &App) {
+    let repos = [(MANAGED, "acme/acme-web"), (LABELS, "acme/acme-api")];
+    let repos = repos.map(|(f, r)| (f.to_owned(), r.to_owned()));
+    app.set_known(workshop_sync::Known {
+        factories: repos.iter().map(|(f, _)| f.clone()).collect(),
+        repos: repos.into(),
+        endpoints: Vec::new(),
+    });
+}
+
 async fn server() -> Server {
     server_on("http://industry.example.org", false).await
 }
@@ -1712,6 +1724,61 @@ async fn markdown_comes_rendered_by_the_server() {
     assert!(v["chat"][0].get("html").is_none(), "{v}");
 }
 
+/// What people wrote on a ticket, its own body among it, is text in the parts
+/// that the page puts in place, on its stream and in a press's answer.
+#[tokio::test]
+async fn what_people_wrote_on_a_ticket_is_text_in_its_parts() {
+    const MARKUP: &str = "\"'><img src=x onerror=alert(1)><script>alert(1)</script>";
+    let s = server().await;
+    let said = |what: &str| format!("{what} {MARKUP}");
+    let mut it = issue(
+        398,
+        &["tehas:ready"],
+        vec![comment("teammate", &said("Comment"))],
+    );
+    it["title"] = said("Title").into();
+    it["body"] = said("Body").into();
+    s.fake.put(it);
+    for (login, text) in [("jules", "Press"), ("teammate", "Line")] {
+        let id = s
+            .store
+            .chat_add(MANAGED, 398, who(login), 1, ChatKind::Press, &said(text));
+        s.store
+            .chat_logged(id.unwrap(), " JavaScript:alert(1)")
+            .unwrap();
+    }
+    let mut stream = s.stream(&s.jules, 398).await;
+    let streamed = stream.view().await;
+    let hold = json!({"kind": "hold", "reason": said("Reason")});
+    let (status, v) = s.act(&s.jules, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{v}");
+    let answered =
+        workshop::PARTS.map(|p| (p.to_owned(), v["parts"][p].as_str().unwrap().to_owned()));
+    let shown = |parts: &BTreeMap<String, String>, all: &[(&str, &str)]| {
+        for (part, html) in parts {
+            for raw in ["<img", "<script", "href=\" J", "href=\"J"] {
+                assert!(!html.contains(raw), "{part}: {html}");
+            }
+        }
+        for (part, what) in all {
+            // Text has its quotes as they are or written out.
+            let html = parts[*part].replace("&quot;", "\"").replace("&#39;", "'");
+            let text = format!("{what} \"'&gt;&lt;img src=x onerror=alert(1)&gt;&lt;script&gt;");
+            assert!(html.contains(&text), "{part}, {what}: {html}");
+        }
+    };
+    let all = [
+        ("head", "Title"),
+        ("chat", "Press"),
+        ("chat", "Line"),
+        ("logbook", "Body"),
+        ("logbook", "Comment"),
+    ];
+    shown(&streamed, &all);
+    let more = [("logbook", "Reason")];
+    shown(&answered.into(), &[&all[..], &more].concat());
+}
+
 #[test]
 fn a_store_from_before_shaped_answers_gains_the_column() {
     let dir = testing::TestDir::new("workshop-chat-shaped");
@@ -2474,11 +2541,14 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(!js.contains("getReader("), "a stream reader of its own");
     assert!(!js.contains("fetch("), "a request of its own");
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
-    assert!(js.contains("stream(base + \"/events\", { ...events(), on: onEvent })"));
-    // It imports the kit's stream and press and the shared helpers, and its
-    // page preloads them; the page keeps no copy.
+    assert!(js.contains("followStream(base + \"/events\", { on: onEvent, heard })"));
+    // It follows as every page does, which goes by the kit's stream, and
+    // imports the press and the shared helpers; its page preloads them, and
+    // keeps no copy.
+    assert!(js.contains("import { follow as followStream } from \"./page-stream.render.js\";"));
     assert!(
-        js.contains("import { stream } from \"../../../vendor/tehas/host/fun/kit/stream.js\";")
+        page_file("page-stream.render.js")
+            .contains("import { stream } from \"../../../vendor/tehas/host/fun/kit/stream.js\";")
     );
     // A press goes through the pages' own, which names who the page is of.
     assert!(js.contains("import { PressError, press } from \"./page-press.wire.js\";"));
@@ -4322,6 +4392,7 @@ impl Server {
 #[tokio::test]
 async fn signed_in_the_shell_serves_a_ticket_page() {
     let s = server().await;
+    know_repos(&s.app);
     let (status, h, page) = s
         .shell("GET", &format!("/f/{MANAGED}/t/398"), true, None, None)
         .await;
@@ -4329,7 +4400,7 @@ async fn signed_in_the_shell_serves_a_ticket_page() {
     assert!(cookies(&h).is_empty(), "{h:?}");
     for want in [
         "<title>#398 · acme-web</title>",
-        "<header class=\"shell-bar\" data-login=\"jules\">",
+        "<header class=\"shell-bar\" data-login=\"jules\" data-account=\"1\">",
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-login=\"jules\"",
@@ -4655,6 +4726,7 @@ async fn the_old_ticket_address_leads_into_the_shell_and_nowhere_else() {
         .await;
     assert_eq!(status, 404);
     // The chat's queue links there too, through /api/factories.
+    know_repos(&s.app);
     let (status, body) = s.ask("GET", "/api/factories", Some(&s.jules), None).await;
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();

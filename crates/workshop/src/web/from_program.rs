@@ -13,7 +13,14 @@ use hyper::Response;
 use serde::Deserialize;
 use tokio::sync::Notify;
 
-use super::{App, Asker, BODY_MAX, Out, Tab, Who, auth, lock, logbook, not_found, refuse};
+use super::{
+    App, Asker, BODY_MAX, Out, Tab, Window, auth, kit, lock, logbook, not_found, readable, reader,
+    refuse,
+};
+
+/// The kind of an answer that could not be found out who may read a factory:
+/// a doubt, and no word on the person.
+pub(crate) const UNSURE: &str = "unsure";
 
 /// What a press is told that left no word of what came of it.
 pub(crate) const LOOK_FIRST: &str =
@@ -22,13 +29,37 @@ pub(crate) const LOOK_FIRST: &str =
 /// The program itself waits 150 seconds.
 pub(super) const PRESS_WAIT: u64 = 120_000;
 
+/// The refusal `r` as one that says nothing of the person, with its sentence.
+async fn unsure(r: Response<Out>) -> Response<Out> {
+    let why = logbook::sentence(r, readable::NO_ANSWER).await;
+    kit(site::problem(StatusCode::SERVICE_UNAVAILABLE, UNSURE, &why))
+}
+
+/// The refusal `r` of a gate as the program reads it.
+async fn told(r: Response<Out>) -> Response<Out> {
+    match reader::is_doubt(&r) {
+        true => unsure(r).await,
+        false => r,
+    }
+}
+
 /// `r` as the program reads it: a failure that surely wrote nothing is a 503,
-/// and any other is no 500.
+/// one that ran out of time too, and any other is no 500.
 async fn to_program(r: Response<Out>) -> Response<Out> {
-    let status = match (r.status(), logbook::is_untouched(&r)) {
-        (StatusCode::INTERNAL_SERVER_ERROR | StatusCode::BAD_GATEWAY, true) => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+    if let Some(told) = logbook::first_pending(&r) {
+        return *told;
+    }
+    let untouched = logbook::is_untouched(&r);
+    if untouched && reader::is_doubt(&r) {
+        return unsure(r).await;
+    }
+    let status = match (r.status(), untouched) {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::GATEWAY_TIMEOUT,
+            true,
+        ) => StatusCode::SERVICE_UNAVAILABLE,
         (StatusCode::INTERNAL_SERVER_ERROR, false) => StatusCode::BAD_GATEWAY,
         _ => return r,
     };
@@ -112,6 +143,14 @@ impl Pressed {
         }
     }
 
+    /// How long its body may take, as at the people's address.
+    pub(crate) fn body_time(&self) -> Duration {
+        match self {
+            Pressed::Ticket(_) => reader::LOG_TIME,
+            _ => super::PRESS_TIME,
+        }
+    }
+
     /// Whether it is made from a window, which it then has to name.
     pub(crate) fn has_window(&self) -> bool {
         !matches!(self, Pressed::Milestone | Pressed::Ticket(_))
@@ -161,6 +200,21 @@ impl App {
         }
     }
 
+    /// Why `person` may not read `f`'s repository, or None when they may, as
+    /// the program reads it: a 403 only where that is known, and [`UNSURE`]
+    /// where it could not be found out, whatever the code host said instead. A
+    /// factory without a chat refuses as its page does.
+    pub(crate) async fn program_gate(
+        self: &Arc<Self>,
+        person: &auth::Person,
+        f: &str,
+    ) -> Option<Response<Out>> {
+        if let Some(refused) = self.not_a_labeller(person, f) {
+            return Some(refused);
+        }
+        Some(told(self.press_gate(person, f).await?).await)
+    }
+
     /// How long the program's call is kept for its press.
     pub(crate) fn press_limit(&self) -> Duration {
         Duration::from_millis(self.press_wait.load(Ordering::Relaxed))
@@ -178,17 +232,15 @@ impl App {
     ) -> Result<(), Box<Response<Out>>> {
         match self.press_gate(person, f).await {
             None => Ok(()),
-            Some(r) if r.status().is_server_error() && matches!(what, Pressed::Ticket(_)) => Ok(()),
-            Some(r) => Err(Box::new(
-                to_program(*logbook::wrote_nothing(Box::new(r))).await,
-            )),
+            Some(r) if reader::is_doubt(&r) && matches!(what, Pressed::Ticket(_)) => Ok(()),
+            Some(r) => Err(Box::new(told(r).await)),
         }
     }
 
     /// Refuses the press `body` of a `person` who may not read `f`'s
     /// repository.
     pub(crate) async fn may_be_shown(
-        &self,
+        self: &Arc<Self>,
         f: &str,
         what: &Pressed,
         person: &auth::Person,
@@ -198,9 +250,7 @@ impl App {
             return Ok(());
         }
         match self.press_gate(person, f).await {
-            Some(r) => Err(Box::new(
-                to_program(*logbook::wrote_nothing(Box::new(r))).await,
-            )),
+            Some(r) => Err(Box::new(told(r).await)),
             None => Ok(()),
         }
     }
@@ -218,6 +268,7 @@ impl App {
         call: &Call,
     ) -> Result<Response<Out>, Box<Response<Out>>> {
         self.may_press(f, what, &person)?;
+        let window = Window::of(viewer, Some(&person));
         let done = match what {
             Pressed::Milestone => {
                 let m = self.milestones.get();
@@ -237,14 +288,15 @@ impl App {
             }
             Pressed::Word => {
                 let login = Some(person.login);
-                self.say_as(f, self.tab(f)?, login, viewer, body)
+                self.say_as(f, self.tab(f)?, login, &window, body)
             }
-            Pressed::Wait => self.press_wait_as(f, self.tab(f)?, viewer, body),
+            Pressed::Wait => self.press_wait_as(f, self.tab(f)?, &window, body),
             Pressed::Move => {
-                let who = Who::Viewer(viewer.to_owned());
-                self.move_queue_as(f, self.tab(f)?, who, body).await
+                let tab = self.tab(f)?;
+                self.move_queue_as(f, tab, Some((window, Some(person.login))), body)
+                    .await
             }
-            Pressed::Control => self.control_as(f, self.tab(f)?, viewer),
+            Pressed::Control => self.control_as(f, self.tab(f)?, &window),
         };
         Ok(to_program(done).await)
     }
@@ -291,5 +343,31 @@ mod tests {
             PRESS_WAIT < program && program < page,
             "{PRESS_WAIT} {program} {page}"
         );
+    }
+
+    /// A failure that surely wrote nothing is a 503 with its own sentence,
+    /// whichever it was. One that may have written stays not known.
+    #[tokio::test]
+    async fn a_failure_that_wrote_nothing_is_told_from_one_that_may_have() {
+        let why = "It took too long.";
+        for (failed, untouched, told) in [
+            (500, true, 503),
+            (502, true, 503),
+            (503, true, 503),
+            (504, true, 503),
+            (409, true, 409),
+            (500, false, 502),
+            (502, false, 502),
+            (504, false, 504),
+        ] {
+            let status = StatusCode::from_u16(failed).unwrap();
+            let r = match untouched {
+                true => logbook::untouched(status, why),
+                false => refuse(status, why),
+            };
+            let r = to_program(*r).await;
+            assert_eq!(r.status().as_u16(), told, "{failed} {untouched}");
+            assert_eq!(logbook::sentence(r, "").await, why, "{failed}");
+        }
     }
 }

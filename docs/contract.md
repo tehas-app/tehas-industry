@@ -4159,7 +4159,7 @@ factory.`
 A person's one-use code and session are of the annex they were made for and
 nothing at another's, and a sign-out on the landing site ends them all. The
 person of a call is the one of its `x-industry-session` alone: an
-`x-industry-login` is not looked at under `/annex/<name>/`.
+`x-industry-login` and `x-industry-account` are not looked at under `/annex/<name>/`.
 
 The factory routes, `/annex/<name>/f/<factory>/...`, are Obeya's alone
 today: another annex's are 404 once its key, grants and session are taken.
@@ -4774,7 +4774,7 @@ since they sent people to the chat:
 | "Add to logbook" takes the text and a key of the press. The same press sent again posts nothing twice and answers as the first did. When no word came of the first press, as when the workshop stopped in the middle of it or the code host's answer was lost, that holds for 30 minutes from it; after that the same press posts the comment again, also when the first one is on the ticket. The answer is the whole view, and once the comment is posted no answer says that it was not | page | The ticket page's own script |
 | A press whose comment got an answer from the code host that does not read: the comment may be there, so the same press sent again within 30 minutes looks for it first and posts it only when it is not. Before, a hold, a close and every other press but a withdrawal wrote its comment again, and a repeat of Obeya's `key` was 409 until its claim aged out | behaviour | People on the ticket page and in Obeya |
 | The stream of `/annex/obeya/f/<f>/events` sends no `chat` hint any more. It told a person's page to read their own chat about a ticket again, and nothing can cause it now. The other hints stay | stream hint, removed | Obeya, whose sample `events.sse` never had it |
-| A press may name its person in the header `x-industry-login`. When that is not who is signed in, whatever the letters' case, the answer is 409 and nothing is done; under `/relay/` that answer carries `x-industry-relay: refused`. A press without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
+| A press, and any other request of a page, its live stream among them, may name its person in the header `x-industry-login`, and the number of their account in `x-industry-account`. When that is not who is signed in, whatever the letters' case of the login, the answer is 409 and nothing is done; where the request names no number, or an empty one, the login alone decides, and a number is refused too where the sign-in has none; that answer carries `x-industry-other-person: true`, and no other answer does, not one that an annex gave with that header either; under `/relay/` it carries `x-industry-relay: refused` as well. A request without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
 | `industry-workshop serve --relay` is still taken and held to its shape, and nothing reads it | behaviour | `industry workshop create`, whose unit names it no more |
 | The workshop's container gets no `tesseract-ocr`. An installed one is left | host | Operators |
 

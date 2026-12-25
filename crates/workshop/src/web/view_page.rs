@@ -10,6 +10,20 @@
 use super::view_lists::PluginView;
 use super::*;
 
+/// The view Obeya's package has its room as.
+const ROOM: &str = "room";
+
+/// The address of view `view` of annex `part` for factory `f`.
+fn opened_for(part: &str, view: &str, f: &str) -> String {
+    let at = P_VIEW_PAGE.replace("{part}", part).replace("{view}", view);
+    format!("{at}?factory={f}")
+}
+
+/// The address of Obeya's room for factory `f`.
+pub(super) fn room_of(f: &str) -> String {
+    opened_for(settings::view::annex::NAME, ROOM, f)
+}
+
 /// The one view of `views` that `part` and `view` name and that its
 /// manifest opens as a page: the annex's, by the view's id. None when no
 /// view is one, and when two plugins of the annex both give one by that
@@ -28,16 +42,17 @@ pub(crate) fn page_view<'v>(
 
 impl App {
     /// The page of view `view` of annex `part` for the person signed in
-    /// as `login`, or 404: a view that is not one the bar frames now or
+    /// as `who`, or 404: a view that is not one the bar frames now or
     /// that its manifest does not open as a page, one of an annex whose door
     /// is shut, which none of its calls would reach, and a `factory` that is
-    /// empty, not known here or not one the annex is on for.
+    /// empty, not known here, not one they may read or not one the annex is
+    /// on for.
     pub(super) fn view_page(
         &self,
         part: &str,
         view: &str,
         query: &str,
-        login: Option<&str>,
+        who: &Reader,
     ) -> Response<Out> {
         let views = self.plugin_views();
         let Some(v) = page_view(&views, part, view) else {
@@ -48,7 +63,7 @@ impl App {
         }
         let factory = match param(query, "factory") {
             None => None,
-            Some(f) if self.annex_on_for(part, f) => Some(f.to_owned()),
+            Some(f) if who.may.has(f) && self.annex_on_for(part, f) => Some(f.to_owned()),
             Some(_) => return not_found(),
         };
         let frame = pages::PluginFrame {
@@ -60,7 +75,7 @@ impl App {
             view: v.id.clone(),
         };
         let path = P_VIEW_PAGE.replace("{part}", part).replace("{view}", view);
-        let shell = self.shell_bar(&path, login, "");
+        let shell = self.shell_bar(&path, who, "");
         let frames = shell
             .entries
             .iter()
@@ -74,15 +89,17 @@ impl App {
 
     /// `entries`, the bar's, with each frame of a view that its manifest
     /// opens as a page, one of `plugins`, put as links to its own route
-    /// in its place: one for each factory the annex is on for, which the
-    /// link names, so the page tells the view its factory. A page view is
-    /// never drawn inline in the bar, and with no factory it has no link.
+    /// in its place: one for each factory the annex is on for and `who` may
+    /// read, which the link names, so the page tells the view its factory. A
+    /// page view is never drawn inline in the bar, and with no factory it has
+    /// no link.
     pub(super) fn page_links(
         &self,
         entries: Vec<pages::MenuEntry>,
         plugins: &[PluginView],
         path: &str,
         prefix: &str,
+        who: &Reader,
     ) -> Vec<pages::MenuEntry> {
         let mut out = Vec::with_capacity(entries.len());
         for e in entries {
@@ -98,7 +115,8 @@ impl App {
             let at = P_VIEW_PAGE
                 .replace("{part}", &frame.annex)
                 .replace("{view}", &frame.view);
-            let on = self.annex_factories(&frame.annex);
+            let mut on = self.annex_factories(&frame.annex);
+            on.retain(|f| who.may.has(f));
             let several = on.len() > 1;
             for f in on {
                 let label = if several {
@@ -108,13 +126,25 @@ impl App {
                 };
                 out.push(pages::MenuEntry {
                     label,
-                    href: format!("{prefix}{at}?factory={f}"),
+                    href: format!("{prefix}{}", opened_for(&frame.annex, &frame.view, f)),
                     current: !several && path == at,
+                    annex: e.annex.clone(),
                     view: None,
                 });
             }
         }
         out
+    }
+
+    /// The factories for which [`App::view_page`] answers `who` with Obeya's
+    /// room: none while no copy of its view is vouched for or its door is shut.
+    pub(super) fn obeya_rooms(&self, who: &Reader) -> BTreeSet<String> {
+        let obeya = settings::view::annex::NAME;
+        if page_view(&self.plugin_views(), obeya, ROOM).is_none() {
+            return BTreeSet::new();
+        }
+        let on = self.annex_factories(obeya).into_iter();
+        on.filter(|f| who.may.has(f)).map(str::to_owned).collect()
     }
 
     /// The factories annex `annex` is on for ([`App::annex_on_for`]), by

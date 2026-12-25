@@ -104,13 +104,16 @@ async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
         gate,
         FACTORY.to_owned(),
     ));
-    let app = s.app.clone();
-    until(words, move || {
-        app.usage_json()["panel"]
+    let said = async {
+        while !s.app.usage_json().await["panel"]
             .as_str()
             .is_some_and(|p| p.contains(words))
-    })
-    .await;
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let said = tokio::time::timeout(Duration::from_secs(10), said).await;
+    said.expect(words);
     task.abort();
 }
 
@@ -188,7 +191,7 @@ async fn keep_usage_keeps_what_the_gate_printed() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     let gate = gate_running(&format!("cat {}", fixture.display()));
     panel_says(&s, gate, "Through the gateway").await;
-    assert_eq!(s.app.usage_json()["unreadable"], 0);
+    assert_eq!(s.app.usage_json().await["unreadable"], 0);
 }
 
 /// One queue pass of `acme-web` on `app` and `store`, a managed factory

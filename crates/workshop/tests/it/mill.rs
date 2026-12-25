@@ -279,7 +279,10 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people(
     ]) {
         let headers = [("host", CHAT), ("x-industry-person", HANDLE)];
         let (status, body) = w.on(socket, method, path, &headers, &pin(10)).await;
-        assert_eq!(status, 404, "{socket} {method} {path}: {body}");
+        // The program's calls have this path, and not these methods.
+        let other_method = socket == "ui.sock" && path == queue;
+        let want = if other_method { 405 } else { 404 };
+        assert_eq!(status, want, "{socket} {method} {path}: {body}");
     }
     // The program's moves it for an operator alone, whom this handle does not
     // name, and never for millwright.

@@ -83,6 +83,8 @@ gate-client = { path = "../gate-client" }
 # the real answers (tests/it/inside_reads.rs).
 interface-auth.workspace = true
 interface-inside.workspace = true
+# Its table of the core's routes, which tests/it/inside_routes.rs walks.
+interface-pages = { workspace = true, features = ["unstable-routes"] }
 interface-program.workspace = true
 millwright = { path = "../millwright" }
 # The serve laws boot the program over the seam's test host, whose rows

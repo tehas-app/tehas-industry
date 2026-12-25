@@ -190,8 +190,12 @@ impl Rig {
         );
         app.annex_keys_with(crate::support::obeya_keys());
         app.set_known(Known {
-            factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
-            repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
+            factories: [FACTORY, "acme-api", "acme-docs"].map(str::to_owned).into(),
+            repos: BTreeMap::from([
+                (FACTORY.to_owned(), REPO.to_owned()),
+                ("acme-api".to_owned(), "acme/acme-api".to_owned()),
+                ("acme-docs".to_owned(), "acme/acme-docs".to_owned()),
+            ]),
             endpoints: Vec::new(),
         });
         app.keep_milestones(vec![managed()], Default::default());
@@ -209,6 +213,8 @@ impl Rig {
             .person(person.key(), PERSON);
         world.clone().ticket(1, |t| t.title("Add the snapshot"));
         world.clone().ticket(42, |t| t.title("The host's ticket"));
+        let site =
+            || -> Arc<dyn tehas_ports::Site> { Arc::new(tehas_ports::fake::FakeSite::new(&world)) };
         app.keep_tickets(
             vec![workshop_sync::ticket_chat::Setup {
                 factory: FACTORY.into(),
@@ -217,10 +223,9 @@ impl Rig {
                 markers: Default::default(),
                 machine: Default::default(),
             }],
-            BTreeMap::from([(
-                FACTORY.to_owned(),
-                Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
-            )]),
+            [FACTORY, "acme-api", "acme-docs"]
+                .map(|f| (f.to_owned(), site()))
+                .into(),
         );
         // The sign-in goes through the home row's credential host since
         // I-P15b: the rig names its client id, as web.rs does, and the
@@ -1067,6 +1072,14 @@ async fn dump_the_route_table() {
     }
 }
 
+/// The host and the path of each page and each answer of the landing's and
+/// the chat's site that a GET is for.
+pub(crate) fn own_gets() -> BTreeSet<(&'static str, String)> {
+    let gets = cases().into_iter().filter(|c| c.method == "GET");
+    let own = gets.filter(|c| [INDUSTRY, CHAT].contains(&c.host) && !c.path.starts_with("/auth"));
+    own.map(|c| (c.host, c.path)).collect()
+}
+
 /// One case per dispatch arm a rig can reach, plus the gate, the hand-off
 /// and the shared facets.
 fn cases() -> Vec<Case> {
@@ -1260,7 +1273,7 @@ fn cases() -> Vec<Case> {
             "asset css",
             "GET",
             INDUSTRY,
-            "/chat.5701ec18.css",
+            "/chat.29f2b6ee.css",
             &[],
             None,
         ),
@@ -1268,7 +1281,7 @@ fn cases() -> Vec<Case> {
             "asset css gzip",
             "GET",
             INDUSTRY,
-            "/chat.5701ec18.css",
+            "/chat.29f2b6ee.css",
             &[("accept-encoding", "gzip")],
             None,
         ),
