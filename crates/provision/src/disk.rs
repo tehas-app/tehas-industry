@@ -648,7 +648,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
 }
 
 /// Ask, and give back what it printed or why it could not be had.
-fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, String> {
+pub(crate) fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, String> {
     let out: Output = r
         .ask(program, args)
         .map_err(|e| format!("{program}: {e}"))?;

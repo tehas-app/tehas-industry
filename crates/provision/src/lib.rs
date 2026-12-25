@@ -69,12 +69,14 @@ pub use adopt::{
 };
 pub use analytics::{
     Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
-    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, answer_of as analytics_answer_of, key, note,
-    pending, pending_at, pending_dir, pending_name, read_json, read_note, read_state,
+    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
+    answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
+    read_json, read_note, read_state, state_path, write_state,
 };
 pub use archive::{
-    COPY_BOUND, CURSOR, CYCLES, Cursor, FIRST_CURSOR, HISTORY_DIR_MODE, Job, LOCK, Unready,
-    archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
+    COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
+    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, Unready, archive, check_dir, cursor_path, cycles_dir,
+    history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
 pub use bounded::{entry, plain, tell};

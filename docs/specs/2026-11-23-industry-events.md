@@ -138,7 +138,11 @@ or a slow listener holds back no limit and no refresh ask.
   seen is dropped. It keeps the newest 512 pairs by `at`. The cursor keeps
   a line from being read twice.
 - **The store.** A new `store` empties the seen set, the cursor and the
-  running cycles, since a new store numbers its cycles again.
+  running cycles, since a new store numbers its cycles again. The loop asks for
+  it before it reads a history and before it raises a start. A factory that
+  names none this time, or names one for the first time, has no new store. What
+  is raised while it names none stays seen when another one is named then, so a
+  start of the new store is raised once.
 - **Order.** By `at`, then within a cycle: started, parked, asked, ended.
 - **Gaps.** The last part of a history cursor is the line's place in the
   order the store wrote it (`factory_api::cursor_seq`). A number missing between the kept cursor and a

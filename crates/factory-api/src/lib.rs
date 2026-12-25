@@ -329,9 +329,25 @@ pub struct Api {
     /// The millwright's login, or none.
     #[serde(default)]
     pub(crate) millwright: Option<String>,
+    /// The id of the factory's state store, made once when the store was laid
+    /// and kept when it is moved or loaded. None when the store cannot answer.
+    #[serde(default)]
+    pub store: Option<String>,
+}
+
+/// `text` when it is a store's id: hex digits, as tehas makes them.
+pub fn store_id(text: &str) -> Option<&str> {
+    let id = text.trim();
+    let is = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    is.then_some(id)
 }
 
 impl Api {
+    /// The factory's store, None when it names none or what it names is no id.
+    pub fn store_id(&self) -> Option<&str> {
+        store_id(self.store.as_deref()?)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
@@ -1933,6 +1949,13 @@ impl HistoryLines {
     /// holds only the bytes.
     pub fn read(shown: &str, stdout: &[u8]) -> Result<Self, String> {
         read_answer(shown, stdout, HistoryLines::parse)
+    }
+
+    /// The cursor of each line that has one, in the order of the lines.
+    pub fn cursors(&self) -> impl Iterator<Item = &str> {
+        self.cycles
+            .iter()
+            .filter_map(|line| line.get("cursor")?.as_str())
     }
 }
 

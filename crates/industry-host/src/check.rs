@@ -729,8 +729,8 @@ pub fn run<R: HostRunner>(
     check(r, l, s, LastRun::Said, say)
 }
 
-/// The check `doctor` runs: as `run`, and millwright's last run and a secret
-/// not set fail it.
+/// The check `doctor` runs: as `run`, and millwright's last run, a secret not
+/// set and a factory's archive that failed fail it.
 /// It also names each extra milestone ([`extra_milestones`]) and each line
 /// of the secrets that may be a value with no name ([`creds::doubts`]), and
 /// what the chat does not do where public and private share the workshop.
@@ -864,6 +864,7 @@ fn check<R: HostRunner>(
     // date, its fence with it, only after that.
     if matches!(last, LastRun::Fails) {
         failed.extend(workshop_fence(r, l, s));
+        super::archives::check(r, l, s, &mut failed, say);
     }
     adapter_hosts(r, l, s, &mut failed, say);
     let amiss = s.workshop.as_ref().and_then(|chat| {

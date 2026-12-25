@@ -4,6 +4,7 @@
 //! machine is touched.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -95,11 +96,17 @@ fn acme() -> Target {
     Target::Factory(MachineName::new("acme-web").unwrap())
 }
 
+/// What follows the command in a run of the export, or None for another run.
+fn export_args(words: &str) -> Option<&str> {
+    let (_, args) = words.split_once("tehas export")?;
+    Some(args.trim_start())
+}
+
 /// Where a run of the export or of the analytics copy writes, from its
 /// words: the last quoted word of the export, the quoted word after `--to`.
 fn written(words: &str) -> Option<String> {
     let quoted = |w: &str| w.strip_prefix('\'')?.strip_suffix('\'').map(str::to_owned);
-    if words.contains("tehas export") {
+    if export_args(words).is_some() {
         return Some(format!("{}/cycles", quoted(words.split(' ').next_back()?)?));
     }
     let (_, rest) = words.split_once("analytics copy --to ")?;
@@ -136,6 +143,13 @@ impl Fake {
                 said: o.stderr,
             })
         });
+        let empty = r#"{"api":1,"runs":[],"next":null}"#;
+        answers.lock().unwrap().containing = vec![
+            (history_cmd(), out(0, empty, "")),
+            (api_cmd(), api(&["status"])),
+            ("du -lsk".to_owned(), sizes(4096, 4096)),
+            (HOST_DF.to_owned(), df(100 * GIB)),
+        ];
         Fake {
             answers,
             port,
@@ -259,6 +273,12 @@ impl Fake {
             .collect()
     }
 
+    /// The exports that were run.
+    fn exports(&self) -> Vec<Run> {
+        let is_export = |run: &Run| export_args(&words(run)).is_some();
+        self.runs().into_iter().filter(is_export).collect()
+    }
+
     /// Every call of the host is recorded with how it was asked, so a test
     /// can tell a quiet call from one whose output goes to the terminal.
     fn record(&self, how: &str, program: &str, args: &[String]) -> io::Result<Output> {
@@ -365,17 +385,22 @@ fn api_cmd() -> String {
     factory_api::factory::shown(&factory_api::factory::api_args())
 }
 
+/// `tehas history --json`, every line, as factory-api names it.
+fn history_cmd() -> String {
+    factory_api::factory::shown(&factory_api::history_all())
+}
+
 /// `tehas api --json` of a factory, naming `features`.
 fn api(features: &[&str]) -> Output {
-    let features: Vec<String> = features.iter().map(|f| format!("{f:?}")).collect();
-    out(
-        0,
-        &format!(
-            "{{\"api\":1,\"tehas\":\"v0.21.0\",\"repo\":\"acme/web\",\"features\":[{}]}}",
-            features.join(",")
-        ),
-        "",
-    )
+    api_of(Some(ID), features)
+}
+
+/// The same, of a factory whose store has the id `store`.
+fn api_of(store: Option<&str>, features: &[&str]) -> Output {
+    let api = serde_json::json!({
+        "api": 1, "tehas": "v0.21.0", "repo": "acme/web", "features": features, "store": store,
+    });
+    out(0, &api.to_string(), "")
 }
 
 /// A factory whose tehas does not name the analytics feature.
@@ -401,12 +426,18 @@ fn cursor_file(dir: &Path, project: &str) -> Option<String> {
     }
 }
 
-/// `project`'s cursor written by hand, to set where a run starts.
+/// `project`'s cursor written by hand, to set where a run starts, with the id
+/// of the fakes' store beside it.
 fn put_cursor(dir: &Path, project: &str, text: &str) {
     let path = provision::cursor_path(dir, project);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, format!("{text}\n")).unwrap();
+    std::fs::write(path.with_file_name("store"), format!("{ID}\n")).unwrap();
 }
+
+/// The id of the store that the fakes' factory has, and one of another.
+const ID: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_ID: &str = "fedcba9876543210fedcba9876543210";
 
 #[test]
 fn the_archive_layout_has_one_owner() {
@@ -441,11 +472,22 @@ fn a_cursor_is_three_groups_of_digits_or_nothing() {
         assert!(provision::Cursor::parse(good).is_ok(), "{good}");
     }
     for bad in [
-        "", "1-1", "1-1-1-1", "a-1-1", "1--1", "0-1-1 ", "$(x)", "1-1-\n",
+        "",
+        "1-1",
+        "1-1-1-1",
+        "a-1-1",
+        "1--1",
+        "0-1-1 ",
+        "$(x)",
+        "1-1-\n",
+        // The start of a first archive is a constant, and no cursor that is
+        // read from anywhere.
+        FIRST_CURSOR,
     ] {
         let e = provision::Cursor::parse(bad).unwrap_err();
         assert!(e.contains("is not a cursor"), "{bad}: {e}");
     }
+    assert_eq!(provision::Cursor::first().to_string(), FIRST_CURSOR);
 }
 
 #[test]
@@ -453,7 +495,7 @@ fn a_cursor_file_is_the_first_line_of_the_file() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "1731-4-9");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1731-5-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1731-5-1");
     run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
@@ -472,7 +514,7 @@ fn no_cursor_file_starts_at_the_export_start() {
     let d = dir();
     assert_eq!(cursor_file(d.path(), "acme-web"), None);
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
     run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
@@ -487,7 +529,7 @@ fn a_cursor_file_with_nothing_on_its_line_is_refused() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
 
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("no cursor on its first line"), "{e}");
@@ -515,7 +557,7 @@ fn what_the_achievements_read_kept_is_left_as_it_is() {
         std::fs::write(history.join(name), text).unwrap();
     }
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1731-5-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1731-5-1");
     run_archive(&f, d.path()).unwrap();
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1731-5-1");
     for (name, text) in kept {
@@ -527,11 +569,11 @@ fn what_the_achievements_read_kept_is_left_as_it_is() {
 /// It is said at that file, not by tehas exiting 64 on the export.
 #[test]
 fn a_cursor_file_that_is_not_a_cursor_is_refused_by_name() {
-    for bad in ["garbage", "1-1", "a-1-1", "0-1-1; rm -rf /"] {
+    for bad in ["garbage", "1-1", FIRST_CURSOR, "a-1-1", "0-1-1; rm -rf /"] {
         let d = dir();
         put_cursor(d.path(), "acme-web", bad);
         let f = Fake::new();
-        steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+        steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
 
         let e = run_archive(&f, d.path()).unwrap_err();
         assert!(e.contains("is not a cursor"), "{bad}: {e}");
@@ -558,10 +600,10 @@ fn a_cursor_line_that_is_too_long_is_refused() {
 fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.one", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.one", "1-1-1");
     run_archive(&f, d.path()).unwrap();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.two", "2-1-1");
+    steps(&f, "/var/tmp/industry-archive.two", "2-1-1");
     run_archive(&f, d.path()).unwrap();
 
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "2-1-1");
@@ -570,8 +612,8 @@ fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    // The cursor and the copies, and no staging file or folder left behind.
-    assert_eq!(left, ["cursor", "cycles"]);
+    // The cursor, the copies and the store's id, and no staging file or folder left behind.
+    assert_eq!(left, ["cursor", "cycles", "store"]);
 }
 
 /// The staging file is this process's own, so two runs of one project never
@@ -580,7 +622,7 @@ fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
 fn the_cursor_is_staged_under_a_name_of_its_own() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
     run_archive(&f, d.path()).unwrap();
     // This is the test's own process, so the name is known: no bare
     // `cursor.tmp` is left, and no other name either.
@@ -601,7 +643,7 @@ fn the_archive_directories_are_not_readable_by_others() {
     // test reads back, and `write_exe` could not answer that question.
     std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
     run_archive(&f, d.path()).unwrap();
 
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -632,7 +674,7 @@ fn the_next_of_an_export_is_a_cursor_or_nothing() {
     ] {
         let d = dir();
         let f = Fake::new();
-        steps_plain(&f, "/tmp/industry-archive.exp", bad);
+        steps_plain(&f, "/var/tmp/industry-archive.exp", bad);
         let e = match run_archive(&f, d.path()) {
             Ok(()) => panic!("{bad}: the answer was accepted"),
             Err(e) => e,
@@ -708,7 +750,7 @@ fn an_archive_that_is_a_file_is_refused() {
 fn the_cursor_moves_only_after_the_copy_has_arrived() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.abc", "41-2-3");
+    steps(&f, "/var/tmp/industry-archive.abc", "41-2-3");
 
     run_archive(&f, d.path()).unwrap();
 
@@ -720,9 +762,9 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
             .position(|c| c.contains(t))
             .unwrap_or_else(|| panic!("no line with {t:?}: {calls:#?}"))
     };
-    let export = at("tehas export --json --after '0-1-1' '/tmp/industry-archive.abc'");
-    let pull = at("pull: --recursive acme-web/tmp/industry-archive.abc/cycles");
-    let rm = at("rm -rf -- /tmp/industry-archive.abc");
+    let export = at("tehas export --json --after '0-1' '/var/tmp/industry-archive.abc'");
+    let pull = at("pull: --recursive acme-web/var/tmp/industry-archive.abc/cycles");
+    let rm = at("rm -rf -- /var/tmp/industry-archive.abc");
     assert!(export < pull, "the copy follows the export: {calls:#?}");
     assert!(pull < rm, "the copy is removed after it: {calls:#?}");
     assert_eq!(
@@ -740,7 +782,7 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
 fn the_export_runs_as_the_factorys_user_outside_its_home() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "7-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "7-1-1");
     run_archive(&f, d.path()).unwrap();
 
     let export = f
@@ -751,7 +793,7 @@ fn the_export_runs_as_the_factorys_user_outside_its_home() {
     let said = words(&export);
     assert!(
         said.contains(
-            "/home/tehas/tehas/current/bin/tehas export --json --after '0-1-1' '/tmp/industry-archive.exp'"
+            "/home/tehas/tehas/current/bin/tehas export --json --after '0-1' '/var/tmp/industry-archive.exp'"
         ),
         "{said}"
     );
@@ -780,7 +822,7 @@ fn the_export_runs_as_the_factorys_user_outside_its_home() {
 fn the_copy_lands_in_the_archive_by_factory() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "7-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "7-1-1");
     run_archive(&f, d.path()).unwrap();
 
     // The whole export, from its cycles into the run's own folder in the
@@ -797,7 +839,7 @@ fn the_copy_lands_in_the_archive_by_factory() {
         pulls,
         [Call::Pull(
             acme(),
-            GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap(),
+            GuestPath::new("/var/tmp/industry-archive.exp/cycles").unwrap(),
             to,
             true,
             provision::COPY_BOUND,
@@ -817,7 +859,7 @@ fn a_copy_past_its_bound_leaves_the_cursor_as_it_was() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "99-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "99-1-1");
     f.port
         .lose_answer(Op::Pull, Times::Always, provision::LostAs::NoAnswer);
     let e = run_archive(&f, d.path()).unwrap_err();
@@ -826,7 +868,11 @@ fn a_copy_past_its_bound_leaves_the_cursor_as_it_was() {
         "{e}"
     );
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "10-1-1");
-    assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
+    assert!(
+        f.removed("/var/tmp/industry-archive.exp"),
+        "{:?}",
+        f.calls()
+    );
 }
 
 /// The point of the cursor: a copy that did not arrive must be copied again.
@@ -835,7 +881,7 @@ fn a_failed_copy_leaves_the_cursor_as_it_was() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "99-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "99-1-1");
     f.refuse_pull(Times::Always);
 
     let e = run_archive(&f, d.path()).unwrap_err();
@@ -848,7 +894,7 @@ fn a_failed_copy_leaves_the_cursor_as_it_was() {
     // The name is this run's own, so it is taken back whichever way the copy
     // went; what the failure keeps is the cursor.
     assert!(
-        f.removed("/tmp/industry-archive.exp"),
+        f.removed("/var/tmp/industry-archive.exp"),
         "the export's directory is taken back: {:?}",
         f.calls()
     );
@@ -859,7 +905,7 @@ fn a_failed_export_leaves_the_cursor_and_removes_its_directory() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    mktemp_answers(&f, "/tmp/industry-archive.exp\n");
+    mktemp_answers(&f, "/var/tmp/industry-archive.exp\n");
     f.refuse("tehas export", "tehas: no state database");
 
     let e = run_archive(&f, d.path()).unwrap_err();
@@ -871,7 +917,7 @@ fn a_failed_export_leaves_the_cursor_and_removes_its_directory() {
         f.calls()
     );
     assert_eq!(
-        f.lines("rm -rf -- /tmp/industry-archive.exp").len(),
+        f.lines("rm -rf -- /var/tmp/industry-archive.exp").len(),
         1,
         "the temporary directory goes: {:?}",
         f.calls()
@@ -883,7 +929,11 @@ fn an_export_with_nothing_new_keeps_the_cursor() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
-    steps_plain(&f, "/tmp/industry-archive.exp", &export_answer("10-1-1"));
+    steps_plain(
+        &f,
+        "/var/tmp/industry-archive.exp",
+        &export_answer("10-1-1"),
+    );
 
     run_archive(&f, d.path()).unwrap();
 
@@ -896,16 +946,16 @@ fn an_export_with_nothing_new_keeps_the_cursor() {
 }
 
 /// The first run of a factory the archive has never seen asks for everything
-/// from tehas's own start.
+/// from the start of its history.
 #[test]
 fn no_cursor_file_sends_the_start_of_the_history() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "1-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "1-1-1");
     run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
-    assert!(export.contains("--after '0-1-1'"), "{export}");
+    assert!(export.contains("--after '0-1'"), "{export}");
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1-1-1");
 }
 
@@ -914,7 +964,7 @@ fn a_second_run_asks_for_only_what_the_cursor_misses() {
     let d = dir();
     put_cursor(d.path(), "acme-web", "20-3-2");
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "35-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "35-1-1");
     run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
@@ -961,9 +1011,10 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
         ("x\ny\n", "more than one name"),
         ("/home/tehas/tehas/state\n", "a path it did not make"),
         (
-            "/tmp/industry-archive.abc/../../etc",
+            "/var/tmp/industry-archive.abc/../../etc",
             "a path below its own name",
         ),
+        ("/tmp/industry-archive.abcdefghij\n", "a name in the memory"),
         ("\n", "no name at all"),
         ("/tmp/a\nb", "an interior newline"),
     ] {
@@ -979,7 +1030,9 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
         assert!(e.contains("make a directory for the export"), "{why}: {e}");
         assert!(!f.ran("pull: "), "{why}: {:?}", f.calls());
         assert!(
-            !f.calls().iter().any(|c| c.contains("rm -rf")),
+            !f.calls()
+                .iter()
+                .any(|c| c.contains("rm -rf") && !c.contains("find /var/tmp")),
             "{why}: nothing is removed: {:?}",
             f.calls()
         );
@@ -993,18 +1046,18 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
 fn the_export_directory_mktemp_named_is_the_one_used_and_removed() {
     let d = dir();
     let f = Fake::new();
-    mktemp_answers(&f, "/tmp/industry-archive.AbCdEfGh\n");
+    mktemp_answers(&f, "/var/tmp/industry-archive.AbCdEfGh\n");
     f.as_user_answer(&["bash", "-c"], exported("1-1-1"));
     no_analytics(&f);
 
     run_archive(&f, d.path()).unwrap();
     assert!(
-        f.ran("pull: --recursive acme-web/tmp/industry-archive.AbCdEfGh/cycles"),
+        f.ran("pull: --recursive acme-web/var/tmp/industry-archive.AbCdEfGh/cycles"),
         "{:?}",
         f.calls()
     );
     assert!(
-        f.removed("/tmp/industry-archive.AbCdEfGh"),
+        f.removed("/var/tmp/industry-archive.AbCdEfGh"),
         "{:?}",
         f.calls()
     );
@@ -1014,7 +1067,11 @@ fn the_export_directory_mktemp_named_is_the_one_used_and_removed() {
 fn an_answer_that_is_not_json_stops_the_run_before_the_copy() {
     let d = dir();
     let f = Fake::new();
-    steps_plain(&f, "/tmp/industry-archive.exp", "tehas: written 3 cycles\n");
+    steps_plain(
+        &f,
+        "/var/tmp/industry-archive.exp",
+        "tehas: written 3 cycles\n",
+    );
 
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas export"), "{e}");
@@ -1036,9 +1093,9 @@ fn an_answer_that_is_not_json_stops_the_run_before_the_copy() {
 fn a_temporary_directory_left_on_the_machine_is_said_and_not_fatal() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "8-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "8-1-1");
     f.refuse(
-        "rm -rf -- /tmp/industry-archive.exp",
+        "rm -rf -- /var/tmp/industry-archive.exp",
         "rm: Permission denied",
     );
 
@@ -1057,10 +1114,10 @@ fn a_temporary_directory_left_on_the_machine_is_said_and_not_fatal() {
 fn the_export_is_asked_and_not_run_to_the_terminal() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "8-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "8-1-1");
     run_archive(&f, d.path()).unwrap();
 
-    // The export is asked for its answer, within the bound on a question;
+    // The export is asked for its answer, within a bound of its own;
     // the copy is a copy down, not a run.
     let export = f
         .runs()
@@ -1069,14 +1126,15 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
         .expect("the export ran");
     // Its size grows with the factory: a bound of its own, 64 MiB.
     assert_eq!(export.keep, Keep::UpTo(64 << 20));
-    assert_eq!(export.within, Bound::Within(Duration::from_secs(25)));
+    assert_eq!(export.within, Bound::Within(provision::EXPORT_BOUND));
     assert!(f.ran("pull: --recursive"), "{:?}", f.calls());
 }
 
 // --- The copy's arrival -----------------------------------------------------
 
 /// What stands under `at`, each name once and sorted: a folder with a `/`, a
-/// file with its text, a link with where it leads.
+/// file with its text, a link with where it leads. The id of the fakes' store
+/// ([`ID`]) is left out: each archive that a run went over has it.
 fn tree(at: &Path) -> Vec<String> {
     fn walk(top: &Path, at: &Path, all: &mut Vec<String>) {
         for e in std::fs::read_dir(at).unwrap() {
@@ -1097,6 +1155,7 @@ fn tree(at: &Path) -> Vec<String> {
     }
     let mut all = Vec::new();
     walk(at, at, &mut all);
+    all.retain(|line| !line.ends_with(&format!("store = {ID}")));
     all.sort();
     all
 }
@@ -1128,7 +1187,7 @@ fn lay(at: &Path, what: &Holds) {
 /// goes into the target, or into a folder `cycles` below it when the target is
 /// there.
 fn holding(next: &str, cycles: &[(&'static str, Holds)]) -> Fake {
-    let tmp = "/tmp/industry-archive.exp";
+    let tmp = "/var/tmp/industry-archive.exp";
     let f = Fake::new();
     steps(&f, tmp, next);
     let cycles = cycles.to_vec();
@@ -1244,7 +1303,11 @@ fn a_copy_of_any_other_kind_stops_the_run_and_the_cursor_stays() {
         );
         let history = provision::history_dir(d.path(), "acme-web");
         assert_eq!(tree(&history), ["cursor = 0-1-1"]);
-        assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
+        assert!(
+            f.removed("/var/tmp/industry-archive.exp"),
+            "{:?}",
+            f.calls()
+        );
     }
     for (what, kind) in [
         (Holds::Link("nowhere".into()), "a link"),
@@ -1252,7 +1315,7 @@ fn a_copy_of_any_other_kind_stops_the_run_and_the_cursor_stays() {
     ] {
         let d = dir();
         let f = holding("1-1-1", &[]);
-        let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+        let cycles = GuestPath::new("/var/tmp/industry-archive.exp/cycles").unwrap();
         f.port.lays(&cycles, move |to| lay(to, &what));
         let e = run_archive(&f, d.path()).unwrap_err();
         assert!(
@@ -1295,7 +1358,7 @@ fn two_runs_leave_the_cycles_in_one_folder() {
 fn a_folder_that_came_down_closed_is_opened_to_its_owner() {
     let d = dir();
     let f = holding("1-1-1", &[]);
-    let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+    let cycles = GuestPath::new("/var/tmp/industry-archive.exp/cycles").unwrap();
     f.port.lays(&cycles, |to| {
         std::fs::create_dir_all(to.join("1-1-1/logs")).unwrap();
         std::fs::write(to.join("1-1-1/logs/a"), "one").unwrap();
@@ -1316,7 +1379,7 @@ fn a_folder_that_came_down_closed_is_opened_to_its_owner() {
 fn a_file_that_came_down_closed_is_opened_to_its_owner() {
     let d = dir();
     let f = holding("1-1-1", &[]);
-    let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+    let cycles = GuestPath::new("/var/tmp/industry-archive.exp/cycles").unwrap();
     f.port.lays(&cycles, |to| {
         std::fs::create_dir_all(to.join("1-1-1")).unwrap();
         std::fs::write(to.join("1-1-1/log"), "one").unwrap();
@@ -1355,6 +1418,7 @@ fn the_cursor_stays_when_the_copy_is_not_on_the_disk() {
 fn the_two_folders_of_an_earlier_release_become_one() {
     let d = dir();
     let (history, _) = history_and_other(d.path());
+    put_cursor(d.path(), "acme-web", "3-1-1");
     for (at, text) in [
         ("cycles/1-1-1/log", "first"),
         ("cycles/1-1-1/only-first", "first"),
@@ -1624,7 +1688,7 @@ fn a_folder_that_can_not_be_cleared_is_said_and_the_run_goes_on() {
 fn the_folder_a_copy_arrives_in_has_mode_700() {
     let d = dir();
     let f = holding("1-1-1", &[]);
-    let cycles = GuestPath::new("/tmp/industry-archive.exp/cycles").unwrap();
+    let cycles = GuestPath::new("/var/tmp/industry-archive.exp/cycles").unwrap();
     let seen = Arc::new(Mutex::new(None));
     let mode = Arc::clone(&seen);
     f.port.lays(&cycles, move |to| {
@@ -1778,6 +1842,9 @@ fn a_copy_asks_for_the_version_of_incus() {
         assert_eq!(f.port.calls(), [Call::Version]);
         assert!(f.host.borrow().is_empty(), "{:?}", f.calls());
         assert_eq!(f.said(), Vec::<String>::new());
+        // The try is on record, since doctor counts from it.
+        assert_eq!(first_try(d.path()), Some(NOW));
+        std::fs::remove_dir_all(d.path().join("analytics")).unwrap();
         assert_eq!(
             tree(d.path()),
             [
@@ -1872,7 +1939,7 @@ fn what_a_run_brings_belongs_to_the_owner_of_the_archive() {
         return;
     };
     let run = |dir: &Path| {
-        let tmp = "/tmp/industry-archive.exp";
+        let tmp = "/var/tmp/industry-archive.exp";
         let copy = [
             ("5-1-1", Holds::Folder),
             ("5-1-1/logs", Holds::Folder),
@@ -1919,7 +1986,7 @@ fn post() -> provision::Post<'static> {
 fn the_analytics_are_fetched_into_pending_after_the_export() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     run_archive(&f, d.path()).unwrap();
 
     let calls = f.calls();
@@ -1933,12 +2000,12 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     let export = at("tehas export --json");
     let api = at(&api_cmd());
     let fetch = at(
-        "/home/tehas/tehas/current/bin/tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json",
+        "/home/tehas/tehas/current/bin/tehas analytics copy --to '/var/tmp/industry-archive.exp/analytics.db' --json",
     );
-    let pull = at("pull: acme-web/tmp/industry-archive.exp/analytics.db");
-    let rm = at("rm -rf -- /tmp/industry-archive.exp");
+    let pull = at("pull: acme-web/var/tmp/industry-archive.exp/analytics.db");
+    let rm = at("rm -rf -- /var/tmp/industry-archive.exp");
     assert!(
-        export < api && api < fetch && fetch < pull && pull < rm,
+        api < export && export < fetch && fetch < pull && pull < rm,
         "{calls:#?}"
     );
     let line = &calls[pull];
@@ -1983,7 +2050,7 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
 fn a_factory_without_the_analytics_feature_is_skipped() {
     let d = dir();
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "5-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "5-1-1");
     run_archive(&f, d.path()).unwrap();
     assert!(!f.ran("analytics copy"), "{:?}", f.calls());
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
@@ -2003,7 +2070,7 @@ const SAYS_OFF: &str =
 fn analytics_switched_off_is_not_a_failure() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("tehas analytics copy", out(78, "", SAYS_OFF));
     run_archive(&f, d.path()).unwrap();
     assert!(
@@ -2022,7 +2089,7 @@ fn analytics_switched_off_is_not_a_failure() {
 fn another_settings_exit_from_the_copy_fails_the_run() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing(
         "tehas analytics copy",
         out(78, "", "tehas: TEHAS_REPO: not owner/name"),
@@ -2049,7 +2116,7 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
 fn the_old_exit_for_analytics_off_fails_the_run() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("tehas analytics copy", out(69, "", SAYS_OFF));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics: exit 69"), "{e}");
@@ -2062,7 +2129,7 @@ fn the_old_exit_for_analytics_off_fails_the_run() {
 fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("tehas analytics copy", out(1, "", "disk full"));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics: exit 1: disk full"), "{e}");
@@ -2072,7 +2139,11 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
         f.calls()
     );
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
-    assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
+    assert!(
+        f.removed("/var/tmp/industry-archive.exp"),
+        "{:?}",
+        f.calls()
+    );
 }
 
 /// tehas 1.x answers the old `analytics export` with usage, and industry
@@ -2081,7 +2152,7 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
 fn usage_from_the_copy_fails_the_run_and_asks_no_export() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing(
         "tehas analytics copy",
         out(64, "", "usage: tehas analytics ..."),
@@ -2095,7 +2166,7 @@ fn usage_from_the_copy_fails_the_run_and_asks_no_export() {
 fn a_tehas_api_that_does_not_answer_fails_the_run() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing(&api_cmd(), out(0, "not json", ""));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas api printed no answer"), "{e}");
@@ -2106,7 +2177,7 @@ fn a_tehas_api_that_does_not_answer_fails_the_run() {
 fn a_failed_analytics_pull_leaves_no_copy() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     // The copy of the cycles comes down; the analytics' does not.
     f.refuse_pull(Times::After(1));
     let e = run_archive(&f, d.path()).unwrap_err();
@@ -2128,8 +2199,8 @@ fn a_copy_of_the_analytics_is_a_plain_file() {
     let d = dir();
     let (_, other) = history_and_other(d.path());
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
-    let file = GuestPath::new("/tmp/industry-archive.exp/analytics.db").unwrap();
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
+    let file = GuestPath::new("/var/tmp/industry-archive.exp/analytics.db").unwrap();
     let kept = other.join("kept");
     f.port
         .lays(&file, move |to| lay(to, &Holds::Link(kept.clone())));
@@ -2155,7 +2226,7 @@ fn a_copy_of_the_analytics_is_a_plain_file() {
 fn a_post_waits_as_long_as_curl_does_not_the_bound_on_a_question() {
     let d = dir();
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, "{}"));
     run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
@@ -2184,7 +2255,7 @@ fn waiting_copies_are_posted_oldest_first_and_deleted_on_200() {
     let older = waiting(d.path(), "acme-web", 1_792_000_000);
     let old = waiting(d.path(), "acme-web", 1_792_400_000);
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, r#"{"runs":42}"#));
     run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
@@ -2226,7 +2297,7 @@ fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
     let d = dir();
     let bad = waiting(d.path(), "acme-web", 1_792_000_000);
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, "{}"));
     f.containing(
         "acme-web-1792000000.db",
@@ -2260,7 +2331,7 @@ fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
     let d = dir();
     waiting(d.path(), "acme-web", 1_792_000_000);
     let f = Fake::new();
-    analytics_steps(&f, "/tmp/industry-archive.exp");
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("curl", out(7, "", "curl: (7) Failed to connect"));
     run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
@@ -2300,7 +2371,7 @@ fn other_files_in_pending_are_left_alone() {
         std::fs::write(pending.join(j), b"x").unwrap();
     }
     let f = Fake::new();
-    steps(&f, "/tmp/industry-archive.exp", "5-1-1");
+    steps(&f, "/var/tmp/industry-archive.exp", "5-1-1");
     f.containing("curl", warehouse(200, "{}"));
     run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
     assert!(!f.ran("curl"), "{:?}", f.calls());
@@ -2457,4 +2528,1320 @@ fn a_missing_or_open_key_is_refused_without_its_value() {
     let e = provision::key(Some(&s)).unwrap_err();
     assert!(e.contains("readable by others"), "{e}");
     assert!(!e.contains(KEY), "{e}");
+}
+
+/// A factory's store of history lines: each its seconds, its issue and its
+/// place, as its cursor has them.
+type Line = (u64, u64, u64);
+
+fn named((seconds, issue, place): Line) -> String {
+    format!("{seconds}-{issue}-{place}")
+}
+
+/// Whether tehas lists `line` after `cursor`, as `Cursor` of its
+/// `console/src/history.rs` compares them: by the third number alone, and
+/// where there is none by the seconds and then the issue. None for a cursor
+/// it exits 64 on.
+fn listed(cursor: &str, line: Line) -> Option<bool> {
+    let number = |s: &str, most: usize| {
+        let digits = s.len() <= most && s.bytes().all(|b| b.is_ascii_digit());
+        (digits && !s.starts_with('0')).then(|| s.parse::<u64>().ok())?
+    };
+    let parts: Vec<&str> = cursor.split('-').collect();
+    let (seconds, issue, place) = match parts[..] {
+        [s, i] => (s, i, None),
+        [s, i, p] => (s, i, Some(number(p, 15)?)),
+        _ => return None,
+    };
+    if seconds.len() > 10 || !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (seconds, issue) = (seconds.parse::<u64>().ok()?, number(issue, 9)?);
+    Some(match place {
+        Some(place) => line.2 > place,
+        None => (line.0, line.1) > (seconds, issue),
+    })
+}
+
+/// The export's directory of every run of [`factory`].
+const TMP: &str = "/var/tmp/industry-archive.exp";
+
+/// What `df -Pk` prints of a file system with `free` bytes left.
+fn df(free: u64) -> Output {
+    let text = format!(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+         /dev/sda2 104857600 1 {} 1% /\n",
+        free / 1024
+    );
+    out(0, &text, "")
+}
+
+const GIB: u64 = 1 << 30;
+
+/// What the host is asked of the archive's disk.
+const HOST_DF: &str = "df -Pk -- /";
+
+/// What a machine says of the size of a folder: as it lies on its disk, and by
+/// what its files hold.
+fn sizes(lies: u64, holds: u64) -> Output {
+    let text = format!("{}\t/x\n{}\t/x\n", lies / 1024, holds / 1024);
+    out(0, &text, "")
+}
+
+/// Whether a line that was said has `text` in it.
+fn says(f: &Fake, text: &str) -> bool {
+    f.said().iter().any(|l| l.contains(text))
+}
+
+/// The folder an export wrote its cycles to, and their names.
+type Export = (String, Vec<String>);
+
+/// A factory that holds `store` and answers `tehas history` and `tehas
+/// export` from it as tehas does. A cycle it exports is a folder with one
+/// file, which holds `text`.
+fn factory(store: &[Line], text: &'static str) -> Fake {
+    let f = Fake::new();
+    steps(&f, TMP, "9-9-9");
+    f.containing("df -Pk -- /var", df(100 * GIB));
+    let lines = store.to_vec();
+    let exports: Arc<Mutex<Vec<Export>>> = Arc::default();
+    let wrote = Arc::clone(&exports);
+    f.port.guest(move |_, run, _, files| {
+        let words = words(run);
+        let after = |cursor: &str| -> Option<Vec<Line>> {
+            let mut of = Vec::new();
+            for line in &lines {
+                if listed(cursor, *line)? {
+                    of.push(*line);
+                }
+            }
+            Some(of)
+        };
+        let answer = |of: &[Line], next: Option<String>| {
+            let runs: Vec<_> = of
+                .iter()
+                .map(|l| {
+                    serde_json::json!({
+                        "cursor": named(*l), "kind": "work", "issue": l.1, "outcome": "merged",
+                    })
+                })
+                .collect();
+            let next = of.last().map(|l| named(*l)).or(next);
+            Some(Ran {
+                ended: Ended::Exit(0),
+                stdout: serde_json::json!({"api": 1, "version": 1, "runs": runs, "next": next})
+                    .to_string()
+                    .into_bytes(),
+                said: String::new(),
+            })
+        };
+        if words.ends_with(&history_cmd()) {
+            return answer(&lines, None);
+        }
+        let asked = export_args(&words)?.strip_prefix("--json --after ");
+        let (cursor, to) = asked.unwrap().split_once(' ').unwrap();
+        let (cursor, to) = (cursor.trim_matches('\''), to.trim_matches('\''));
+        let Some(of) = after(cursor) else {
+            return Some(Ran {
+                ended: Ended::Exit(64),
+                stdout: Vec::new(),
+                said: "usage: tehas export [--json] --after CURSOR <dir>".to_owned(),
+            });
+        };
+        let cycles = format!("{to}/cycles");
+        let names: Vec<String> = of.iter().map(|l| named(*l)).collect();
+        for at in names.iter().map(|n| format!("{cycles}/{n}")) {
+            files.insert(GuestPath::new(&at).unwrap(), Vec::new());
+        }
+        files.insert(GuestPath::new(&cycles).unwrap(), Vec::new());
+        wrote.lock().unwrap().push((cycles, names));
+        answer(&of, Some(cursor.to_owned()))
+    });
+    let one = move |to: &Path| {
+        lay(to, &Holds::Folder);
+        lay(&to.join("log"), &Holds::File(text));
+    };
+    for top in [TMP.to_owned(), format!("{TMP}/first")] {
+        let cycles = format!("{top}/cycles");
+        for line in store {
+            let at = GuestPath::new(&format!("{cycles}/{}", named(*line))).unwrap();
+            f.port.lays(&at, one);
+        }
+        let exports = Arc::clone(&exports);
+        f.port
+            .lays(&GuestPath::new(&cycles.clone()).unwrap(), move |to| {
+                lay(to, &Holds::Folder);
+                for (_, names) in exports
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(at, _)| *at == cycles)
+                {
+                    for name in names {
+                        one(&to.join(name));
+                    }
+                }
+            });
+    }
+    f
+}
+
+/// What the archive of acme-web in `d` holds, each cycle by its file.
+fn kept(d: &Path) -> Vec<String> {
+    tree(&provision::history_dir(d, "acme-web"))
+        .into_iter()
+        .filter(|l| !l.ends_with('/') && !l.starts_with("store = "))
+        .collect()
+}
+
+/// A history of three lines. The second ended before the first in time, as a
+/// line written late does.
+const STORE: [Line; 3] = [
+    (1_760_700_060, 12, 1),
+    (1_760_700_000, 9, 2),
+    (1_760_700_300, 7, 3),
+];
+
+/// The archive an earlier release made of [`STORE`]: all but the first cycle.
+fn archived_without_the_first(d: &Path) {
+    put_cursor(d, "acme-web", "1760700300-7-3");
+    for line in &STORE[1..] {
+        let at = provision::cycles_dir(d, "acme-web").join(named(*line));
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("log"), "as it was").unwrap();
+    }
+}
+
+const REPAIRED: [&str; 4] = [
+    "cursor = 1760700300-7-3",
+    "cycles/1760700000-9-2/log = as it was",
+    "cycles/1760700060-12-1/log = today's",
+    "cycles/1760700300-7-3/log = as it was",
+];
+
+/// The law the cure rests on, by the comparison tehas makes: the start of a
+/// first archive leaves out no line, and a cursor of three numbers always
+/// leaves out one.
+#[test]
+fn every_line_of_a_store_comes_after_the_start() {
+    for line in [(1, 1, 1), (1_760_700_000, 1, 1), (9_999_999_999, 999, 7)] {
+        assert_eq!(listed(FIRST_CURSOR, line), Some(true), "{line:?}");
+    }
+    assert_eq!(listed("0-1-1", (1_760_700_000, 12, 1)), Some(false));
+    assert_eq!(listed("0-1-0", (1_760_700_000, 12, 1)), None);
+}
+
+#[test]
+fn the_first_archive_of_one_cycle_holds_it() {
+    let d = dir();
+    let f = factory(&STORE[..1], "today's");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(
+        kept(d.path()),
+        [
+            "cursor = 1760700060-12-1",
+            "cycles/1760700060-12-1/log = today's"
+        ]
+    );
+}
+
+/// The first archive of several cycles holds each of them, and the next one
+/// copies nothing: no cycle twice, and one export for each run.
+#[test]
+fn the_first_archive_of_several_cycles_holds_them_all_and_the_next_copies_none() {
+    let d = dir();
+    let f = factory(&STORE, "today's");
+    run_archive(&f, d.path()).unwrap();
+    let all = [
+        "cursor = 1760700300-7-3",
+        "cycles/1760700000-9-2/log = today's",
+        "cycles/1760700060-12-1/log = today's",
+        "cycles/1760700300-7-3/log = today's",
+    ];
+    assert_eq!(kept(d.path()), all);
+
+    let f = factory(&STORE, "copied again");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), all);
+    assert_eq!(f.said().last().unwrap(), "nothing new; the cursor stays");
+    assert_eq!(f.exports().len(), 1, "{:?}", f.calls());
+}
+
+/// tehas gives back the cursor it was asked from, which is the start: that is
+/// no cursor to keep, and the first cycle comes once there is one.
+#[test]
+fn an_empty_store_leaves_no_cursor_and_its_first_cycle_comes_later() {
+    let d = dir();
+    let f = factory(&[], "today's");
+    run_archive(&f, d.path()).unwrap();
+    assert!(kept(d.path()).is_empty(), "{:?}", kept(d.path()));
+    assert_eq!(f.said().last().unwrap(), "nothing new; the cursor stays");
+
+    run_archive(&factory(&STORE[..1], "today's"), d.path()).unwrap();
+    assert_eq!(kept(d.path()).len(), 2, "{:?}", kept(d.path()));
+}
+
+/// An archive that lacks the first cycle gets that one and no other, its
+/// cursor and its copies as they were, and the run after asks for nothing.
+#[test]
+fn an_archive_that_lacks_the_first_cycle_gets_it_once() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let f = factory(&STORE, "today's");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), REPAIRED);
+    assert!(f.removed(TMP), "{:?}", f.calls());
+
+    let f = factory(&STORE, "copied again");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), REPAIRED);
+    assert_eq!(f.exports().len(), 1, "{:?}", f.calls());
+}
+
+/// Both exports are given the time a long history takes, and are ended in the
+/// machine before the host stops waiting, so none writes on there. Each has a
+/// folder of its own.
+#[test]
+fn each_export_has_its_bound_its_limit_and_its_folder() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let f = factory(&STORE, "today's");
+    run_archive(&f, d.path()).unwrap();
+    let exports = f.exports();
+    let to: Vec<_> = exports.iter().filter_map(|r| written(&words(r))).collect();
+    assert_eq!(to, [format!("{TMP}/cycles"), format!("{TMP}/first/cycles")]);
+    assert_eq!(provision::EXPORT_BOUND, Duration::from_secs(2 * 60 * 60));
+    for run in exports {
+        assert_eq!(run.within, Bound::Within(provision::EXPORT_BOUND));
+        assert_eq!(run.guest_limit, Some(Duration::from_secs(7110)));
+    }
+}
+
+/// Answers of `df` that say nothing of the room, which no reader takes for
+/// plenty: failing, printing nothing, and printing something odd.
+fn no_room_told() -> [Output; 4] {
+    [
+        out(1, "", "Input/output error"),
+        out(0, "", ""),
+        out(0, "- - -\n- - - - - /\n", ""),
+        out(0, "Filesystem\n/dev/x 9 1 -8 1% /\n", ""),
+    ]
+}
+
+/// One more export of the whole history is begun only where 10 GiB are free,
+/// and not where the room is not known. The run goes on either way.
+#[test]
+fn the_first_cycle_is_fetched_only_where_there_is_room() {
+    let short = df(10 * GIB - 1024);
+    let mut cases = vec![(df(10 * GIB), true), (df(15 * GIB), true), (short, false)];
+    cases.extend(no_room_told().map(|o| (o, false)));
+    for (answer, fetched) in cases {
+        let d = dir();
+        archived_without_the_first(d.path());
+        let before = kept(d.path());
+        let f = factory(&STORE, "today's");
+        f.containing("df -Pk -- /var", answer.clone());
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(kept(d.path()) == before, !fetched, "{answer:?}");
+        assert_eq!(f.exports().len(), 1 + usize::from(fetched), "{answer:?}");
+        assert_eq!(says(&f, "the next archive tries again"), !fetched);
+        assert!(f.removed(TMP), "{answer:?}");
+    }
+}
+
+/// A first archive and a daily one ask for no room beforehand: a small export
+/// goes through however little is free.
+#[test]
+fn no_export_of_new_cycles_is_refused_beforehand() {
+    let d = dir();
+    for store in [&STORE[..1], &STORE[..]] {
+        let f = factory(store, "today's");
+        f.containing("df -Pk -- /var", df(0));
+        run_archive(&f, d.path()).unwrap();
+        assert!(!f.ran("df -Pk -- /var"), "{:?}", f.calls());
+    }
+    assert_eq!(kept(d.path()).len(), 4, "{:?}", kept(d.path()));
+}
+
+/// What the watch over every run's export is called with ([`TMP`]).
+const WATCHED: &str = " watch /var/tmp/industry-archive.exp ";
+
+/// An export that the watch ended, for room or because the room could not be
+/// measured, fails with the watch's words, also where tehas had a word of its
+/// own before; its directory goes and the cursor stays.
+#[test]
+fn an_export_the_watch_ended_leaves_the_archive_as_it_was() {
+    for (code, words) in [
+        (108, "directory held 812 MiB, and 10200 MiB were free"),
+        (109, "the free room of /var/tmp/x could not be measured"),
+    ] {
+        let d = dir();
+        run_archive(&factory(&STORE[..1], "today's"), d.path()).unwrap();
+        let before = kept(d.path());
+        let f = Fake::new();
+        steps(&f, TMP, "9-9-9");
+        let own = "tehas export: the site cannot be reached: the store alone is printed.";
+        f.containing(WATCHED, out(code, &format!("{{\"half\":\n{words}\n"), own));
+        let e = run_archive(&f, d.path()).unwrap_err();
+        for part in ["export the cycles: ended", words] {
+            assert!(e.contains(part), "{e}");
+        }
+        // Only an upgrade is told how to go on without an archive.
+        assert!(!e.contains("[archive]") && !e.contains("half\""), "{e}");
+        assert_eq!(kept(d.path()), before);
+        assert!(f.removed(TMP), "{:?}", f.calls());
+        assert!(!f.ran("pull: "), "{:?}", f.calls());
+    }
+}
+
+/// A room the watch could not read is said once, and any other word of an
+/// export that did well is not.
+#[test]
+fn a_room_the_watch_could_not_read_is_said() {
+    for (word, told) in [
+        (
+            "the free room was not read each time while the export ran",
+            true,
+        ),
+        ("a word of tehas's own", false),
+    ] {
+        let d = dir();
+        let f = Fake::new();
+        steps(&f, TMP, "9-9-9");
+        let mut answer = exported("9-9-9");
+        if told {
+            answer
+                .stdout
+                .extend_from_slice(format!("\n{word}\n").as_bytes());
+        }
+        answer.stderr = "a word of tehas's own".to_owned();
+        f.containing(WATCHED, answer);
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(says(&f, word), told, "{:?}", f.said());
+    }
+}
+
+/// The watch looks at the run's own directory, which is there from the start,
+/// and never at the one the second export makes itself.
+#[test]
+fn both_exports_are_watched_at_the_run_s_directory() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let f = factory(&STORE, "today's");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(f.exports().len(), 2);
+    for run in f.exports() {
+        let words = words(&run);
+        assert!(
+            words.contains(&format!(" watch {TMP} . /home/tehas")),
+            "{words}"
+        );
+    }
+}
+
+/// Each export says before it that it runs, and for how long it may.
+#[test]
+fn each_export_is_said_before_it_runs() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let f = factory(&STORE, "today's");
+    run_archive(&f, d.path()).unwrap();
+    let line = "export the cycles on the machine; this may take up to 2 hours";
+    let said = f.said();
+    assert_eq!(said.iter().filter(|l| *l == line).count(), 2, "{said:?}");
+    assert_eq!(said[0], line);
+}
+
+/// What cut runs left goes first, by the exact shape of the name, the owner
+/// and an age past the export's bound. `find` says what goes, on the terminal,
+/// and a failure of it stops nothing.
+#[test]
+fn what_cut_runs_left_on_the_machine_is_removed() {
+    for (status, stderr) in [(0, ""), (1, "find: Permission denied")] {
+        let d = dir();
+        let f = factory(&STORE, "today's");
+        f.containing("find /var/tmp", out(status, "", stderr));
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(kept(d.path()).len(), 4);
+        assert_eq!(says(&f, "Permission denied"), status != 0);
+        let runs: Vec<String> = f.runs().iter().map(words).collect();
+        let at = |text: &str| runs.iter().position(|l| l.contains(text)).unwrap();
+        assert!(at("find /var/tmp") < at("mktemp -d"));
+        assert!(
+            runs[at("find /var/tmp")].ends_with(
+                "find /var/tmp /tmp -mindepth 1 -maxdepth 1 -regextype posix-extended -type d \
+                 -user 1000 -regex (/var)?/tmp/industry-archive\\.[A-Za-z0-9]{10} -mmin +120 \
+                 -printf remove %p, left by a run that was cut\\n -exec rm -rf -- {} +"
+            ),
+            "{runs:?}"
+        );
+        assert_eq!(f.runs()[at("find /var/tmp")].keep, Keep::Stream);
+    }
+}
+
+/// A file or a link at the first cycle's name is no copy of it: it stays, and
+/// the run says that it is in the way.
+#[test]
+fn what_is_no_folder_at_the_first_cycle_s_name_is_not_its_copy() {
+    for (what, kind) in [
+        (Holds::File("not a copy"), "a file"),
+        (Holds::Link("nowhere".into()), "a link"),
+    ] {
+        let d = dir();
+        archived_without_the_first(d.path());
+        lay(
+            &provision::cycles_dir(d.path(), "acme-web").join(named(STORE[0])),
+            &what,
+        );
+        let before = kept(d.path());
+        let f = factory(&STORE, "today's");
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(kept(d.path()), before);
+        let said = format!("{}\" is {kind}, where a folder", named(STORE[0]));
+        assert!(f.said().iter().any(|l| l.contains(&said)), "{:?}", f.said());
+    }
+}
+
+/// The first cycle and the new ones come in one run, and the cursor is the
+/// newest one's.
+#[test]
+fn the_first_cycle_comes_beside_the_new_ones() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let mut store = STORE.to_vec();
+    store.push((1_760_700_400, 12, 4));
+    run_archive(&factory(&store, "today's"), d.path()).unwrap();
+    let mut all = REPAIRED.map(str::to_owned).to_vec();
+    all[0] = "cursor = 1760700400-12-4".to_owned();
+    all.push("cycles/1760700400-12-4/log = today's".to_owned());
+    assert_eq!(kept(d.path()), all);
+}
+
+/// A first cycle that the factory trimmed is said, and nothing is exported
+/// for it.
+#[test]
+fn a_first_cycle_that_the_factory_no_longer_holds_is_said() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let before = kept(d.path());
+    let f = factory(&STORE[1..], "today's");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), before);
+    assert!(
+        f.said().iter().any(|l| l.ends_with("no longer holds it")),
+        "{:?}",
+        f.said()
+    );
+    assert_eq!(f.exports().len(), 1, "{:?}", f.calls());
+}
+
+/// A first cycle that does not come is said, never the run's failure, so it
+/// stops no upgrade: the new cycles and the cursor are kept, and the next run
+/// fetches it.
+#[test]
+fn a_first_cycle_that_does_not_come_is_said_and_tried_again() {
+    let d = dir();
+    archived_without_the_first(d.path());
+    let f = factory(&STORE, "today's");
+    f.port.guest(|_, run, _, _| {
+        words(run).ends_with(&history_cmd()).then(|| Ran {
+            ended: Ended::Exit(1),
+            stdout: Vec::new(),
+            said: "ERROR: the state store is busy".to_owned(),
+        })
+    });
+    let before = kept(d.path());
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), before);
+    assert!(
+        f.said()
+            .iter()
+            .any(|l| l.contains("could not be compared") && l.contains("store is busy")),
+        "{:?}",
+        f.said()
+    );
+
+    assert!(says(&f, "the next archive tries again"), "{:?}", f.said());
+
+    run_archive(&factory(&STORE, "today's"), d.path()).unwrap();
+    assert_eq!(kept(d.path()), REPAIRED);
+}
+
+/// A store laid after [`STORE`] was archived: its places begin at 1 again.
+const LATER: [Line; 5] = [
+    (1_760_800_000, 3, 1),
+    (1_760_800_100, 4, 2),
+    (1_760_800_200, 3, 3),
+    (1_760_800_300, 5, 4),
+    (1_760_800_400, 6, 5),
+];
+
+/// The factory that holds `store`, whose id tehas gives as `id`.
+fn factory_of(id: Option<&str>, store: &[Line], text: &'static str) -> Fake {
+    let f = factory(store, text);
+    f.containing(&api_cmd(), api_of(id, &["status"]));
+    f
+}
+
+/// The archive of a factory with [`STORE`], as an earlier release left it where
+/// `with_id` is false. What it holds, by its files.
+fn old_archive(d: &Path, with_id: bool) -> Vec<String> {
+    run_archive(&factory(&STORE, "of the old store"), d).unwrap();
+    if !with_id {
+        std::fs::remove_file(store_file(d)).unwrap();
+    }
+    all_of(&provision::history_dir(d, "acme-web"))
+}
+
+fn store_file(d: &Path) -> PathBuf {
+    provision::history_dir(d, "acme-web").join("store")
+}
+
+fn all_of(at: &Path) -> Vec<String> {
+    tree(at).into_iter().filter(|l| !l.ends_with('/')).collect()
+}
+
+/// What an archive of `store` alone holds, by its files.
+fn archive_of(store: &[Line], text: &str) -> Vec<String> {
+    let mut all: Vec<String> = store
+        .iter()
+        .map(|l| format!("cycles/{}/log = {text}", named(*l)))
+        .collect();
+    all.extend(store.last().map(|l| format!("cursor = {}", named(*l))));
+    all.sort();
+    all
+}
+
+const ASIDE: &str = "history/acme-web.until-1760700300-7-3";
+
+/// A factory made again under its name, whether its store is empty, shorter
+/// than the old one, as long or longer, and whether either id is known: the old
+/// history stands beside as it was, and the new one is copied whole by one
+/// export from the start.
+#[test]
+fn another_store_is_archived_whole_and_the_old_archive_kept() {
+    for ends in [0, 1, 3, 4, 5] {
+        for (on_record, now) in [
+            (true, Some(OTHER_ID)),
+            (false, Some(OTHER_ID)),
+            (true, None),
+            (false, None),
+        ] {
+            let case = format!("{ends} lines, {on_record}, {now:?}");
+            let d = dir();
+            let old = old_archive(d.path(), on_record);
+            let f = factory_of(now, &LATER[..ends], "of the new store");
+            run_archive(&f, d.path()).unwrap();
+            let aside = d.path().join(ASIDE);
+            assert_eq!(all_of(&aside), old, "{case}");
+            assert_eq!(aside.join("store").exists(), on_record, "{case}");
+            let mut new = kept(d.path());
+            new.sort();
+            assert_eq!(
+                new,
+                archive_of(&LATER[..ends], "of the new store"),
+                "{case}"
+            );
+            assert!(says(&f, ASIDE), "{case}: {:?}", f.said());
+            assert_eq!(f.exports().len(), 1, "{case}");
+            assert!(words(&f.exports()[0]).contains("--after '0-1' "), "{case}");
+            let id = std::fs::read_to_string(store_file(d.path())).ok();
+            assert_eq!(id, now.map(|id| format!("{id}\n")), "{case}");
+
+            // The run after goes on, and moves nothing.
+            let f = factory_of(now, &LATER[..ends], "again");
+            run_archive(&f, d.path()).unwrap();
+            let mut after = kept(d.path());
+            after.sort();
+            assert_eq!(after, new, "{case}");
+            assert!(!says(&f, ".until-"), "{case}: {:?}", f.said());
+        }
+    }
+}
+
+/// An archive that an earlier release went on with after its factory was made
+/// again: the old store's first three places, and the new one's fourth, which
+/// is its cursor. The places tell it.
+#[test]
+fn an_archive_that_mixed_two_stores_is_moved_aside_whole() {
+    let d = dir();
+    old_archive(d.path(), false);
+    let at = provision::cycles_dir(d.path(), "acme-web").join(named(LATER[3]));
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join("log"), "of the new store").unwrap();
+    std::fs::write(
+        provision::cursor_path(d.path(), "acme-web"),
+        format!("{}\n", named(LATER[3])),
+    )
+    .unwrap();
+    let mixed = all_of(&provision::history_dir(d.path(), "acme-web"));
+    run_archive(&factory_of(Some(OTHER_ID), &LATER, "whole"), d.path()).unwrap();
+    let aside = d.path().join("history/acme-web.until-1760800300-5-4");
+    assert_eq!(all_of(&aside), mixed);
+    let mut new = kept(d.path());
+    new.sort();
+    assert_eq!(new, archive_of(&LATER, "whole"));
+}
+
+/// Lines that the factory cleaned away are no sign of another store, with the
+/// id on record or without it.
+#[test]
+fn a_history_whose_old_lines_were_cleaned_goes_on() {
+    let newer = (1_760_700_400, 12, 4);
+    for on_record in [true, false] {
+        for left in [&[STORE[2], newer][..], &[newer][..]] {
+            let d = dir();
+            let old = old_archive(d.path(), on_record);
+            let f = factory(left, "new");
+            run_archive(&f, d.path()).unwrap();
+            assert!(!says(&f, ".until-"), "{:?}", f.said());
+            assert_eq!(kept(d.path()).len(), archive_of(&STORE, "").len() + 1);
+            assert!(kept(d.path()).contains(&old[1]), "{old:?}");
+            let id = std::fs::read_to_string(store_file(d.path())).unwrap();
+            assert_eq!(id, format!("{ID}\n"));
+        }
+    }
+}
+
+/// A store brought back from an older copy keeps its id. While it is shorter
+/// the archive stays as it is and says so; once it gives a place out again, the
+/// archive is moved aside and the store copied whole.
+#[test]
+fn a_store_from_an_older_copy_loses_nothing() {
+    let d = dir();
+    let old = old_archive(d.path(), true);
+    let f = factory(&STORE[..2], "again");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(all_of(&provision::history_dir(d.path(), "acme-web")), old);
+    assert!(
+        says(&f, "ends before the archive's cursor"),
+        "{:?}",
+        f.said()
+    );
+
+    let store = [STORE[0], STORE[1], LATER[2]];
+    run_archive(&factory(&store, "again"), d.path()).unwrap();
+    assert_eq!(all_of(&d.path().join(ASIDE)), old);
+    let mut new = kept(d.path());
+    new.sort();
+    assert_eq!(new, archive_of(&store, "again"));
+}
+
+/// A history that does not answer, or whose answer is cut, stops only an
+/// archive that nothing else can judge, and changes nothing there. Two ids that
+/// differ need no history, and two that are the same go on from the cursor.
+#[test]
+fn a_history_that_cannot_be_read_stops_only_what_no_id_can_tell() {
+    for bad in [
+        out(1, "", "ERROR: the state store is busy"),
+        out(0, r#"{"api":1,"runs":[{"cur"#, ""),
+    ] {
+        let refuse = |f: &Fake| {
+            let bad = bad.clone();
+            f.port.guest(move |_, run, _, _| {
+                words(run).ends_with(&history_cmd()).then(|| Ran {
+                    ended: Ended::Exit(bad.status.unwrap()),
+                    stdout: bad.stdout.clone(),
+                    said: bad.stderr.clone(),
+                })
+            });
+        };
+        for (on_record, now) in [(false, Some(ID)), (true, None), (false, None)] {
+            let d = dir();
+            let old = old_archive(d.path(), on_record);
+            let f = factory_of(now, &LATER, "new");
+            refuse(&f);
+            let e = run_archive(&f, d.path()).unwrap_err();
+            for part in ["cannot tell whether", "move cycles and cursor out"] {
+                assert!(e.contains(part), "{e}");
+            }
+            assert_eq!(all_of(&provision::history_dir(d.path(), "acme-web")), old);
+            assert!(f.exports().is_empty(), "{:?}", f.calls());
+            // The way out the words name.
+            let home = provision::history_dir(d.path(), "acme-web");
+            for name in ["cycles", "cursor"] {
+                std::fs::rename(home.join(name), d.path().join(name)).unwrap();
+            }
+            run_archive(&f, d.path()).unwrap();
+            assert_eq!(kept(d.path()).len(), LATER.len() + 1);
+        }
+        let d = dir();
+        old_archive(d.path(), true);
+        let f = factory_of(Some(OTHER_ID), &LATER, "new");
+        refuse(&f);
+        run_archive(&f, d.path()).unwrap();
+        assert!(d.path().join(ASIDE).is_dir());
+        assert_eq!(kept(d.path()).len(), LATER.len() + 1);
+
+        let d = dir();
+        old_archive(d.path(), true);
+        let mut store = STORE.to_vec();
+        store.push((1_760_700_400, 12, 4));
+        let f = factory(&store, "new");
+        refuse(&f);
+        run_archive(&f, d.path()).unwrap();
+        assert!(says(&f, "could not be compared"), "{:?}", f.said());
+        assert_eq!(kept(d.path()).len(), store.len() + 1);
+    }
+}
+
+/// A run cut in its move aside: the next one ends the move before it looks at
+/// anything, and copies the new store whole.
+#[test]
+fn a_move_aside_that_was_cut_is_ended_by_the_next_run() {
+    let d = dir();
+    let old = old_archive(d.path(), true);
+    let home = provision::history_dir(d.path(), "acme-web");
+    let aside = d.path().join(ASIDE);
+    std::fs::write(home.join("moving"), "acme-web.until-1760700300-7-3\n").unwrap();
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::rename(home.join("cycles"), aside.join("cycles")).unwrap();
+    let f = factory_of(Some(OTHER_ID), &LATER, "new");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(all_of(&aside), old);
+    assert_eq!(kept(d.path()).len(), LATER.len() + 1);
+    assert!(!home.join("moving").exists());
+    assert!(says(&f, "that was cut is done"), "{:?}", f.said());
+}
+
+/// The history is read whole, within a bound of its own, and ended in the
+/// machine before it. A first archive needs none.
+#[test]
+fn the_history_is_read_within_its_bound_and_only_where_there_is_an_archive() {
+    let d = dir();
+    let f = factory(&STORE, "new");
+    run_archive(&f, d.path()).unwrap();
+    assert!(!f.ran(&history_cmd()), "{:?}", f.calls());
+    let f = factory(&STORE, "new");
+    run_archive(&f, d.path()).unwrap();
+    let runs = f.runs();
+    let read = runs.iter().find(|run| words(run).ends_with(&history_cmd()));
+    let read = read.unwrap();
+    assert_eq!(read.within, Bound::Within(provision::HISTORY_BOUND));
+    assert_eq!(read.guest_limit, Some(Duration::from_secs(210)));
+}
+
+/// No copy comes down that would leave the archive's disk under the floor: 10
+/// GiB, or half of what is free where that is under 20. The larger of the
+/// machine's two sizes counts. The run fails with both sizes, and the archive
+/// stays as it was.
+#[test]
+fn a_copy_the_archive_s_disk_has_no_room_for_is_not_begun() {
+    for (lies, holds, free, fits) in [
+        (35, 35, 60, true),
+        (35, 35, 45, true),
+        (35, 35, 44, false),
+        (1, 35, 44, false),
+        (35, 1, 44, false),
+        (4, 4, 8, true),
+        (5, 5, 8, false),
+        (1, 1, 0, false),
+        (0, 0, 0, true),
+    ] {
+        let case = format!("{lies} {holds} {free}");
+        let d = dir();
+        run_archive(&factory(&STORE[..1], "old"), d.path()).unwrap();
+        let before = kept(d.path());
+        let f = factory(&STORE, "new");
+        f.containing("du -lsk", sizes(lies * GIB, holds * GIB));
+        f.containing(HOST_DF, df(free * GIB));
+        f.containing("df -Pk -- /var", df(100 * GIB));
+        let done = run_archive(&f, d.path());
+        assert_eq!(done.is_ok(), fits, "{case}: {done:?}");
+        assert_eq!(f.ran("pull: "), fits, "{case}");
+        assert!(f.removed(TMP), "{case}");
+        if let Err(e) = done {
+            let sizes = format!(
+                "takes {} MiB, and {} MiB are free",
+                lies.max(holds) << 10,
+                free << 10
+            );
+            for part in ["copy the cycles to", &sizes, "10 GiB are to stay"] {
+                assert!(e.contains(part), "{case}: {e}");
+            }
+            assert_eq!(kept(d.path()), before, "{case}");
+        }
+    }
+}
+
+/// A size or a room that cannot be read refuses the copy too.
+#[test]
+fn a_copy_whose_room_cannot_be_read_is_not_begun() {
+    for (what, answer) in [
+        ("du -lsk", out(1, "4\t/x\n", "du: cannot read")),
+        ("du -lsk", out(0, "4\t/x\n", "")),
+        ("du -lsk", out(0, "", "")),
+        (HOST_DF, out(1, "", "df: no such file")),
+        (HOST_DF, out(0, "odd", "")),
+    ] {
+        let d = dir();
+        let f = Fake::new();
+        steps(&f, TMP, "9-9-9");
+        f.containing(what, answer);
+        let e = run_archive(&f, d.path()).unwrap_err();
+        assert!(
+            e.contains("read its size") || e.contains("read the free room"),
+            "{e}"
+        );
+        assert!(!f.ran("pull: ") && f.removed(TMP), "{:?}", f.calls());
+        assert_eq!(cursor_file(d.path(), "acme-web"), None);
+    }
+}
+
+/// The copy of a missing first cycle and that of the analytics are held to the
+/// same room as any other.
+#[test]
+fn every_copy_is_held_to_the_archive_s_room() {
+    let d = dir();
+    run_archive(&factory(&STORE, "old"), d.path()).unwrap();
+    let first = provision::cycles_dir(d.path(), "acme-web").join(named(STORE[0]));
+    std::fs::remove_dir_all(&first).unwrap();
+    let f = factory(&STORE, "new");
+    f.containing(&format!("size {TMP}/first/"), sizes(95 * GIB, 0));
+    run_archive(&f, d.path()).unwrap();
+    assert!(
+        says(&f, "first cycle; the next archive tries again: copy the"),
+        "{:?}",
+        f.said()
+    );
+    assert!(says(&f, "it takes 97280 MiB"), "{:?}", f.said());
+    assert!(!first.exists());
+
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, TMP);
+    f.containing(&format!("size {TMP}/analytics.db"), sizes(95 * GIB, 0));
+    let e = run_archive(&f, d.path()).unwrap_err();
+    assert!(
+        e.contains("copy the analytics to") && e.contains("97280 MiB"),
+        "{e}"
+    );
+    assert_eq!(f.lines("pull: ").len(), 1, "{:?}", f.calls());
+}
+
+/// The machine's two sizes, by its own du: a file that is packed on the disk
+/// counts as what it holds, and one with two names twice.
+#[test]
+fn the_size_of_a_copy_is_the_larger_of_the_two() {
+    let d = dir();
+    let f = Fake::new();
+    steps(&f, TMP, "9-9-9");
+    run_archive(&f, d.path()).unwrap();
+    let asked = f
+        .runs()
+        .into_iter()
+        .find(|r| words(r).contains("du -lsk"))
+        .unwrap();
+    let mut args: Vec<String> = asked.cmd.args().iter().map(|a| (*a).to_string()).collect();
+    let at = d.path().join("it's a tree");
+    std::fs::create_dir(&at).unwrap();
+    std::fs::write(at.join("one"), vec![1; 40 << 10]).unwrap();
+    std::fs::hard_link(at.join("one"), at.join("two")).unwrap();
+    std::fs::File::create(at.join("packed"))
+        .unwrap()
+        .set_len(8 << 20)
+        .unwrap();
+    *args.last_mut().unwrap() = at.display().to_string();
+    let from = args.iter().position(|a| a == "sh").map_or(0, |i| i + 1);
+    let o = std::process::Command::new("sh")
+        .args(&args[from..])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(o.stdout).unwrap();
+    let kib: Vec<u64> = text
+        .lines()
+        .map(|l| l.split('\t').next().unwrap().parse().unwrap())
+        .collect();
+    assert!(kib[0] >= 80 && kib[0] < 8 << 10, "{text}");
+    assert!(kib[1] >= (8 << 10) + 80, "{text}");
+}
+
+/// A copy that ends on its way, as when others fill the archive's disk while it
+/// runs, leaves nothing of what it brought, and the next run brings it whole.
+#[test]
+fn what_a_copy_that_ended_on_its_way_brought_is_not_kept() {
+    let d = dir();
+    run_archive(&factory(&STORE[..1], "whole"), d.path()).unwrap();
+    let home = provision::history_dir(d.path(), "acme-web");
+    let before = tree(&home);
+    let f = factory(&STORE, "half");
+    f.port
+        .lose_answer(Op::Pull, Times::Always, provision::LostAs::Lost);
+    run_archive(&f, d.path()).unwrap_err();
+    assert!(f.ran("pull: ") && f.removed(TMP), "{:?}", f.calls());
+    assert_eq!(tree(&home), before);
+    run_archive(&factory(&STORE, "whole"), d.path()).unwrap();
+    let mut now = kept(d.path());
+    now.sort();
+    assert_eq!(now, archive_of(&STORE, "whole"));
+}
+
+/// What the last good run kept of itself, for `industry doctor`.
+fn last_run(d: &Path) -> (Option<u64>, Vec<String>) {
+    let state = provision::read_state(d, "acme-web").unwrap();
+    (state.archived, state.left)
+}
+
+/// When the first run of a release that keeps it began, by the record.
+fn first_try(d: &Path) -> Option<u64> {
+    provision::read_state(d, "acme-web").unwrap().tried
+}
+
+/// The first try is on record once, before anything can end the run. A later
+/// run, good or not, and another store under the name leave its time alone, and
+/// what an earlier release kept stays beside it.
+#[test]
+fn the_first_try_is_kept_once() {
+    let d = dir();
+    std::fs::create_dir_all(d.path().join("analytics")).unwrap();
+    let record = provision::state_path(d.path(), "acme-web");
+    std::fs::write(&record, r#"{"fetched":7,"refused":null}"#).unwrap();
+    let down = Fake::new();
+    down.no_machine();
+    run_archive_at(&down, d.path(), NOW, None).unwrap_err();
+    assert_eq!(first_try(d.path()), Some(NOW));
+    assert_eq!(last_run(d.path()), (None, Vec::new()));
+    let state = provision::read_state(d.path(), "acme-web").unwrap();
+    assert_eq!(state.fetched, Some(7));
+
+    run_archive_at(&down, d.path(), NOW + 86_400, None).unwrap_err();
+    assert_eq!(first_try(d.path()), Some(NOW));
+    let first = factory_of(Some(ID), &STORE, "old");
+    run_archive_at(&first, d.path(), NOW + 90_000, None).unwrap();
+    assert_eq!(first_try(d.path()), Some(NOW));
+    assert_eq!(last_run(d.path()).0, Some(NOW + 90_000));
+    let again = factory_of(Some(OTHER_ID), &LATER, "new");
+    run_archive_at(&again, d.path(), NOW + 180_000, None).unwrap();
+    assert!(says(&again, ".until-"), "{:?}", again.said());
+    assert_eq!(first_try(d.path()), Some(NOW));
+}
+
+/// A first try that is still to come cannot be true, so the next run writes it
+/// anew. A record that does not read is left as it is, and stops no archive.
+#[test]
+fn a_first_try_that_cannot_be_true_is_written_anew() {
+    let d = dir();
+    for at in [NOW + 1, u64::MAX] {
+        let state = provision::ArchiveState {
+            tried: Some(at),
+            ..Default::default()
+        };
+        provision::write_state(d.path(), "acme-web", &state).unwrap();
+        run_archive(&factory(&STORE, "new"), d.path()).unwrap();
+        assert_eq!(first_try(d.path()), Some(NOW));
+    }
+    let record = provision::state_path(d.path(), "acme-web");
+    std::fs::write(&record, "{").unwrap();
+    let f = factory(&STORE, "new");
+    run_archive(&f, d.path()).unwrap();
+    assert!(
+        says(&f, "the time of this try is not kept"),
+        "{:?}",
+        f.said()
+    );
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "{");
+}
+
+/// A run that did not fail keeps its time and what it left undone, a run after
+/// it that has nothing to say clears that, and one that failed changes
+/// nothing.
+#[test]
+fn a_good_run_keeps_its_time_and_what_it_left_undone() {
+    let d = dir();
+    run_archive(&factory(&STORE, "new"), d.path()).unwrap();
+    assert_eq!(last_run(d.path()), (Some(NOW), Vec::new()));
+
+    run_archive(&factory(&STORE[..2], "new"), d.path()).unwrap();
+    let (at, left) = last_run(d.path());
+    assert_eq!((at, left.len()), (Some(NOW), 1));
+    assert!(
+        left[0].contains("ends before the archive's cursor"),
+        "{left:?}"
+    );
+
+    let f = factory(&STORE, "new");
+    f.refuse("mktemp -d", "mktemp: no space");
+    run_archive(&f, d.path()).unwrap_err();
+    assert_eq!(last_run(d.path()), (at, left));
+
+    run_archive(&factory(&STORE, "new"), d.path()).unwrap();
+    assert_eq!(last_run(d.path()), (Some(NOW), Vec::new()));
+
+    let first = provision::cycles_dir(d.path(), "acme-web").join(named(STORE[0]));
+    std::fs::remove_dir_all(first).unwrap();
+    let f = factory(&STORE, "new");
+    f.refuse("df -Pk -- /var", "df: no such file");
+    run_archive(&f, d.path()).unwrap();
+    let (_, left) = last_run(d.path());
+    assert!(
+        left.len() == 1 && left[0].contains("lacks the factory's first cycle"),
+        "{left:?}"
+    );
+}
+
+/// The factory's cycles that the archive lacks at whichever place come at the
+/// next run, which moves nothing aside, and the run after exports once: a
+/// restored store that gives out places from before the archive's first one, and
+/// copies that a person took out by hand.
+#[test]
+fn a_held_cycle_that_the_archive_lacks_is_copied_whichever_place_it_has() {
+    let d = dir();
+    run_archive(&factory(&LATER[2..], "old"), d.path()).unwrap();
+    let old = kept(d.path());
+    let back = [(1_760_900_000, 3, 1), (1_760_900_100, 4, 2)];
+    let f = factory(&back, "restored");
+    run_archive(&f, d.path()).unwrap();
+    let mut all: Vec<String> = back
+        .iter()
+        .map(|l| format!("cycles/{}/log = restored", named(*l)))
+        .collect();
+    all.extend(old);
+    all.sort();
+    let mut now = kept(d.path());
+    now.sort();
+    assert_eq!(now, all);
+    assert!(
+        says(&f, "lacks 2 cycles that the factory holds"),
+        "{:?}",
+        f.said()
+    );
+    assert_eq!(f.exports().len(), 2);
+
+    let d = dir();
+    run_archive(&factory(&LATER, "old"), d.path()).unwrap();
+    let old = kept(d.path());
+    std::fs::remove_dir_all(provision::cycles_dir(d.path(), "acme-web").join(named(LATER[1])))
+        .unwrap();
+    run_archive(&factory(&LATER, "old"), d.path()).unwrap();
+    assert_eq!(kept(d.path()), old);
+    let f = factory(&LATER, "again");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()), old);
+    assert_eq!(f.exports().len(), 1);
+    assert_eq!(f.said().last().unwrap(), "nothing new; the cursor stays");
+}
+
+/// An archive that began after the factory cleaned lines away asks for none of
+/// them, and moves nothing aside, however many runs follow.
+#[test]
+fn an_archive_that_began_after_a_trim_is_whole() {
+    let d = dir();
+    for _ in 0..3 {
+        let f = factory(&LATER[2..], "old");
+        run_archive(&f, d.path()).unwrap();
+        assert_eq!(f.exports().len(), 1);
+        assert!(!says(&f, ".until-"), "{:?}", f.said());
+        assert_eq!(kept(d.path()).len(), 4);
+    }
+}
+
+/// A run that leaves a held cycle out never ends by saying that nothing is new,
+/// and what it lacks is kept for the doctor.
+#[test]
+fn a_run_that_leaves_a_cycle_out_says_so_last() {
+    let d = dir();
+    run_archive(&factory(&LATER[2..], "old"), d.path()).unwrap();
+    let back = [(1_760_900_000, 3, 1), (1_760_900_100, 4, 2)];
+    let f = factory(&back, "restored");
+    f.containing("df -Pk -- /var", df(9 * GIB));
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(kept(d.path()).len(), 4);
+    assert_eq!(f.said().last().unwrap(), "the cursor stays");
+    let (_, left) = last_run(d.path());
+    assert!(
+        left.iter()
+            .any(|l| l.contains("lacks 2 cycles") && l.contains("tries again")),
+        "{left:?}"
+    );
+}
+
+/// What a run on the old store brought before it was cut may be its only copy:
+/// it goes aside with the rest, also where no copy of that store ever ended.
+#[test]
+fn a_cut_copy_of_the_old_store_goes_aside_with_it() {
+    for ended in [true, false] {
+        let d = dir();
+        let home = provision::history_dir(d.path(), "acme-web");
+        if ended {
+            old_archive(d.path(), true);
+        } else {
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("store"), format!("{ID}\n")).unwrap();
+        }
+        let cut = ".cycles.new.77/cycles/1760700400-12-4";
+        std::fs::create_dir_all(home.join(cut)).unwrap();
+        std::fs::write(home.join(cut).join("log"), "only copy").unwrap();
+        run_archive(&factory_of(Some(OTHER_ID), &LATER, "new"), d.path()).unwrap();
+        let aside = match ended {
+            true => d.path().join(ASIDE),
+            false => d.path().join("history/acme-web.until-0-1"),
+        };
+        let text = std::fs::read_to_string(aside.join(cut).join("log")).unwrap();
+        assert_eq!(text, "only copy");
+        assert!(!home.join(".cycles.new.77").exists());
+        assert_eq!(kept(d.path()).len(), LATER.len() + 1);
+    }
+}
+
+/// The cursor counts where a person took the cycles away and left it: the new
+/// store holds its place under another cursor.
+#[test]
+fn the_cursor_alone_tells_another_store() {
+    let d = dir();
+    old_archive(d.path(), false);
+    std::fs::remove_dir_all(provision::cycles_dir(d.path(), "acme-web")).unwrap();
+    let f = factory_of(None, &LATER, "new");
+    run_archive(&f, d.path()).unwrap();
+    assert!(d.path().join(ASIDE).join("cursor").is_file());
+    let mut new = kept(d.path());
+    new.sort();
+    assert_eq!(new, archive_of(&LATER, "new"));
+}
+
+/// Numbers that look random and are the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % sides
+    }
+}
+
+/// The cycles in the folder of each history under `d`, those of acme-web first,
+/// then those of all.
+fn cycles_of(d: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut own, mut all) = (BTreeSet::new(), BTreeSet::new());
+    for history in std::fs::read_dir(d.join("history")).unwrap() {
+        let history = history.unwrap();
+        let Ok(cycles) = std::fs::read_dir(history.path().join("cycles")) else {
+            continue;
+        };
+        for cycle in cycles {
+            let name = cycle.unwrap().file_name().into_string().unwrap();
+            if history.file_name() == "acme-web" {
+                own.insert(name.clone());
+            }
+            all.insert(name);
+        }
+    }
+    (own, all)
+}
+
+/// Orders of events drawn from fixed seeds: cycles end, lines are cleaned away,
+/// the factory is made again, its store is copied and brought back, and the
+/// archive runs, with an id that tehas does not give, an id that is not on
+/// record and a history that is not read among them. No archived cycle is ever
+/// gone; a run that read the history leaves no held cycle out; none says that
+/// nothing is new while one is; and a second run copies nothing and moves
+/// nothing.
+///
+/// Half the seeds lean to the order that leaves an archive without the first
+/// places of a store brought back, which dice alone seldom throw.
+#[test]
+fn no_order_of_events_loses_a_cycle() {
+    for (hidden, forgotten, unread) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        for seed in 1..=60_u64 {
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let d = dir();
+            let mut now = 1_760_000_000;
+            let mut made = 1_u64;
+            let mut store: Vec<Line> = Vec::new();
+            let mut lineage: BTreeSet<String> = BTreeSet::new();
+            let mut copy: Option<(u64, Vec<Line>)> = None;
+            let mut ever: BTreeSet<String> = BTreeSet::new();
+            let mut told = format!("hidden {hidden}, forgotten {forgotten}, seed {seed}:");
+            let mut lean = [0, 6, 0, 4, 11, 7, 0, 11].into_iter();
+            for _ in 0..14 {
+                let leans = seed % 2 == 0 && dice.roll(4) > 0;
+                let event = leans.then(|| lean.next()).flatten();
+                match event.unwrap_or_else(|| dice.roll(12)) {
+                    0..=3 => {
+                        for _ in 0..=dice.roll(3) {
+                            now += 60;
+                            let place = store.iter().map(|l| l.2).max().unwrap_or(0) + 1;
+                            store.push((now, 1 + dice.roll(3), place));
+                            lineage.insert(named(*store.last().unwrap()));
+                        }
+                        told += " ends";
+                    }
+                    4 if store.len() > 1 => {
+                        // Now one line, now all that are older than one.
+                        let last = u64::try_from(store.len()).unwrap() - 1;
+                        let at = usize::try_from(dice.roll(last)).unwrap();
+                        let from = if dice.roll(2) == 0 { 0 } else { at };
+                        store.drain(from..=at);
+                        told += " cleaned";
+                    }
+                    5 => {
+                        made += 1;
+                        store.clear();
+                        lineage.clear();
+                        told += " made-again";
+                    }
+                    6 => {
+                        copy = Some((made, store.clone()));
+                        told += " copied";
+                    }
+                    7 => {
+                        if let Some((of, lines)) = &copy
+                            && *of == made
+                        {
+                            store.clone_from(lines);
+                            told += " brought-back";
+                        }
+                    }
+                    _ => {
+                        if forgotten && dice.roll(4) == 0 {
+                            let _ = std::fs::remove_file(store_file(d.path()));
+                        }
+                        let id = format!("{made:032x}");
+                        let given = !(hidden && dice.roll(4) == 0);
+                        let deaf = unread && dice.roll(4) == 0;
+                        let f = factory_of(given.then_some(&id), &store, "x");
+                        if deaf {
+                            f.port.guest(|_, run, _, _| {
+                                words(run).ends_with(&history_cmd()).then(|| Ran {
+                                    ended: Ended::Exit(1),
+                                    stdout: Vec::new(),
+                                    said: "busy".to_owned(),
+                                })
+                            });
+                        }
+                        told += &format!(" run(id {given}, deaf {deaf})");
+                        let done = run_archive(&f, d.path());
+                        let (own, all) = cycles_of(d.path());
+                        assert!(ever.is_subset(&all), "an archived cycle is gone; {told}");
+                        ever = all;
+                        assert!(done.is_ok() || deaf, "{done:?}; {told}");
+                        let out = store.iter().any(|l| !own.contains(&named(*l)));
+                        if done.is_err() {
+                            continue;
+                        }
+                        let nothing = f.said().iter().any(|l| l.starts_with("nothing new"));
+                        assert!(!(out && nothing), "left out and not said; {told}");
+                        if deaf {
+                            continue;
+                        }
+                        assert!(!out, "held and not archived; {told}");
+                        if !hidden && !forgotten && !unread {
+                            assert!(own.is_subset(&lineage), "two stores mixed; {told}");
+                        }
+                        let f = factory_of(given.then_some(&id), &store, "x");
+                        run_archive(&f, d.path()).unwrap();
+                        assert_eq!(f.exports().len(), 1, "a second run copies; {told}");
+                        assert_eq!(cycles_of(d.path()), (own, ever.clone()), "{told}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -137,7 +137,7 @@ pub struct Refusal {
     pub reason: String,
 }
 
-/// What the job keeps of one factory's copies.
+/// What the job keeps of one factory's copies and of its last good run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// When a copy last came off the factory.
@@ -146,6 +146,18 @@ pub struct State {
     /// The last copy the warehouse refused. Shown only while that file waits.
     #[serde(default)]
     pub refused: Option<Refusal>,
+    /// When the last run of the archive that did not fail began, None when an
+    /// earlier release's was the last. `industry doctor` says it.
+    #[serde(default)]
+    pub archived: Option<u64>,
+    /// When a release that keeps `archived` first began a run for this factory
+    /// ([`first_try`]), so that one that was never good has a time to count from.
+    #[serde(default)]
+    pub tried: Option<u64>,
+    /// What that run said a person is to know though it did not fail, such as
+    /// a first cycle it could not bring.
+    #[serde(default)]
+    pub left: Vec<String>,
 }
 
 /// The JSON in `path`, or None when the file is not there. The one way a
@@ -173,6 +185,19 @@ pub fn write_state(dir: &Path, project: &str, state: &State) -> Result<(), Strin
     make_dir(&at)?;
     let text = serde_json::to_vec(state).map_err(|e| e.to_string())?;
     archive::write_in(&at, &state_name(project), &text)
+}
+
+/// Keep that a run of `project`'s archive begins at `now`, where no earlier one
+/// is on record. No update, no failure and no new store of the factory moves that
+/// time; one that is still to come cannot be true and is written anew. The caller
+/// holds the archive's lock.
+pub fn first_try(dir: &Path, project: &str, now: u64) -> Result<(), String> {
+    let state = read_state(dir, project)?;
+    if state.tried.is_some_and(|at| at <= now) {
+        return Ok(());
+    }
+    let tried = Some(now);
+    write_state(dir, project, &State { tried, ..state })
 }
 
 /// Make `path` and put it at the analytics directories' mode.

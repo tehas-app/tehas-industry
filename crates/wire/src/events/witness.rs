@@ -62,6 +62,10 @@ pub struct Witness {
     /// The last limit industry knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<Known>,
+    /// The factory named no store when it was last asked. Not kept: the store is
+    /// asked for before anything is raised, also after a restart.
+    #[serde(skip)]
+    unnamed: bool,
 }
 
 /// An event raised: ordered by its time, so the oldest is dropped first.
@@ -71,6 +75,10 @@ struct Seen {
     at: At,
     name: Name,
     key: Key,
+    /// Raised while the factory named no store, so it may be of another one than
+    /// the store known then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unnamed: bool,
 }
 
 /// The limit as industry last knew it, with what is compared.
@@ -181,16 +189,49 @@ impl Witness {
         self.cursor.as_deref()
     }
 
-    /// Take the factory's store. Another store numbers its cycles again, so
-    /// the seen set, the cursor and the running cycles are emptied.
-    pub fn store(&mut self, store: Option<&str>) {
-        if self.store.as_deref() != store {
-            self.seen.clear();
+    /// Take the store the factory names, and say whether it is another one.
+    /// Another store numbers its cycles again, so the seen set, the cursor and
+    /// the running cycles are emptied. What was raised since a store was last
+    /// named stays seen: it may be of the store named now, and is raised once.
+    /// The first store named is no other: what was kept before is taken to be its
+    /// own.
+    pub fn store(&mut self, store: &str) -> bool {
+        let another = self.store.as_deref().is_some_and(|s| s != store);
+        if another {
+            self.seen.retain(|s| s.unnamed);
             self.cursor = None;
             self.read = false;
+            // The status read that follows replaces these; emptied, they claim no
+            // cycle of the other store until then.
             self.running.clear();
-            self.store = store.map(str::to_owned);
         }
+        self.store = Some(store.to_owned());
+        self.unnamed = false;
+        if self.seen.iter().any(|s| s.unnamed) {
+            let named = |s| Seen {
+                unnamed: false,
+                ..s
+            };
+            self.seen = std::mem::take(&mut self.seen)
+                .into_iter()
+                .map(named)
+                .collect();
+        }
+        another
+    }
+
+    /// The factory was asked for its store and named none. That is not another
+    /// one, and what is raised until one is named may be of either.
+    pub fn store_unnamed(&mut self) {
+        self.unnamed = true;
+    }
+
+    /// Whether a status read shows other cycles than the last one: what
+    /// [`Witness::running`] would then raise is of the store the factory has
+    /// now, so its store is asked for first.
+    pub fn moved(&self, running: &[Running]) -> bool {
+        let keys = running.iter().filter_map(started).map(|p| p.key());
+        keys.collect::<BTreeSet<_>>() != self.running
     }
 
     /// The cycles first seen running in a status read.
@@ -198,8 +239,7 @@ impl Witness {
         let mut events: Vec<Event> = Vec::new();
         let mut now = BTreeSet::new();
         for r in running {
-            let Some(p) = started_of(r.issue, r.since, r.cycle.as_deref(), r.how, r.by.as_deref())
-            else {
+            let Some(p) = started(r) else {
                 continue;
             };
             now.insert(p.key());
@@ -320,6 +360,7 @@ impl Witness {
             at: p.at(),
             name: P::NAME,
             key: p.key(),
+            unnamed: self.unnamed,
         };
         if self
             .seen
@@ -345,6 +386,11 @@ impl Witness {
             _ => false,
         }
     }
+}
+
+/// The start of a cycle a status shows running, None when it cannot be keyed.
+fn started(r: &Running) -> Option<CycleStarted> {
+    started_of(r.issue, r.since, r.cycle.as_deref(), r.how, r.by.as_deref())
 }
 
 /// `cycle.started` of the cycle of `issue` that started at `started`, with

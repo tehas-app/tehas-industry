@@ -676,6 +676,664 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
     check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// How the doctor asks for a factory's archive.
+const ARCHIVE_UNITS: &str = "systemctl show --timestamp=unix";
+const TIMER_ON: &str =
+    "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\nResult=success\n";
+const TIMER_OFF: &str =
+    "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\nResult=success\n";
+const NEVER_RAN: &str = "LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n\
+    Result=success\nExecMainStatus=0\nExecMainExitTimestamp=\n";
+const RAN_WELL: &str = "LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n\
+    Result=success\nExecMainStatus=0\nExecMainExitTimestamp=@1700000100\n";
+const RUN_FAILED: &str = "LoadState=loaded\nActiveState=failed\nUnitFileState=static\n\
+    Result=exit-code\nExecMainStatus=1\nExecMainExitTimestamp=@1700000100\n";
+
+/// The time so many hours ago.
+fn ago(hours: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() - hours * 60 * 60
+}
+
+/// A timer that is on since `up` hours and last started a run `ran` hours ago.
+/// The next one comes at a time of its own.
+fn timer(up: u64, ran: Option<u64>) -> String {
+    let ran = ran.map(|h| format!("@{}", ago(h))).unwrap_or_default();
+    format!(
+        "{TIMER_ON}ActiveEnterTimestamp=@{}\nLastTriggerUSec={ran}\n\
+         NextElapseUSecRealtime=@4000000000\n",
+        ago(up)
+    )
+}
+
+/// The host's settings with an archive in `dir`.
+fn with_archive(l: &Layout, dir: &Path) -> settings::Settings {
+    let text = format!("[archive]\ndir = {:?}\n", dir.display().to_string());
+    add(l, "industry.toml", &text);
+    settings::load(&l.settings()).unwrap()
+}
+
+/// What the doctor finds and says of factory acme-web's archive, where
+/// systemd answers `units` and the last good run kept `kept`.
+fn of_the_archive(
+    units: Option<[&str; 2]>,
+    kept: Option<provision::ArchiveState>,
+) -> (Vec<String>, Vec<String>) {
+    of_the_archive_on(&ready(), units, kept)
+}
+
+/// [`of_the_archive`] on a host that was made ready.
+fn of_the_archive_on(
+    (r, l, h): &(testing::TestDir, Layout, Host),
+    units: Option<[&str; 2]>,
+    kept: Option<provision::ArchiveState>,
+) -> (Vec<String>, Vec<String>) {
+    let (code, text) = units.map_or((1, String::new()), |two| (0, two.join("\n")));
+    h.answer(ARCHIVE_UNITS, code, &text);
+    let dir = r.join("archive");
+    let s = with_archive(l, &dir);
+    if let Some(kept) = kept {
+        std::fs::create_dir(&dir).unwrap();
+        provision::write_state(&dir, "acme-web", &kept).unwrap();
+    }
+    let mut said = Vec::new();
+    let found = doctor(h, l, &s, &mut |t: &str| said.push(t.to_owned()));
+    let shows = h
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("systemctl"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(
+        shows.iter().all(|c| ["show", "is-active", "list-units"]
+            .iter()
+            .any(|verb| c.starts_with(&format!("systemctl {verb}")))),
+        "doctor starts nothing: {shows:#?}"
+    );
+    let of = |all: Vec<String>| -> Vec<String> {
+        all.into_iter()
+            .filter(|t| t.starts_with("factory acme-web: "))
+            .collect()
+    };
+    (of(found.err().unwrap_or_default()), of(said))
+}
+
+fn good_at(at: u64) -> Option<provision::ArchiveState> {
+    Some(provision::ArchiveState {
+        archived: Some(at),
+        ..Default::default()
+    })
+}
+
+/// What a run that failed since keeps of itself: when the first one began.
+fn tried_at(at: u64) -> Option<provision::ArchiveState> {
+    Some(provision::ArchiveState {
+        tried: Some(at),
+        ..Default::default()
+    })
+}
+
+/// A failed archive fails the doctor, with when the last good one was as far
+/// as that is on record: by the run itself, or by an earlier release's fetch
+/// of the analytics.
+#[test]
+fn the_doctor_names_a_factory_whose_last_archive_failed() {
+    let tail = "journalctl -u industry-archive@acme-web.service says why. With that put right, \
+        sudo systemctl start industry-archive@acme-web.service archives it at once";
+    let fetched = provision::ArchiveState {
+        fetched: Some(1_700_000_000),
+        ..Default::default()
+    };
+    for (kept, since) in [
+        (
+            good_at(1_700_000_000),
+            "none was good since 2023-11-14T22:13:20Z",
+        ),
+        (Some(fetched), "none was good since 2023-11-14T22:13:20Z"),
+        (None, "no good one is on record"),
+    ] {
+        let (failed, said) = of_the_archive(Some([TIMER_ON, RUN_FAILED]), kept);
+        assert_eq!(
+            failed,
+            [format!(
+                "factory acme-web: its last archive failed (exit 1), and {since}: {tail}"
+            )]
+        );
+        assert_eq!(said, Vec::<String>::new());
+    }
+    for how in ["signal", "timeout"] {
+        let run = RUN_FAILED.replace("exit-code", how);
+        let (failed, _) = of_the_archive(Some([TIMER_ON, &run]), None);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains(&format!("failed ({how})")), "{failed:?}");
+    }
+}
+
+/// Nothing is said of an archive that is well: one whose last run was good, one
+/// that runs now, and one that a run by hand after the failure put right.
+#[test]
+fn the_doctor_is_silent_on_an_archive_that_is_well() {
+    let runs = RUN_FAILED.replace("ActiveState=failed", "ActiveState=activating");
+    let none = (Vec::<String>::new(), Vec::<String>::new());
+    for (run, kept) in [
+        (NEVER_RAN, good_at(ago(47))),
+        (RAN_WELL, good_at(ago(47))),
+        (&runs, good_at(ago(47))),
+        (RUN_FAILED, good_at(ago(1))),
+    ] {
+        let on = timer(20, None);
+        assert_eq!(of_the_archive(Some([&on, run]), kept), none, "{run}");
+    }
+}
+
+/// The check `init` and `upgrade` end with asks nothing of the archives, with
+/// `[archive]` or without.
+#[test]
+fn only_the_doctor_asks_for_the_archives() {
+    let (r, l, h) = ready();
+    h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RUN_FAILED].join("\n"));
+    let mut said = Vec::new();
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(s.archive.is_none());
+    check_run(&h, &l, &s, &mut |t: &str| said.push(t.to_owned())).unwrap();
+    let s = with_archive(&l, &r.join("archive"));
+    check_run(&h, &l, &s, &mut |t: &str| said.push(t.to_owned())).unwrap();
+    assert!(!h.ran(ARCHIVE_UNITS), "{:#?}", h.calls.borrow());
+    assert!(!h.ran("systemctl list-units"), "{:#?}", h.calls.borrow());
+    assert!(!said.iter().any(|t| t.contains("archive")), "{said:#?}");
+}
+
+/// Without `[archive]` a timer that is on fails the doctor in one line, since
+/// each run of it fails. One that is off or not there is nothing to say, and an
+/// answer that does not read is said.
+#[test]
+fn the_doctor_names_the_timers_that_are_on_without_an_archive() {
+    let missing = "LoadState=not-found\nActiveState=inactive\nUnitFileState=\nResult=success\n";
+    for (timer, fails, says) in [
+        (TIMER_ON, true, false),
+        (&TIMER_OFF.replace("disabled", "enabled"), true, false),
+        (&TIMER_ON.replace("=enabled", "=disabled"), true, false),
+        (TIMER_OFF, false, false),
+        (missing, false, false),
+        ("", false, true),
+    ] {
+        let (_root, l, h) = ready();
+        h.answer(ARCHIVE_UNITS, 0, &[timer, RUN_FAILED].join("\n"));
+        let s = settings::load(&l.settings()).unwrap();
+        let mut said = Vec::new();
+        let e = doctor(&h, &l, &s, &mut |t: &str| said.push(t.to_owned()));
+        let of = |lines: Vec<String>| -> Vec<String> {
+            let about = |t: &String| t.contains("industry-archive@");
+            lines.into_iter().filter(about).collect()
+        };
+        let (e, said) = (of(e.err().unwrap_or_default()), of(said));
+        assert_eq!(
+            (e.len(), said.len()),
+            (fails.into(), says.into()),
+            "{timer}{e:#?}{said:#?}"
+        );
+        let line = "industry.toml has no [archive], so no factory of this host is archived";
+        assert!(e.iter().all(|t| t.starts_with(line)), "{e:#?}");
+        let off = "sudo systemctl disable --now industry-archive@acme-web.timer";
+        assert!(e.iter().all(|t| t.ends_with(off)), "{e:#?}");
+    }
+}
+
+/// A timer that is missing, or enabled and not running, fails the doctor. One
+/// that nobody enabled is said, and a failure of a run by hand is then no
+/// failure each day.
+#[test]
+fn the_doctor_says_a_timer_that_is_off() {
+    let missing = "LoadState=not-found\nActiveState=inactive\nUnitFileState=\nResult=success\n";
+    let stopped = TIMER_OFF.replace("disabled", "enabled");
+    let not_enabled = TIMER_ON.replace("=enabled", "=disabled");
+    for (timer, fails, words) in [
+        (
+            missing,
+            true,
+            "sudo industry init --units-only, then sudo systemctl enable --now",
+        ),
+        (&stopped, true, "enabled and does not run"),
+        (
+            TIMER_OFF,
+            false,
+            "[archive] is set and industry-archive@acme-web.timer is off",
+        ),
+        (&not_enabled, false, "runs and is not enabled"),
+    ] {
+        let run = if timer.contains("ActiveState=active") {
+            RAN_WELL
+        } else {
+            RUN_FAILED
+        };
+        let (failed, said) = of_the_archive(Some([timer, run]), good_at(ago(1)));
+        let (some, none) = if fails {
+            (failed, said)
+        } else {
+            (said, failed)
+        };
+        assert_eq!((some.len(), none.len()), (1, 0), "{some:?} {none:?}");
+        assert!(some[0].contains(words), "{some:?}");
+        assert!(
+            some[0].contains("industry-archive@acme-web.timer"),
+            "{some:?}"
+        );
+    }
+}
+
+/// What a good run left undone is said and fails nothing, a machine's control
+/// characters left out.
+#[test]
+fn the_doctor_says_what_a_good_archive_left_undone() {
+    let kept = provision::ArchiveState {
+        archived: Some(ago(1)),
+        left: vec!["the archive lacks the factory's first cycle\u{1b}[2J".to_owned()],
+        ..Default::default()
+    };
+    let (failed, said) = of_the_archive(Some([TIMER_ON, RAN_WELL]), Some(kept));
+    assert_eq!(failed, Vec::<String>::new());
+    assert_eq!(
+        said,
+        [
+            "factory acme-web: its last archive did not fail, and said: \
+          the archive lacks the factory's first cycle [2J"
+        ]
+    );
+}
+
+/// The age of the last good archive counts by itself: systemd says success of a
+/// run that failed once the host has started again or a person reset it. The
+/// hours are those the timer is on, since its last start of a run, and since the
+/// last good one.
+#[test]
+fn the_doctor_counts_the_age_of_the_last_good_archive() {
+    let runs = RAN_WELL.replace("ActiveState=inactive", "ActiveState=activating");
+    let since = "no good archive since 20";
+    let next = "as after the host was off, and brings the next one at 2096-10-02T07:06:40Z";
+    // What the case is, the timer, the run, the last good one, and what is said
+    // of it and whether as a failure.
+    type Case<'a> = (
+        &'a str,
+        String,
+        &'a str,
+        Option<u64>,
+        Option<(bool, [&'a str; 2])>,
+    );
+    let cases: [Case<'_>; 9] = [
+        (
+            "started again",
+            timer(1, Some(12)),
+            NEVER_RAN,
+            Some(72),
+            Some((true, [since, "journalctl -u"])),
+        ),
+        (
+            "reset",
+            timer(200, Some(12)),
+            RAN_WELL,
+            Some(72),
+            Some((true, [since, "archives it at once"])),
+        ),
+        (
+            "starts no run",
+            timer(100, Some(74)),
+            RAN_WELL,
+            Some(74),
+            Some((true, [since, ""])),
+        ),
+        (
+            "two days",
+            timer(200, Some(12)),
+            RAN_WELL,
+            Some(49),
+            Some((true, [since, ""])),
+        ),
+        (
+            "not two days",
+            timer(200, Some(12)),
+            RAN_WELL,
+            Some(47),
+            None,
+        ),
+        (
+            "off for a week",
+            timer(4, Some(170)),
+            NEVER_RAN,
+            Some(170),
+            Some((false, [since, next])),
+        ),
+        (
+            "not caught up",
+            timer(6, Some(170)),
+            NEVER_RAN,
+            Some(170),
+            Some((true, [since, ""])),
+        ),
+        (
+            "by hand only, and switched on today",
+            timer(20, None),
+            NEVER_RAN,
+            Some(170),
+            Some((false, [since, next])),
+        ),
+        (
+            "runs now",
+            timer(1, Some(0)),
+            &runs,
+            Some(170),
+            Some((false, [since, "One runs now"])),
+        ),
+    ];
+    for (case, on, run, good, says) in cases {
+        let kept = good.and_then(|h| good_at(ago(h)));
+        let (failed, said) = of_the_archive(Some([&on, run]), kept);
+        let Some((fails, words)) = says else {
+            assert!(
+                failed.is_empty() && said.is_empty(),
+                "{case}: {failed:?} {said:?}"
+            );
+            continue;
+        };
+        let (some, none) = if fails {
+            (failed, said)
+        } else {
+            (said, failed)
+        };
+        assert_eq!(
+            (some.len(), none.len()),
+            (1, 0),
+            "{case}: {some:?} {none:?}"
+        );
+        assert!(
+            words.iter().all(|w| some[0].contains(w)),
+            "{case}: {some:?}"
+        );
+    }
+}
+
+/// An archive that was never good counts from its first try, which stays on
+/// record when the host starts again, when the timer is off for a month, and when
+/// industry is updated, however new its program is. A record without one, as an
+/// earlier release leaves it, fails nothing. None of these is silent.
+#[test]
+fn an_archive_that_was_never_good_counts_from_its_first_try() {
+    let first = "the first try was at 20";
+    let next = "brings the next one at 2096-10-02T07:06:40Z";
+    let runs = RAN_WELL.replace("ActiveState=inactive", "ActiveState=activating");
+    let by_an_earlier = || provision::ArchiveState {
+        fetched: Some(ago(500)),
+        ..Default::default()
+    };
+    let both = provision::ArchiveState {
+        tried: Some(ago(72)),
+        ..by_an_earlier()
+    };
+    let on = timer(200, Some(12));
+    let cases = [
+        (
+            "late",
+            &on,
+            RAN_WELL,
+            tried_at(ago(49)),
+            true,
+            [first, "says why"],
+        ),
+        (
+            "not late",
+            &on,
+            RAN_WELL,
+            tried_at(ago(47)),
+            false,
+            [first, next],
+        ),
+        (
+            "started again",
+            &timer(1, Some(12)),
+            NEVER_RAN,
+            tried_at(ago(72)),
+            true,
+            [first, ""],
+        ),
+        (
+            "off for a month and on again",
+            &timer(4, Some(700)),
+            NEVER_RAN,
+            tried_at(ago(700)),
+            false,
+            [first, next],
+        ),
+        (
+            "failed for a week, off for a month and on again",
+            &timer(4, Some(730)),
+            NEVER_RAN,
+            tried_at(ago(900)),
+            true,
+            [first, ""],
+        ),
+        (
+            "a month and a run",
+            &timer(4, Some(2)),
+            RAN_WELL,
+            tried_at(ago(700)),
+            true,
+            [first, ""],
+        ),
+        (
+            "runs now",
+            &on,
+            &runs,
+            tried_at(ago(72)),
+            false,
+            [first, "One runs now"],
+        ),
+        (
+            "fetched before, tried since",
+            &on,
+            RAN_WELL,
+            Some(both),
+            true,
+            ["no good archive since 20", ""],
+        ),
+        (
+            "updated today",
+            &on,
+            RAN_WELL,
+            Some(by_an_earlier()),
+            false,
+            ["last started one at 20", next],
+        ),
+        (
+            "no record",
+            &on,
+            RAN_WELL,
+            None,
+            false,
+            ["no archive is on record yet", next],
+        ),
+        (
+            "never ran",
+            &timer(100, None),
+            NEVER_RAN,
+            None,
+            false,
+            ["its timer brings the next one at", ""],
+        ),
+        (
+            "no times",
+            &TIMER_ON.to_owned(),
+            RAN_WELL,
+            None,
+            false,
+            ["within 29 hours", ""],
+        ),
+    ];
+    for (case, on, run, kept, fails, words) in cases {
+        let host = ready();
+        std::fs::create_dir_all(host.1.bin()).unwrap();
+        std::fs::write(host.1.bin().join("industry"), "new today").unwrap();
+        let (failed, said) = of_the_archive_on(&host, Some([on, run]), kept);
+        let (some, none) = if fails {
+            (failed, said)
+        } else {
+            (said, failed)
+        };
+        assert_eq!(
+            (some.len(), none.len()),
+            (1, 0),
+            "{case}: {some:?} {none:?}"
+        );
+        assert!(
+            words.iter().all(|w| some[0].contains(w)),
+            "{case}: {some:?}"
+        );
+    }
+    let (failed, said) = of_the_archive(Some([TIMER_OFF, RAN_WELL]), tried_at(ago(700)));
+    assert_eq!((failed.len(), said.len()), (0, 1), "{failed:?} {said:?}");
+    assert!(said[0].contains("is off"), "{said:?}");
+}
+
+/// A time on record that is still to come, or is no date, hides no failure and
+/// is said.
+#[test]
+fn the_doctor_believes_no_archive_of_a_time_to_come() {
+    for (at, words) in [
+        (ago(0) + 3 * 60 * 60, "which is still to come"),
+        (u64::MAX, "which is no date"),
+    ] {
+        let on = timer(200, Some(12));
+        for (run, kept, fails) in [
+            (RUN_FAILED, good_at(at), 1),
+            (RAN_WELL, good_at(at), 0),
+            (RUN_FAILED, tried_at(at), 1),
+            (RAN_WELL, tried_at(at), 0),
+        ] {
+            let (failed, said) = of_the_archive(Some([&on, run]), kept);
+            assert_eq!(
+                (failed.len(), said.len()),
+                (fails, 1),
+                "{failed:?} {said:?}"
+            );
+            assert!(
+                said[0].contains("cannot be true") && said[0].contains(words),
+                "{said:?}"
+            );
+            assert!(
+                failed
+                    .iter()
+                    .all(|t| t.contains("no good one is on record")),
+                "{failed:?}"
+            );
+        }
+    }
+}
+
+/// `systemctl enable` fails on a masked timer, so the way out begins with the
+/// mask. A masked service lets its timer run and does nothing.
+#[test]
+fn the_doctor_says_how_a_mask_comes_off() {
+    let (t, s) = (
+        "industry-archive@acme-web.timer",
+        "industry-archive@acme-web.service",
+    );
+    for (state, unmask) in [("masked", "unmask"), ("masked-runtime", "unmask --runtime")] {
+        let timer = format!(
+            "LoadState=masked\nActiveState=failed\nUnitFileState={state}\nResult=resources\n"
+        );
+        let (failed, said) = of_the_archive(Some([&timer, NEVER_RAN]), good_at(ago(1)));
+        assert_eq!((failed.len(), said.len()), (0, 1), "{failed:?} {said:?}");
+        let way = format!("sudo systemctl {unmask} {t}, then sudo systemctl enable --now {t}");
+        assert!(said[0].ends_with(&way), "{said:?}");
+    }
+    let masked = NEVER_RAN.replace("loaded", "masked");
+    let (failed, _) = of_the_archive(Some([&timer(20, None), &masked]), good_at(ago(1)));
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].ends_with(&format!("sudo systemctl unmask {s}")),
+        "{failed:?}"
+    );
+}
+
+/// A timer that is on for a project the settings do not have is named, whether
+/// it runs or only starts with the host, and with `[archive]` or without. One
+/// that failed or is masked is not on.
+#[test]
+fn the_doctor_names_a_timer_of_no_factory() {
+    for archive in [true, false] {
+        let (r, l, h) = ready();
+        h.answer(ARCHIVE_UNITS, 0, &[TIMER_OFF, NEVER_RAN].join("\n"));
+        h.answer(
+            "systemctl list-units --all",
+            0,
+            "industry-archive@acme-web.timer loaded active waiting of acme-web\n\
+             industry-archive@gone-api.timer loaded active waiting of gone-api\n\
+             \u{25cf} industry-archive@bad.timer loaded failed failed of bad\n",
+        );
+        let wants = l.units().join("timers.target.wants");
+        std::fs::create_dir_all(&wants).unwrap();
+        for name in ["old", "masked", "acme-web"] {
+            let link = format!("industry-archive@{name}.timer");
+            std::os::unix::fs::symlink("../industry-archive@.timer", wants.join(link)).unwrap();
+        }
+        let mask = l.units().join("industry-archive@masked.timer");
+        std::os::unix::fs::symlink("/dev/null", mask).unwrap();
+        let s = match archive {
+            true => with_archive(&l, &r.join("archive")),
+            false => settings::load(&l.settings()).unwrap(),
+        };
+        let mut e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+        e.retain(|t| t.contains("have no factory"));
+        let line = |name: &str| {
+            let timer = format!("industry-archive@{name}.timer");
+            format!(
+                "{timer} is on, and the settings have no factory {name}, so each of its runs \
+                 fails: sudo systemctl disable --now {timer}"
+            )
+        };
+        assert_eq!(e, [line("gone-api"), line("old")], "{archive}");
+    }
+}
+
+/// The kept state is another user's file: a link in its place is not followed,
+/// and the doctor says that it does not know.
+#[test]
+fn the_doctor_follows_no_link_in_the_archive() {
+    let (r, l, h) = ready();
+    h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RAN_WELL].join("\n"));
+    let dir = r.join("archive");
+    std::fs::create_dir(&dir).unwrap();
+    let kept = good_at(1_700_000_000).unwrap();
+    provision::write_state(&dir, "acme-web", &kept).unwrap();
+    let at = provision::state_path(&dir, "acme-web");
+    let other = r.join("other");
+    std::fs::rename(&at, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &at).unwrap();
+    let s = with_archive(&l, &dir);
+    let mut said = Vec::new();
+    let _ = doctor(&h, &l, &s, &mut |t: &str| said.push(t.to_owned()));
+    let told = |t: &String| t.contains("is not known") && t.contains("no plain file");
+    assert!(said.iter().any(told), "{said:#?}");
+}
+
+/// An answer that is none, or is half of one, never reads as well.
+#[test]
+fn the_doctor_fails_on_units_it_cannot_read() {
+    for units in [
+        None,
+        Some([TIMER_ON, ""]),
+        Some(["", ""]),
+        Some([TIMER_ON, "LoadState=loaded\n"]),
+        Some([TIMER_ON, "LoadState=loaded\nActiveState=inactive\n"]),
+    ] {
+        let (failed, _) = of_the_archive(units, None);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            failed[0].contains("cannot read the state of its archive"),
+            "{failed:?}"
+        );
+    }
+}
+
 /// The line for the main server's token, which [`lacks_a_token`] leaves out.
 const TOKEN_NOT_SET: &str = "INDUSTRY_MODEL_TOKEN_MAIN is not set: \
     printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_MODEL_TOKEN_MAIN";
@@ -995,6 +1653,7 @@ const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
 fn the_doctor_names_the_warehouses_key_when_it_is_not_set() {
     let (_r, l, h) = ready();
     add(&l, "industry.toml", WAREHOUSE);
+    h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RAN_WELL].join("\n"));
     let s = settings::load(&l.settings()).unwrap();
     assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
     let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
