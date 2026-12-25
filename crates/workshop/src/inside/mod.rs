@@ -235,7 +235,10 @@ async fn h_hello(State(s): State<Arc<Inside>>) -> Response {
         factories,
         milestones: s.app.milestone_factories(),
         adapter: ui::code_host(),
-        proxies: Vec::new(),
+        // Stands here until industry gives the people's proxy a word of its own.
+        // It has to be named before the program answers people: without it the
+        // program counts all visitors as one.
+        proxy: hello::Proxied::Unnamed,
     })
 }
 

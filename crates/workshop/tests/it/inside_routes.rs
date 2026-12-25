@@ -12,10 +12,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use interface_model::seen::Seen;
 use interface_pages::routes::{Handler, Route, Site, core_routes};
 use tokio::net::TcpStream;
 
-use crate::inside::{ACCOUNT, PERSON, Program, Workshop, cookie_of, cut_run, cut_seen};
+use crate::inside::{
+    ACCOUNT, NOW, PERSON, Program, Workshop, cookie_of, cut_run, cut_seen, fixture,
+};
 use crate::inside_public::send;
 use crate::inside_reads::{Rig, SECOND, rig_with};
 use crate::route_snapshots::raw;
@@ -210,40 +213,6 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        name: "the way to a public repository's chat",
-        why: "the program leads to the chat's site, where the chat asks for a \
-              sign-in",
-        undo: |asked, ours, theirs| {
-            let to = format!("https://{CHAT}/chat/{FACTORY}");
-            public_chat(asked, Handler::ChatRedirect)
-                && ours.body.contains("/auth/signin")
-                && theirs.status == 303
-                && theirs.headers.contains(&("location".to_owned(), to))
-                && same(ours, theirs)
-        },
-    },
-    Known {
-        name: "the page of a public repository's chat",
-        why: "the program's page is a frame with nothing of the chat in it, \
-              and each call it makes asks for a sign-in",
-        undo: |asked, ours, theirs| {
-            public_chat(asked, Handler::ChatPage)
-                && (ours.status, theirs.status) == (303, 200)
-                && same(ours, theirs)
-        },
-    },
-    Known {
-        name: "the stream of a public repository's chat",
-        why: "the program looks at the name of the window before it asks \
-              industry who may read, and this test names none",
-        undo: |asked, ours, theirs| {
-            public_chat(asked, Handler::Events)
-                && (ours.status, theirs.status) == (401, 400)
-                && theirs.body.contains("viewer is missing")
-                && same(ours, theirs)
-        },
-    },
-    Known {
         name: "the program's run",
         why: "the program makes one call of a press that a browser sends \
               twice, and knows by its run whether it still has the first",
@@ -259,19 +228,20 @@ const KNOWN: &[Known] = &[
         undo: |_, ours, theirs| !cut_seen(&mut ours.body) && cut_seen(&mut theirs.body),
     },
     Known {
-        name: "lines that did not read",
-        why: "the program says that there are some, and not how many",
-        undo: |asked, ours, theirs| {
+        name: "the set beside the token use",
+        why: "the program's file ends with the mark of the rights it was drawn by, \
+              as its pages have it in their bar",
+        undo: |asked, _, theirs| {
             asked.handler == Handler::UsageJson && {
-                let was = ours.body.clone();
-                ours.body = was.replacen("\"unreadable\":0", "\"incomplete\":false", 1);
-                was != ours.body
-                    && theirs.body.contains("incomplete")
-                    && cut(&mut theirs.body, ",\"seen\":\"", "\"}")
-                    && {
-                        theirs.body.push('}');
-                        true
-                    }
+                let last = theirs.body.rsplit_once(",\"seen\":\"");
+                let is = last.filter(|(_, end)| {
+                    let mark = end.strip_suffix("\"}");
+                    // Nothing is asked about any more, as in `cut_seen`.
+                    let seen = mark.and_then(Seen::read);
+                    seen.is_some_and(|seen| !seen.waiting)
+                });
+                let rest = is.map(|(rest, _)| format!("{rest}}}"));
+                rest.map(|rest| theirs.body = rest).is_some()
             }
         },
     },
@@ -365,24 +335,6 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-/// Whether nobody signed in asks for `handler` of the chat of a public
-/// repository.
-fn public_chat(asked: Asked<'_>, handler: Handler) -> bool {
-    asked.who == Who::Visitor && asked.of == FACTORY && asked.handler == handler
-}
-
-/// What the program answers of its own to nobody signed in at the chat of a
-/// public repository: the three of [`KNOWN`] on it, with their status. They go
-/// with those.
-fn own_answers() -> BTreeSet<String> {
-    [
-        format!("program: {LANDING}/chat/{FACTORY}: 303"),
-        format!("program: {CHAT}/chat/{FACTORY}: 200"),
-        format!("program: {CHAT}/api/{FACTORY}/events: 400"),
-    ]
-    .into()
-}
-
 /// A cookie without what the two write otherwise.
 fn plain_cookie(cookie: &str) -> String {
     let cookie = cookie.strip_prefix("__Host-").unwrap_or(cookie);
@@ -394,14 +346,6 @@ fn plain_cookie(cookie: &str) -> String {
         }
         None => cookie,
     }
-}
-
-/// Takes the first piece of `body` from `start` to the `end` after it out, and
-/// says whether it was there.
-fn cut(body: &mut String, start: &str, end: &str) -> bool {
-    let at = body.find(start);
-    let to = at.and_then(|at| Some(at + body[at..].find(end)? + end.len()));
-    at.zip(to).map(|(at, to)| body.drain(at..to)).is_some()
 }
 
 /// Makes `ours` the answer `theirs` is.
@@ -480,6 +424,13 @@ impl Both {
                 },
                 instance,
             }]);
+        }
+        if who == Who::Operator {
+            // Lines that did not read, which both are to count.
+            let mut used = fixture("usage.json");
+            used["unreadable"] = serde_json::json!(2);
+            let used = serde_json::from_value(used).unwrap();
+            r.w.app.set_usage(used, NOW - 20).unwrap();
         }
         let program = Program::start(&r.w).await;
         let landing = [r.cookie.clone(), program.sign_in().await];
@@ -585,8 +536,8 @@ async fn every_route_is_answered_the_same_by_both() {
 }
 
 /// Nobody signed in has the chat of a public repository from either of the two:
-/// each address of it answers as that of a private one does, but for
-/// [`own_answers`]. What a public repository shows to anybody, both show.
+/// each address of it answers as that of a private one does. What a public
+/// repository shows to anybody, both show.
 #[tokio::test]
 async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
     use Handler::{ChatPage, ChatRedirect, Events, Lines, Queue, TicketEvents, TicketJson, Waits};
@@ -620,14 +571,14 @@ async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
     for both in rigs {
         both.program.stop().await;
     }
-    assert_eq!(wrong, own_answers());
+    assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!((shut, open), (12, 10));
 }
 
 /// The chat's site and the way there tell nobody signed in which names are
 /// factories: each address answers the same, by its status, its headers and its
 /// body, of a public factory and of a private one, of one without a chat and of
-/// a name that is none. Both programs do, but for [`own_answers`].
+/// a name that is none. Both programs do.
 #[tokio::test]
 async fn the_chat_tells_nobody_which_names_are_factories() {
     use Handler::{ChatPage, ChatRedirect, Events, Lines, Queue, Waits};
@@ -672,7 +623,7 @@ async fn the_chat_tells_nobody_which_names_are_factories() {
     for both in rigs {
         both.program.stop().await;
     }
-    assert_eq!(wrong, own_answers());
+    assert!(wrong.is_empty(), "{wrong:#?}");
     assert_eq!(asked, 6);
 }
 

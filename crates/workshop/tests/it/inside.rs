@@ -43,7 +43,7 @@ use crate::route_snapshots::raw;
 use crate::support::{Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
 
 /// Half a minute after the fixture of the token use was made.
-const NOW: i64 = 1_793_534_437;
+pub(crate) const NOW: i64 = 1_793_534_437;
 pub(crate) const PERSON: &str = "person-1";
 /// The number of their account, which both sides know.
 pub(crate) const ACCOUNT: &str = "7";
@@ -51,7 +51,7 @@ pub(crate) const ACCOUNT: &str = "7";
 const HANDLE: &str = "handle-of-person-1";
 pub(crate) const FACTORY_SITE: &str = "acme-web.example.org";
 
-fn fixture(name: &str) -> Value {
+pub(crate) fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     serde_json::from_str(&std::fs::read_to_string(path.join(name)).unwrap()).unwrap()
 }

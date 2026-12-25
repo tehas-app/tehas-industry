@@ -702,9 +702,9 @@ fn with_error() -> Value {
     v
 }
 
-/// The landing page is not signed in: it says that lines did
-/// not read, not how many, and never their error text, which can come from any line of the
-/// records (#1133). The factory's page drops it by narrowing; the landing
+/// The landing page is not signed in: it says how many lines did not read,
+/// and never their error text, which can come from any line of the records
+/// (#1133). The factory's page drops it by narrowing; the landing
 /// must not need narrowing to hide it.
 #[tokio::test]
 async fn the_landing_page_says_that_lines_are_missing_and_not_the_error_text() {
@@ -712,11 +712,17 @@ async fn the_landing_page_says_that_lines_are_missing_and_not_the_error_text() {
     s.app.feed_status(status());
     s.app.feed_usage(with_error(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
-    assert!(html.contains("These totals are incomplete"), "{html}");
+    assert!(
+        html.contains("1 line did not read and is not counted."),
+        "{html}"
+    );
     assert!(!html.contains(HIDDEN_ERROR), "{html}");
     let a = s.get("/usage.json", "industry.example.org").await;
     let text = String::from_utf8_lossy(&a.body).to_string();
-    assert!(text.contains("These totals are incomplete"), "{text}");
+    assert!(
+        text.contains("1 line did not read and is not counted."),
+        "{text}"
+    );
     assert!(!text.contains(HIDDEN_ERROR), "{text}");
 }
 
