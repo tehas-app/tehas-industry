@@ -69,6 +69,12 @@ order:
    then, files in the storage or a draft can be left, and the run says so. For a
    final, `latest` in the storage names the tag before GitHub's page does, so
    finish such a release and do not leave it.
+   **Before you tag a beta, a candidate or a final**, run
+   `scripts/ignored-tests.sh` on the commit to be tagged. It runs the tests
+   marked `#[ignore]` that need neither the network, nor root, nor a host, and
+   no other run does. When it is red, no tag is made. Then read the lines
+   `hand` of `scripts/ignored-tests.tsv`: each says who runs that test, when,
+   and what it needs. See that each one due for this release was run.
    **Before you approve a release run**, look yourself; green jobs do not show this:
    the run is of the workflow `release`; its commit is the one meant to be tagged;
    in your own clone, after a fetch, that commit is on `origin/main`, or on

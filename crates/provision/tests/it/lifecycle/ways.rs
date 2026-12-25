@@ -1205,7 +1205,8 @@ async fn whatever_the_machine_and_the_settings_say_a_way_is_open() {
     every_mix(&[(TWO_TWO, TWO_THREE)]).await;
 }
 
-/// The whole replay, by hand after a change of what a create or an upgrade says.
+/// The whole replay. `scripts/ignored-tests.sh` runs it before a beta, a candidate
+/// and a final; run it by hand after a change of what a create or an upgrade says.
 #[tokio::test(start_paused = true)]
 #[ignore = "minutes long: cargo test -p provision --features fakes --test it -- --ignored lifecycle::ways"]
 async fn every_other_road_cut_anywhere_is_ended_by_what_it_names() {

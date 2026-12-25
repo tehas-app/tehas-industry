@@ -1,0 +1,19 @@
+# Every test marked #[ignore], once. crates/xtask/tests/it/ignored.rs fails when
+# one is missing here, and when a line names a test that is gone or no longer
+# ignored. A test is its package, one space, and its path as the test runner
+# prints it. The fields are separated by tabs:
+#
+#   run   <test>                          scripts/ignored-tests.sh runs it
+#   hand  <test>  <who>  <when>  <needs>  a person runs it
+run	provision lifecycle::ways::a_create_cut_anywhere_is_ended_by_what_it_names
+run	provision lifecycle::ways::an_upgrade_of_a_drained_factory_cut_anywhere_is_ended_by_what_it_names
+run	provision lifecycle::ways::every_other_road_cut_anywhere_is_ended_by_what_it_names
+run	provision lifecycle::ways::whatever_other_releases_the_machine_and_the_settings_say_a_way_is_open
+run	workshop a_stream_ends_once_its_person_may_not_read
+hand	industry-host adapter_app_setup::the_served_child_takes_the_apps_calls_and_sends_none_without_an_address	the person who releases	before a release whose adapter pin (vendor/tehas-adapter.pin) moved since the last, or that changed the code this test runs	TEHAS_SERVED_PROOF naming a folder that holds the pinned adapter release under its own paths (usr/local/lib/industry/adapter/<tag>); no network
+hand	industry-host host_init::the_served_init_puts_the_real_command_on_a_new_host	the person who releases	before a release whose adapter pin (vendor/tehas-adapter.pin) moved since the last, or whose front pin (vendor/tehas-front.pin) did, or that changed the code this test runs	TEHAS_SERVED_PROOF naming a folder that holds the pinned adapter release under its own paths (usr/local/lib/industry/adapter/<tag>), and the network
+hand	provision create::tests::the_served_fetch_reads_the_real_release_through_the_pinned_child	the person who releases	before a release whose adapter pin (vendor/tehas-adapter.pin) moved since the last, or that changed the code this test runs	TEHAS_SERVED_PROOF naming a folder that holds the pinned adapter release under its own paths (usr/local/lib/industry/adapter/<tag>), which it writes the fetched release to, and the network
+hand	provision incus::record::live	an operator	when a line industry sends to Incus changes, or for a new Incus	a lab host with Incus 7.7 or later over ssh, INDUSTRY_RECORD_INCUS=1 and INDUSTRY_RECORD_SSH; it writes tests/samples/incus/live
+hand	provision plugin_pins::tests::another_user_goes_by_what_root_confirmed	an operator	before a release that changes how a plugin's confirmed commit is kept or read	root, to become another user
+hand	workshop pages_frozen::dump_the_frozen_pages	who changes a page	only for a change that means to change what a person sees or loads	PAGES_FROZEN=write; a tool and no check, it writes the fixture
+hand	workshop route_snapshots::dump_the_route_table	who changes a route	only for a change that means to change what a route answers	SNAP_DUMP=1 and --nocapture; a tool and no check, it prints the fixture
