@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,11 @@ impl View {
         }
     }
 
+    fn unread_pin(&self, pin: &Pin) -> bool {
+        let (Pin::Issue(n) | Pin::Epic(n)) = pin;
+        self.unread.contains_key(n)
+    }
+
     /// Why `issue` cannot be taken as an epic, or `None` when it is one.
     fn not_an_epic(&self, issue: u64) -> Option<String> {
         if self.epics.contains_key(&issue) {
@@ -49,10 +54,20 @@ fn not_open(issue: u64) -> String {
 }
 
 /// `list` with `id` taken out and put back at `at`, or last when `at` is
-/// past the end.
-fn place<T: PartialEq + Clone>(list: &[T], id: T, at: usize) -> Vec<T> {
+/// past the end. `at` counts what a person sees: not what is `unread`.
+fn place<T: PartialEq + Clone>(
+    list: &[T],
+    id: T,
+    at: usize,
+    unread: impl Fn(&T) -> bool,
+) -> Vec<T> {
     let mut out: Vec<T> = list.iter().filter(|x| **x != id).cloned().collect();
-    out.insert(at.min(out.len()), id);
+    let mut seen = (0..out.len()).filter(|&i| !unread(&out[i]));
+    let at = match at {
+        0 => 0,
+        at => seen.nth(at).unwrap_or(out.len()),
+    };
+    out.insert(at, id);
     out
 }
 
@@ -78,7 +93,7 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
                 let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
                 return Err(not_open(n));
             }
-            out.priority = place(&order.priority, pin.clone(), *at);
+            out.priority = place(&order.priority, pin.clone(), *at, |p| view.unread_pin(p));
         }
         // Not pinned is not an error: a drag and a chat change may race, and
         // the last one wins.
@@ -87,7 +102,7 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             if let Some(why) = view.not_an_epic(*epic) {
                 return Err(why);
             }
-            out.epics = place(&order.epics, *epic, *at);
+            out.epics = place(&order.epics, *epic, *at, |n| view.unread.contains_key(n));
         }
         Move::Loose { issue, at } => {
             if view.epics.contains_key(issue) {
@@ -101,7 +116,7 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             if !view.loose.contains_key(issue) {
                 return Err(not_open(*issue));
             }
-            out.loose = place(&order.loose, *issue, *at);
+            out.loose = place(&order.loose, *issue, *at, |n| view.unread.contains_key(n));
         }
     }
     Ok(out)
@@ -122,45 +137,97 @@ fn merge(kept: &[u64], all: impl Iterator<Item = u64>, has: impl Fn(u64) -> bool
 
 /// The order in step with what GitHub has now: ids the view no longer has
 /// leave, new epics and loose issues join the bottom of their column in
-/// ascending number.
+/// ascending number. This is the order to show and to rank: [`keep`] gives
+/// the one to store.
 pub fn reconcile(order: &Order, view: &View) -> Order {
+    in_step(order, view, &BTreeMap::new())
+}
+
+/// [`reconcile`] for the store: an open issue whose read failed
+/// ([`View::unread`]) keeps its place, as nothing says it left. A part of an
+/// epic that did read has none among the loose issues.
+pub fn keep(order: &Order, view: &View) -> Order {
+    in_step(order, view, &view.unread)
+}
+
+fn in_step(order: &Order, view: &View, unread: &BTreeMap<u64, Option<u64>>) -> Order {
     let mut priority: Vec<Pin> = Vec::new();
     for p in &order.priority {
-        if view.has_pin(p) && !priority.contains(p) {
+        let (Pin::Issue(n) | Pin::Epic(n)) = p;
+        if (view.has_pin(p) || unread.contains_key(n)) && !priority.contains(p) {
             priority.push(p.clone());
         }
     }
     Order {
         priority,
         epics: merge(&order.epics, view.epics.keys().copied(), |n| {
-            view.epics.contains_key(&n)
+            view.epics.contains_key(&n) || unread.contains_key(&n)
         }),
         loose: merge(&order.loose, view.loose.keys().copied(), |n| {
-            view.loose.contains_key(&n)
+            view.loose.contains_key(&n) || unread.get(&n) == Some(&None)
         }),
     }
 }
 
+/// `after`, made from what [`reconcile`] shows of `kept`, with each issue
+/// that did not read back at its index in `kept`, an order of [`keep`], and
+/// there alone. `top` is what a person moved to the top: where it is first
+/// in `after` it stays first, before all of them.
+pub fn put_back(kept: &Order, mut after: Order, view: &View, top: Option<u64>) -> Order {
+    fn back<T: Clone + PartialEq>(
+        kept: &[T],
+        after: &mut Vec<T>,
+        unread: impl Fn(&T) -> bool,
+        top: Option<T>,
+    ) {
+        let top = top.filter(|t| after.first() == Some(t));
+        let rest = |x: &T| Some(x) != top.as_ref();
+        after.retain(|x| rest(x) && !unread(x));
+        for (i, x) in kept.iter().filter(|x| rest(x)).enumerate() {
+            if unread(x) {
+                after.insert(i.min(after.len()), x.clone());
+            }
+        }
+        after.splice(0..0, top);
+    }
+    let unread = |n: &u64| view.unread.contains_key(n);
+    back(
+        &kept.priority,
+        &mut after.priority,
+        |p| view.unread_pin(p),
+        None,
+    );
+    back(&kept.epics, &mut after.epics, unread, top);
+    back(&kept.loose, &mut after.loose, unread, top);
+    after
+}
+
 /// Priority with what it no longer holds back taken off: an issue once it
 /// runs, is being planned or is gone, an epic once none of its parts is still to start
-/// (CanStart, Waits, Unnamed, Unreadable or NeedsApproval).
+/// (CanStart, Waits, Unnamed, Unreadable or NeedsApproval). What did not
+/// read stays, and so does an epic with such a part: it may be to start.
 pub fn settle(order: &Order, view: &View) -> Order {
     let keep = |p: &Pin| match *p {
-        Pin::Issue(n) => view
-            .state(n)
-            .is_some_and(|s| !matches!(s, State::Running | State::Planning)),
-        Pin::Epic(e) => view.epics.get(&e).is_some_and(|epic| {
-            epic.parts.iter().any(|part| {
-                matches!(
-                    part.state,
-                    State::CanStart
-                        | State::Waits(_)
-                        | State::Unnamed(_)
-                        | State::Unreadable
-                        | State::NeedsApproval
-                )
-            })
+        Pin::Issue(n) => view.state(n).map_or(view.unread.contains_key(&n), |s| {
+            !matches!(s, State::Running | State::Planning)
         }),
+        Pin::Epic(e) => view
+            .epics
+            .get(&e)
+            .map_or(view.unread.contains_key(&e), |epic| {
+                let unread = view.unread.values().any(|of| *of == Some(e));
+                unread
+                    || epic.parts.iter().any(|part| {
+                        matches!(
+                            part.state,
+                            State::CanStart
+                                | State::Waits(_)
+                                | State::Unnamed(_)
+                                | State::Unreadable
+                                | State::NeedsApproval
+                        )
+                    })
+            }),
     };
     Order {
         priority: order.priority.iter().filter(|p| keep(p)).cloned().collect(),
@@ -240,9 +307,10 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
 
 /// The 1-based place of `id` in `list`, or `at + 1` when it is not there.
 /// Read from the order after the move, so a place past the end is the last
-/// place.
-fn place_of<T: PartialEq>(list: &[T], id: &T, at: usize) -> usize {
-    list.iter().position(|x| x == id).unwrap_or(at) + 1
+/// place. What is `unread` is not counted: nobody sees it there.
+fn place_of<T: PartialEq>(list: &[T], id: &T, at: usize, unread: impl Fn(&T) -> bool) -> usize {
+    let mut seen = list.iter().filter(|x| !unread(x));
+    seen.position(|x| x == id).unwrap_or(at) + 1
 }
 
 /// The note the chat shows for `m`, made on `after`, the order `apply`
@@ -250,7 +318,7 @@ fn place_of<T: PartialEq>(list: &[T], id: &T, at: usize) -> usize {
 pub fn describe(m: &Move, after: &Order, view: &View) -> String {
     match m {
         Move::Pin { pin, at } => {
-            let n = place_of(&after.priority, pin, *at);
+            let n = place_of(&after.priority, pin, *at, |p| view.unread_pin(p));
             match held_back(pin, view) {
                 None if n == 1 => {
                     let next = match pin {
@@ -266,11 +334,11 @@ pub fn describe(m: &Move, after: &Order, view: &View) -> String {
         Move::Unpin { pin } => format!("Took {} out of Priority", name(pin)),
         Move::Epic { epic, at } => format!(
             "Moved epic #{epic} to place {} in Epics",
-            place_of(&after.epics, epic, *at)
+            place_of(&after.epics, epic, *at, |n| view.unread.contains_key(n))
         ),
         Move::Loose { issue, at } => format!(
             "Moved #{issue} to place {} in Bugs and chores",
-            place_of(&after.loose, issue, *at)
+            place_of(&after.loose, issue, *at, |n| view.unread.contains_key(n))
         ),
     }
 }

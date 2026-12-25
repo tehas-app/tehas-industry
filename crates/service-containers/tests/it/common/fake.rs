@@ -92,6 +92,24 @@ fn is_line(run: &Run, files: &Files) -> String {
     if alike { "yes\n" } else { "no\n" }.to_owned()
 }
 
+/// What the question which of some paths stand gets from `files`. Nothing
+/// for any other run.
+fn standing(run: &Run, files: &Files) -> String {
+    match run.cmd.args() {
+        [_, ask, _, paths @ ..] if ask.starts_with("for f; do if [ -e ") => paths
+            .iter()
+            .filter(|p| {
+                let under = format!("{p}/");
+                files
+                    .keys()
+                    .any(|at| at.as_str() == **p || at.as_str().starts_with(&under))
+            })
+            .map(|p| format!("{p}\n"))
+            .collect(),
+        _ => String::new(),
+    }
+}
+
 /// The fake host and its machines.
 pub struct Fake {
     shared: Arc<Mutex<Shared>>,
@@ -103,6 +121,8 @@ pub struct Fake {
     pub app: RefCell<CodeWorld>,
     /// The scope a mint answers in place of the one asked.
     pub other_scope: RefCell<Option<Scope>>,
+    /// The repositories a stranger is shown.
+    pub shown: RefCell<Vec<String>>,
     /// Who each site was made to act as.
     pub reaches: RefCell<Vec<&'static str>>,
     /// The containers there before the run: a launch of one is refused,
@@ -146,9 +166,13 @@ impl Fake {
                     .push((line.clone(), String::from_utf8_lossy(stdin).into_owned()));
             }
             let (status, stdout, said) = if run.keep == Keep::FirstLine {
-                let (status, out, err) = s
-                    .reply(&line)
-                    .unwrap_or_else(|| (0, is_line(run, files), String::new()));
+                let (status, out, err) = s.reply(&line).unwrap_or_else(|| {
+                    (
+                        0,
+                        is_line(run, files) + &standing(run, files),
+                        String::new(),
+                    )
+                });
                 let said = if status != 0 && err.is_empty() {
                     "failed".to_owned()
                 } else {
@@ -170,6 +194,7 @@ impl Fake {
             code,
             app: RefCell::new(installed(SETTINGS_REPO)),
             other_scope: RefCell::default(),
+            shown: RefCell::default(),
             reaches: RefCell::default(),
             there: RefCell::default(),
         }
@@ -201,6 +226,24 @@ impl Fake {
         let parts = parts.iter().map(|p| (*p).to_owned()).collect();
         let answer = (parts, 0, stdout.to_owned(), String::new());
         self.shared().after.push((ran.to_owned(), answer));
+    }
+
+    /// The question which paths stand is answered from the container's files
+    /// from now on, whatever answer it had.
+    pub fn looks_at_files(&self) {
+        self.port.guest(|_, run, _, files| {
+            let there = standing(run, files);
+            let ask = run
+                .cmd
+                .args()
+                .get(1)
+                .is_some_and(|a| a.starts_with("for f; do if [ -e "));
+            ask.then(|| Ran {
+                ended: Ended::Exit(0),
+                stdout: there.into_bytes(),
+                said: String::new(),
+            })
+        });
     }
 
     /// A step whose line holds `part` fails when it runs.
@@ -345,6 +388,7 @@ impl Fake {
                 Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
                 Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
                 Call::Remove(t, p) => adapter.remove(t, p),
+                Call::RemoveFile(t, p) => adapter.remove_file(t, p).map(|_| ()),
                 Call::Put(t, to, _) => {
                     let body = bodies
                         .iter()
@@ -481,6 +525,13 @@ impl Runner for Fake {
         Ok(Fake::out(s.run(&l)))
     }
 
+    /// Whether a stranger is shown each of `repos`: those of
+    /// [`Fake::shown`] alone.
+    fn public(&self, repos: &[String]) -> Vec<Result<bool, Unanswered>> {
+        let shown = self.shown.borrow();
+        repos.iter().map(|r| Ok(shown.contains(r))).collect()
+    }
+
     /// The credential port of every repository, over [`Fake::app`].
     fn credentials(&self, _repo: &str) -> Result<Box<dyn Credentials>, String> {
         let site = FakeSite::new(&self.app.borrow());
@@ -578,6 +629,7 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::InstallProgram(t, ..)
         | Call::Read(t, _)
         | Call::Remove(t, _)
+        | Call::RemoveFile(t, _)
         | Call::Pull(t, ..)
         | Call::Ids(t, _) => Some(t),
         _ => None,
@@ -685,6 +737,7 @@ pub fn told(c: &Call) -> String {
         ),
         Call::Read(t, p) => format!("read {}:{}", t.name(), p.as_str()),
         Call::Remove(t, p) => format!("remove {}:{}", t.name(), p.as_str()),
+        Call::RemoveFile(t, p) => format!("remove file {}:{}", t.name(), p.as_str()),
         other => format!("{other:?}"),
     }
 }

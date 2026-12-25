@@ -144,14 +144,14 @@ fn no_frame_outlives_its_sign_in() {
             now
         }),
         ("its token refused", |people, handle, now| {
-            let key = people.person(handle, now).unwrap().key().to_owned();
-            assert!(people.end_by_key(&key, now));
+            let asked = people.person(handle, now).unwrap();
+            assert!(people.end_refused(&asked, now));
             now
         }),
         ("another token of the person refused", |people, _, now| {
             let later = open(people, "1", now);
-            let key = people.person(&later, now).unwrap().key().to_owned();
-            assert!(people.end_by_key(&key, now));
+            let asked = people.person(&later, now).unwrap();
+            assert!(people.end_refused(&asked, now));
             now
         }),
         ("pushed out by the person's later ones", |people, _, now| {
@@ -205,8 +205,8 @@ fn a_refused_token_ends_the_person_s_frames_of_every_handle() {
     let handles = ["1", "1", "1", "2"].map(|account| open(&people, account, now));
     let ids = handles.each_ref().map(|h| frame(&people, h, HERE, now));
     // The frame's own person is what the refusal is of.
-    let key = people.frame_person(HERE, &ids[1], now).unwrap();
-    assert!(people.end_by_key(key.key(), now));
+    let asked = people.frame_person(HERE, &ids[1], now).unwrap();
+    assert!(people.end_refused(&asked, now));
     let lives = ids.map(|id| people.frame_alive(HERE, &id, now));
     assert_eq!(lives, [false, false, false, true]);
     assert_eq!(people.counts(), (1, 0, 1));
@@ -336,7 +336,9 @@ fn no_making_and_no_trade_beside_an_end_leaves_a_frame() {
     let ends: [End; 2] = [
         |people, handle, _, _| people.end(handle),
         |people, _, key, now| {
-            people.end_by_key(key, now);
+            if let Some(asked) = people.person_by_key(key, now) {
+                people.end_refused(&asked, now);
+            }
         },
     ];
     for end in ends {

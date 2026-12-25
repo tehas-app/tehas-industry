@@ -65,7 +65,7 @@ impl Inside {
     pub(super) async fn may_read(&self, headers: &HeaderMap, f: &str) -> Result<(), Box<Response>> {
         match self.asker(headers)? {
             Some(person) => self.reads(&person, f).await,
-            None if self.app.open_to_anyone(f).await => Ok(()),
+            None if self.app.open_to_anyone(f) => Ok(()),
             None => Err(sign_in()),
         }
     }

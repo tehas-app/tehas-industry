@@ -28,8 +28,9 @@
 //! sends a ticket link on to the host site. The settings refuse a host site with a factory's
 //! name, so no exact name here takes a factory's.
 //!
-//! With `[workshop]` the workshop's site, and each factory site's `/host/*`,
-//! refuse a client on the bridge; the rule, its one exception and its limits
+//! With `[workshop]` the workshop's site, each factory site's `/host/*`, and
+//! the factories' pages and previews refuse a client on the bridge: there a
+//! program reads a factory's `/mcp` and `GET /health` alone. The rule, its one exception and its limits
 //! are written once in `deploy/README.md`, "The door". Only these tailnet
 //! names route `/host/*` to the workshop: a public proxy points at a
 //! factory's port 8080, where tehas answers 404 under `/host/`.
@@ -58,6 +59,10 @@
 //! plugin files there, read only, from the copy industry vouched for. The
 //! settings refuse a factory of that name.
 //!
+//! Each site that goes to the workshop tells it the address the request came
+//! from, in a header Caddy writes itself (`settings::bridge::CALLER_HEADER`):
+//! the workshop's sign-ins keep a share for each address.
+//!
 //! Every site but the gateway's sends pages, scripts, styles and JSON
 //! compressed to a client that asks for it; a stream goes out as it is.
 //! The gateway's answers are for a factory's harness, not a browser.
@@ -69,14 +74,16 @@ use std::time::Duration;
 use crate::gone;
 use crate::machine;
 use crate::service;
-use crate::workshop::{CONTAINER, Stop};
+use crate::workshop::{CONTAINER, SECRETS, Stop, has_container, host_put};
 use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 use provision::{Machines, Service, Target};
 use settings::Settings;
+use settings::bridge::{CALLER_HEADER, CALLER_WORD};
 use settings::view::Sites;
 use settings::view::annex::{Spec, registered};
+use sha2::{Digest, Sha256};
 
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
@@ -262,11 +269,24 @@ fn slot_address(bridge: Ipv4Addr, slot: u8) -> Ipv4Addr {
 /// A `reverse_proxy` to `machine` (a Caddy placeholder or a name) on
 /// `port`, found by the bridge's dnsmasq, indented by `pad` spaces.
 fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
+    proxy_with(machine, port, ip, pad, marked, &[])
+}
+
+/// [`proxy`] with `extra` lines inside it.
+fn proxy_with(
+    machine: &str,
+    port: u16,
+    ip: Ipv4Addr,
+    pad: usize,
+    marked: bool,
+    extra: &[String],
+) -> String {
     let p = " ".repeat(pad);
+    let extra: String = extra.iter().map(|l| format!("{p}    {l}\n")).collect();
     let line = unmark(pad + 4, marked);
     format!(
         "{p}reverse_proxy {{\n{p}    dynamic a {{\n{p}        name {machine}.incus\n{p}        \
-         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{line}{p}}}\n"
+         port {port}\n{p}        resolvers {ip}:53\n{p}    }}\n{extra}{line}{p}}}\n"
     )
 }
 
@@ -274,6 +294,111 @@ fn proxy(machine: &str, port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> St
 /// host's file comes from [`write`].
 pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> String {
     caddyfile_with(domain, ip, prefix, sites, &[])
+}
+
+/// [`proxy_with`] to the workshop, which is told the address the request
+/// came from, and the word it knows Caddy by. `header_up` sets each header
+/// over any the caller sent. The word stands in a file of its own, as
+/// everyone on the host may read the Caddyfile.
+fn to_workshop(port: u16, ip: Ipv4Addr, pad: usize, marked: bool) -> String {
+    let told = format!("header_up {CALLER_HEADER} {{remote_host}}");
+    proxy_with(
+        CONTAINER,
+        port,
+        ip,
+        pad,
+        marked,
+        &[told, format!("import {WORD_FILE}")],
+    )
+}
+
+/// The file beside the Caddyfile that sends [`CALLER_WORD`]: root's, and
+/// read through Caddy's group.
+const WORD_FILE: &str = "industry-workshop.word";
+
+/// The word that [`caller_word`] left in place in [`WORD_FILE`].
+pub(crate) struct CallerWord {
+    pub(crate) word: String,
+    /// The workshop's container holds no word, so it is to be given this one.
+    pub(crate) lacks: bool,
+}
+
+/// The word Caddy is to send, in place in [`WORD_FILE`]. At no moment may
+/// the workshop ask for another than Caddy sends. So its own word comes
+/// first, whatever stands in Caddy's file. Where it holds none, only a run
+/// that `gives` it one, `workshop create`, may take another word than
+/// Caddy's: the program may still ask for one it read before its file went,
+/// so it starts again first and asks for none.
+fn caller_word<R: Runner>(
+    r: &R,
+    l: &Layout,
+    gives: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<CallerWord, String> {
+    let etc = l.root.join("etc/caddy");
+    let path = etc.join(WORD_FILE);
+    let at = path.display().to_string();
+    let head = format!("header_up {CALLER_WORD} ");
+    let good = |w: &str| {
+        let hex = !w.is_empty() && w.bytes().all(|b| b.is_ascii_hexdigit());
+        hex.then(|| w.to_owned())
+    };
+    let had = std::fs::read_to_string(&path).unwrap_or_default();
+    let ours = had.strip_prefix(&head).and_then(|w| good(w.trim_end()));
+    let on = provision::Service::Workshop;
+    let in_workshop = format!("{SECRETS}/{CALLER_WORD}");
+    let stands = has_container(r).map_err(|e| e.to_string())?;
+    let theirs = if stands {
+        crate::machine::read(r, on, &in_workshop)
+    } else {
+        Ok(None)
+    };
+    let theirs = match theirs {
+        Ok(theirs) => theirs.and_then(|w| good(&w)),
+        Err(_) if !gives && ours.is_some() => ours.clone(),
+        Err(e) => {
+            return Err(format!(
+                "the workshop's container does not say which word it knows Caddy by, so Caddy \
+                 stays as it is: {e}. Start it with sudo incus start {CONTAINER} and run this \
+                 again. A container that does not come up: sudo industry workshop create says \
+                 where it is stuck"
+            ));
+        }
+    };
+    let lacks = theirs.is_none();
+    let sent = std::fs::read_to_string(etc.join("Caddyfile"))
+        .is_ok_and(|text| text.contains(&format!("import {WORD_FILE}")));
+    if lacks && stands && sent {
+        if gives {
+            let unit = "industry-workshop.service";
+            let script = format!(
+                "rm -f -- {in_workshop} && if {}; then {}; fi",
+                argv_owners::systemd_argv("is-active", &["--quiet"], unit).join(" "),
+                argv_owners::systemd_argv("restart", &[], unit).join(" ")
+            );
+            let what = "the workshop: ask for no word until it has the new one";
+            let step = crate::machine::in_root(what, on, &["sh", "-c", &script])?;
+            run_steps(r, &[step], say)?;
+        } else if ours.is_none() {
+            return Err(format!(
+                "{at}: not there, or not as industry wrote it, and the workshop does not hold \
+                 the word either, so Caddy stays as it is: sudo industry workshop create gives \
+                 both a new one"
+            ));
+        }
+    }
+    let word = match theirs.or(ours) {
+        Some(word) => word,
+        None => settings::secrets::random_id()?,
+    };
+    let text = format!("{head}{word}\n");
+    if had != text {
+        forget_start(l)?;
+        let what = "Caddy: the word the workshop knows it by";
+        let put = host_put(what, &at, "root:caddy", "0640").input(text);
+        run_steps(r, &[put], say)?;
+    }
+    Ok(CallerWord { word, lacks })
 }
 
 /// The Caddyfile of `sites` and the annexes the settings register, each with
@@ -304,6 +429,7 @@ pub fn caddyfile_with(
         .collect();
     let marked = !annexes.is_empty();
     let to = |machine: &str, port, pad| proxy(machine, port, ip, pad, marked);
+    let to_shop = |port, pad| to_workshop(port, ip, pad, marked);
     let shut =
         |programs: &[(Ipv4Addr, String)], pad| refuse_bridge(ip, prefix, programs, pad, marked);
     let guard = |pad: usize| {
@@ -313,10 +439,13 @@ pub fn caddyfile_with(
             .map(|d| format!("{p}import {}\n", d.guard()))
             .collect::<String>()
     };
+    // The factories' pages are for people, once a workshop is on the bridge.
+    let door = |pad: usize| chat.map_or_else(String::new, |_| shut(&[], pad));
     let site = |pattern: &str, port: u16| {
         format!(
-            "http://{pattern}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
+            "http://{pattern}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
             guard(4),
+            door(4),
             to("{labels.1}", port, 4)
         )
     };
@@ -350,7 +479,7 @@ pub fn caddyfile_with(
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
             shut(&programs, 4),
-            to(CONTAINER, c.port, 4)
+            to_shop(c.port, 4)
         ));
     }
     for d in &doors {
@@ -378,14 +507,23 @@ pub fn caddyfile_with(
                 format!(
                     "    handle /host/* {{\n{}{}    }}\n",
                     shut(&[], 8),
-                    to(CONTAINER, c.port, 8)
+                    to_shop(c.port, 8)
                 )
             });
+        // The one page a program on the bridge reads. The path is matched as
+        // Caddy cleans it, so it is sent on as it is written here.
+        let health = format!(
+            "    @health {{\n        method GET\n        path_regexp ^/health$\n    }}\n    \
+             handle @health {{\n{}        rewrite * /health?\n{}    }}\n",
+            guard(8),
+            to(f, 8080, 8)
+        );
         out.push_str(&format!(
             "\nhttp://{f}.{domain} {{\n    import {COMPRESS}\n    handle /mcp {{\n        request_body {{\n            \
-             max_size 64KB\n        }}\n{mcp_guard}{}    }}\n{host}    handle {{\n{}{}    }}\n}}\n",
+             max_size 64KB\n        }}\n{mcp_guard}{}    }}\n{health}{host}    handle {{\n{}{}{}    }}\n}}\n",
             to(f, MCP_PORT, 8),
             guard(8),
+            door(8),
             to(f, 8080, 8)
         ));
     }
@@ -397,7 +535,7 @@ pub fn caddyfile_with(
             out.push_str(&format!(
                 "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 shut(&[], 4),
-                to(CONTAINER, c.port, 4)
+                to_shop(c.port, 4)
             ));
         }
     }
@@ -410,7 +548,7 @@ pub fn caddyfile_with(
             out.push_str(&format!(
                 "\nhttp://{a}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 shut(&[], 4),
-                to(CONTAINER, c.port, 4)
+                to_shop(c.port, 4)
             ));
         }
     }
@@ -569,6 +707,19 @@ pub fn write<R: Runner>(
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
+    write_for(r, l, domain, loaded, false, say).map(|(changed, _)| changed)
+}
+
+/// [`write`], and with a workshop the word it is to know Caddy by. A run that
+/// `gives` it the word does so after this, as Caddy sends it from here on.
+pub(crate) fn write_for<R: Runner>(
+    r: &R,
+    l: &Layout,
+    domain: &str,
+    loaded: &Loaded,
+    gives: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(bool, Option<CallerWord>), Stop> {
     let s = &loaded.settings;
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
     let sites = Sites::of(s, bridge.0);
@@ -592,9 +743,18 @@ pub fn write<R: Runner>(
         ));
     }
     let text = caddyfile_with(domain, bridge.0, bridge.1, &sites, &annexes);
-    let changed = put_names(r, l, &text, say).map_err(Stop::Failed)?;
+    let changed = put_names(r, l, &text, sites.chat.is_some(), gives, say).map_err(Stop::Failed)?;
     stopped.forget().map_err(Stop::Failed)?;
     Ok(changed)
+}
+
+/// Takes away the record of what Caddy last started with.
+fn forget_start(l: &Layout) -> Result<(), String> {
+    let at = l.caddy_started();
+    match std::fs::remove_file(&at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", at.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Caddy installed, configured for `sites` and running. True when anything
@@ -608,17 +768,23 @@ pub fn apply<R: Runner>(
     sites: &Sites,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, String> {
-    put_names(r, l, &caddyfile_of(domain, ip, prefix, sites), say)
+    let text = caddyfile_of(domain, ip, prefix, sites);
+    put_names(r, l, &text, sites.chat.is_some(), false, say).map(|(changed, _)| changed)
 }
 
-/// Caddy installed, running, and configured by the Caddyfile `text`. True
-/// when anything changed.
+/// Caddy installed, running, and configured by the Caddyfile `text`, and with
+/// a workshop, `chat`, the word it is to know Caddy by ([`write_for`]). True
+/// when anything changed. Caddy starts again where it is not known to run with
+/// these files and this word: an earlier run may have ended before the start,
+/// or in it.
 fn put_names<R: Runner>(
     r: &R,
     l: &Layout,
     text: &str,
+    chat: bool,
+    gives: bool,
     say: &mut impl FnMut(&str),
-) -> Result<bool, String> {
+) -> Result<(bool, Option<CallerWord>), String> {
     let install = Step::new(
         "install Caddy",
         "apt-get",
@@ -629,37 +795,58 @@ fn put_names<R: Runner>(
         .ask("sh", &["-c".to_owned(), "command -v caddy".to_owned()])
         .is_ok_and(|o| o.ok());
     run_steps(r, &[install], say)?;
-    // There from before the write until Caddy runs with it, so a run that ends
-    // in between leaves the reload and the restart to the next one.
-    let owed = l.names_lock().with_extension("restart");
-    let late = owed.exists();
-    put(&owed, "")?;
-    let file = put(&l.root.join("etc/caddy/Caddyfile"), text)?;
-    let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
-    let mut steps = Vec::new();
-    if unit || late {
-        steps.push(systemctl_step(
-            "systemd: read Caddy's drop-in",
-            &argv_owners::systemd_argv_no_unit("daemon-reload", &[]),
-        ));
+    let word = match chat {
+        true => Some(caller_word(r, l, gives, say)?),
+        false => None,
+    };
+    let caddyfile = l.root.join("etc/caddy/Caddyfile");
+    let dropin = l.units().join("caddy.service.d/industry.conf");
+    // The record goes before either file or the word's changes and comes back
+    // as soon as Caddy has started with them. It is a digest, as the word is a
+    // secret. A host that comes from an older version has none.
+    let started = l.caddy_started();
+    let sent = word.as_ref().map_or("", |w| &w.word);
+    let with = format!("{:x}\n", Sha256::digest(format!("{text}{DROPIN}{sent}")));
+    let is = |path: &Path, text: &str| std::fs::read_to_string(path).is_ok_and(|t| t == text);
+    let new = !is(&caddyfile, text) || !is(&dropin, DROPIN);
+    let start = new || !is(&started, &with);
+    if start {
+        forget_start(l)?;
+        if !new {
+            say(
+                "Caddy's files are in order, but there is no record that Caddy started with them: \
+                 starting Caddy again",
+            );
+        }
     }
-    if file || unit || late {
-        steps.push(systemctl_step(
-            "Caddy: the factories' names",
-            &argv_owners::systemd_argv("restart", &[], "caddy"),
-        ));
+    put(&caddyfile, text)?;
+    put(&dropin, DROPIN)?;
+    let why = |e, next| {
+        format!("{e}. sudo journalctl -u caddy says why. Run this again after that: it {next}")
+    };
+    if start {
+        let steps = [
+            systemctl_step(
+                "systemd: read Caddy's drop-in",
+                &argv_owners::systemd_argv_no_unit("daemon-reload", &[]),
+            ),
+            systemctl_step(
+                "Caddy: the factories' names",
+                &argv_owners::systemd_argv("restart", &[], "caddy"),
+            ),
+        ];
+        run_steps(r, &steps, say).map_err(|e| why(e, "starts Caddy"))?;
+        put(&started, &with)?;
     }
     let enabled = argv_owners::systemd_argv("is-enabled", &["--quiet"], "caddy");
-    steps.push(
-        systemctl_step(
-            "start Caddy",
-            &argv_owners::systemd_argv("enable", &["--now"], "caddy"),
-        )
-        .unless_cmd(enabled[0], &enabled[1..]),
-    );
-    run_steps(r, &steps, say)?;
-    std::fs::remove_file(&owed).map_err(|e| format!("{}: {e}", owed.display()))?;
-    Ok(installed || file || unit || late)
+    let enable = systemctl_step(
+        "start Caddy",
+        &argv_owners::systemd_argv("enable", &["--now"], "caddy"),
+    )
+    .unless_cmd(enabled[0], &enabled[1..]);
+    // Caddy may run by now: what is left is its start with the host.
+    run_steps(r, &[enable], say).map_err(|e| why(e, "sets Caddy to start with the host"))?;
+    Ok((installed || start, word))
 }
 
 /// A host step that runs the systemctl words its owner wrote: the first

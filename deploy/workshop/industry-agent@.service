@@ -1,21 +1,26 @@
 # One agent session of the workshop, as its own user: pi, started by
-# industry-workshop agent on the connection the workshop opened on the
-# agent's socket. The agent's user is in no group of the workshop's: it
-# opens no socket of the workshop's projects and reads no file of the
-# workshop's but pi's skills and extensions and the factories' settings,
-# each shown to it read only, and it reaches the projects by their agent's
-# socket alone. Its fences are said again in the drop-in beside it, which
-# sorts after the one a container's image writes for every service. Written
-# by industry workshop create: an edit here is lost.
+# industry-workshop agent on the connection the workshop opened on the agent's
+# socket. The agent's user is in no group of the workshop's: it opens no
+# socket of the workshop's projects and reads no file of the workshop's but
+# pi's skills and extensions and the factories' settings, each shown to it
+# read only, and it reaches the projects by their agent's socket alone. Over
+# the network it reaches the model's relay, the queue and the factories'
+# records, as the fence of industry-fence.service lets it: the program asks
+# the fence before it starts pi, and says so in the chat where it is not
+# there. The fences of this unit are said again in the drop-in beside it,
+# which sorts after the one a container's image writes for every service.
+# Written by industry workshop create: an edit here is lost.
 [Unit]
 Description=industry-workshop: one agent session, as its own user
 CollectMode=inactive-or-failed
+After=industry-fence.service
+Wants=industry-fence.service
 
 [Service]
 Type=simple
 User=@AGENT_USER@
 Group=@AGENT_USER@
-ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi --home @AGENT_HOME@ --scratch @AGENT_SCRATCH@ --keys @AGENT_KEYS@ --shared @SHARED@ --memory @AGENT_MEMORY@
+ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi --home @AGENT_HOME@ --scratch @AGENT_SCRATCH@ --keys @AGENT_KEYS@ --shared @SHARED@ --memory @AGENT_MEMORY@ --refused @BRIDGE@
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
@@ -32,13 +37,17 @@ ReadWritePaths=@AGENT_ROOT@
 # extensions alone, read only, and the pi-rukas checkout they point into.
 ProtectHome=tmpfs
 BindReadOnlyPaths=@SHARED@/skills -@SHARED@/extensions -@PI_RUKAS@
-# The factories' settings, from the settings folder in the workshop's
-# clone, which stays hidden: the millwright skill's scripts read them where
-# the agent's own settings file says.
-BindReadOnlyPaths=@SETTINGS@/factories:@AGENT_SETTINGS@
+# The settings of the workshop's own factories, from its clone, which stays
+# hidden: the millwright skill's scripts read them where the agent's own
+# settings file says. The drop-in settings.conf names each, and this folder
+# holds nothing else.
+TemporaryFileSystem=@AGENT_SETTINGS@:ro
 # The rows file in /etc/industry stays readable: the chat's verbs find the
 # agent's socket of each project by it. The rows' keys there are root's.
 InaccessiblePaths=-@STATE@ -@KEYS@ -@RELAY_HOME@
+# The resolver answers on sockets too, which no packet filter sees.
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 PrivateTmp=yes
 PrivateDevices=yes

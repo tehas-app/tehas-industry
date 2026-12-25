@@ -13,17 +13,20 @@
 //! [`UNTRIAGED`], [`SECURITY`], [`BUG`] and [`URGENT`], with [`om`],
 //! [`component`], [`severity`] and [`mark`].
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
-use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State};
+use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State, WorkItem};
 
 pub use industry::{
-    BUG, FROM_MILLWRIGHT, OM as INDUSTRY_OM, SECURITY, UNTRIAGED, URGENT, component, mark, om,
-    severity,
+    BUG, FROM_MILLWRIGHT, OM as INDUSTRY_OM, SECURITY, SEVERITIES, UNTRIAGED, URGENT, component,
+    mark, om, ours, severity,
 };
 pub use label::{
     AWAITING_MERGE, BLOCKED, CLASSIC, CYCLE, EPIC, ESCALATED, FINISH, FLOWS, IMPROVEMENT, LEAN,
     NEEDS_PERSON, PAUSE, PHASE, PLAN, PLANNING, PRODUCTION, QUESTION, READY, REFINE, REFINED,
-    REFRESHING, REPLACED, RUNNING, SHIPPED, filled, filled_len, label_of, mark_of, phase, starts,
+    REFRESHING, REPLACED, RUNNING, SHIPPED, filled, filled_len, is_named, label_of, mark_of, phase,
+    starts,
 };
 
 /// tehas's labels as GitHub spells them, each named once: the words
@@ -123,6 +126,11 @@ mod label {
         (FINISH, Mark::Act(Act::Finish)),
         (IMPROVEMENT, Mark::State(State::Proposal)),
     ];
+
+    /// Whether `label` is one of the names above, spelled as it is.
+    pub fn is_named(label: &str) -> bool {
+        NAMED.iter().any(|(_, name)| *name == label)
+    }
 
     /// The mark a label is: a const's, whatever the ASCII case of its name,
     /// as the table matches one; a project's own mark by its name for any
@@ -339,6 +347,19 @@ mod industry {
     /// The component a finding is about, `component:<component>`.
     pub fn component(component: &str) -> String {
         format!("component:{component}")
+    }
+
+    /// How bad a finding can be.
+    pub const SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
+
+    /// Whether `label` is a name tehas or industry marks with, spelled as it
+    /// is, `components` being the ones the settings name. No other name is,
+    /// whatever it begins with.
+    pub fn ours(label: &str, components: &[String]) -> bool {
+        super::is_named(label)
+            || [OM, FROM_MILLWRIGHT, UNTRIAGED, SECURITY, BUG, URGENT].contains(&label)
+            || SEVERITIES.iter().any(|s| severity(s) == label)
+            || components.iter().any(|c| component(c) == label)
     }
 
     /// How bad a finding is, `severity:<severity>`.
@@ -1020,6 +1041,76 @@ fn hold_in(markers: &[Marker]) -> Option<&Marker> {
 /// Whether a comment's markers make it a hold comment.
 pub fn is_hold(markers: &[Marker]) -> bool {
     hold_in(markers).is_some()
+}
+
+/// The name a hold's marker is read with when its author's hold does not
+/// count. It is written nowhere.
+const UNCOUNTED: &str = "industry:hold-uncounted";
+
+/// `markers` as they read when the hold among them does not count.
+pub fn uncounted(markers: &[Marker]) -> Vec<Marker> {
+    let mut out = markers.to_vec();
+    for m in &mut out {
+        if hold_in(std::slice::from_ref(m)).is_some()
+            && let Ok(name) = MarkName::new(UNCOUNTED)
+        {
+            *m = Marker::Project {
+                name,
+                key: None,
+                fields: Vec::new(),
+            };
+        }
+    }
+    out
+}
+
+/// The login of `a` in lower case, when it may be a person's: a program's
+/// right cannot be asked for by its login, so what it writes always counts.
+pub fn person(a: Option<&Account>) -> Option<String> {
+    let a = a.filter(|a| !matches!(a.kind, AccountKind::Ours | AccountKind::Bot))?;
+    Some(a.login.as_str().to_ascii_lowercase())
+}
+
+/// The people whose comments hold `item`, in lower case.
+pub fn holders(item: &WorkItem) -> BTreeSet<String> {
+    let notes = item.ticket_comments().items.iter();
+    notes
+        .filter(|c| is_hold(&c.markers))
+        .filter_map(|c| person(c.author.as_ref()))
+        .collect()
+}
+
+/// Takes the hold off each comment of `item` that one of `strangers` (in
+/// lower case) wrote, so every reader of the ticket reads the same. The
+/// comment stays.
+pub fn settle(item: &mut WorkItem, strangers: &BTreeSet<String>) {
+    let plans = item.blueprints.iter_mut().map(|b| &mut b.comments);
+    let all = plans.chain([&mut item.notes]).flat_map(|t| &mut t.items);
+    for c in all {
+        if person(c.author.as_ref()).is_some_and(|l| strangers.contains(&l)) {
+            c.markers = uncounted(&c.markers);
+        }
+    }
+}
+
+/// Whether `tehas:ready` ends a hold when `by` put it on: a person's word
+/// does, and a program's does not, nor one of nobody the site names. The
+/// site lets only a person who may set labels put it on.
+pub fn releases(by: Option<&Account>) -> bool {
+    by.is_some_and(|a| a.kind == AccountKind::Person)
+}
+
+/// Whether a comment's markers say its hold does not count ([`uncounted`]).
+pub fn is_uncounted(markers: &[Marker]) -> bool {
+    markers
+        .iter()
+        .any(|m| matches!(m, Marker::Project { name, .. } if name.as_str() == UNCOUNTED))
+}
+
+/// Whether a comment of `item` holds nothing by [`settle`].
+pub fn has_uncounted(item: &WorkItem) -> bool {
+    let mut notes = item.ticket_comments().items.iter();
+    notes.any(|c| is_uncounted(&c.markers))
 }
 
 /// One comment as a hold reads it: when it was posted, its author, its

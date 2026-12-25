@@ -9,7 +9,6 @@
 //! unless it was still waiting for its turn on its ticket, which is a 503.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -20,10 +19,7 @@ use tokio::time::Instant;
 
 use super::who::VIEWER;
 use super::{Inside, refuse, said, signed_out};
-use crate::web::{Call, LOOK_FIRST, Pressed, is_viewer};
-
-/// How long the body may take. The program has it whole when it calls.
-const BODY_WAIT: Duration = Duration::from_secs(10);
+use crate::web::{Call, LOOK_FIRST, PRESS_TIME, Pressed, is_viewer};
 
 type S = State<Arc<Inside>>;
 
@@ -59,11 +55,12 @@ async fn pressed(s: Arc<Inside>, f: String, what: Pressed, req: Request) -> Resp
     said(press(s, f, what, req).await)
 }
 
-/// The person is asked for before the body is read, and again once it is
-/// here: a sign-in that ended meanwhile presses nothing. From there the press
-/// runs to its end, whatever becomes of the call and however long it takes, so
-/// what it wrote is kept with it. Only one that waits for its turn behind
-/// another on its ticket goes with its call ([`Call`]).
+/// The person is asked for before the body is read, with whether they may
+/// read the repository, and again once it is here: a sign-in that ended
+/// meanwhile presses nothing. From there the press runs to its end, whatever
+/// becomes of the call and however long it takes, so what it wrote is kept
+/// with it. Only one that waits for its turn behind another on its ticket
+/// goes with its call ([`Call`]).
 async fn press(
     s: Arc<Inside>,
     f: String,
@@ -73,6 +70,7 @@ async fn press(
     let until = Instant::now() + s.app.press_limit();
     let (parts, body) = req.into_parts();
     let person = s.person(&parts.headers)?;
+    s.app.may_begin(&f, &what, &person).await.map_err(ended)?;
     s.app.may_press(&f, &what, &person)?;
     let viewer = match what.has_window() {
         true => window(&parts.headers)?,
@@ -100,12 +98,16 @@ async fn press(
         }
         Err(_) => refuse(StatusCode::GATEWAY_TIMEOUT, LOOK_FIRST),
     };
-    // The code host refused the token, and the program's sessions end by this
-    // word alone.
-    if done.status() == StatusCode::UNAUTHORIZED {
-        return Err(Box::new(signed_out()));
+    Ok(*ended(Box::new(done)))
+}
+
+/// `r` as it is, or, where the code host refused the token, the word that
+/// ends the program's sessions.
+fn ended(r: Box<Response>) -> Box<Response> {
+    match r.status() {
+        StatusCode::UNAUTHORIZED => Box::new(signed_out()),
+        _ => r,
     }
-    Ok(done)
 }
 
 /// Who called. Dropped with the call, which ends it for its press too.
@@ -130,7 +132,7 @@ fn window(headers: &HeaderMap) -> Result<String, Box<Response>> {
 }
 
 async fn whole(body: axum::body::Body, max: usize, until: Instant) -> Result<Bytes, Box<Response>> {
-    let until = until.min(Instant::now() + BODY_WAIT);
+    let until = until.min(Instant::now() + PRESS_TIME);
     let no = |status, title| Err(Box::new(refuse(status, title)));
     match tokio::time::timeout_at(until, Limited::new(body, max).collect()).await {
         Ok(Ok(body)) => Ok(body.to_bytes()),

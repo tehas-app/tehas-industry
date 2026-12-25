@@ -3,7 +3,7 @@
 //! holds the factories the person may read and no other, made here before
 //! anything is drawn.
 //!
-//! A public repository is read by the word the read gate keeps, any other
+//! A public repository is read by the word [`public_word`] keeps, any other
 //! by the person's right as [`App::reads`] says it, and a factory without a
 //! chat by its labellers. A right that is not known yet is asked in a task
 //! of its own, which goes on when the page has waited [`WAIT`] for it. What
@@ -59,7 +59,7 @@ struct Unsure {
 #[derive(Default)]
 pub(super) struct Kept {
     /// Held while a question is under way: one at a time for each sign-in
-    /// and factory.
+    /// and factory. Those with nobody in line go with the next question.
     turns: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<()>>>>,
     unsure: Mutex<HashMap<Key, Unsure>>,
 }
@@ -269,7 +269,7 @@ impl App {
                 {
                     only.insert(f);
                 }
-            } else if self.known_public(&f) {
+            } else if self.open_to_anyone(&f) {
                 only.insert(f);
             } else if let Some(p) = &person {
                 let (app, p, of) = (Arc::clone(self), p.clone(), f.clone());

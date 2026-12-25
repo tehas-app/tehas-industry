@@ -1237,6 +1237,11 @@ fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
     assert!(running.get("phase").is_none(), "{running}");
 }
 
+const JULES: workshop_sync::Whose<'_> = workshop_sync::Whose {
+    login: "jules",
+    account: "1",
+};
+
 /// Every chat item carries `text`, a complete plain-text rendering of it
 /// (docs/contract.md, "Chat items"), whatever its kind: a reader that does
 /// not know a kind or a field shows `text`.
@@ -1251,12 +1256,13 @@ fn every_chat_item_carries_its_text() {
         text: text.into(),
         logged: None,
         shaped: false,
+        account: None,
     };
     let presses = [
         row(2, "jules", ChatKind::Press, "jules assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&presses, &[], "jules");
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], JULES);
     let kinds: Vec<&str> = items.iter().filter_map(|i| i["kind"].as_str()).collect();
     assert_eq!(kinds, ["press", "line"], "{items:?}");
     for item in &items {
@@ -1280,12 +1286,13 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         text: text.into(),
         logged: None,
         shaped: false,
+        account: None,
     };
     let presses = [
         row(2, "JuleS", ChatKind::Press, "JuleS assigned this"),
         row(6, "mallory", ChatKind::Press, "mallory held this"),
     ];
-    let items = workshop_sync::ticket_chat::thread(&presses, &[], "jules");
+    let items = workshop_sync::ticket_chat::thread(&presses, &[], JULES);
     let shown: Vec<[&str; 2]> = items
         .iter()
         .map(|i| ["kind", "text"].map(|k| i[k].as_str().unwrap()))

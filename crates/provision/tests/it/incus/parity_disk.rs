@@ -96,7 +96,8 @@ fn the_read() -> Vec<Asked> {
         ("ask", STATE),
         ("ask", &tehas("api --json")),
         ("ask_within 120s", &cycles()),
-        ("ask", &tehas("history --json")),
+        // Read up to a size of its own.
+        ("ask_within 25s", &tehas("history --json")),
     ])
 }
 
@@ -184,6 +185,73 @@ fn the_root_disk_reads_and_fails_as_at_a5044f55() {
         assert_eq!(f.unread, [said]);
         assert_eq!(r.take(), the_read());
     }
+}
+
+/// Only Incus's own line for the instance's absence, in both its forms, is
+/// a machine that is not there: nothing more is asked of it and nothing is
+/// a failed read (#3393). Any other answer stays one.
+#[test]
+fn only_the_machine_s_own_absence_is_no_failure() {
+    const NAMED: &str =
+        "Error: Failed to fetch instance \"a\" in project \"default\": Instance not found";
+    for absent in ["Error: Instance not found", NAMED] {
+        let r = host(50).with(STATE, 1, "", absent);
+        let f = read(&r);
+        assert!(f.unread.is_empty(), "{absent}: {:?}", f.unread);
+        // The project the client selected is asked for the line.
+        let mut asked = the_read()[..3].to_vec();
+        asked.extend(by(&[("ask", "incus project list")]));
+        assert_eq!(r.take(), asked, "{absent}");
+        assert!(f.lines.iter().any(|l| l.starts_with("a: no machine yet")));
+    }
+    for other in [
+        "Error: Project not found",
+        "Error: --project cannot be used with the query command",
+        "Error: Failed to fetch instance \"a\" in project \"p\": Project not found",
+        "Error: The remote \"r\" doesn't exist",
+        "Error: Instance is not running",
+        "Error: Instance not found, said something else",
+        "Error: Failed to connect to local daemon: Instance not found",
+        "Error: Get \"http://unix.socket/1.0\": dial unix: permission denied",
+        "",
+    ] {
+        let r = host(50).with(STATE, 1, "", other);
+        let f = read(&r);
+        assert_eq!(f.unread.len(), 1, "{other}: {:?}", f.unread);
+        assert!(f.unread[0].starts_with("a: its machine's state: exit 1"));
+        assert!(!f.lines.iter().any(|l| l.contains("no machine yet")));
+    }
+    let r = host(50).failing(STATE, io::ErrorKind::TimedOut, "incus: no answer in 25s");
+    assert_eq!(read(&r).unread.len(), 1);
+}
+
+/// With a project in the settings the state is asked with it in the address,
+/// since Incus refuses its flag on `query` (#3394), and each answer reads as
+/// without one: only the machine's own absence is no failure.
+#[test]
+fn the_state_is_asked_in_the_project_of_the_settings() {
+    let mut s = settings();
+    let settings::Backend::Incus { project, .. } = &mut s.backend;
+    *project = Some("lab".to_owned());
+    let state = |status, stdout: &str, stderr: &str| {
+        let r = host(50)
+            .with(&format!("{STATE}?project=lab"), status, stdout, stderr)
+            .in_project("lab");
+        let f = disk::read(&r, &s, T, None);
+        let states = r.take().into_iter().map(|(_, line, _)| line);
+        let states: Vec<String> = states.filter(|l| l.contains(" query ")).collect();
+        assert_eq!(states, [format!("{STATE}?project=lab")]);
+        f
+    };
+    let f = state(0, r#"{"disk":{"root":{"usage":7}}}"#, "");
+    assert_eq!(f.factories[0].held, Some(7));
+    let f = state(1, "", "Error: Instance not found");
+    assert!(f.unread.is_empty(), "{:?}", f.unread);
+    assert!(f.lines.iter().any(|l| l.contains("Incus project lab, or")));
+    let f = state(1, "", "Error: Project not found");
+    let said = "a: its machine's state: exit 1: Error: Project not found";
+    assert_eq!(f.unread[0], said, "{:?}", f.unread);
+    assert!(f.absent.is_empty());
 }
 
 /// The factory's commands fail as at a5044f55, but for an error that kept

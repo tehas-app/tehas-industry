@@ -122,6 +122,7 @@ async fn told() -> Rig {
         release: None,
         mode: settings::Milestones::Industry,
         control: None,
+        allowed: Default::default(),
     };
     app.keep_milestones([OPEN, SHUT, ALONE].map(setup).into(), BTreeMap::new());
     for f in [OPEN, SHUT, ALONE] {

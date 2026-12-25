@@ -58,6 +58,24 @@ fn the_line_starts_with_the_utc_time() {
     );
 }
 
+/// A machine's words are in the text: they make no line of their own, carry
+/// no control character, and are cut where one argument could be too long.
+#[test]
+fn the_line_is_one_plain_line_of_a_bounded_length() {
+    let at = Utc.with_ymd_and_hms(2026, 11, 1, 9, 30, 5).unwrap();
+    let said = line(
+        at,
+        "factory upgrade a: stopped: x\nfactory drain b: \u{1b}[2Jdone",
+    );
+    assert_eq!(
+        said,
+        "2026-11-01T09:30:05Z factory upgrade a: stopped: x factory drain b:  [2Jdone"
+    );
+    let long = line(at, &format!("a{}", "\u{e9}".repeat(200_000)));
+    assert!(long.len() < 5000, "{}", long.len());
+    assert!(long.ends_with("\u{e9} ... (cut)"), "{long}");
+}
+
 #[test]
 fn the_line_is_one_argument_after_the_options() {
     assert_eq!(

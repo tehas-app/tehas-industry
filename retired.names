@@ -2031,3 +2031,7 @@ quick-xml	#3129
 \bretag\b	#3232
 \bRetag\b	#3232
 \bgroup_mode_ok\b	#3232
+
+# The end of every session of a login: a sign-in ends by one rule,
+# Auth::end_sign_in, and a refusal goes by the number of the account.
+\bend_login\b	#2926

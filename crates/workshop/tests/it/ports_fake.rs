@@ -76,6 +76,10 @@ impl Counted {
             }
             site.code_host(by, c)
         }));
+        // The view with a deadline is told the same.
+        hooks.until = Some(Arc::new(|pass, until| {
+            Arc::new(pass.rebase(pass.inner().until(until)))
+        }));
         Counted {
             world: world.clone(),
             pass: Arc::new(crate::ports_forward::PassSite::with(
@@ -610,9 +614,11 @@ pub struct PersonSite {
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
+    asked: Arc<Mutex<Option<After>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     /// Whether the facts wait, and how often they were asked.
     held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
+    standings: Arc<std::sync::atomic::AtomicU32>,
 }
 
 /// What runs once after the next read of a ticket: a test's way to change
@@ -625,13 +631,22 @@ impl PersonSite {
         let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
+        let asked: Arc<Mutex<Option<After>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
+        let standings: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
         let held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)> = Arc::default();
         {
             let facts = Arc::clone(&facts);
             let held = Arc::clone(&held);
+            let asked = Arc::clone(&asked);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if matches!(by, Actor::Person(_)) {
+                    let once = asked.lock().unwrap().take();
+                    if let Some(f) = once {
+                        f();
+                    }
+                }
                 let mut now = held.0.lock().unwrap();
                 now.1 += 1;
                 drop(held.1.wait_while(now, |(waits, _)| *waits).unwrap());
@@ -645,12 +660,14 @@ impl PersonSite {
             let standing = Arc::clone(&standing);
             let fails = Arc::clone(&standing_fails);
             let logins = Arc::clone(&logins);
+            let standings = Arc::clone(&standings);
             hooks.identity = Some(Arc::new(move |site: &dyn Site, by, c| {
                 Ok(Box::new(PersonIdentity {
                     inner: site.identity(by, c)?,
                     standing: *standing.lock().unwrap(),
                     fails: fails.lock().unwrap().clone(),
                     logins: Arc::clone(&logins),
+                    standings: Arc::clone(&standings),
                 }))
             }));
         }
@@ -689,8 +706,10 @@ impl PersonSite {
             standing_fails,
             facts,
             after,
+            asked,
             logins,
             held,
+            standings,
         }
     }
 
@@ -709,6 +728,12 @@ impl PersonSite {
     /// Runs `f` once, right after the next read of a ticket.
     pub fn after_read(&self, f: impl FnOnce() + Send + 'static) {
         *self.after.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Runs `f` once, when a person next asks for the repository, before the
+    /// answer.
+    pub fn when_asked(&self, f: impl FnOnce() + Send + 'static) {
+        *self.asked.lock().unwrap() = Some(Box::new(f));
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.
@@ -738,6 +763,11 @@ impl PersonSite {
         self.logins.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// How many standings were asked for.
+    pub fn standings_asked(&self) -> u32 {
+        self.standings.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn site(&self) -> Arc<dyn Site> {
         self.pass.clone()
     }
@@ -759,6 +789,7 @@ struct PersonIdentity {
     standing: Option<tehas_ports::Standing>,
     fails: Option<tehas_ports::Outcome>,
     logins: Arc<std::sync::atomic::AtomicU32>,
+    standings: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Reports for PersonIdentity {
@@ -772,6 +803,8 @@ impl Identity for PersonIdentity {
         self.inner.me()
     }
     fn standing(&mut self, who: &tehas_ports::AccountId) -> Got<tehas_ports::Standing> {
+        self.standings
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(o) = &self.fails {
             return Err(o.clone());
         }

@@ -4,6 +4,7 @@
 
 mod fields;
 mod flow;
+mod holders;
 mod milestones;
 mod milestones_site;
 mod news;
@@ -17,3 +18,4 @@ mod support;
 mod tickets;
 mod waits_store;
 mod watch;
+mod whose_text;

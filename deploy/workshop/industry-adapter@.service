@@ -1,17 +1,23 @@
 # The adapter host of one repository, @REPO@, in the workshop's container.
-# Written by industry workshop create: an edit here is lost.
+# It reaches the gateway's listener and nothing else, as the fence of
+# industry-fence.service lets it, and does not start where the fence is not
+# there. The list of addresses below counts on a plain host alone. Written by
+# industry workshop create: an edit here is lost.
 [Unit]
 Description=industry-workshop: the adapter host of @REPO@
 After=network-online.target
 Wants=network-online.target
+After=industry-fence.service
+Wants=industry-fence.service
 
 [Service]
 Type=simple
 User=tehas-ad-@ID@
 Group=tehas-ad-@ID@
+ExecStartPre=/usr/local/bin/industry-workshop fence --refused @LISTENER_ADDRESSES@
 ExecStart=@LIB@/adapter/@TAG@/tehas-adapter
 Restart=on-failure
-RestartSec=2
+RestartSec=10
 RestartPreventExitStatus=78 243
 UMask=0007
 LoadCredential=upstream-cert:/etc/industry/adapter/@ID@/client.pem
@@ -22,6 +28,7 @@ Environment=TEHAS_ADAPTER_UPSTREAM=https://@LISTENER@
 Environment="TEHAS_ADAPTER_UPSTREAM_SPKI=@PINS@"
 ProtectHome=tmpfs
 InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus
 ProtectSystem=strict
 ReadWritePaths=/var/lib/tehas/@ID@/sock
 @EXTRA_PATHS@

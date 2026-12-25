@@ -144,11 +144,11 @@ fn each_annex_reaches_its_own_paths_and_no_other_site() {
             assert!(other.contains(&guard), "{head}: {other}");
             assert!(other.find(&guard) < other.find("reverse_proxy"), "{other}");
         }
-        // The factory's own site: its MCP server and its dashboard. Its
-        // /host/* refuses the whole bridge.
+        // The factory's own site: its MCP server, its health page and its
+        // dashboard. Its /host/* refuses the whole bridge.
         assert_eq!(
             site(&c, "http://acme-web.tehas {").matches(&guard).count(),
-            2
+            3
         );
         let workshop = site(&c, WORKSHOP);
         assert!(workshop.contains(&way_in(name, address)), "{workshop}");
@@ -156,7 +156,11 @@ fn each_annex_reaches_its_own_paths_and_no_other_site() {
     }
     assert!(site(&c, "http://memo.tehas {").contains("import not_the_sample\n"));
     assert!(site(&c, "http://sample.tehas {").contains("import not_the_memo\n"));
-    assert_eq!(c.matches("path_regexp").count(), 2, "one way in each: {c}");
+    assert_eq!(
+        c.matches("path_regexp ^/annex/").count(),
+        2,
+        "one way in each: {c}"
+    );
 }
 
 /// An annex whose container is not found at its address is refused by every
@@ -258,9 +262,9 @@ fn a_refusal_of_the_proxys_is_marked_and_no_other() {
         let mark = format!("header @{who} Proxy-Status \"industry; error=http_request_denied\"");
         assert_eq!(lines[n - 1] == mark, who != "obeya", "{who}: {c}");
     }
-    assert_eq!(refusals, 6, "{c}");
+    assert_eq!(refusals, 9, "{c}");
     let blocks: Vec<&str> = c.split("reverse_proxy ").skip(1).collect();
-    assert_eq!(blocks.len(), 11, "{c}");
+    assert_eq!(blocks.len(), 12, "{c}");
     let named = lines.iter().filter(|l| l.contains("Proxy-Status")).count();
     assert_eq!(named, refusals - 1 + blocks.len(), "nowhere else: {c}");
     for block in blocks {
@@ -651,6 +655,10 @@ fn the_first_annex_in_and_the_last_one_out_change_the_file_once_each() {
     let toml = d.join("repo/industry.toml");
     let with = std::fs::read_to_string(&toml).unwrap();
     let without = with.split("\n[annex.sample]").next().unwrap();
+    // The fake host writes no file: the word that the first run made.
+    let word = l.root.join("etc/caddy/industry-workshop.word");
+    std::fs::create_dir_all(word.parent().unwrap()).unwrap();
+    std::fs::write(&word, "header_up x-industry-caller-word 5ec0\n").unwrap();
     let run = |settings: &str| {
         std::fs::write(&toml, settings).unwrap();
         let f = Fake::default();

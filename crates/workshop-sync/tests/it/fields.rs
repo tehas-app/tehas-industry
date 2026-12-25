@@ -69,6 +69,7 @@ fn view() -> View {
         releases: BTreeMap::new(),
         working: Default::default(),
         refreshing: Default::default(),
+        unread: Default::default(),
     }
 }
 
@@ -288,6 +289,7 @@ impl Pass {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
             me: workshop_sync::open_work::Me::known(),
+            holders: Default::default(),
         };
         let (work, _) = open_work::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();

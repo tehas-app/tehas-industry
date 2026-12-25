@@ -635,6 +635,7 @@ dependencies = [
  "hyper-util",
  "net",
  "port-site",
+ "queue",
  "redact",
  "ring",
  "rustls",
@@ -1744,6 +1745,7 @@ dependencies = [
 name = "settings"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "decision",
  "files",
  "libc",
@@ -2108,6 +2110,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "nix",
  "serde_json",
  "tokio",
 ]

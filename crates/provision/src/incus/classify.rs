@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::argv::PROGRAM;
 use super::factory::Output;
 use crate::machines::{
-    Fault, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
+    Fault, GuestPath, NameSuffix, Op, Presence, Refusal, RootUsage, Said, Sent, Status, Version,
 };
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
@@ -132,6 +132,7 @@ pub(crate) fn io(op: Op, e: &io::Error, bound: Duration, what: Option<&str>) -> 
         io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => {
             Fault::Refused(Refusal::Invalid, said)
         }
+        io::ErrorKind::FileTooLarge if !op.writes() => Fault::Unread { op, why: said },
         _ => Fault::Lost { op, sent, said },
     }
 }
@@ -267,6 +268,29 @@ pub(crate) fn guest_failed(out: &Output, what: Option<&str>) -> Fault {
 /// file interface says it, whole. Any other failure is not "not there".
 pub(crate) fn file_absent(out: &Output) -> bool {
     out.status == Some(1) && out.stderr.trim() == "Error: file does not exist"
+}
+
+/// [`file_absent`] for the delete of the one file `at`, whose line names the
+/// path too in newer clients. Whole, so a parent that cannot be read or any
+/// other failure is not "not there".
+pub(crate) fn one_file_absent(out: &Output, at: &GuestPath) -> bool {
+    let named = |path: &str| format!("Error: remove {path}: file does not exist");
+    let at = at.as_str();
+    file_absent(out)
+        || (out.status == Some(1)
+            && [named(at), named(at.trim_start_matches('/'))]
+                .contains(&out.stderr.trim().to_owned()))
+}
+
+/// The delete of one file that failed, about `what`. The client says
+/// `permission denied` of the file as of its daemon: only a line that names
+/// the daemon or its socket is a daemon that does not answer.
+pub(crate) fn one_file_failed(out: &Output, what: Option<&str>) -> Fault {
+    let e = out.stderr.as_str();
+    if e.contains("permission denied") && !daemon_down(e) && !e.contains("unix.socket") {
+        return Fault::Refused(Refusal::Invalid, Said::about(what, &out.failure()));
+    }
+    failed(out, what)
 }
 
 /// `cat`'s own word for a file that is not there. `incus exec` failing for

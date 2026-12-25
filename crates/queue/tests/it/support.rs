@@ -39,6 +39,7 @@ pub fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> V
         releases: BTreeMap::new(),
         working: Default::default(),
         refreshing: Default::default(),
+        unread: Default::default(),
     }
 }
 

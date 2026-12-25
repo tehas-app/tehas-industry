@@ -65,7 +65,7 @@ fn factory() -> Factory {
         bot: APP.into(),
         me: APP.into(),
         // dave can write to the repository but is not on the list.
-        allowed: vec!["alice".into(), "carol".into()],
+        allowed: vec!["alice".into(), "carol".into(), "scribe[bot]".into()],
         bot_id: None,
     }
 }
@@ -235,6 +235,41 @@ async fn a_retry_is_commented_with_the_marker_then_started_from_the_host() {
         report.line("acme-web"),
         "acme-web: waiting=1 read=1 given=1 invalid=0 demoted=0 over=0 retry=1 person=0 ask=0 issues=#7"
     );
+}
+
+/// A hold is of the people a factory takes work from, or of one who may
+/// set labels; anybody else's leaves the issue to the run. One whose author
+/// cannot be asked about counts.
+#[tokio::test(flavor = "current_thread")]
+async fn a_hold_is_of_the_people_a_factory_takes_work_from() {
+    for (who, fails, held) in [
+        ("alice", false, true),
+        ("dave", false, true),
+        ("tom", false, true),
+        ("mona_octo", false, true),
+        ("scribe", false, true),
+        ("erin", false, false),
+        ("erin", true, true),
+    ] {
+        let w = world()
+            .with_account("erin", AccountKind::Person, Standing::Read)
+            .with_account("tom", AccountKind::Person, Standing::Triage)
+            .with_account("mona_octo", AccountKind::Person, Standing::Write)
+            .with_account("scribe", AccountKind::Unknown, Standing::None);
+        let w = parked(w, 7, true);
+        w.set_now(At::new(T0 + 700));
+        let (text, marker) = queue::ticket::hold(who, "not yet", &[]);
+        let w = w.ticket(7, |t| t.comment_marked(who, &text, vec![marker]));
+        let index = synced(&site(&w), (2, 3)).await;
+        let s = if fails {
+            faulty(&w, Op::Identity(IdentityOp::Standing), Fault::Unreachable)
+        } else {
+            site(&w)
+        };
+        let model = canned("{\"decisions\": []}");
+        let _ = run(&s, &model, &index, &Host::default()).await;
+        assert_eq!(model.asked.borrow().is_empty(), held, "{who} {fails}");
+    }
 }
 
 /// The comment a retry whose reason is `why` writes on a parked issue 7.

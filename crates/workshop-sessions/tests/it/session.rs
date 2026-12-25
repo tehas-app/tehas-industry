@@ -2265,3 +2265,64 @@ async fn a_session_reaches_pi_through_the_agents_socket_alone() {
     assert!(!start.env.contains_key("TMPDIR"), "{:?}", start.env);
     assert!(!start.env.contains_key("HOME"), "{:?}", start.env);
 }
+
+/// What the agent says when it starts no pi is shown in the chat as it is,
+/// once however often it is asked, and is no word of pi's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_starts_no_pi_is_heard_in_the_chat() {
+    use std::io::{Read as _, Write as _};
+
+    let dir = dir();
+    let socket = dir.path().join("agent.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut byte = [0u8; 1];
+            while stream.read_exact(&mut byte).is_ok() && byte[0] != b'\n' {}
+            let line = r#"{"industry-workshop":"The fence is not there."}"#;
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    });
+    let store = Arc::new(Kept::default());
+    let state = dir.path().join("state");
+    let spec = Spec {
+        factory: FACTORY.to_string(),
+        program: PathBuf::from("/nonexistent/pi"),
+        args: pi_args(&state, "example-model"),
+        env: vec![("MW_FACTORY".to_string(), FACTORY.to_string())],
+        state,
+        skills: dir.path().join("skills"),
+        scrub: Known::default(),
+        passed: None,
+        shell: None,
+        pass_max_age: None,
+        agent: Some(workshop_sessions::AgentLaunch {
+            socket,
+            model: "example-model".into(),
+        }),
+        logins: Default::default(),
+    };
+    let (notify, _) = broadcast::channel(64);
+    let session = Session::start(
+        spec,
+        KeptEnv::read(|k| std::env::var(k).ok()),
+        store.clone(),
+        Schedule::default(),
+        long_shift(),
+        notify,
+    );
+    let r = Running {
+        dir,
+        store,
+        session,
+    };
+    let told = |l: &[Line]| {
+        l.iter()
+            .filter(|l| l.kind == Kind::Note && l.text == "The fence is not there.")
+            .count()
+    };
+    r.until("the reason", |l| told(l) == 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let lines = r.until("the reason", |l| told(l) > 0).await;
+    assert_eq!(told(&lines), 1, "{lines:?}");
+}

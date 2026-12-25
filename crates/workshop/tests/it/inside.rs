@@ -263,7 +263,7 @@ impl Workshop {
         }
         let person = Person::new(PERSON.into(), "made-up".into());
         let id = auth.session_for(person.clone(), net::now()).unwrap();
-        let cookie = format!("{}={id}", auth.names(&origin).0);
+        let cookie = format!("{}={id}", workshop_auth::cookie_names(&origin).0);
         w.person = Some(person);
         (self, cookie)
     }
@@ -347,6 +347,7 @@ fn keep_milestones(app: &App) {
             release: None,
             mode: settings::Milestones::Industry,
             control: None,
+            allowed: Default::default(),
         }],
         BTreeMap::new(),
     );

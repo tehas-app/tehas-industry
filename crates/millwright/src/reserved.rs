@@ -168,8 +168,9 @@ pub const USAGE_CODE: u8 = 64;
 pub const SETTINGS: u8 = 78;
 
 /// A person's hold on issue `n`, as `industry-millwright held` reads it:
-/// `Ok(Some(line))` held, `Ok(None)` not held, `Err` not read.
-pub type HoldRead<'a> = dyn Fn(&str, u64) -> Result<Option<String>, String> + 'a;
+/// `Ok(Some(line))` held, `Ok(None)` not held, `Err` not read. The path is
+/// `MW_SETTINGS_DIR`, whose list says whose hold counts.
+pub type HoldRead<'a> = dyn Fn(&str, u64, Option<&Path>) -> Result<Option<String>, String> + 'a;
 
 fn issue_number(n: &str) -> Result<u64, String> {
     match n.parse::<u64>() {
@@ -233,7 +234,7 @@ pub fn run(args: &[String], var: &dyn Fn(&str) -> Option<String>, held: &HoldRea
                 Ok(r) => r,
                 Err(code) => return code,
             };
-            match held(&repo, n) {
+            match held(&repo, n, s.shared_dir.as_deref()) {
                 Ok(Some(line)) => {
                     eprintln!("millwright: {line}");
                     0
@@ -296,7 +297,7 @@ pub fn run(args: &[String], var: &dyn Fn(&str) -> Option<String>, held: &HoldRea
                 Err(code) => return code,
             };
             let mut lines = sources(&s, n);
-            match held(&repo, n) {
+            match held(&repo, n, s.shared_dir.as_deref()) {
                 Ok(Some(line)) => lines.push(line),
                 Ok(None) => {}
                 Err(why) => {

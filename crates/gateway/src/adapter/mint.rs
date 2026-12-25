@@ -89,6 +89,7 @@ use serde::{Deserialize, Deserializer};
 use super::forward::{self, Failure, Supplier};
 use super::gate::{Level, Permissions};
 use super::holder::Holder;
+use super::public_text;
 use super::shown::{Kind, Shown};
 use super::tls::Bound;
 
@@ -107,6 +108,9 @@ const KEPT_MAX: usize = 256;
 /// token at all then costs one mint more a minute, not one for each
 /// request: until the minute is over the newest token is kept and sent.
 const FORGET_EVERY: Duration = Duration::from_secs(60);
+/// How long the gateway goes by what the code host said of a repository,
+/// public or private: as long as a token of an hour is kept.
+const SEEN_FOR: Duration = Duration::from_secs(3600 - KEPT_LEFT);
 /// The least between two raw mints of one certificate and scope.
 const RAW_EVERY: Duration = Duration::from_secs(60);
 
@@ -654,6 +658,9 @@ pub(crate) struct Minter {
     under_way: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     raw: Mutex<HashMap<(String, String), Instant>>,
     bots: Mutex<HashMap<String, u64>>,
+    /// Whether each repository is private, with where it was said
+    /// ([`public_text::MINT`], [`public_text::ASKED`]) and when.
+    seen: Mutex<HashMap<String, (bool, &'static str, Instant)>>,
 }
 
 /// How far a certificate is held ([`Minter::held`]).
@@ -690,6 +697,7 @@ impl Minter {
             under_way: Mutex::new(HashMap::new()),
             raw: Mutex::new(HashMap::new()),
             bots: Mutex::new(HashMap::new()),
+            seen: Mutex::default(),
         }
     }
 
@@ -1038,6 +1046,9 @@ impl Minter {
         if !answer.identity || !answer.status.is_success() || !narrow(&body, pairs, name) {
             return Err(refused(MINT, id));
         }
+        let only = body.get("repositories").and_then(|r| r.get(0));
+        let private = only.and_then(|r| r.get("private")?.as_bool());
+        self.see(repo, private, public_text::MINT);
         let Ok((token, until)) = read_token(&answer.body) else {
             return Err(refused(MINT, id.clone()));
         };
@@ -1054,6 +1065,84 @@ impl Minter {
             permissions,
             repository,
         })
+    }
+
+    /// Keeps what the code host said of `repo` at `source`, None where it
+    /// said neither.
+    fn see(&self, repo: &str, private: Option<bool>, source: &'static str) {
+        let mut seen = self.seen.lock().unwrap();
+        match private {
+            Some(private) => seen.insert(repo.to_lowercase(), (private, source, Instant::now())),
+            None => seen.remove(&repo.to_lowercase()),
+        };
+    }
+
+    /// What [`Minter::see`] kept of `repo`, where at `now` it is not older
+    /// than [`SEEN_FOR`].
+    fn seen_at(&self, repo: &str, now: Instant) -> Option<(bool, &'static str)> {
+        let seen = self.seen.lock().unwrap().get(&repo.to_lowercase()).copied();
+        let seen = seen.filter(|(.., at)| now.saturating_duration_since(*at) < SEEN_FOR);
+        seen.map(|(private, source, _)| (private, source))
+    }
+
+    /// Whether `repo` is private, as the code host said within
+    /// [`SEEN_FOR`]: in its answer to a mint, or asked with the token `lent`.
+    /// That token is of one repository, so another that is private is not
+    /// shown to it. With where it was said; None where it is not.
+    async fn private(
+        &self,
+        supplier: &Supplier,
+        repo: &str,
+        lent: &Lent,
+        deadline: DateTime<Utc>,
+    ) -> Option<(bool, &'static str)> {
+        let seen = self.seen_at(repo, Instant::now());
+        if seen.is_some() {
+            return seen;
+        }
+        let path = app::repository_path(repo).ok()?;
+        let request = ask(Method::GET, &path, Some(&lent.credential), None, MINT).ok()?;
+        let asked = forward::own(supplier, &self.api, request);
+        let found = forward::bounded(deadline, Utc::now(), asked).await.ok()?;
+        if !found.identity || found.status != StatusCode::OK {
+            return None;
+        }
+        let private = strict_object(&found.body)?.get("private")?.as_bool()?;
+        self.see(repo, Some(private), public_text::ASKED);
+        Some((private, public_text::ASKED))
+    }
+
+    /// Whether the chat's text stays off `repo`: it is public, or the code
+    /// host does not say, and another project, backlog or component of the
+    /// workshop is private, or the code host does not say, or the settings do
+    /// not name them all. The answer is then the components whose marks still
+    /// go. None where text goes, as it does with `[workshop] public_text`.
+    /// With it comes where the visibility of `repo` was said.
+    pub(crate) async fn shut(
+        &self,
+        supplier: &Supplier,
+        repo: &str,
+        lent: &Lent,
+        deadline: DateTime<Utc>,
+    ) -> (Option<Vec<String>>, &'static str) {
+        let said = self.private(supplier, repo, lent, deadline).await;
+        let source = said.map_or(public_text::UNKNOWN, |(_, source)| source);
+        if said.is_some_and(|(private, _)| private) {
+            return (None, source);
+        }
+        let Ok((repos, components, public_text)) = self.shown.chat() else {
+            return (Some(Vec::new()), source);
+        };
+        if public_text {
+            return (None, source);
+        }
+        for other in repos.iter().filter(|r| !r.eq_ignore_ascii_case(repo)) {
+            let said = self.private(supplier, other, lent, deadline).await;
+            if said.is_none_or(|(private, _)| private) {
+                return (Some(components), source);
+            }
+        }
+        (None, source)
     }
 
     /// The facts of the App question: GitHub's own record of the App, the
@@ -1956,6 +2045,25 @@ mod tests {
             1,
             "a minute that is over is dropped with the next mint, whoever asks"
         );
+    }
+
+    /// What was said of a repository holds for [`SEEN_FOR`] and no longer,
+    /// and what is said later takes its place.
+    #[test]
+    fn a_visibility_ends_with_its_time() {
+        let minter = Minter::new(Arc::new(Holder::new(None, None)), "api.test");
+        let before = Instant::now();
+        minter.see("Acme/Web", Some(true), public_text::MINT);
+        let after = Instant::now();
+        let kept = Some((true, public_text::MINT));
+        let minute = Duration::from_secs(60);
+        assert_eq!(minter.seen_at("acme/web", before + SEEN_FOR - minute), kept);
+        assert_eq!(minter.seen_at("acme/web", after + SEEN_FOR), None);
+        minter.see("acme/web", Some(false), public_text::ASKED);
+        let now = minter.seen_at("acme/web", Instant::now());
+        assert_eq!(now, Some((false, public_text::ASKED)));
+        minter.see("acme/web", None, public_text::MINT);
+        assert_eq!(minter.seen_at("acme/web", Instant::now()), None);
     }
 
     #[test]

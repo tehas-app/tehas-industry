@@ -80,7 +80,7 @@ impl App {
     /// Ends `seat`'s session `id`.
     pub(super) fn frame_end(&self, auth: &Auth, seat: Seat<'_>, id: &str) {
         if !self.people.frame_end(seat.name(), id) {
-            auth.frame_end(seat, id);
+            auth.frame_end(seat, id, now());
         }
     }
 }

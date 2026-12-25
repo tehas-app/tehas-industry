@@ -16,7 +16,9 @@ use wire::{Answer, LIVE_SECONDS, LiveLine};
 
 use crate::activity;
 use crate::failure::Failure;
+use crate::holders::Judged;
 use crate::store::Store;
+use crate::whose_text::{self, Epics};
 use net::now;
 use workshop_auth::presence::Presence;
 use workshop_sessions::{Keep as _, Kind, Line, Sink};
@@ -152,6 +154,41 @@ impl Board {
         told
     }
 
+    /// Whose hold counts, as the last sync of `factory` read it.
+    pub fn judged_read(&self, factory: &str, judged: Judged) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).judged = judged;
+        }
+    }
+
+    /// Whose hold counts for `factory` at `now`: nothing is known once no
+    /// sync has read it for a while ([`Judged::at`]).
+    pub fn judged(&self, factory: &str, now: i64) -> Judged {
+        let read = self.tabs.get(factory).map(|t| lock(&t.synced));
+        read.and_then(|s| s.judged.at(now).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Which epics' texts do not count, as the last sync of `factory` read
+    /// them. Gives the sentences that were not said yet.
+    pub fn epics_settled(&self, factory: &str, epics: Epics) -> Vec<String> {
+        let Some(tab) = self.tabs.get(factory) else {
+            return Vec::new();
+        };
+        let before = std::mem::replace(&mut lock(&tab.synced).epics, epics.clone());
+        let new = epics.said.iter().filter(|s| !before.said.contains_key(s.0));
+        new.map(|(n, why)| format!("#{n}: {why}")).collect()
+    }
+
+    /// `item` of `factory` with the holds that count alone, and why its text
+    /// makes no epic.
+    pub fn settle(&self, factory: &str, item: &mut tehas_ports::WorkItem, now: i64) {
+        queue::ticket::settle(item, &self.judged(factory, now).strangers);
+        let synced = self.tabs.get(factory).map(|t| lock(&t.synced));
+        let said = synced.as_ref().zip(crate::open_work::number(item));
+        whose_text::say(item, said.and_then(|(s, n)| s.epics.said.get(&n)));
+    }
+
     /// What the overlap hold kept out of `factory`'s start order on its
     /// last sync, each issue with why, for the queue's page. The next
     /// [`crate::watch::Hub::synced`] sends it.
@@ -245,7 +282,7 @@ impl Board {
         {
             let _moves = tab.moves.lock().await;
             let order = store.order(factory)?;
-            let order = queue::settle(&queue::reconcile(&order, &view), &view);
+            let order = queue::settle(&queue::keep(&order, &view), &view);
             store.set_order(factory, &order)?;
             let mut s = lock(&tab.synced);
             s.view = Some(view);
@@ -386,6 +423,10 @@ pub struct Synced {
     /// person's words (`open_work::outcome_clause`, `Speaker::Plain`): in no
     /// view and not in `open`. Obeya's answers list them as `left_out`.
     pub left_out: BTreeMap<u64, String>,
+    /// Whose hold counts (`holders::judge`).
+    pub judged: Judged,
+    /// Which epics' texts do not count (`whose_text`).
+    pub epics: Epics,
     /// When the sync under way began its read, and when the one that gave
     /// `view` began: what the milestones pass changed after it is not in
     /// `view`.
@@ -471,7 +512,7 @@ impl SkillsRead {
     ) -> Option<factory_api::PluginSkills> {
         self.0
             .get(&(f.to_owned(), chat))
-            .filter(|(when, _)| at - when < FLOOR_SKILLS_FRESH)
+            .filter(|(when, _)| (0..FLOOR_SKILLS_FRESH).contains(&(at - when)))
             .map(|(_, s)| s.clone())
     }
 
@@ -635,6 +676,7 @@ mod tests {
         assert_eq!(kept, Some(PluginSkills::none(ChatHost::Wizard)));
         assert_eq!(FLOOR_SKILLS_FRESH, 60);
         assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 1060), None);
+        assert_eq!(read.fresh("acme-web", ChatHost::Wizard, 999), None, "ahead");
         assert_eq!(read.fresh("acme-web", ChatHost::Assistant, 1001), None);
         assert_eq!(read.fresh("acme-api", ChatHost::Wizard, 1001), None);
     }

@@ -26,6 +26,9 @@
 //! A start that stops with `--secrets` names each secret the settings ask a
 //! person for and it was not given, with the command that sets it.
 //!
+//! A caller whose key is missing or cannot be one does not stop it: the
+//! start says so, and that caller alone is refused.
+//!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
 //! ever returned, without answering, with the step named.
@@ -227,7 +230,12 @@ async fn main() -> ExitCode {
     };
     if let Some(config) = &plan.config {
         for why in &config.left_out {
-            eprintln!("{why}: its model calls are refused until industry init makes the key");
+            eprintln!(
+                "{why}: its model calls are refused until the key is right and the gateway starts again"
+            );
+        }
+        if config.serves_nobody() {
+            eprintln!("no caller is served: every model call is refused");
         }
     }
     let live_path = match gateway::live::path(&plan.records) {

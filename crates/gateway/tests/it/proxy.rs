@@ -3376,3 +3376,127 @@ async fn read_one(s: &mut TcpStream) -> String {
     all.push_str(&String::from_utf8_lossy(&body));
     all
 }
+
+/// Two callers of one key get the answer of an unknown key, byte for byte,
+/// at both pools, and a third is served (#3363).
+#[tokio::test]
+async fn callers_of_one_key_are_answered_as_an_unknown_key_is() {
+    const TWICE: &str = "two-callers-hold-this-0123456789abcdef";
+    const NOBODYS: &str = "no-caller-holds-this-0123456789abcdef0";
+    let server = closed().await;
+    let pool = |n: &str| {
+        format!("[[pool]]\nname = {n:?}\nservers = [{{ url = \"http://{server}/v1\" }}]\n")
+    };
+    let caller = |n: &str, pool: &str, key: &str| {
+        format!("[[caller]]\nname = {n:?}\npool = {pool:?}\nkey_env = {key:?}\n")
+    };
+    let text = [
+        "listen = \"127.0.0.1:0\"\nrecords = \"/dev/null\"\n".to_owned(),
+        pool("main"),
+        pool("other"),
+        caller("factory-a", "main", "KEY"),
+        caller("factory-b", "main", "TWICE"),
+        caller("factory-c", "other", "ALSO"),
+    ]
+    .concat();
+    let config = Config::parse(&text, |v| match v {
+        "KEY" => Some(KEY.into()),
+        "TWICE" | "ALSO" => Some(TWICE.into()),
+        _ => None,
+    })
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, records) = mpsc::unbounded_channel();
+    let live = InFlight::default();
+    tokio::spawn(Gateway::new(config, tx, live.clone()).serve(listener));
+    let gw = Gw {
+        addr,
+        records,
+        live,
+    };
+    for pool in ["main", "other"] {
+        let path = format!("/{pool}/v1/chat/completions");
+        let mut answers = Vec::new();
+        for key in [TWICE, NOBODYS] {
+            let answer = send(&gw, "POST", &path, Some(key), "{}").await;
+            let mut head = answer.headers().clone();
+            head.remove("date");
+            let status = answer.status().as_u16();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            answers.push((status, head, body));
+        }
+        assert_eq!(answers[0].0, 401);
+        assert_eq!(answers[0], answers[1], "{pool}");
+    }
+    let path = "/main/v1/chat/completions";
+    let served = send(&gw, "POST", path, Some(KEY), "{}").await;
+    assert_eq!(served.status().as_u16(), 502, "past the key");
+}
+
+/// A caller with no usable key gets in by no road (#3318): with no key, an
+/// empty one, the bad one it holds or another pool's caller's, from the same
+/// address as the caller that is served.
+#[tokio::test]
+async fn a_caller_left_out_is_refused_and_the_other_is_served() {
+    const SHORT: &str = "short-key";
+    let text = format!(
+        r#"
+listen = "127.0.0.1:0"
+records = "/dev/null"
+[[pool]]
+name = "main"
+servers = [{{ url = "http://{0}/v1" }}]
+[[pool]]
+name = "other"
+servers = [{{ url = "http://{0}/v1" }}]
+[[caller]]
+name = "factory-a"
+pool = "main"
+key_env = "KEY"
+[[caller]]
+name = "factory-b"
+pool = "other"
+key_env = "SHORT"
+[[caller]]
+name = "factory-c"
+pool = "other"
+key_env = "EMPTY"
+[[caller]]
+name = "factory-d"
+pool = "other"
+key_env = "NONE"
+"#,
+        closed().await
+    );
+    let config = Config::parse(&text, |v| match v {
+        "KEY" => Some(KEY.into()),
+        "SHORT" => Some(SHORT.into()),
+        "EMPTY" => Some(String::new()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(config.left_out.len(), 3, "{:?}", config.left_out);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, records) = mpsc::unbounded_channel();
+    let live = InFlight::default();
+    tokio::spawn(Gateway::new(config, tx, live.clone()).serve(listener));
+    let gw = Gw {
+        addr,
+        records,
+        live,
+    };
+    let status = async |pool: &str, key: Option<&str>| {
+        let path = format!("/{pool}/v1/chat/completions");
+        send(&gw, "POST", &path, key, "{}").await.status().as_u16()
+    };
+    // The one served: its model server is closed, so past the key is a 502.
+    assert_eq!(status("main", Some(KEY)).await, 502);
+    for key in [None, Some(""), Some(SHORT), Some(KEY)] {
+        assert_eq!(status("other", key).await, 401, "{key:?}");
+    }
+    for key in [None, Some(""), Some(SHORT)] {
+        assert_eq!(status("main", key).await, 401, "{key:?}");
+    }
+}

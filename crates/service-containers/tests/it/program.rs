@@ -13,8 +13,8 @@ use service_containers::workshop::{
 use crate::common::Fake;
 use crate::common::fake::APPLIED_BEFORE;
 use crate::workshop::{
-    World, applied_is, fake, fix_repo_answers, fresh, full_world, host_answers, made, position,
-    run, written_on_the_host,
+    CADDYS, WORKSHOPS, World, applied_is, fake, fix_repo_answers, fresh, full_world, host_answers,
+    made, position, run, written_on_the_host,
 };
 
 const APPLIED: &str = "/var/lib/industry-workshop.applied";
@@ -91,7 +91,12 @@ fn this_release_makes_nothing_of_the_program() {
         }),
         "{ran:#?}"
     );
-    for (name, text) in workshop::workshop_units("/s", "http://192.0.2.1:1", "https://o.example") {
+    for (name, text) in workshop::workshop_units(
+        "/s",
+        "http://192.0.2.1:1",
+        "https://o.example",
+        "192.0.2.1".parse().unwrap(),
+    ) {
         assert!(!text.contains("Sockets="), "{name}");
         assert!(!text.contains(PROGRAM), "{name}");
     }
@@ -212,6 +217,7 @@ impl Inside {
         let f = first(w);
         run(&f, w).unwrap();
         written_on_the_host(&f, w);
+        std::fs::write(w.l.root.join(CADDYS), f.input_of(CADDYS).unwrap()).unwrap();
         let inside = Inside {
             dir: testing::TestDir::new("program-inside"),
             caddyfile: w.l.root.join("etc/caddy/Caddyfile"),
@@ -252,6 +258,11 @@ impl Inside {
         fix_repo_answers(&f, w);
         made(&f);
         let on = Target::Service(Service::Workshop);
+        // The word that both have since the first run.
+        let word = std::fs::read_to_string(w.l.root.join(CADDYS)).unwrap();
+        let theirs = GuestPath::new(WORKSHOPS).unwrap();
+        let word = word.rsplit(' ').next().unwrap();
+        f.port().file(&on, &theirs, word.as_bytes());
         let applied = GuestPath::new(APPLIED).unwrap();
         if let Ok(text) = std::fs::read(self.mark()) {
             f.port().file(&on, &applied, &text);

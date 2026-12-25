@@ -103,6 +103,24 @@ async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
     assert!(people.person(&handle, this_moment()).is_some());
 }
 
+/// A room of a person of the program goes on for as long as they are signed
+/// in there, as one of the web's does: it hears each change, and its stream
+/// does not end by itself.
+#[tokio::test]
+async fn a_room_of_the_program_s_person_goes_on() {
+    let r = rig().await;
+    let handle = r.handle("jules", "1", true);
+    let mut room = r.room(r.framed(&handle).await).await;
+    for _ in 0..3 {
+        // Each change has the stream look at its sign-in again.
+        r.app.board().paused(FACTORY, "a test".into());
+        r.goes_on(&mut room).await;
+    }
+    r.app.people().end(&handle);
+    r.app.board().paused(FACTORY, "a test".into());
+    r.is_over(&mut room).await;
+}
+
 /// A sign-out ends the rooms of its own sign-in, and those of the person's
 /// other browsers go on.
 #[tokio::test]
@@ -120,7 +138,7 @@ async fn a_sign_out_ends_the_rooms_of_its_own_sign_in() {
     r.goes_on(&mut second).await;
     r.goes_on(&mut web).await;
     // Nor does a sign-out on the web reach a room of the program.
-    r.auth.sign_out(Some(&r.cookie));
+    r.auth.sign_out(Some(&r.cookie), now());
     r.app.board().paused(FACTORY, "a test".into());
     r.is_over(&mut web).await;
     r.goes_on(&mut second).await;

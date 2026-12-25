@@ -23,6 +23,13 @@ until a `tehas:ready` is added after it, and only a person adds that. The millwr
 reads the hold on the code host, not in industry's store, so it holds where industry
 is not running.
 
+A hold counts when its author is one of the people the factory takes work from
+(`TEHAS_ALLOWED_LABELERS` in the factory's `instance.env`), or may set labels in
+the repository. One of anybody else holds nothing, and `held` leaves it out.
+Whenever that cannot be told, the hold counts: the author's right does not
+read, the author is an App, or `MW_SETTINGS_DIR` is not set or has no
+`instance.env` of this repository.
+
 `reserved is <issue>` reads it (`industry-millwright held`) and exits 0 for a
 held issue, with who held it and why on standard error. So a held issue is
 never readied by the millwright: not as a retry after a park, and not as an

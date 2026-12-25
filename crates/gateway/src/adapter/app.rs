@@ -131,7 +131,12 @@ impl Scope {
 /// The path that answers with the installation of the app on `repo`
 /// (`owner/name`).
 pub(crate) fn installation_path(repo: &str) -> Result<String, String> {
-    split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}/installation"))
+    repository_path(repo).map(|path| path + "/installation")
+}
+
+/// The path that answers with what `repo` (`owner/name`) is.
+pub(crate) fn repository_path(repo: &str) -> Result<String, String> {
+    split_repo(repo).map(|(o, n)| format!("/repos/{o}/{n}"))
 }
 
 /// The path that answers with the App's own record: its slug and its

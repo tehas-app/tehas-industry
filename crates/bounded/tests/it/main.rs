@@ -7,4 +7,5 @@ mod capture;
 mod groups;
 mod last_line;
 mod program;
+mod shown;
 mod support;

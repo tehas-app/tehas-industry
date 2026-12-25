@@ -31,7 +31,10 @@ session ended, and apply `tehas:plan` again for a fresh one. A person who
 answers for you replies the same way, or answers through `tehas answer <issue>
 option:<k>|update|end --by <login>` (`update` and `end` are **Update this
 issue** and **End this planning session**): give them the issue's link and
-the choice.
+the choice. Where your own reply exits 76, the answer is the person's to give:
+they press the choice on the ticket's page in the workshop, or post the
+printed text as a comment on the issue. Where an edit of the body exits 76, set
+no `tehas:plan` until the person says that the new body is in.
 
 ### Before `tehas:plan`: overlap
 

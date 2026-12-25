@@ -111,6 +111,39 @@ pub fn unnamed_pairs(l: &Layout, s: Option<&Settings>) -> Result<Vec<(String, Pa
     Ok(out)
 }
 
+/// Whether `adapter_spki` of `factory` names the key of the client files in
+/// `folder`, so that a release that pins these files itself fails on it
+/// ([`provision::check_rows`]). Those releases pin them for a factory of 2.2
+/// without an app of its own alone. An error where the key does not read.
+pub fn key_named(
+    r: &impl Runner,
+    s: &Settings,
+    factory: &str,
+    folder: &Path,
+) -> Result<bool, String> {
+    let mut s = s.clone();
+    s.factories.retain(|name, f| {
+        let pinned = crosses_2_2(&f.tag) && f.app.is_none();
+        name == factory && pinned && !f.adapter_spki.is_empty()
+    });
+    let stands = |file: &&str| folder.join(file).exists();
+    if s.factories.is_empty() || !["client.pem", "client.key"].iter().any(stands) {
+        return Ok(false);
+    }
+    let pin = spki(r, &folder.join("client.pem"))?.ok_or("client.pem is not there")?;
+    // What that release writes of these files in its rows file.
+    let factory = factory.to_owned();
+    let factories = vec![FactoryPin {
+        factory,
+        spki: vec![pin],
+    }];
+    let rows = RowsDoc {
+        factories,
+        ..RowsDoc::default()
+    };
+    Ok(provision::check_rows(&rows, &s).is_err())
+}
+
 /// The folder holding each row's socket folder.
 pub fn tehas_home(l: &Layout) -> PathBuf {
     at(l, "var/lib/tehas")
@@ -481,7 +514,7 @@ fn octal(field: &[u8]) -> Option<u64> {
 }
 
 /// The hex of the SHA-256 of `bytes`.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
@@ -914,8 +947,31 @@ pub fn sync<R: Runner>(
     // A row whose unit file stands already and changes is restarted; one
     // whose file is written for the first time is new, and systemd is told
     // to enable and start it.
+    // While the pinned program is not here, as after an upgrade that was
+    // cut, a unit whose own program is stays as it is: the pull would end
+    // the host with nothing to start in its place.
+    let program = program_dir(l, &pin.tag).join("tehas-adapter");
+    let waits = |id: &str| {
+        let unit = std::fs::read_to_string(l.units().join(adapter_unit_name(id)));
+        let runs = unit.ok().and_then(|text| {
+            let line = text.lines().find_map(|e| e.strip_prefix("ExecStart="))?;
+            Some(PathBuf::from(line))
+        });
+        !program.is_file() && runs.is_some_and(|p| p != program && p.is_file())
+    };
+    let waiting: Vec<&String> = ids.iter().filter(|id| waits(id)).collect();
+    for id in &waiting {
+        say(&format!(
+            "{}: stays on the program it runs, since {} is not here yet",
+            adapter_unit_name(id),
+            program.display()
+        ));
+    }
     let mut fresh: Vec<String> = Vec::new();
     for (name, text) in &rows_text {
+        if row_id_of_unit(name).is_some_and(|id| waiting.iter().any(|w| *w == id)) {
+            continue;
+        }
         let at = l.units().join(name);
         let stood = at.exists();
         let changed = put(&at, text)?;

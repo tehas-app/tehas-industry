@@ -66,6 +66,11 @@ the newer code.
 
 ## One audit
 
+An audit clones its target and starts an agent with a model of its own, and
+there is no internet in the workshop's chat, so a session there starts
+none. Asked for one, it says "Not in the workshop's chat: its sessions have
+no internet. Run it on a machine of yours."
+
 An audit's agent writes nothing to any forge: no close, reopen, merge,
 comment, label, edit or push, and no write of any other kind. That is not left to its
 brief. The pass clones the target (the newest release tag, or the default

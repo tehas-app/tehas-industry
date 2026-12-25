@@ -249,3 +249,15 @@ fn install(staged: &Path, path: &Path) -> Result<(), String> {
         ))
     }
 }
+
+/// A terminal of the test's own: the end it reads what is shown from, and the
+/// end a program writes to. With the first dropped the terminal is gone, and
+/// each write to it fails, as after an ssh connection that closed.
+pub fn terminal() -> (std::fs::File, std::fs::File) {
+    let made = nix::pty::openpty(None, None).expect("a terminal");
+    for end in [&made.master, &made.slave] {
+        let on_exec = nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC);
+        nix::fcntl::fcntl(end, on_exec).expect("closed in the programs of a test");
+    }
+    (made.master.into(), made.slave.into())
+}

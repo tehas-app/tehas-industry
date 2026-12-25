@@ -30,6 +30,8 @@ hyper-rustls.workspace = true
 net = { path = "../net" }
 # The seam's reader of the release's vetted entry (tehas-app/tehas-industry#3094).
 port-site = { path = "../port-site" }
+# The names of the marks the workshop's chat may set.
+queue = { path = "../queue" }
 redact = { path = "../redact" }
 # The adapter listener's mutual TLS (#1773).
 rustls.workspace = true

@@ -52,6 +52,9 @@ pub struct State {
     pub fail_board: Mutex<Option<Outcome>>,
     /// While it holds one, the debug output's read answers it.
     pub debug: Mutex<Option<WorkItem>>,
+    /// While it is set, a ticket reads with no author, as one of a deleted
+    /// account does.
+    pub no_author: AtomicBool,
     /// GitHub's address of the project, `https://github.example/<repo>`.
     web: String,
     /// While it holds one, the next press of a note is answered as GitHub
@@ -99,6 +102,7 @@ impl Shaped {
             fail_look: Mutex::default(),
             fail_board: Mutex::default(),
             debug: Mutex::default(),
+            no_author: AtomicBool::new(false),
             web: format!("https://github.example/{repo}"),
             lose: Mutex::default(),
             unread_once_written: AtomicBool::new(false),
@@ -148,14 +152,19 @@ impl Shaped {
                         sent: Sent::Maybe,
                     });
                 }
-                if c != port_site::callers::WORKSHOP_REPORT {
+                let report = c == port_site::callers::WORKSHOP_REPORT;
+                if !report && !state.no_author.load(Ordering::SeqCst) {
                     return Ok(inner);
                 }
                 let state = Arc::clone(&state);
                 Ok(Box::new(crate::ports_forward::PassBoard::new(
                     inner,
                     move |inner, key, ask| {
-                        let item = inner.work_item(key, ask)?;
+                        let mut item = inner.work_item(key, ask)?;
+                        if !report {
+                            item.ticket.digest.author = None;
+                            return Ok(item);
+                        }
                         match state.debug.lock().unwrap().clone() {
                             Some(set) if set.ticket.digest.key == *key => Ok(set),
                             _ => Ok(item),

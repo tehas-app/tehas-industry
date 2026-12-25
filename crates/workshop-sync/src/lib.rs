@@ -23,6 +23,7 @@ mod board;
 mod failure;
 mod fields;
 mod flow;
+mod holders;
 mod liveness;
 mod news;
 mod ports;
@@ -30,6 +31,7 @@ mod progress;
 mod store;
 mod tickets;
 mod watch;
+mod whose_text;
 
 pub use activity::{Act, Kept as ActivityKept, LATEST, is_action, memory_path, read};
 pub use board::{
@@ -44,6 +46,7 @@ pub use flow::{
     ANSWER_MAX, BODY_MAX, CUT, Event, answer, epoch, factory_events, merge, press_events,
     state_events, state_now, timeline_events,
 };
+pub use holders::{ASKED_MAX, Holders, Judged, judge, standing_of};
 pub use liveness::due;
 pub use news::{News, REPEAT_WINDOW};
 pub use ports::{AnswerFault, Answering, Floor, Orders};
@@ -52,7 +55,7 @@ pub use progress::{
 };
 pub use store::{
     ChangeRow, ChatKind, ChatRow, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX,
-    SENT_KEPT, Sent, Store,
+    SENT_KEPT, Sent, Store, Whose,
 };
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
@@ -62,3 +65,4 @@ pub use watch::{
     pull_keeper_step, pull_want, queue_pass, read_mark, refreshes_asked, unsure_lines, watch,
     write_mark,
 };
+pub use whose_text::Epics;

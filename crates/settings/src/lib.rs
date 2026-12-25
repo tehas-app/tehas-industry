@@ -151,6 +151,9 @@
 //!                                # that window must be at least 49491
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
+//! public_text = true             # optional, false by default: the chat may
+//!                                # write text on a public repository though
+//!                                # another of the workshop is private
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
@@ -950,6 +953,9 @@ pub struct Workshop {
     pub shift_context_tokens: u64,
     pub model: String,
     pub pool: String,
+    /// Whether the chat may write text on a public repository while another
+    /// project, backlog or component of the workshop is private.
+    pub public_text: bool,
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
@@ -1375,7 +1381,7 @@ pub(crate) fn secret_notice(which: AppSecret) -> bool {
     if !said.insert(old) {
         return false;
     }
-    eprintln!("{}", which.notice());
+    bounded::tell(std::io::stderr(), &format!("{}\n", which.notice()));
     true
 }
 
@@ -1924,6 +1930,14 @@ fn secret_owners(
 /// A gateway key is at least this long, so it cannot be guessed. The key
 /// the workshop takes from Obeya is held to it too.
 pub const GATEWAY_KEY_MIN: usize = 32;
+
+/// Why `key` is no gateway key, None when it is one. It never says the key.
+pub fn gateway_key_fault(key: &str) -> Option<String> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Some("is empty or has spaces".to_owned());
+    }
+    (key.len() < GATEWAY_KEY_MIN).then(|| format!("is shorter than {GATEWAY_KEY_MIN} characters"))
+}
 
 /// The settings of a factory's MCP server, which industry sets for a
 /// factory in `[workshop]` (tehas `host/docs/mcp-server.md`,
@@ -2598,6 +2612,8 @@ struct WorkshopFile {
     #[serde(rename = "vision_model")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_vision_model: Gone,
+    #[serde(default)]
+    public_text: bool,
     url: Option<String>,
     tickets: Option<String>,
     /// The 2.0 ticket wizard's switch (#2745). Deprecated: ignored through
@@ -6684,6 +6700,7 @@ fn workshop(
         shift_context_tokens,
         model: c.model,
         pool: c.pool,
+        public_text: c.public_text,
         url: c.url,
         tickets,
         annexes: c.annexes,

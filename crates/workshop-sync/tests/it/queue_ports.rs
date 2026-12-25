@@ -112,6 +112,7 @@ async fn sync_ordering(
             refreshes,
             milestones: settings::Milestones::None,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await

@@ -116,6 +116,31 @@ pub fn workshop_millwright_repos(s: &Settings) -> Result<(Vec<String>, Vec<Strin
     Ok((repos, refused))
 }
 
+/// All the workshop works on: the repositories of the factories that
+/// `[workshop] factories` names with each backlog and component of theirs,
+/// and then the names of the components, with a repository or without. A
+/// value of another shape is an error too: it may name one that is not known
+/// here.
+pub fn workshop_repos(s: &Settings) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut repos, refused) = workshop_millwright_repos(s)?;
+    if !refused.is_empty() {
+        return Err(refused.join("; "));
+    }
+    let mut components = Vec::new();
+    let shown = s.workshop.iter().flat_map(|w| w.factories.iter());
+    for (name, f) in shown.filter_map(|name| Some((name, s.factories.get(name)?))) {
+        if !repos.iter().any(|r| r.eq_ignore_ascii_case(&f.repo)) {
+            repos.push(f.repo.clone());
+        }
+        let text = std::fs::read_to_string(f.dir.join("millwright.env"))
+            .map_err(|e| format!("factories/{name}/millwright.env: {e}"))?;
+        let named = env_value(&text, "MW_COMPONENTS").unwrap_or_default();
+        let names = named.split_whitespace().filter_map(|c| c.split_once('='));
+        components.extend(names.map(|(name, _)| name.to_owned()));
+    }
+    Ok((repos, components))
+}
+
 #[cfg(test)]
 mod tests {
     use super::millwright_repos;

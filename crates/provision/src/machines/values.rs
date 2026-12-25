@@ -327,6 +327,9 @@ pub enum Who {
 pub enum Keep {
     /// Its output, and the first line of its standard error.
     FirstLine,
+    /// The same, with neither read further than one byte past so many: a run
+    /// that prints more is ended there.
+    UpTo(usize),
     /// Its standard error reaches the terminal, and its last line is kept.
     LastLine,
     /// Everything reaches the terminal, and nothing is kept.

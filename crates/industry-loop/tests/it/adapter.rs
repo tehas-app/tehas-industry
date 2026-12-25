@@ -33,7 +33,7 @@ fn plugin_answer(adapter: Option<Value>) -> Output {
     ok(&v)
 }
 
-/// An adapter row as the kit prints it, every field of the closed schema.
+/// An adapter row as the kit prints it, every field of tehas's schema.
 fn row_json() -> Value {
     json!({
         "name": "github",
@@ -301,6 +301,27 @@ async fn a_reason_carries_no_escape_sequence() {
     assert!(!text.contains('\u{1b}'), "{text:?}");
     assert!(!text.contains('\r'), "{text:?}");
     assert!(why.contains("\\u{1b}[2J"), "the escape is shown: {why}");
+}
+
+/// A field industry does not know is passed over, and nothing of its name
+/// is shown (#3360).
+#[tokio::test]
+async fn a_field_nobody_knows_is_passed_over_and_not_shown() {
+    let (fake, s, mut m) = one();
+    fake.adapter(
+        "a",
+        changed_row(|r| {
+            r["external"] = json!(true);
+            r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
+        }),
+    );
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let a = &snap.pools[0].factories[0].adapter;
+    assert_eq!((a.read, &a.why), (AdapterRead::Row, &None));
+    let view = industry_loop::status::View::new(snap, vec![]);
+    let text = industry_loop::status::render(&view, view.at, None);
+    assert!(!text.contains("spoof"), "{text:?}");
 }
 
 #[tokio::test]

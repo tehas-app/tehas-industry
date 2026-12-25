@@ -755,7 +755,7 @@ async fn new_files_in_the_backlog_with_its_labels_after_its_component_s_colour()
 #[tokio::test(flavor = "current_thread")]
 async fn a_label_that_cannot_be_made_files_nothing() {
     let dir = TestDir::new("millwright-file-issue-label");
-    let w = backlog();
+    let w = backlog().private();
     let at = Sites::of(vec![(
         BACKLOG,
         faulty(&w, Op::Tickets(TicketsOp::EnsureMark), Fault::Forbidden),
@@ -767,6 +767,45 @@ async fn a_label_that_cannot_be_made_files_nothing() {
         "{err}"
     );
     assert!(filed(&w).is_empty());
+}
+
+/// A backlog that is public and refuses the filing, its label or the
+/// comment: 76, and the person is given the text with where it goes. The
+/// line that says who filed it stays out, since the person files it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_refused_on_a_public_backlog_is_handed_to_the_person() {
+    let dir = TestDir::new("millwright-file-issue-by-hand");
+    let security = ["new", "comp-a", "high", "a title", "BODY", "security"];
+    let private = "This repository is public, and this workshop also holds private ones, so the chat posts nothing there. This is a security matter, so do not open a public issue for it. If o/backlog has \"Report a vulnerability\" on its Security page, report it there. If it does not, you decide who is told. Here is the text.\n\nIts title: a title\n\na finding\n";
+    const POSTS: &str = "This repository is public, and this workshop also holds private ones, so the chat posts nothing there. Here is the text, to post yourself.\n\n";
+    let new = ["new", "comp-a", "high", "a title", "BODY"];
+    let comment = ["comment", "5", "BODY"];
+    let files = "Open a new issue in o/backlog with it. Its title: a title\nIts labels: component:comp-a, severity:high, from:millwright, untriaged\n\na finding\n";
+    for (op, args, says) in [
+        (TicketsOp::EnsureMark, &new[..], files),
+        (TicketsOp::File, &new, files),
+        (TicketsOp::File, &security, private),
+        (
+            TicketsOp::Note,
+            &comment,
+            "Post it as a comment on o/backlog#5. Where the factory's planner waits for an answer there, your own comment answers it, and so does your press on the ticket's page in the workshop.\n\na finding\n",
+        ),
+    ] {
+        let public = backlog().ticket(5, |t| t.title("an item"));
+        let at = Sites::of(vec![(
+            BACKLOG,
+            faulty(&public, Op::Tickets(op), Fault::Forbidden),
+        )]);
+        let (code, out, err) = run(&at, &dir, args).await;
+        assert_eq!(code, 76, "{op:?}: {err}");
+        let says = if says == private {
+            says.to_owned()
+        } else {
+            format!("{POSTS}{says}")
+        };
+        assert_eq!(out, says, "{op:?}");
+        assert!(err.contains("not sent, and not to be tried again"), "{err}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -836,7 +875,7 @@ async fn a_filing_whose_answer_was_lost_may_have_been_filed_never_sent_again() {
         assert_eq!(filed(&w).len(), usize::from(applied));
     }
     // A filing the site refused is no lost answer.
-    let w = backlog();
+    let w = backlog().private();
     let at = Sites::of(vec![(
         BACKLOG,
         faulty(&w, Op::Tickets(TicketsOp::File), Fault::Forbidden),
@@ -844,6 +883,7 @@ async fn a_filing_whose_answer_was_lost_may_have_been_filed_never_sent_again() {
     let (code, _, err) = run(&at, &dir, &new).await;
     assert_eq!(code, 1);
     assert!(err.contains("o/backlog: the filing: "), "{err}");
+    assert!(err.contains("; nothing was written"), "{err}");
     assert!(!err.contains("may have been"), "{err}");
 }
 

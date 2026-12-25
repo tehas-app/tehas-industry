@@ -564,12 +564,20 @@ pub fn probe_at(bwrap: &Path) -> Result<(), String> {
     ))
 }
 
+/// What an audit answers in the workshop's chat.
+const NOT_IN_THE_CHAT: &str = "Not in the workshop's chat: its sessions have no internet. Run it \
+                               on a machine of yours.";
+
 /// Runs the verb and gives its exit code.
 pub fn run(args: &[String], var: impl Fn(&str) -> Option<String>) -> u8 {
     let [clone, brief] = args else {
         eprintln!("{USAGE}");
         return 64;
     };
+    if var("MW_WATCHED").is_some_and(|v| !v.is_empty()) {
+        eprintln!("{NOT_IN_THE_CHAT}");
+        return 78;
+    }
     let words = match agent_words(var(AGENT_ENV).as_deref()) {
         Ok(w) => w,
         Err(why) => {

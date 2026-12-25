@@ -281,7 +281,7 @@ fn loaded(
 /// Whether the command loads as root: its effective user is root, or the
 /// owner of the folder the host `l` is put under. One that cannot be told
 /// is taken as root, whose copy then needs root's folder.
-fn as_root(l: &Layout) -> bool {
+pub(crate) fn as_root(l: &Layout) -> bool {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let Some(me) = effective_uid(&status) else {
         return true;

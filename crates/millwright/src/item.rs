@@ -29,7 +29,8 @@ use tehas_ports::{
     NewBlueprint, Outcome, PortName, Review, Site, TicketKey, TicketState, Verdict, Window, Within,
 };
 
-use crate::file_issue::BAD_USAGE;
+use crate::by_hand;
+use crate::file_issue::{BAD_USAGE, secret};
 use crate::pulls::{checks_of, iso};
 use crate::site::{self, OPERATOR, Said};
 
@@ -819,13 +820,13 @@ async fn run_on(
                 };
                 let got = bps
                     .blueprint(which, Depth::Cut { notes: 0 })
-                    .map(|b| b.revision);
+                    .map(|b| (b.revision, b.body));
                 reports.extend(site::taken(PortName::Blueprints, &mut *bps));
                 (got, reports)
             })
             .await;
-            let since = match since {
-                Ok(since) => since,
+            let (since, old) = match since {
+                Ok(read) => read,
                 Err(o) => {
                     let _ = writeln!(
                         err,
@@ -841,6 +842,10 @@ async fn run_on(
                     return WRITE_FAILED;
                 }
             };
+            if let Some(code) = holds_key("the body", &added(&text, &old), err) {
+                return code;
+            }
+            let words = by_hand::edit(repo, *no, None, &text);
             let link = site::pass(site, said, move |h| {
                 let mut reports = Vec::new();
                 let mut bps = match h.blueprint_writes(&OPERATOR) {
@@ -852,6 +857,9 @@ async fn run_on(
                 (got, reports)
             })
             .await;
+            if refused_in_public(&link, site, said).await {
+                return by_hand::hand(&words, repo, out, err);
+            }
             write_link(link, "the edit", repo, *no, out, err)
         }
         Verb::Comment { no, file } => {
@@ -866,6 +874,10 @@ async fn run_on(
                 );
                 return BAD_USAGE;
             };
+            if let Some(code) = holds_key("the comment", &text, err) {
+                return code;
+            }
+            let words = by_hand::comment(repo, *no, &text);
             let posted = site::pass(site, said, move |h| {
                 let mut reports = Vec::new();
                 let mut bps = match h.blueprint_writes(&OPERATOR) {
@@ -878,6 +890,9 @@ async fn run_on(
             })
             .await
             .map(|posted| posted.link);
+            if refused_in_public(&posted, site, said).await {
+                return by_hand::hand(&words, repo, out, err);
+            }
             write_link(posted, "the note", repo, *no, out, err)
         }
         Verb::Mark { no, on, word } => {
@@ -919,6 +934,11 @@ async fn run_on(
                 );
                 return BAD_USAGE;
             };
+            let held = holds_key("the title", title, err);
+            if let Some(code) = held.or_else(|| holds_key("the body", &text, err)) {
+                return code;
+            }
+            let words = by_hand::issue(repo, title, &[], &text, false);
             let new = NewBlueprint {
                 title: title.clone(),
                 body: Body::Text(text),
@@ -935,6 +955,9 @@ async fn run_on(
                 (got, reports)
             })
             .await;
+            if refused_in_public(&posted, site, said).await {
+                return by_hand::hand(&words, repo, out, err);
+            }
             match posted {
                 Ok(posted) => {
                     let _ = writeln!(out, "{}", posted.link.as_str());
@@ -970,9 +993,29 @@ async fn run_on(
                 (got, reports)
             })
             .await;
+            if refused_in_public(&did, site, said).await {
+                return by_hand::hand(&by_hand::close(repo, *no, *dropped), repo, out, err);
+            }
             failed_write(did, "the close", repo, *no, err)
         }
     }
+}
+
+/// Whether the write that gave `got` was refused for being text on a public
+/// repository ([`by_hand::shut`]): it is then the person's to post.
+async fn refused_in_public<T>(got: &Got<T>, site: &Arc<dyn Site>, said: &Said) -> bool {
+    matches!(got, Err(Outcome::Forbidden))
+        && by_hand::shut(
+            &site::pass(site, said, |h| {
+                let mut host = match h.code_host(&OPERATOR) {
+                    Ok(host) => host,
+                    Err(o) => return (Err(o), Vec::new()),
+                };
+                let got = host.facts();
+                (got, site::taken(PortName::CodeHost, &mut *host))
+            })
+            .await,
+        )
 }
 
 /// The link a write gave, printed when it made one: a write that
@@ -993,8 +1036,9 @@ fn write_link(
         Err(o) => {
             let _ = writeln!(
                 err,
-                "millwright: {}",
-                site::failed(&format!("{repo}: item {no}: {what}"), &o)
+                "millwright: {}{}",
+                site::failed(&format!("{repo}: item {no}: {what}"), &o),
+                by_hand::nothing(&o)
             );
             WRITE_FAILED
         }
@@ -1009,8 +1053,9 @@ fn failed_write(did: Got<()>, what: &str, repo: &str, no: u64, err: &mut impl Wr
         Err(o) => {
             let _ = writeln!(
                 err,
-                "millwright: {}",
-                site::failed(&format!("{repo}: item {no}: {what}"), &o)
+                "millwright: {}{}",
+                site::failed(&format!("{repo}: item {no}: {what}"), &o),
+                by_hand::nothing(&o)
             );
             WRITE_FAILED
         }
@@ -1020,6 +1065,37 @@ fn failed_write(did: Got<()>, what: &str, repo: &str, no: u64, err: &mut impl Wr
 /// One bound, as the other reads take theirs.
 fn bound(n: u32) -> Bound {
     Bound::from(NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN))
+}
+
+/// The code a write ends with where `text`, its `place`, looks like it holds
+/// a secret, once `err` has heard why and in which line: `file_issue`'s own
+/// check and words.
+fn holds_key(place: &str, text: &str, err: &mut impl Write) -> Option<u8> {
+    secret(place, text, "written")?;
+    let ends: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+    let before = ends.partition_point(|end| secret(place, &text[..*end], "").is_none());
+    let line = format!("{place}, line {}", before + 1);
+    let stop = secret(&line, text, "written")?;
+    let _ = writeln!(err, "millwright: {}", stop.why);
+    Some(stop.code)
+}
+
+/// `text` with each line that `old` has left empty, so that a line keeps its
+/// number: what an edit brings in. A private key counts as there before only
+/// where all of it was.
+fn added(text: &str, old: &str) -> String {
+    let lines = |t: &str| -> Vec<String> { t.lines().map(|l| l.trim_end().to_owned()).collect() };
+    let (text, old) = (lines(text), lines(old));
+    let kept = |at: usize| {
+        let mut whole = &text[at..=at];
+        if text[at].contains("-----BEGIN") {
+            let end = text[at..].iter().position(|l| l.contains("-----END"));
+            whole = &text[at..end.map_or(text.len(), |n| at + n + 1)];
+        }
+        old.windows(whole.len()).any(|had| had == whole)
+    };
+    let new = (0..text.len()).map(|at| if kept(at) { "" } else { &text[at] });
+    new.collect::<Vec<_>>().join("\n")
 }
 
 /// The body of a file, lossy as `file_issue` reads one.

@@ -117,9 +117,9 @@ impl Pressed {
         !matches!(self, Pressed::Milestone | Pressed::Ticket(_))
     }
 
-    /// Whether it needs the right to read the repository, for its answer or for
-    /// what it does, and does not ask for that by itself, as the logbook's does.
-    fn shows_the_repository(&self, body: &[u8]) -> bool {
+    /// Whether the press asks by itself who may read the repository, as the
+    /// logbook's does.
+    fn asks_itself(&self, body: &[u8]) -> bool {
         #[derive(Deserialize)]
         struct Kind {
             kind: Option<String>,
@@ -127,9 +127,8 @@ impl Pressed {
         match self {
             Pressed::Ticket(_) => {
                 let read = serde_json::from_slice::<Kind>(body);
-                !read.is_ok_and(|k| k.kind.as_deref() == Some("log"))
+                read.is_ok_and(|k| k.kind.as_deref() == Some("log"))
             }
-            Pressed::Milestone | Pressed::Move => true,
             _ => false,
         }
     }
@@ -167,8 +166,27 @@ impl App {
         Duration::from_millis(self.press_wait.load(Ordering::Relaxed))
     }
 
-    /// Refuses the press `body` when its answer would show `person` a
-    /// repository they may not read.
+    /// Refuses the press of a `person` who may not read `f`'s repository,
+    /// before its body is here. Where that cannot be found out a press on a
+    /// ticket goes on to its body, since one for the logbook may have posted
+    /// before and then says so: [`App::may_be_shown`] refuses the others.
+    pub(crate) async fn may_begin(
+        &self,
+        f: &str,
+        what: &Pressed,
+        person: &auth::Person,
+    ) -> Result<(), Box<Response<Out>>> {
+        match self.press_gate(person, f).await {
+            None => Ok(()),
+            Some(r) if r.status().is_server_error() && matches!(what, Pressed::Ticket(_)) => Ok(()),
+            Some(r) => Err(Box::new(
+                to_program(*logbook::wrote_nothing(Box::new(r))).await,
+            )),
+        }
+    }
+
+    /// Refuses the press `body` of a `person` who may not read `f`'s
+    /// repository.
     pub(crate) async fn may_be_shown(
         &self,
         f: &str,
@@ -176,7 +194,7 @@ impl App {
         person: &auth::Person,
         body: &[u8],
     ) -> Result<(), Box<Response<Out>>> {
-        if !what.shows_the_repository(body) {
+        if what.asks_itself(body) {
             return Ok(());
         }
         match self.press_gate(person, f).await {

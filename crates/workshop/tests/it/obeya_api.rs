@@ -38,6 +38,11 @@ struct Rig {
 /// `FACTORY` alone, `markers` the accounts tehas takes work from there,
 /// and jules's landing cookie.
 async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
+    rig_over(obeya, markers, crate::ports_forward::Hooks::default()).await
+}
+
+/// The same, its site with `hooks`.
+async fn rig_over(obeya: bool, markers: &[&str], hooks: crate::ports_forward::Hooks) -> Rig {
     let dir = TestDir::new("obeya-api");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -76,10 +81,13 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
         // able to read it, known to it by the key of their own session.
         BTreeMap::from([(
             FACTORY.to_owned(),
-            Arc::new(tehas_ports::fake::FakeSite::new(
-                &tehas_ports::fake::World::new()
-                    .private()
-                    .person(jules.key(), "jules"),
+            Arc::new(crate::ports_forward::PassSite::with(
+                Arc::new(tehas_ports::fake::FakeSite::new(
+                    &tehas_ports::fake::World::new()
+                        .private()
+                        .person(jules.key(), "jules"),
+                )),
+                hooks,
             )) as Arc<dyn tehas_ports::Site>,
         )]),
     );
@@ -370,6 +378,31 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
         .await;
     assert_eq!(status, 404, "{v}");
     assert_eq!(v["title"], "Obeya is not on for that factory");
+}
+
+/// The ticket is read with the App's own credential. One the site refuses
+/// signs nobody out.
+#[tokio::test]
+async fn who_keeps_the_sign_in_when_the_app_cannot_read_the_ticket() {
+    let none = crate::ports_forward::Hooks::default;
+    let board = crate::ports_forward::Hooks {
+        board: Some(Arc::new(|_, _, _| Err(tehas_ports::Outcome::SignedOut))),
+        ..none()
+    };
+    // No ticket has the number, so what it is, is asked too.
+    let tickets = crate::ports_forward::Hooks {
+        tickets: Some(Arc::new(|_, _, _| Err(tehas_ports::Outcome::SignedOut))),
+        ..none()
+    };
+    for hooks in [board, tickets] {
+        let r = rig_over(true, &["jules"], hooks).await;
+        let session = r.session().await;
+        let who = format!("/annex/obeya/who?factory={FACTORY}");
+        let (status, v) = r.obeya("GET", &format!("{who}&number=1"), &session).await;
+        assert_eq!(status, 502, "{v}");
+        let (status, v) = r.obeya("GET", &who, &session).await;
+        assert_eq!(status, 200, "{v}");
+    }
 }
 
 #[tokio::test]

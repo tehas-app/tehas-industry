@@ -173,7 +173,7 @@ async fn is_answered(socket: &Path, a: &Asked) -> bool {
 
 /// The router's own lines, as method and pattern; `ANY` is every method. A
 /// call added in another form is one this cannot read, and says so.
-fn routes() -> Vec<(String, String)> {
+pub(crate) fn routes() -> Vec<(String, String)> {
     let source = include_str!("../../src/inside/mod.rs");
     let from = source.find("\nfn router(").expect("the router");
     let router = &source[from..];

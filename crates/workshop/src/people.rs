@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use redact::Secret;
 use settings::secrets::random_id;
 use sha2::{Digest, Sha256};
-use workshop_auth::Person;
+use workshop_auth::{Ends, Person};
 
 mod frames;
 
@@ -105,15 +105,22 @@ struct Held {
     sign_ins: HashMap<Hashed, SignIn>,
     codes: HashMap<Hashed, Code>,
     frames: HashMap<Hashed, Frame>,
+    /// The sign-ins that ended lately.
+    ended: Ends,
 }
 
 impl Held {
     /// Ends every sign-in that `over` names, with its codes and its frame
-    /// sessions. The only place where a sign-in goes.
-    fn end(&mut self, over: impl Fn(&Hashed, &SignIn) -> bool) {
-        let before = self.sign_ins.len();
-        self.sign_ins.retain(|h, s| !over(h, s));
-        if self.sign_ins.len() < before {
+    /// sessions, and keeps that they are over. The only place where a sign-in
+    /// goes.
+    fn end(&mut self, now: Moment, over: impl Fn(&Hashed, &SignIn) -> bool) {
+        let gone: Vec<_> = self
+            .sign_ins
+            .extract_if(|h, s| over(h, s))
+            .map(|(_, s)| s.person.key().to_owned())
+            .collect();
+        if !gone.is_empty() {
+            self.ended.note(gone, now.wall);
             let live = &self.sign_ins;
             self.codes.retain(|_, c| live.contains_key(&c.of));
             self.frames.retain(|_, f| live.contains_key(&f.of));
@@ -151,18 +158,18 @@ impl People {
         }
         let handle = random_id().map_err(|_| NoHandle::NoWord)?;
         let mut held = self.held();
-        held.end(|_, s| s.is_over(now));
+        held.end(now, |_, s| s.is_over(now));
         let its = |s: &SignIn| s.person.account() == person.account();
         if held.sign_ins.values().filter(|s| its(s)).count() >= ACCOUNT_MAX {
             let oldest = held.sign_ins.iter().filter(|(_, s)| its(s));
             let oldest = oldest.min_by_key(|(_, s)| s.made).map(|(h, _)| *h);
-            held.end(|h, _| Some(*h) == oldest);
+            held.end(now, |h, _| Some(*h) == oldest);
         }
         if held.sign_ins.len() >= HANDLES_MAX {
             return Err(NoHandle::Full);
         }
         let sign_in = SignIn {
-            person: person.held_by_handle(),
+            person: person.held_by_handle().opened(),
             made: now.steady,
         };
         held.sign_ins.insert(Hashed::of(&handle), sign_in);
@@ -176,50 +183,78 @@ impl People {
         let mut held = self.held();
         let sign_in = held.sign_ins.get(&hashed)?;
         if sign_in.is_over(now) {
-            held.end(|h, _| *h == hashed);
+            held.end(now, |h, _| *h == hashed);
             return None;
         }
-        Some(sign_in.person.clone())
+        Some(sign_in.person.looked_up())
     }
 
-    /// The person whose [`Person::key`] is `key`, for the lender.
+    /// The person whose [`Person::key`] is `key`, for the lender. Where the
+    /// sign-in is over, its question is lent no token, and that is kept for
+    /// [`People::end_refused`].
     pub fn person_by_key(&self, key: &str, now: Moment) -> Option<Person> {
+        let mut held = self.held();
+        let mut sign_ins = held.sign_ins.values();
+        let sign_in = sign_ins.find(|s| s.person.key() == key);
+        match sign_in {
+            Some(s) if !s.is_over(now) => return Some(s.person.looked_up()),
+            Some(_) => held.end(now, |_, s| s.person.key() == key),
+            None => {}
+        }
+        held.ended.lent_nothing(key);
+        None
+    }
+
+    /// Whether the sign-in with `key` has not ended. It lends nothing, so it
+    /// counts as no question of the code host.
+    pub fn is_there(&self, key: &str, now: Moment) -> bool {
         let held = self.held();
         let mut sign_ins = held.sign_ins.values();
-        let sign_in = sign_ins.find(|s| s.person.key() == key)?;
-        (!sign_in.is_over(now)).then(|| sign_in.person.clone())
+        sign_ins.any(|s| s.person.key() == key && !s.is_over(now))
     }
 
     /// Ends `handle`. One that names nobody is as good as ended.
     pub fn end(&self, handle: &str) {
         let hashed = Hashed::of(handle);
-        self.held().end(|h, _| *h == hashed);
+        self.held().end(Moment::now(), |h, _| *h == hashed);
     }
 
-    /// The code host refused the token of the sign-in whose [`Person::key`] is
-    /// `key`: every sign-in of its person ends, in whichever browser it was
-    /// made. One already past its time says nothing of the others, and ends
-    /// alone. Whether there was one.
-    pub fn end_by_key(&self, key: &str, now: Moment) -> bool {
+    /// The code host refused the token of `asked`, as a call looked them up
+    /// before it asked: every sign-in of that person up to the question ends,
+    /// in whichever browser it was made. One made since has a newer token, and
+    /// stays. One already past its time, or whose token is about to end
+    /// ([`Person::runs_out`]), says nothing of the others, and ends alone. It is
+    /// the same where the sign-in ended since the question began, and
+    /// where it was over before, or was lent no token for the question, nothing
+    /// was refused: [`Auth::end_sign_in`]'s rule. Each answer is told here once.
+    /// Whether a sign-in ended by it.
+    ///
+    /// [`Auth::end_sign_in`]: workshop_auth::Auth::end_sign_in
+    pub fn end_refused(&self, asked: &Person, now: Moment) -> bool {
+        let key = asked.key();
         let mut held = self.held();
         let mut sign_ins = held.sign_ins.values();
-        let Some(refused) = sign_ins.find(|s| s.person.key() == key) else {
-            return false;
+        let its = sign_ins.find(|s| s.person.key() == key);
+        let alone = its.map(|s| s.is_over(now) || s.person.runs_out(now.wall));
+        let alone = match alone {
+            Some(alone) => alone,
+            None if asked.runs_out(now.wall) => return false,
+            None if !held.ended.refused_since(asked, now.wall) => return false,
+            None => false,
         };
-        if refused.is_over(now) {
-            held.end(|_, s| s.person.key() == key);
-        } else {
-            let account = refused.person.account().to_owned();
-            held.end(|_, s| s.person.account() == account);
-        }
-        true
+        let before = held.sign_ins.len();
+        held.end(now, |_, s| match alone {
+            true => s.person.key() == key,
+            false => s.person.account() == asked.account() && s.person.was_there_for(asked),
+        });
+        held.sign_ins.len() < before
     }
 
     /// Drops everything past its time. Each look goes by the time itself, so
     /// this only frees what nobody asks for.
     pub fn sweep(&self, now: Moment) {
         let mut held = self.held();
-        held.end(|_, s| s.is_over(now));
+        held.end(now, |_, s| s.is_over(now));
         held.sweep_frames(now);
     }
 
@@ -361,9 +396,9 @@ mod tests {
         let one = people.open(person("1", FAR), now).unwrap();
         let two = people.open(person("1", FAR), now).unwrap();
         let other = people.open(person("2", FAR), now).unwrap();
-        let key = people.person(one.expose(), now).unwrap().key().to_owned();
-        assert!(people.end_by_key(&key, now));
-        assert!(!people.end_by_key(&key, now), "it is over already");
+        let asked = people.person(one.expose(), now).unwrap();
+        assert!(people.end_refused(&asked, now));
+        assert!(!people.end_refused(&asked, now), "it is over already");
         for ended in [&one, &two] {
             assert!(people.person(ended.expose(), now).is_none());
         }
@@ -383,10 +418,66 @@ mod tests {
         let renamed = open("person-2", "1");
         let other = open("person-1", "2");
         let lives = |handle: &Secret| people.person(handle.expose(), now);
-        let key = lives(&refused).unwrap().key().to_owned();
-        assert!(people.end_by_key(&key, now));
+        let asked = lives(&refused).unwrap();
+        assert!(people.end_refused(&asked, now));
         assert!(lives(&refused).is_none() && lives(&renamed).is_none());
         assert!(lives(&other).is_some());
+    }
+
+    /// A refusal counts from its question also where the sign-in it was asked
+    /// for ended meanwhile: it ends the others of the account that were there,
+    /// none that opened since and nobody else's.
+    #[test]
+    fn a_refusal_counts_where_its_sign_in_ended_meanwhile() {
+        type End = fn(&People, &str, Moment);
+        let ends: [(&str, End); 2] = [
+            ("given back", |people, handle, _| people.end(handle)),
+            ("one too many", |people, _, now| {
+                let more = 2..=ACCOUNT_MAX as u64;
+                more.for_each(|n| drop(people.open(person("1", FAR), at(now, n)).unwrap()));
+            }),
+        ];
+        for (what, end) in ends {
+            let (people, now) = (People::default(), Moment::now());
+            let one = people.open(person("1", FAR), now).unwrap();
+            let there = people.open(person("1", FAR), at(now, 1)).unwrap();
+            let other = people.open(person("2", FAR), now).unwrap();
+            let asked = people.person(one.expose(), now).unwrap();
+            end(&people, one.expose(), now);
+            let lives = |handle: &Secret| people.person(handle.expose(), now).is_some();
+            assert!(!lives(&one) && lives(&there), "{what}");
+            let newer = people.count();
+            assert!(people.end_refused(&asked, now), "{what}");
+            assert!(!lives(&there) && lives(&other), "{what}");
+            assert_eq!(people.count(), newer - 1, "{what}: a newer one went");
+        }
+    }
+
+    /// Where the sign-in was over before the question, or the lender had no
+    /// token for it any more, nothing was refused. Each such answer counts
+    /// once.
+    #[test]
+    fn a_question_that_was_lent_no_token_ends_no_other_sign_in() {
+        let (people, now) = (People::default(), Moment::now());
+        let other = people.open(person("1", FAR), now).unwrap();
+        let one = people.open(person("1", FAR), now).unwrap();
+        let asked = people.person(one.expose(), now).unwrap();
+        let lives = || people.person(other.expose(), now).is_some();
+        people.end(one.expose());
+        assert!(people.person_by_key(asked.key(), now).is_none());
+        assert!(!people.end_refused(&asked, now) && lives());
+        // The next answer is of a question that had its token.
+        assert!(people.end_refused(&asked, now) && !lives());
+
+        // One as old as a handle gets is lent nothing either.
+        let (people, start) = (People::default(), Moment::now());
+        let one = people.open(person("1", FAR), start).unwrap();
+        let asked = people.person(one.expose(), start).unwrap();
+        let then = at(start, AGE_MAX.as_secs());
+        let other = people.open(person("1", FAR), at(start, 60)).unwrap();
+        assert!(people.person_by_key(asked.key(), then).is_none());
+        assert!(!people.end_refused(&asked, then));
+        assert!(people.person(other.expose(), then).is_some());
     }
 
     /// A token that ran out was not refused: the person's later one is good.
@@ -394,14 +485,27 @@ mod tests {
     fn a_token_past_its_end_ends_its_own_sign_in_alone() {
         let (people, start) = (People::default(), start());
         let short = person("1", START + 3600);
-        let key = short.key().to_owned();
         let one = people.open(short, start).unwrap();
-        people.person(one.expose(), start).unwrap();
+        let asked = people.person(one.expose(), start).unwrap();
         let two = people.open(person("1", FAR), start).unwrap();
         people.person(two.expose(), start).unwrap();
         let then = at(start, 3600);
-        assert!(people.end_by_key(&key, then));
+        assert!(people.end_refused(&asked, then));
         assert_eq!(people.count(), 1);
+        assert!(people.person(two.expose(), then).is_some());
+    }
+
+    /// A token refused just before its end is one that ran out, on a clock that
+    /// is a little ahead of ours.
+    #[test]
+    fn a_token_about_to_end_ends_its_own_sign_in_alone() {
+        let (people, start) = (People::default(), start());
+        let one = people.open(person("1", START + 3600), start).unwrap();
+        let two = people.open(person("1", FAR), start).unwrap();
+        let asked = people.person(one.expose(), start).unwrap();
+        let then = at(start, 3599);
+        assert!(people.end_refused(&asked, then));
+        assert!(people.person(one.expose(), then).is_none());
         assert!(people.person(two.expose(), then).is_some());
     }
 

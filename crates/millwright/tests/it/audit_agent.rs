@@ -897,3 +897,19 @@ fn a_descriptor_left_open_does_not_reach_the_agent() {
         "nothing written outside the clone"
     );
 }
+
+/// In the workshop's chat, which says so with `MW_WATCHED`, no audit's agent
+/// starts, whatever the settings name: the refusal says where one runs.
+#[test]
+fn no_audit_starts_in_the_workshops_chat() {
+    let out = Command::new(BIN)
+        .args(["audit-agent", "/nonexistent", "/nonexistent"])
+        .env("MW_WATCHED", "1")
+        .env("MW_AUDIT_AGENT", "pi -p")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("its sessions have no internet"), "{said}");
+    assert!(said.contains("Run it on a machine of yours"), "{said}");
+}

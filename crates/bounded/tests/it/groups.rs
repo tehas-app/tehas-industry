@@ -38,7 +38,7 @@ fn the_group_flag_says_who_leads_a_group() {
         None,
         Duration::from_secs(10),
         Kill::Group,
-        Out::Capture,
+        Out::Capture(1 << 20),
         true,
     )
     .expect("it exits");
@@ -54,7 +54,7 @@ fn the_group_flag_says_who_leads_a_group() {
         None,
         Duration::from_secs(10),
         Kill::Group,
-        Out::Capture,
+        Out::Capture(1 << 20),
         false,
     )
     .expect("it exits");
@@ -74,7 +74,7 @@ fn the_group_flag_says_who_leads_a_group() {
         None,
         Duration::from_secs(10),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
         true,
     )
     .expect("it exits");
@@ -102,7 +102,7 @@ fn a_group_run_follows_the_terminal_probe() {
         None,
         Duration::from_secs(10),
         Kill::Group,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect("it exits");
     let out = String::from_utf8(ran.stdout).expect("the pid and the stat");
@@ -133,7 +133,7 @@ fn the_bound_ends_the_whole_group() {
         None,
         support::SHORT,
         Kill::Group,
-        Out::Capture,
+        Out::Capture(1 << 20),
         true,
     )
     .expect_err("the sleep outlives its bound");
@@ -165,7 +165,7 @@ fn a_child_run_ends_the_child_alone() {
         None,
         Duration::from_secs(1),
         Kill::Child,
-        Out::Capture,
+        Out::Capture(1 << 20),
     )
     .expect_err("the sleep outlives its bound");
     assert!(e.timed_out, "{e:?}");
@@ -193,10 +193,10 @@ fn a_child_that_leads_a_group_of_its_own_making_is_ended_with_it() {
             None,
             Duration::from_secs(1),
             Kill::Group,
-            Out::CaptureUpTo(1000),
+            Out::Capture(1000),
             false,
         );
-        assert_eq!(ran.is_err(), talk.is_empty(), "{name}: {ran:?}");
+        assert!(ran.is_err(), "{name}: {ran:?}");
         std::thread::sleep(Duration::from_secs(3));
         assert!(!d.path.join("late").exists(), "{name}: it went on");
     }

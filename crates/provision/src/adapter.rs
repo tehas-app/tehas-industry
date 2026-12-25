@@ -370,7 +370,7 @@ pub struct FactoryPin {
 }
 
 /// The rows file's listener lines.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listener {
     pub name: String,
     pub port: u16,
@@ -382,7 +382,7 @@ pub struct Listener {
 /// for the credential host, `credential` and `client`, are read as ignored
 /// and written no more: the credential host left, and a file that stands
 /// on a machine reads both ways.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowsDoc {
     pub listener: Listener,
     pub also: Vec<String>,

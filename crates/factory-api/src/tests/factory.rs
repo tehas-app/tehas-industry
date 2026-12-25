@@ -12,7 +12,7 @@ use crate::factory::{
     AnswerAsk, AnswerOutcome, Backend, Choice, Factory, OrderAsk, Output, QuestionOutcome,
     api_args, api_read_ok, drain_args, drain_wait_args, labels_args, limit_args, limit_clear_args,
     order_args, quote, state_pack_args, state_unpack_args, status_args, status_text_args,
-    update_args, update_pending_args, wake_args,
+    update_args, update_check_args, update_check_failed, update_pending_args, wake_args,
 };
 use crate::{
     ChatHost, HistoryLines, HostMessageLevel, HostMessageSet, LimitSet, OrderSet, Status,
@@ -329,6 +329,7 @@ fn every_command_built_is_one_tehas_lists() {
         status_args(),
         status_text_args(),
         update_args("v1.0.0"),
+        update_check_args(),
         update_pending_args(),
         labels_args(),
         limit_args(),
@@ -350,6 +351,45 @@ fn every_command_built_is_one_tehas_lists() {
     // The check itself refuses a command or a flag tehas does not list.
     assert!(listed(&rows, &["drain".to_owned(), "--force".to_owned()]).is_err());
     assert!(listed(&rows, &["undrain".to_owned()]).is_err());
+}
+
+/// The words are those of the vendored tehas, which says the installed release
+/// on each way on from the list and nowhere before it.
+#[test]
+fn a_check_of_the_update_tells_whether_the_releases_were_read() {
+    let ahead =
+        b"release: installed v2.2.1-rc.1, a prerelease ahead of the newest release v2.2.0\n";
+    let behind = b"note\nrelease: installed v2.2.0, newest v2.2.1\n";
+    let moved = b"release: tehas-app/tehas is now tehas-app/tehas-factory\n";
+    for (status, said, failed) in [
+        (Some(0), &behind[..], false),
+        (Some(3), behind, false),
+        // The list was read, and a tool of the host differs.
+        (Some(1), behind, false),
+        (None, ahead, false),
+        // An update from a checkout, and a setting that is refused.
+        (Some(3), b"", false),
+        (Some(78), moved, false),
+        (Some(1), b"", true),
+        (Some(1), moved, true),
+        (Some(127), b"", true),
+        (None, b"", true),
+    ] {
+        assert_eq!(
+            update_check_failed(status, said),
+            failed,
+            "{status:?} {said:?}"
+        );
+    }
+    let release = include_str!("../../../../vendor/tehas/console/ops/src/update/release.rs");
+    let go = &release[release.find("pub(crate) fn go(").unwrap()..];
+    let list = go.find("let list = match list(site) {").unwrap();
+    let said = go.find("\"release: installed ").unwrap();
+    let check = go.find("if check {").unwrap();
+    assert!(list < said && said < check, "{list} {said} {check}");
+    let list = &release[release.find("pub(crate) fn list(").unwrap()..];
+    let list = &list[..list.find("\n}\n").unwrap()];
+    assert!(list.contains("            Err(1)\n"), "{list}");
 }
 
 #[test]
@@ -414,6 +454,19 @@ fn the_history_read_names_each_way_it_has_no_history() {
     assert!(matches!(read(&a, None), Err(HistoryFailure::Failed(_))));
 }
 
+/// A backend that fails each command with these words.
+struct Says(&'static str);
+
+impl Backend for Says {
+    async fn run(&self, _: &str, _: &[String]) -> io::Result<Output> {
+        Ok(Output {
+            status: Some(1),
+            stderr: self.0.to_owned(),
+            ..Output::default()
+        })
+    }
+}
+
 /// The handle's typed reads of an answer: each runs its command, reads the
 /// answer into its type, and says its command and the way it failed.
 /// provision's readers call these instead of decoding and parsing by hand.
@@ -441,6 +494,32 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
         now(Factory::new(&a, "acme-web").limit_read()),
         Err(ReadFailure::Unreadable { .. })
     ));
+
+    // Too long is no limit, however it reads, and what the factory says of a
+    // failure is one line.
+    let long = format!("{{\"api\": 1, \"state\": \"none\"{}}}", " ".repeat(9000));
+    assert_eq!(
+        now(Factory::new(&answers(0, &long), "acme-web").limit_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas limit: an answer of more than 8192 bytes"
+    );
+    let endless: &str = Box::leak("x".repeat(9000).into_boxed_str());
+    let said = now(Factory::new(&Says(endless), "acme-web").limit_read()).unwrap_err();
+    assert_eq!(
+        said.to_string(),
+        format!(
+            "tehas limit: exit 1: {}",
+            "x".repeat(300 - "exit 1: ".len())
+        )
+    );
+    let escapes = Says("no\u{1b}[2Jlimit\rhere");
+    assert_eq!(
+        now(Factory::new(&escapes, "acme-web").limit_read())
+            .unwrap_err()
+            .to_string(),
+        "tehas limit: exit 1: no [2Jlimit here"
+    );
 
     // The drain: an exit 3 answers too, the drain placed and cycles running.
     let a = answers(

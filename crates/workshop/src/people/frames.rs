@@ -188,7 +188,7 @@ impl People {
     pub fn frame_person(&self, annex: &str, id: &str, now: Moment) -> Option<Person> {
         let hashed = Hashed::of(id);
         let mut held = self.held();
-        let person = held.frame(annex, &hashed, now)?.person.clone();
+        let person = held.frame(annex, &hashed, now)?.person.looked_up();
         if let Some(frame) = held.frames.get_mut(&hashed) {
             frame.last = now.steady;
         }

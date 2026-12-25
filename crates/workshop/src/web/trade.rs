@@ -1,7 +1,8 @@
 //! Where a sign-in's code is traded: on a thread of its own, so that a
 //! trade that waits takes none of the pool the passes to the code host run
 //! on. How many there are is the sign-in's own bound
-//! ([`workshop_auth::TRADES_MAX`]).
+//! ([`workshop_auth::TRADES_MAX`], and [`workshop_auth::TRADES_EACH`] for
+//! one address).
 
 use workshop_auth::Trade;
 

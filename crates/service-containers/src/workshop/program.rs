@@ -277,8 +277,17 @@ pub fn program_is_out_sh() -> String {
     )
 }
 
-/// The program taken out, before `workshop create` writes the proxy's names.
-/// Without a container there is nothing to take away. A run that ends after
+/// Whether there is a container that may hold the program.
+pub(super) fn is_there<R: Runner>(r: &R) -> Result<bool, Stop> {
+    super::has_container(r).map_err(|e| {
+        Stop::Failed(format!(
+            "cannot tell whether the workshop's container is there: {e}"
+        ))
+    })
+}
+
+/// The program taken out of the container that [`is_there`], before `workshop
+/// create` writes the proxy's names. A run that ends after
 /// this is put right by the next: the applied mark is gone, so that one starts
 /// the workshop. `taken` is set where something was there.
 pub(super) fn clear<R: Runner>(
@@ -286,14 +295,6 @@ pub(super) fn clear<R: Runner>(
     taken: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let there = super::has_container(r).map_err(|e| {
-        Stop::Failed(format!(
-            "cannot tell whether the workshop's container is there: {e}"
-        ))
-    })?;
-    if !there {
-        return Ok(());
-    }
     machine::started_steps(ON, "start it")
         .and_then(|steps| run_steps(r, &steps, say))
         .map_err(Stop::Failed)?;

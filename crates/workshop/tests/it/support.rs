@@ -116,3 +116,47 @@ pub fn padded(mut base: Value, want: usize) -> Value {
     assert_eq!(base.to_string().len(), want, "the pad math");
     base
 }
+
+/// Sends a `POST` whose body comes late: `meanwhile` runs once the server
+/// waits for it, and so after what it asks before the body. The status and the
+/// body of the answer.
+pub(crate) async fn post_late<S>(
+    mut stream: S,
+    (host, path): (&str, &str),
+    headers: &[(&str, &str)],
+    body: &str,
+    meanwhile: impl FnOnce(),
+) -> (u16, String)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\n\
+         expect: 100-continue\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    let whole = async {
+        stream
+            .write_all(format!("{head}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let wait = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let mut got = vec![0; wait.len()];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(wait));
+        meanwhile();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(20), whole);
+    let answer = answer.await.expect("an answer in time");
+    let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+    (status, body.to_owned())
+}

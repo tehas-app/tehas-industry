@@ -42,6 +42,9 @@ pub const SETTINGS: u8 = 78;
 /// own reads; this only keeps a hung one from holding the whole sweep.
 const READ_BOUND: Duration = Duration::from_secs(900);
 
+/// The most that is read of one answer.
+const READ_MAX: usize = 64 << 20;
+
 /// The refusal `industry-mcp` writes when the factory's server says no.
 const REFUSED: &str = "the MCP server refused the request";
 
@@ -412,7 +415,14 @@ fn read_factory(cmd: &Path, env: &HashMap<String, String>, args: &[&str]) -> Ran
     let mut c = Command::new(cmd);
     c.args(args).env_clear().envs(env);
     let name = cmd.display().to_string();
-    match bounded::run(&name, &mut c, None, READ_BOUND, Kill::Group, Out::Capture) {
+    match bounded::run(
+        &name,
+        &mut c,
+        None,
+        READ_BOUND,
+        Kill::Group,
+        Out::Capture(READ_MAX),
+    ) {
         Ok(ran) => Ran {
             code: match (ran.status.code(), ran.status.signal()) {
                 (Some(c), _) => u8::try_from(c).unwrap_or(1),
@@ -478,7 +488,7 @@ fn is_reserved(settings: &HashMap<String, String>, held: &HoldRead, n: &str) -> 
         .get("MW_REPO")
         .filter(|r| ::queue::login::is_repo(r))
     {
-        Some(repo) => matches!(held(repo, n), Ok(Some(_))),
+        Some(repo) => matches!(held(repo, n, s.shared_dir.as_deref()), Ok(Some(_))),
         None => false,
     }
 }
