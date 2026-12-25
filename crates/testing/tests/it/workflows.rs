@@ -4,9 +4,17 @@
 //! job waits for is held in industry-host's tests/it/host_release.rs. Read as
 //! text, by the spaces before a line, as the files here are written; a file
 //! written another way fails, and says so.
+//!
+//! A change of a workflow changes this file with it: a new event in EVENTS, a
+//! job on a runner of the org that a pull request starts in the count of
+//! those jobs, an action or its commit in CHECKOUT, UPLOAD, DOWNLOAD and
+//! USES, a step of the build or the release in BUILDS or STEPS, and any
+//! line of a job of the release, a comment too, in KEPT. A row of KEPT that
+//! differs is told whole.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The one machine a job with rights of its own names.
 const HOSTED: &str = "ubuntu-24.04";
@@ -77,14 +85,167 @@ const STEPS: [&str; 10] = [
     "the installer, with this release's tag",
     "minisign at the pinned version",
     SIGN,
-    "nothing of this release stands yet, or the same bytes",
+    STANDS,
     "copy the release to object storage, where it downloads with no credential",
     "publish the release",
 ];
 const KEYED: usize = 4;
 const SUMS: &str = "the sum of each pack";
 const TAKE: &str = "the packs are the four the build gave the sums of";
+const STANDS: &str = "nothing of this release stands yet, or the same bytes";
 const SIGN: &str = "sign, and check each signature with the key in the tree";
+
+/// The sum of each part of each job of a release, its comments too.
+const KEPT: [(&str, &str); 37] = [
+    (
+        "proofs: before its steps",
+        "1d2cb1ebc7dee38a045444ad441c9ad034c269e5692ee761d1e7197ccd706445",
+    ),
+    (
+        "proofs: uses: actions/checkout",
+        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+    ),
+    (
+        "proofs: Kani at the pinned version",
+        "2c49c55f18400f907ac93d10a0d9c4ab7887ab8452f4a3b3c6a4c28a59e056b3",
+    ),
+    (
+        "proofs: the proofs",
+        "ba1bca9e960bd48b9b6b2c17bfcd0ebf1a494986f2258eff415b3592f560c5e3",
+    ),
+    (
+        "gate: before its steps",
+        "4459af68841524d46e8ffafc76cebddae530b8b467303db419e4b41e4f82fc2e",
+    ),
+    (
+        "gate: uses: actions/checkout",
+        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+    ),
+    (
+        "gate: the tag is the program's version",
+        "57fd224ea100fa50e41dc25abe58916cdc902f241094443395f10304a2f9eaa0",
+    ),
+    (
+        "gate: the tag of the Interface that Cargo.lock is held to",
+        "ed6b8152728118c51047d58a2da39c71200a1c55946d61b00370b3cd6587ebca",
+    ),
+    (
+        "gate: node at the pinned version",
+        "6beb3a890edbe786d6d6836ec8ef3d47dd8f01716609331779faa56549258d6a",
+    ),
+    (
+        "gate: cargo nextest at the pinned version",
+        "bb9b38b07f072763c0d5f5db0220a97a9d1e70344f4738323495dcbb153784e9",
+    ),
+    (
+        "gate: the gate",
+        "0c91e2ecf1b0517ce1cbf152bf09c85a8f9cd9d046b1bb5f75a403d977b81069",
+    ),
+    (
+        "gate: minisign at the pinned version",
+        "109f9e335acbe74dfd57a52ff124278ea492113c034411541800513a08527c7f",
+    ),
+    (
+        "gate: the release's own checks",
+        "3c5f6c9d82cbf65375dc5c5c23b887a0a797b282b9471c38297798652609d36d",
+    ),
+    (
+        "build: before its steps",
+        "79ff119fbab4e099711c8aad7a969de2b816084d4ee3814d2b0804aa6022dcb3",
+    ),
+    (
+        "build: uses: actions/checkout",
+        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+    ),
+    (
+        "build: the commit is the one the run is of",
+        "c12c942c27f5045f2d9d162af9af6c51b61efafffc2815f315ae7498507e5277",
+    ),
+    (
+        "build: the tag is the program's version",
+        "80f43e6b45f50a95014604dd940526488ea4c92bf70dea04b7b2e81ecfa7c290",
+    ),
+    (
+        "build: the count of lines that name GitHub",
+        "be75c515034cf65851dfe0ee1c8b318d112b19dd21e98b29d5f25663c1928f40",
+    ),
+    (
+        "build: minisign and zig at pinned versions",
+        "8738db5283e152dcb8d7b7e140041b874323eb37f60a057b514076ecc46d35cf",
+    ),
+    (
+        "build: rust at the pinned version",
+        "efe1f5c5fcf892b7f1d5d9ddc9c5d6a6ee7fdf86e3f3215ed6215933fe77987d",
+    ),
+    (
+        "build: the factory's tarball the adapter pin names",
+        "b5aec53a0760072871a64239e546a1e5487da5f76d5f0f09a4bdaf90d35e6afc",
+    ),
+    (
+        "build: fetch the tehas release the front's pin names",
+        "2796c44e66253d398b21d85a65f00a8bd35616e0970fd77ddd35618bf55bc733",
+    ),
+    (
+        "build: build both architectures, static",
+        "2feb2a8a2850f52d23f6d22dc0a1c74e82f81ebe5531019d0a2cc5d80e0004db",
+    ),
+    (
+        "build: the packs go to the job that signs them",
+        "7c0d41da7f9fa207025e5f9ccf3aabc932d5410e106874b63bc928f49c84bbfb",
+    ),
+    (
+        "build: the sum of each pack",
+        "f19cdd06762e63cc6eb5e48892e22515c9435c86f1816188fb9521478487d11b",
+    ),
+    (
+        "release: before its steps",
+        "aafe19b98c13bbc61b0b7164e23fe78f14cab97a226c152449ad4d828e6eef0b",
+    ),
+    (
+        "release: uses: actions/checkout",
+        "980576152c6a374a458e9ada2c80fa6cdfc438981c1d0380dbc13ff135cdc62e",
+    ),
+    (
+        "release: the commit is the one the run is of",
+        "c12c942c27f5045f2d9d162af9af6c51b61efafffc2815f315ae7498507e5277",
+    ),
+    (
+        "release: the tag is the program's version",
+        "dab0e69ec4c2432a7c6984b0a2ad81439c6a58c684687a19b0c76bf7ce2ce442",
+    ),
+    (
+        "release: the packs, from the job that built them",
+        "0d2c64ccb4a1bb5578b4c9c254481817a435c0438bb1c73c9c577cd39bc13d82",
+    ),
+    (
+        "release: the packs are the four the build gave the sums of",
+        "7df03724f19afc9ef5cd1fb60f0c0f232e09c8bcef79a0b4097be48b6877e1d7",
+    ),
+    (
+        "release: the installer, with this release's tag",
+        "8f96e3adbc0bd6ad9148294cc500bed63560f374dc0e5bc988790eb31f61dec7",
+    ),
+    (
+        "release: minisign at the pinned version",
+        "973f03289a2b30782fa3ccb502a407b1822941304350e0c57cf836c5729e6f3a",
+    ),
+    (
+        "release: sign, and check each signature with the key in the tree",
+        "5e00d54a17b8ba8de3ff91ab6f73dad3f8d5215a72120312b48aa954100979c0",
+    ),
+    (
+        "release: nothing of this release stands yet, or the same bytes",
+        "4cc8faa6e339c08f115bdfe2d61555513a4618b30461179995af40e4ce8da3f6",
+    ),
+    (
+        "release: copy the release to object storage, where it downloads with no credential",
+        "feca3ae60fe644d3f516505f7753db67ccef2c7f3191eb92960d2a4316196f20",
+    ),
+    (
+        "release: publish the release",
+        "82933eb41f7373350e121734540a421b68097f214e993de42255c176863a8899",
+    ),
+];
 
 /// The names that the job that releases and its steps set in their environment.
 const NAMED: [&str; 11] = [
@@ -147,6 +308,8 @@ struct Job {
     at: String,
     name: String,
     lines: Vec<String>,
+    /// The same with nothing left out.
+    whole: Vec<String>,
 }
 
 impl Job {
@@ -162,7 +325,25 @@ impl Job {
     /// Whether it can write, has an environment or takes a secret other than
     /// [`NAMES`].
     fn has_rights(&self) -> bool {
-        self.says("environment").is_some() || self.lines.iter().any(|l| rights(l))
+        self.says("environment").is_some()
+            || (self.lines.iter().any(|l| rights(l))
+                || self.whole.iter().any(|l| l.contains("${{") && rights(l)))
+    }
+
+    /// The sum of each part of the job, whole: what stands before its steps,
+    /// and each step.
+    fn sums(&self) -> Vec<(String, String)> {
+        let mut parts = vec![("before its steps", Vec::new())];
+        for line in &self.whole {
+            if let Some(step) = line.strip_prefix("      - ") {
+                let name = step.strip_prefix("name: ").unwrap_or(step);
+                parts.push((name.split('@').next().unwrap(), Vec::new()));
+            }
+            parts.last_mut().unwrap().1.push(line.as_str());
+        }
+        let named =
+            |(part, lines): &(&str, Vec<&str>)| (format!("{}: {part}", self.name), sum(lines));
+        parts.iter().map(named).collect()
     }
 
     /// Its steps, each with its lines, the first with its dash.
@@ -181,7 +362,7 @@ impl Job {
         steps
     }
 
-    /// The step of that name, whole.
+    /// The step of that name.
     fn step(&self, name: &str) -> Vec<&str> {
         let first = format!("      - name: {name}");
         let step = self.steps().into_iter().find(|s| s[0] == first);
@@ -261,26 +442,29 @@ fn only_keys(at: &str, lines: &[String], left: usize, known: &[&str]) {
 fn read(file: &str) -> Workflow {
     let path = workspace_root().join(".github/workflows").join(file);
     let text = std::fs::read_to_string(path).unwrap();
-    let mut lines = text
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
-        .map(str::to_owned);
-    let head: Vec<String> = lines.by_ref().take_while(|l| l != "jobs:").collect();
+    let says = |l: &str| !l.trim().is_empty() && !l.trim_start().starts_with('#');
+    let mut lines = text.lines().map(str::to_owned);
+    let head = lines.by_ref().take_while(|l| l != "jobs:");
+    let head: Vec<String> = head.filter(|l| says(l)).collect();
     only_keys(file, &head, 0, &HEAD);
     let mut jobs: Vec<Job> = Vec::new();
     for line in lines {
-        if line.len() - line.trim_start().len() <= 2 {
+        if says(&line) && line.len() - line.trim_start().len() <= 2 {
             let name = line.strip_prefix("  ").and_then(|l| l.strip_suffix(':'));
             let name = name.unwrap_or_else(|| panic!("{file}: no job's name: {line}"));
             jobs.push(Job {
                 at: format!("{file}, {name}"),
                 name: name.to_owned(),
                 lines: Vec::new(),
+                whole: Vec::new(),
             });
         } else {
             let job = jobs.last_mut();
             let job = job.unwrap_or_else(|| panic!("{file}: a line before a job: {line}"));
-            job.lines.push(line);
+            if says(&line) {
+                job.lines.push(line.clone());
+            }
+            job.whole.push(line);
         }
     }
     assert!(!jobs.is_empty(), "{file} has jobs");
@@ -367,6 +551,8 @@ fn only_the_job_that_releases_has_rights_and_it_runs_on_a_hosted_machine() {
         ["release.yml, release"],
         "the jobs that can write, have an environment or take a secret"
     );
+    let release = &read("release.yml").jobs[3];
+    assert_eq!(release.says("environment"), Some("release"));
 }
 
 #[test]
@@ -434,6 +620,70 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
         gate.step("the release's own checks")[1..],
         ["        run: scripts/pack-release_test.sh"]
     );
+    // Without the tag, or without its variable, xtask's test of the pin
+    // passes over Cargo.lock.
+    let pin = "the tag of the Interface that Cargo.lock is held to";
+    let at = |name: &str| gate.named().iter().position(|n| n == name);
+    assert!(at(pin).is_some() && at(pin) < at("the gate"), "{pin}");
+    assert_eq!(
+        gate.script(pin),
+        "cargo update -p tehas-interface-pages --dry-run\n\
+         echo \"INDUSTRY_TEST_PIN=1\" >> \"$GITHUB_ENV\"\n"
+    );
+}
+
+/// The names list is gone before the packages of the oracle run.
+#[test]
+fn the_oracle_runs_once_the_names_list_is_removed() {
+    let verify = &read("verify.yml").jobs[0];
+    let steps = verify.steps();
+    let last: Vec<&str> = steps[steps.len() - 2..].iter().map(|s| s[0]).collect();
+    let names = [
+        "      - name: remove the names list",
+        "      - name: the oracle, on the prototype and on the built pages",
+    ];
+    assert_eq!(last, names, "{}", verify.at);
+}
+
+/// Each job of a release, in its parts: what stands before its steps, and each
+/// step, with its comments.
+#[test]
+fn each_part_of_a_release_is_the_one_kept_here() {
+    let flow = read("release.yml");
+    let row = |(name, sum): (&str, &str)| format!("    ({name:?}, {sum:?}),\n");
+    let found: Vec<(String, String)> = flow.jobs.iter().flat_map(Job::sums).collect();
+    let found: Vec<String> = found.iter().map(|(n, s)| row((n, s))).collect();
+    let kept = KEPT.map(row);
+    let new: String = found
+        .iter()
+        .filter(|r| !kept.contains(r))
+        .cloned()
+        .collect();
+    let old: String = kept
+        .iter()
+        .filter(|r| !found.contains(r))
+        .cloned()
+        .collect();
+    assert!(
+        found == kept,
+        "release.yml does not say what KEPT in this file holds. Is the change \
+         meant, write these rows there, in the order of the workflow:\n{new}\
+         in place of these:\n{old}"
+    );
+}
+
+/// The sha256 of a step's lines.
+fn sum(step: &[&str]) -> String {
+    let mut child = Command::new("sha256sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(step.join("\n").as_bytes()).unwrap();
+    drop(to);
+    let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    said.split(' ').next().unwrap().to_owned()
 }
 
 /// Each job looks at the tag itself, before anything else.
@@ -820,6 +1070,107 @@ fn the_key_comes_after_the_nine_files_are_looked_at_again() {
         assert!(!ok && said.contains(words), "{what}: {said}");
         let key = "is not set";
         assert_eq!(said.contains(key), words.contains(key), "{what}: {said}");
+    }
+}
+
+/// minisign as the signing step calls it: the signature holds the trusted
+/// comment alone. HOOK runs once the last file, the installer, is signed.
+const MINISIGN: &str = r#"
+INDUSTRY_MINISIGN_SECRET_KEY=key
+minisign() {
+  local does=$1 file='' comment=''
+  while [ $# -gt 0 ]; do
+    case $1 in -m) file=$2 ;; -t) comment=$2 ;; esac
+    shift
+  done
+  if [ "$does" = -V ]; then
+    echo "Trusted comment: $(cat "$file.minisig")"
+    return
+  fi
+  echo "$comment" >"$file.minisig"
+  if [ "${file##*/}" = install ]; then HOOK; fi
+}
+"#;
+
+#[test]
+fn the_signing_leaves_fourteen_files() {
+    let flow = read("release.yml");
+    let release = &flow.jobs[3];
+    let (take, sign) = (release.script(TAKE), release.script(SIGN));
+    let names = "these are not the 14 files";
+    for (what, hook, words) in [
+        ("each file and its signature", "true", "14 files"),
+        ("a file is too many", r#"echo x >"$DIST/more""#, names),
+        (
+            "a signature is gone",
+            r#"rm "$DIST"/industry-*-aarch64.tar.gz.minisig"#,
+            names,
+        ),
+        ("another trusted comment", r#"echo x >"$file.minisig""#, ""),
+    ] {
+        let case = Case::new(&flow);
+        let (ok, said) = case.run(&take);
+        assert!(ok, "{said}");
+        add(&case.at.join("dist/install"));
+        let (ok, said) = case.run(&format!("{}{sign}", MINISIGN.replace("HOOK", hook)));
+        assert_eq!(ok, hook == "true", "{what}: {said}");
+        assert!(said.contains(words), "{what}: {said}");
+    }
+}
+
+/// curl as the look at what stands calls it: GitHub answers GITHUB, and the
+/// storage gives a file of the folder `storage`, or answers STORAGE.
+const CURL: &str = r#"
+RELEASES_ROOT=https://storage REPO=o/r GH_TOKEN=token
+curl() {
+  local out='' url=''
+  while [ $# -gt 0 ]; do
+    case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac
+    shift
+  done
+  case $url in
+    "https://api.github.com/"*"/$TAG") cat >/dev/null; printf GITHUB ;;
+    "https://storage/$TAG/"*)
+      if [ -e "$RUNNER_TEMP/storage/${url##*/}" ]; then
+        cp "$RUNNER_TEMP/storage/${url##*/}" "$out"
+        printf 200
+      else
+        printf STORAGE
+      fi ;;
+    *) echo "asked for $url" >&2; return 1 ;;
+  esac
+}
+"#;
+
+#[test]
+fn a_release_that_stands_and_other_bytes_in_the_storage_stop_it() {
+    let flow = read("release.yml");
+    let look = flow.jobs[3].script(STANDS);
+    let same: fn(&Path, &Path) = |from, to| {
+        std::fs::copy(from, to).unwrap();
+    };
+    let other: fn(&Path, &Path) = |_, to| add(to);
+    let nothing: fn(&Path, &Path) = |_, _| ();
+    for (github, storage, there, words) in [
+        ("404", "404", nothing, None),
+        ("404", "404", same, None),
+        ("404", "404", other, Some("the storage holds another")),
+        ("200", "404", nothing, Some("is published already")),
+        ("403", "404", nothing, Some("GitHub answered 403")),
+        ("404", "403", nothing, Some("the storage answered 403")),
+        ("404", "500", nothing, Some("the storage answered 500")),
+    ] {
+        let case = Case::new(&flow);
+        std::fs::rename(case.at.join("packs"), case.at.join("dist")).unwrap();
+        std::fs::create_dir(case.at.join("storage")).unwrap();
+        there(&case.pack("dist", 3), &case.pack("storage", 3));
+        let curl = CURL.replace("GITHUB", github).replace("STORAGE", storage);
+        let (ok, said) = case.run(&format!("{curl}{look}"));
+        assert_eq!(ok, words.is_none(), "{github}, {storage}: {said}");
+        assert!(
+            said.contains(words.unwrap_or("")),
+            "{github}, {storage}: {said}"
+        );
     }
 }
 

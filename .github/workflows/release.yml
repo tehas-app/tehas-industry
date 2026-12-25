@@ -2,14 +2,13 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
-# What the gate asks of a tag, before anything is built or published: the
-# tag is the program's version; for a candidate and a final, every Kani
-# proof passed on its commit (the job `proofs`) and the count of lines that
-# still name GitHub holds (scripts/riphub-count.py --gate on that commit:
-# the ceiling .tehas/riphub-count.max equals the measurement and every
-# package counted has its row in .tehas/riphub-exceptions.tsv); then
-# scripts/verify.sh, without its larger runs for an alpha, and the
-# release's own checks.
+# What the gate asks of a tag, before anything is published: the tag is the
+# program's version; for a candidate and a final, every Kani proof passed on
+# its commit (the job `proofs`) and the count of lines that still name
+# GitHub holds (scripts/riphub-count.py --gate on that commit: the ceiling
+# .tehas/riphub-count.max equals the measurement and every package counted
+# has its row in .tehas/riphub-exceptions.tsv); then scripts/verify.sh,
+# without its larger runs for an alpha, and the release's own checks.
 #
 # The job `gate` runs these checks but the count, which stands in `build`
 # before anything is built. `build` builds and packs the programs, and
@@ -517,8 +516,8 @@ jobs:
             esac
             # A key with a password reads it from standard input; one without
             # reads nothing.
-            printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$f" -t "$word $TAG $name" >/dev/null
+            minisign -S -s "$key" -m "$f" -t "$word $TAG $name" \
+              <<<"$INDUSTRY_MINISIGN_PASSWORD" >/dev/null
             # The check stands apart from the match and its own failure is
             # refused outright: piped into the match, a check that dies
             # reads only as no trusted comment, and a file it never
@@ -526,7 +525,7 @@ jobs:
             # trusted comment gates whole and fixed as before.
             said=$(minisign -V -p deploy/minisign.pub -m "$f") ||
               { echo "minisign does not vouch for $name with the key in the tree" >&2; exit 1; }
-            printf '%s\n' "$said" | grep -Fqx "Trusted comment: $word $TAG $name"
+            grep -Fqx "Trusted comment: $word $TAG $name" <<<"$said"
           done
           holds "${files[@]}" "${packs[@]/%/.minisig}" install.minisig
       - name: nothing of this release stands yet, or the same bytes
