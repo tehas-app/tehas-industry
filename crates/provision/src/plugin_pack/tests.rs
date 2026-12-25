@@ -279,3 +279,13 @@ fn a_hidden_plugins_version_is_held_with_the_token_of_its_fetch() {
         assert!(!format!("{why}{said}").contains(secret));
     }
 }
+
+/// Both lines that may be kept of a command's error fit whole, however long
+/// the first is. What goes on for longer is cut, and shown to be.
+#[test]
+fn both_lines_of_an_error_are_heard_whole() {
+    let said = format!("exit 78: {} / {}", "w".repeat(200), "r".repeat(200));
+    assert_eq!(heard(&said), said);
+    let endless = "x".repeat(9000);
+    assert_eq!(heard(&endless), format!("{}...", &endless[..500]));
+}

@@ -23,6 +23,7 @@
 //! the tokens and tehas's own commands are applied each time, as tehas runs
 //! them.
 
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -34,9 +35,10 @@ use std::time::{Duration, Instant};
 use crate::bounds::guest_limit;
 use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
 use crate::incus::IncusMachines;
-use crate::incus::factory::{Output, first_line};
+use crate::incus::factory::{Output, first_line, refusal, runs_tehas};
 use crate::incus::transport::Local;
 use crate::installed::{self, Install};
+pub use crate::machines::USER_BOUND;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
     GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineName,
@@ -1230,6 +1232,19 @@ fn push_private(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<St
     push_step(m, what, from, to, Some(own(m, what)?), Some(0o600), false)
 }
 
+/// `body` written at `to` on the machine by the factory's user, mode 0600,
+/// from this process's memory: no file of the host holds it.
+fn put_private(m: &Machine<'_>, what: &str, body: &Secret, to: &str) -> Result<Step, String> {
+    let bad = |e: Invalid| format!("{what}: {e}");
+    let to = PutFile {
+        path: GuestPath::new(to).map_err(bad)?,
+        owner: own(m, what)?,
+        mode: Mode::new(0o600).map_err(bad)?,
+    };
+    let body = body.clone();
+    Ok(Step::machine(what, m.name, MachineAct::Put { to, body }))
+}
+
 /// The factory's user as the owner of a file.
 fn own(m: &Machine<'_>, what: &str) -> Result<Owner, String> {
     UserName::new(m.user)
@@ -1259,10 +1274,6 @@ fn push_step(
         MachineAct::Push { from, to, tree },
     ))
 }
-
-/// How long making the factory user may take: `useradd` with a new home
-/// finishes in a second; this leaves room for a loaded host and a slow disk.
-pub const USER_BOUND: Duration = Duration::from_secs(120);
 
 /// How long systemd's reload may take: seconds, even with many units.
 pub const RELOAD_BOUND: Duration = Duration::from_secs(120);
@@ -1603,6 +1614,7 @@ fn asked(
     bound: Duration,
     cap: usize,
 ) -> io::Result<Output> {
+    let of_tehas = runs_tehas(&command);
     bounded::run(
         program,
         &mut command,
@@ -1611,16 +1623,21 @@ fn asked(
         bounded::Kill::Group,
         bounded::Out::Capture(cap),
     )
-    .map(to_output)
+    .map(|r| to_output(r, of_tehas))
     .map_err(|f| io::Error::new(f.kind, f.why))
 }
 
-/// What a kept run becomes for a caller: its exit code and the answer.
-fn to_output(r: bounded::Ran) -> Output {
+/// What a kept run becomes for a caller: its exit code and the answer. Of a
+/// factory's `tehas` it is the [`refusal`] that is kept of its error, of any
+/// other command the first line.
+fn to_output(r: bounded::Ran, of_tehas: bool) -> Output {
     Output {
         status: r.status.code(),
         stdout: r.stdout,
-        stderr: first_line(&r.stderr),
+        stderr: match of_tehas {
+            true => refusal(&r.stderr),
+            false => first_line(&r.stderr),
+        },
         stderr_bytes: r.stderr.len(),
     }
 }
@@ -2045,8 +2062,8 @@ pub struct Setup {
 /// read by [`FactoryApp::of`] through the settings' own readers and
 /// checked by [`pem_of_base64`], as the built-in client's reader checked
 /// it: a key of the wrong shape stops the run before anything is
-/// touched, with the reader's own words. The text travels only into the
-/// staged file of mode 0600. The type carries no `Debug` at all, so no
+/// touched, with the reader's own words. The text travels only to the
+/// machine, on standard input. The type carries no `Debug` at all, so no
 /// formatter can print the pem.
 #[derive(Clone)]
 pub struct App {
@@ -2061,7 +2078,7 @@ const KEY_WHAT: &str = "the app's private key";
 
 /// The PEM file whose base64 the tokens hold, checked to be an RSA key:
 /// the reader the built-in client carried, in its own words. The answer
-/// is the decoded text, for the staged file of mode 0600 alone: it
+/// is the decoded text, for the file on the machine alone: it
 /// never stands in an argument, a log or an error.
 pub(crate) fn pem_of_base64(b64: &str) -> Result<String, String> {
     use base64::Engine as _;
@@ -2136,9 +2153,9 @@ impl FactoryApp {
     /// whether the key is that App's ([`crate::releases::key_is_of_its_app`]),
     /// and then industry's App's facts through the credential port, the
     /// millwright's login. A refusal of either stops the run where the old
-    /// direct ask stopped it. The key travels to the factory by the same
-    /// push it took in 2.1, staged as a file of mode 0600, and never
-    /// stands in an argument, a log or an error. The gateway road needs
+    /// direct ask stopped it. The key travels to the factory over standard
+    /// input ([`put_private`]), and never stands in a file of the host, an
+    /// argument, a log or an error. The gateway road needs
     /// no key of provision's: a factory paired to the upstream is handed
     /// none ([`app_key_removal`]), a factory with an App of its own stays
     /// on the direct path and its key, and one off the road is handed its
@@ -2286,8 +2303,9 @@ pub struct Sources<'a> {
     pub instance_dir: &'a Path,
     /// The factory's tokens: its `~/.config/tehas/env`.
     pub env: &'a Path,
-    /// The private key of the factory's GitHub App, when it names one.
-    pub app_key: Option<&'a Path>,
+    /// The private key of the factory's GitHub App, when it names one. It
+    /// goes to the machine on standard input, never through a file here.
+    pub app_key: Option<&'a Secret>,
     /// What the install does with the adapter upstream: on its path the
     /// pushed `instance.env` carries the four lines, the factory reaches
     /// GitHub through the gateway, the App key an earlier setup installed
@@ -2381,13 +2399,21 @@ pub fn app_key_for_setup(user: &str) -> String {
     format!("{}.setup", app_key_on_machine(user))
 }
 
+/// What a put of the app key that was killed can leave beside each of its two
+/// places.
+fn app_key_parts(user: &str) -> [String; 2] {
+    ["", ".setup"].map(|end| format!("/home/{user}/.config/tehas/.github-app.pem{end}.new"))
+}
+
 /// The step that goes with every push that writes the adapter upstream's
 /// pair, the one place it is made: it removes, as the factory's user, both
 /// files of the App key an earlier setup can leave, the key it installed
 /// ([`app_key_on_machine`]) and the copy it was given
-/// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
-/// through the gateway and its files carry no key.
+/// ([`app_key_for_setup`]), and what a killed put can leave beside them,
+/// since a factory given the pair reaches GitHub through the gateway and its
+/// files carry no key.
 fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    let [key_part, setup_part] = app_key_parts(m.user);
     as_user(
         m,
         ids,
@@ -2399,6 +2425,8 @@ fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
             "--",
             &app_key_on_machine(m.user),
             &app_key_for_setup(m.user),
+            &key_part,
+            &setup_part,
         ],
     )
 }
@@ -2602,9 +2630,10 @@ pub struct UpgradeFiles {
     /// The pushed `instance.env` carries the adapter upstream's pair, so
     /// the pushes remove the App key with it ([`app_key_removal`]).
     upstream: bool,
-    /// The staged App key the pushes give to a factory leaving the
-    /// adapter upstream's path, when this run owes one ([`upgrade_files`]).
-    app_key: Option<PathBuf>,
+    /// The App key the pushes give to a factory leaving the adapter
+    /// upstream's path, when this run owes one ([`upgrade_files`]). It is
+    /// in no file of the host's scratch.
+    app_key: Option<Secret>,
 }
 
 /// What the push before `tehas update` hands to the machine beyond the
@@ -2711,21 +2740,6 @@ pub fn upgrade_files(
         .open(&tokens_file)
         .and_then(|mut file| file.write_all(tokens.as_bytes()))
         .map_err(|e| format!("{}: {e}", tokens_file.display()))?;
-    // Only the owner can read the key, as the install's copy does.
-    let key_file = match app_key {
-        Some(pem) => {
-            let path = work.0.join("github-app.pem");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pem.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Some(path)
-        }
-        None => None,
-    };
     // The copy goes to the factory before `tehas update`, which builds its
     // image on it and sources it as shell, so this is the only check it gets
     // before the machine reads it: the install's own comes after. The size
@@ -2757,7 +2771,7 @@ pub fn upgrade_files(
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
         upstream: upstream.is_some(),
-        app_key: key_file,
+        app_key: app_key.map(Secret::new),
     })
 }
 
@@ -2801,7 +2815,7 @@ impl UpgradeFiles {
             // The same key pushed twice does no harm, and the copy this
             // push writes names no upstream, so `tehas update` reads the
             // machine on the App key path and wants it there.
-            steps.push(push_private(
+            steps.push(put_private(
                 m,
                 "push the app's key",
                 key,
@@ -3036,7 +3050,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Release { .. } => app_key_for_setup(m.user),
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
-        steps.push(push_private(m, "push the app's key", key, &to)?);
+        steps.push(put_private(m, "push the app's key", key, &to)?);
     }
     if !client_first(src) {
         steps.extend(client_push_steps(m, src.upstream)?);
@@ -3333,6 +3347,7 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
     let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
     rm.extend(REPLACED.iter().map(|k| format!("{config}/{k}")));
     rm.push(app_key_for_setup(m.user));
+    rm.extend(app_key_parts(m.user));
     let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
     let mut steps = vec![as_user(
         m,
@@ -3887,11 +3902,11 @@ pub fn already_done(what: &str) -> String {
 /// takes it after its `tehas update`, so whatever the update of the
 /// release it left did with the file, the key stands there before that
 /// run's install starts the units of the older release
-/// (tehas-app/tehas-industry#3191). The key travels as a file of the run's
-/// own, never in an argument, a log or an error. A push that fails stops
-/// the caller with its words, and so does an empty `pem`: the run read the
-/// factory as behind the gateway, which holds no key, and its settings have
-/// left the gateway since.
+/// (tehas-app/tehas-industry#3191). The key travels on standard input,
+/// never in a file here, an argument, a log or an error. A push that fails
+/// stops the caller with its words, and so does an empty `pem`: the run read
+/// the factory as behind the gateway, which holds no key, and its settings
+/// have left the gateway since.
 pub fn put_app_key_back<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -3904,15 +3919,11 @@ pub fn put_app_key_back<R: Runner>(
             m.name, m.name
         ));
     }
-    let work = Scratch::new(m.name).map_err(|e| format!("a scratch directory: {e}"))?;
-    let file = work.0.join("app-key.pem");
-    write_private(&file, pem.as_bytes())?;
-    let to = app_key_on_machine(m.user);
-    let step = push_private(
+    let step = put_private(
         m,
         "push the app's key under the name the older release reads",
-        &file,
-        &to,
+        &Secret::new(pem),
+        &app_key_on_machine(m.user),
     )?;
     run_steps(runner, &[step], say)
 }
@@ -6247,7 +6258,6 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let app_key_file = work.0.join("github-app.pem");
     if gives_key && app.pem.is_empty() {
         // The answer this run holds came from the gateway road, which
         // reads no key: a push that now wants one contradicts it, and
@@ -6257,16 +6267,7 @@ pub fn install<R: Runner>(
              the factory is on the gateway road and its settings name no adapter upstream"
         ));
     }
-    if gives_key {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&app_key_file)
-            .and_then(|mut file| file.write_all(app.pem.as_bytes()))
-            .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
-    }
-    let app_key = gives_key.then_some(app_key_file.as_path());
+    let app_key = gives_key.then(|| Secret::new(app.pem.clone()));
     // The client's files as read and checked, staged where only the owner
     // can read them, before the machine is touched: the bytes pushed are
     // the bytes the settings checked against the pins.
@@ -6353,7 +6354,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };
@@ -6661,7 +6662,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key,
+                app_key: app_key.as_ref(),
                 upstream: client,
                 mcp,
             };
@@ -7184,7 +7185,12 @@ pub(crate) fn release_labels(dir: &Path, tag: &str) -> Result<String, String> {
 /// A directory of this run's own, removed when dropped: the copy of
 /// `instance.env` an upgrade pushes before `tehas update` is written here.
 /// Only `create` mints one, so only `create` deletes a directory it made.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// Its lock is held as long as it is, so that [`clear_scratch`] of another
+/// run leaves it.
+pub(crate) struct Scratch(pub(crate) PathBuf, Option<File>);
+
+/// What the name of each [`Scratch`] begins with.
+const SCRATCH: &str = "industry-create-";
 
 impl Scratch {
     pub fn new(name: &str) -> io::Result<Scratch> {
@@ -7194,21 +7200,41 @@ impl Scratch {
         // at a path a caller composed.
         let name = if settings::is_name(name) { name } else { "-" };
         let dir = std::env::temp_dir().join(format!(
-            "industry-create-{name}-{}-{}",
+            "{SCRATCH}{name}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
         // Made new, never one found there: it gets the tokens' neighbours.
         std::fs::create_dir(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        Ok(Scratch(dir))
+        let lock = files::hold_folder(&dir);
+        Ok(Scratch(dir, lock))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        drop(self.1.take());
     }
+}
+
+/// The process id in `name`, if it is the name of a [`Scratch`]. It is read
+/// from the right, as a factory's name may hold hyphens and numbers.
+fn scratch_pid(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix(SCRATCH)?.rsplitn(3, '-');
+    let n: u32 = parts.next()?.parse().ok()?;
+    let pid: u32 = parts.next()?.parse().ok()?;
+    let of = parts.next()?;
+    // Written again, so that `+7` and `007` are no numbers of ours.
+    ((of == "-" || settings::is_name(of)) && name == format!("{SCRATCH}{of}-{pid}-{n}"))
+        .then_some(pid)
+}
+
+/// Remove each [`Scratch`] that an earlier run of this user left, as a killed
+/// one does, and say so.
+pub fn clear_scratch(say: &mut impl FnMut(&str)) {
+    files::clear_left(scratch_pid, say);
 }
 
 #[cfg(test)]
@@ -7216,10 +7242,216 @@ mod tests {
     use super::{
         ClientHost, Plugins, RELEASE_KEY, RELEASE_TEMPLATE, STAGE_TEMPLATE, Scratch, UNPACK_SH,
         Upstream, WORK_SH, WORK_TEMPLATE, has_plugins_part, is_plain_path, named_work_dirs,
-        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, takes_login,
-        takes_repo, takes_upstream, trusted_tehas_keys, upstream_push, upstream_push_on, work_dir,
+        parent_chain, plugins_argv, plugins_due, refuse_pair, runs_behind_gateway, scratch_pid,
+        takes_login, takes_repo, takes_upstream, trusted_tehas_keys, upstream_push,
+        upstream_push_on, work_dir,
     };
+    use std::path::{Path, PathBuf};
     use std::process::Command;
+
+    /// A process id no process has: above the most the kernel gives.
+    const NO_PID: u32 = (1 << 22) + 1;
+
+    /// This user, as the clearing reads it.
+    fn me() -> Option<u32> {
+        crate::layout::effective_uid(&std::fs::read_to_string("/proc/self/status").unwrap())
+    }
+
+    /// The lines of a clearing of `tmp` for the user `me`.
+    fn cleared(tmp: &Path, me: Option<u32>) -> Vec<String> {
+        let mut lines = Vec::new();
+        files::clear_left_in(tmp, me, scratch_pid, &mut |line| {
+            lines.push(line.to_owned())
+        });
+        lines
+    }
+
+    /// A folder `name` in `tmp` with a file in it.
+    fn folder(tmp: &Path, name: &str) -> PathBuf {
+        let at = tmp.join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::write(at.join("file"), "text").unwrap();
+        at
+    }
+
+    /// Not a law: the process that the next law runs and kills. It does
+    /// nothing in a run of the tests.
+    #[test]
+    fn helper_keeps_a_temporary_folder_until_it_ends() {
+        use std::io::Write;
+        if std::env::var_os("INDUSTRY_SCRATCH_HELPER").is_none() {
+            return;
+        }
+        let kept = Scratch::new("acme-web-2").unwrap();
+        std::fs::write(kept.0.join("file"), "text").unwrap();
+        // Straight to the pipe: the test harness captures `println!`.
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "\nkept {}", kept.0.display()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    fn a_temporary_folder_stays_while_its_run_lives_and_goes_once_it_was_killed() {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let tmp = testing::TestDir::new("industry-clear-killed");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "create::tests::helper_keeps_a_temporary_folder_until_it_ends",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("INDUSTRY_SCRATCH_HELPER", "1")
+            .env("TMPDIR", tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let kept = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.unwrap().strip_prefix("kept ").map(PathBuf::from))
+            .expect("the helper made its folder");
+        let while_it_lives = cleared(&tmp, me());
+        let stayed = kept.join("file").exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stayed, "the folder of a run that lives was removed");
+        assert_eq!(while_it_lives, [""; 0]);
+        assert!(kept.join("file").exists(), "a killed run leaves its folder");
+
+        let lines = cleared(&tmp, me());
+        assert!(
+            !kept.exists(),
+            "the folder of a killed run stays: {lines:?}"
+        );
+        let name = kept.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            lines,
+            [format!(
+                "removed from {} the temporary folders that an earlier run left: {name}",
+                tmp.display()
+            )]
+        );
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+    }
+
+    /// Each of the two signs of a run that lives keeps its folder alone.
+    #[test]
+    fn a_process_or_a_lock_alone_keeps_a_temporary_folder() {
+        let tmp = testing::TestDir::new("industry-clear-lives");
+        let fresh = folder(&tmp, &format!("industry-create-a-{}-0", std::process::id()));
+        let locked = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        let _lock = files::hold_folder(&locked).unwrap();
+        assert_eq!(cleared(&tmp, me()), [""; 0]);
+        assert!(fresh.join("file").exists(), "its process lives");
+        assert!(locked.join("file").exists(), "its lock is held");
+    }
+
+    #[test]
+    fn a_temporary_folder_is_locked_as_long_as_it_is_held() {
+        let held = Scratch::new("a").unwrap();
+        let again = files::hold_folder(&held.0);
+        assert!(again.is_none(), "no lock is on the folder");
+    }
+
+    #[test]
+    fn only_a_real_folder_of_this_user_and_of_our_name_is_removed() {
+        let tmp = testing::TestDir::new("industry-clear-ours");
+        let elsewhere = testing::TestDir::new("industry-clear-elsewhere");
+        let behind = folder(&elsewhere, "behind").join("file");
+        let mut stay = Vec::new();
+        for name in [
+            format!("industry-create-a-{NO_PID}"),
+            format!("industry-create-{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-0-old"),
+            format!("industry-create-a-{NO_PID}-0.bak"),
+            format!("industry-create-a-+{NO_PID}-0"),
+            format!("industry-create-a-{NO_PID}-00"),
+            format!("industry-create-A b-{NO_PID}-0"),
+            format!("my-industry-create-a-{NO_PID}-0"),
+            format!("industry-settings.{NO_PID}.0"),
+        ] {
+            stay.push(folder(&tmp, &name).join("file"));
+        }
+        let file = tmp.join(format!("industry-create-file-{NO_PID}-0"));
+        std::fs::write(&file, "text").unwrap();
+        stay.push(file);
+        let link = tmp.join(format!("industry-create-link-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), &link).unwrap();
+        // A link inside a folder that does go is not followed either.
+        let ours = folder(&tmp, &format!("industry-create-a-{NO_PID}-0"));
+        std::os::unix::fs::symlink(elsewhere.join("behind"), ours.join("link")).unwrap();
+
+        let other = me().map(|uid| uid + 1);
+        assert_eq!(cleared(&tmp, other), [""; 0]);
+        assert!(ours.exists(), "the folder of another user was removed");
+
+        let lines = cleared(&tmp, me());
+        assert!(!ours.exists(), "{lines:?}");
+        for at in stay {
+            assert!(at.exists(), "{} was removed", at.display());
+        }
+        assert!(link.symlink_metadata().is_ok(), "the link was removed");
+        assert!(behind.exists(), "a link was followed");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn the_process_is_read_from_the_right_of_a_temporary_folder_s_name() {
+        assert_eq!(scratch_pid("industry-create-acme-7-12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create---12-3"), Some(12));
+        assert_eq!(scratch_pid("industry-create-12-3"), None);
+        assert_eq!(scratch_pid("industry-create--12-3"), None);
+    }
+
+    /// What cannot be removed or read is said, and the rest still goes.
+    #[test]
+    fn a_temporary_folder_that_cannot_be_removed_is_said_and_stops_nothing() {
+        let tmp = testing::TestDir::new("industry-clear-shut");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode;
+        let shut = folder(&tmp, &format!("industry-create-shut-{NO_PID}-0"));
+        let open = folder(&tmp, &format!("industry-create-open-{NO_PID}-0"));
+        std::fs::set_permissions(&shut, mode(0o000)).unwrap();
+        let lines = cleared(&tmp, me());
+        std::fs::set_permissions(&shut, mode(0o700)).unwrap();
+        assert!(!open.exists(), "{lines:?}");
+        assert_eq!(
+            lines,
+            [
+                format!(
+                    "{}: a temporary folder that an earlier run left stays: \
+                     Permission denied (os error 13)",
+                    shut.display()
+                ),
+                format!(
+                    "removed from {} the temporary folders that an earlier run left: \
+                     industry-create-open-{NO_PID}-0",
+                    tmp.display()
+                ),
+            ]
+        );
+
+        let none = tmp.join("none\u{1b}[31m");
+        for (lines, why) in [
+            (
+                cleared(&none, me()),
+                "No such file or directory (os error 2)",
+            ),
+            (cleared(&none, None), "/proc does not say who runs this"),
+        ] {
+            assert_eq!(
+                lines,
+                [format!(
+                    "{}/none\\u{{1b}}[31m: not looked through for temporary folders of \
+                     earlier runs: {why}",
+                    tmp.display()
+                )]
+            );
+        }
+    }
 
     /// An upstream as the push gives it, with no client bytes.
     fn upstream() -> Upstream {

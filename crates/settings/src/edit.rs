@@ -220,7 +220,19 @@ enum Refused {
 /// reads the settings from: made new under a name of this process alone, at
 /// mode 700, and taken away when the read is done. A name another hand took
 /// meanwhile, a link among them, is passed over as a taken staging name is.
-struct Scratch(PathBuf);
+/// Its lock is held as long as it is ([`files::hold_folder`]).
+struct Scratch(PathBuf, Option<std::fs::File>);
+
+/// What the name of each [`Scratch`] begins with.
+const SCRATCH: &str = "industry-settings.";
+
+/// The process id in `name`, if it is the name of a [`Scratch`].
+fn scratch_pid(name: &str) -> Option<u32> {
+    let (pid, n) = name.strip_prefix(SCRATCH)?.split_once('.')?;
+    let (pid, n): (u32, u64) = (pid.parse().ok()?, n.parse().ok()?);
+    // Written again, so that `+7` and `007` are no numbers of ours.
+    (name == format!("{SCRATCH}{pid}.{n}")).then_some(pid)
+}
 
 /// The count that makes each scratch folder of this process new.
 static SCRATCHES: AtomicU64 = AtomicU64::new(0);
@@ -232,12 +244,13 @@ impl Scratch {
         let mut last = String::from("the temp folder");
         for _ in 0..files::TRIES {
             let n = SCRATCHES.fetch_add(1, Ordering::Relaxed);
-            let at = base.join(format!("industry-settings.{}.{}", std::process::id(), n));
+            let at = base.join(format!("{SCRATCH}{}.{}", std::process::id(), n));
             match std::fs::create_dir(&at) {
                 Ok(()) => {
                     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700))
                         .map_err(|e| format!("{}: {e}", at.display()))?;
-                    return Ok(Scratch(at));
+                    let lock = files::hold_folder(&at);
+                    return Ok(Scratch(at, lock));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     last = format!("{}: {e}", at.display());
@@ -252,6 +265,7 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        drop(self.1.take());
     }
 }
 
@@ -269,8 +283,12 @@ fn read_copy(repo: &Path) -> Result<crate::Settings, Refused> {
 }
 
 /// The settings must load before a change, so a change is never blamed for
-/// a problem that was there already.
+/// a problem that was there already. Each edit begins here, so here goes
+/// what an earlier one left: a person asks for an edit, no page and no loop.
 fn load_before(repo: &Path) -> Result<crate::Settings, String> {
+    files::clear_left(scratch_pid, &mut |line| {
+        bounded::tell(std::io::stderr(), &format!("industry: {line}\n"));
+    });
     read_copy(repo).map_err(|r| match r {
         Refused::Tree(e) => e,
         Refused::Settings(p) => {
@@ -843,6 +861,96 @@ mod tests {
     //! they keep comments and other keys.
 
     use super::*;
+
+    /// Not a law: the process that the next law runs and kills. It does
+    /// nothing in a run of the tests.
+    #[test]
+    fn helper_keeps_a_copy_s_folder_until_it_ends() {
+        use std::io::Write;
+        if std::env::var_os("INDUSTRY_SCRATCH_HELPER").is_none() {
+            return;
+        }
+        let kept = Scratch::new().unwrap();
+        std::fs::write(kept.0.join("file"), "text").unwrap();
+        // Straight to the pipe: the test harness captures `println!`.
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "\nkept {}", kept.0.display()).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    fn an_edit_s_folder_stays_while_its_run_lives_and_goes_once_it_was_killed() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let tmp = testing::TestDir::new("industry-clear-edit");
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let cleared = || {
+            let mut lines = Vec::new();
+            let me = files::effective_uid(&status);
+            files::clear_left_in(&tmp, me, scratch_pid, &mut |l| lines.push(l.to_owned()));
+            lines
+        };
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "edit::tests::helper_keeps_a_copy_s_folder_until_it_ends",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("INDUSTRY_SCRATCH_HELPER", "1")
+            .env("TMPDIR", tmp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let kept = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .find_map(|l| l.unwrap().strip_prefix("kept ").map(PathBuf::from))
+            .expect("the helper made its folder");
+        let while_it_lives = cleared();
+        let stayed = kept.join("file").exists();
+        let locked = files::hold_folder(&kept).is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stayed, "the folder of a run that lives was removed");
+        assert!(locked, "no lock is on the folder");
+        assert_eq!(while_it_lives, [""; 0]);
+        assert!(kept.join("file").exists(), "a killed run leaves its folder");
+        let lines = cleared();
+        assert!(
+            !kept.exists(),
+            "the folder of a killed run stays: {lines:?}"
+        );
+        assert_eq!(
+            lines,
+            [format!(
+                "removed from {} the temporary folders that an earlier run left: {}",
+                tmp.display(),
+                kept.file_name().unwrap().to_str().unwrap()
+            )]
+        );
+    }
+
+    #[test]
+    fn only_the_name_an_edit_gives_its_folder_is_read_as_one() {
+        assert_eq!(scratch_pid("industry-settings.12.3"), Some(12));
+        for other in [
+            "industry-settings.12",
+            "industry-settings.12.",
+            "industry-settings.+12.3",
+            "industry-settings.012.3",
+            "industry-settings.12.03",
+            "industry-settings.12.3.4",
+            "industry-settings.12.3-old",
+            "industry-settings-12-3",
+            "industry-settings-check-12",
+            "my-industry-settings.12.3",
+        ] {
+            assert_eq!(scratch_pid(other), None, "{other}");
+        }
+    }
 
     const INDUSTRY: &str = r#"# The pools and the sizes.
 [adapter]

@@ -212,10 +212,33 @@ fn sources<'a>(from: From<'a>, files: &'a [String], mcp: bool) -> Sources<'a> {
         models: Some(Path::new("/tmp/x/models.json")),
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/tmp/x/env"),
-        app_key: Some(Path::new("/tmp/x/github-app.pem")),
+        app_key: Some(app_key()),
         upstream: provision::create::UpstreamClient::Closed,
         mcp,
     }
+}
+
+const APP_KEY: &str = include_str!("../../../fixtures/test-app-key.pem");
+
+fn app_key() -> &'static provision::Secret {
+    static KEY: std::sync::LazyLock<provision::Secret> =
+        std::sync::LazyLock::new(|| provision::Secret::new(APP_KEY));
+    &KEY
+}
+
+/// A run given its input, within its step's bound.
+const FED_RUN: &str = "input_within 1800s";
+/// A put of a user's file, within its own.
+const PUT_RUN: &str = "input_within 120s";
+
+/// The app's key written at `to` as the factory's user, mode 0600: the line
+/// tells its length, and the key is on standard input alone.
+fn key_put(to: &str) -> String {
+    format!(
+        "incus exec a --cwd / -- /usr/sbin/runuser -u tehas -- sh -c {} put {to} 0600 {}",
+        provision::PUT_AS_USER_SH,
+        APP_KEY.len()
+    )
 }
 
 fn files() -> Vec<String> {
@@ -278,14 +301,18 @@ fn the_pushes(key_to: &str) -> Vec<(&'static str, String)> {
             pushed("/tmp/x/instance-dir", &format!("{CONFIG}/instance-dir")),
         ),
         (PUSH_RUN, pushed("/tmp/x/env", &format!("{CONFIG}/env"))),
-        (PUSH_RUN, pushed("/tmp/x/github-app.pem", key_to)),
+        (PUT_RUN, key_put(key_to)),
     ]
 }
 
+/// Lines as asked; the one an install gives an input is the app's key.
 fn owned(lines: &[(&str, String)]) -> Vec<Asked> {
     lines
         .iter()
-        .map(|(how, l)| ((*how).to_owned(), l.clone(), None))
+        .map(|(how, l)| {
+            let input = (*how == PUT_RUN).then(|| APP_KEY.as_bytes().to_vec());
+            ((*how).to_owned(), l.clone(), input)
+        })
         .collect()
 }
 
@@ -377,7 +404,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
                 "push the tokens",
             ),
             (
-                &pushed("/tmp/x/github-app.pem", &format!("{CONFIG}/github-app.pem")),
+                &key_put(&format!("{CONFIG}/github-app.pem")),
                 "push the app's key",
             ),
             (
@@ -642,7 +669,7 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
                 None
             ),
             (
-                "input",
+                FED_RUN,
                 "incus exec a -- timeout --kill-after=30s 1710 tee /etc/ssh/sshd_config.d/10-industry.conf",
                 Some(rules)
             ),
@@ -659,7 +686,7 @@ fn the_machine_table_asks_and_says_as_at_c22f742a() {
                 ),
                 None
             ),
-            ("input", &keys_to, Some("ssh-ed25519 AAAA k\n")),
+            (FED_RUN, &keys_to, Some("ssh-ed25519 AAAA k\n")),
             (
                 S_RUN,
                 &user(
@@ -768,7 +795,8 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     done.unwrap();
     let rm = format!(
         "timeout --kill-after=30s 1710 rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
-         {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup"
+         {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
+         {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new"
     );
     assert_eq!(
         r.take(),

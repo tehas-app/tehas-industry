@@ -1,8 +1,8 @@
 //! How long a call of the port may take when its caller gives it no bound:
 //! a question, and each write the adapter carries within a bound of its
 //! own (a launch, the bridge probe's launch, a resize, a stop in any case, a change of the
-//! network device, a push and a program's push and move). The one owner of
-//! these figures: the adapter carries each call within its bound, the fake
+//! network device, a push, a put of a user's file and a program's push and
+//! move). The one owner of these figures: the adapter carries each call within its bound, the fake
 //! world names the same bound when a call gets no answer, and create's
 //! steps ask within the bound on a question. A run and a pull take the
 //! bound their caller gives, from the install's figures in `crate::bounds`.
@@ -93,6 +93,17 @@ pub(crate) const NIC_BOUND: WriteBound = WriteBound {
 pub(crate) const PUSH_BOUND: WriteBound = WriteBound {
     within: Duration::from_secs(30 * 60),
     of: "a push",
+};
+
+/// How long a short step for the factory's user may take: `useradd` with a new
+/// home, or a file of some kilobytes, finishes in a second; this leaves room
+/// for a loaded host and a slow disk.
+pub const USER_BOUND: Duration = Duration::from_secs(120);
+
+/// A file of a user written into a machine from memory.
+pub(crate) const USER_PUT_BOUND: WriteBound = WriteBound {
+    within: USER_BOUND,
+    of: "a put of a user's file",
 };
 
 /// One program pushed into a machine: a single file of some tens of

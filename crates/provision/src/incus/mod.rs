@@ -30,12 +30,12 @@ use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
     GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
-    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
-    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
+    Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk,
+    Run, Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND, PROGRAM_PUSH_BOUND,
-    PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, WriteBound,
+    PUSH_BOUND, RESIZE_BOUND, SHUTDOWN, STOP_BOUND, USER_PUT_BOUND, WriteBound,
 };
 use argv::{Line, PROGRAM};
 use factory::Output;
@@ -655,9 +655,17 @@ impl<T: Transport> Machines for IncusMachines<T> {
     }
 
     fn put(&self, t: &Target, to: &PutFile, body: &Secret) -> Did {
-        let line = argv::put(&self.project, t.name(), to);
-        self.must(Op::Put, &What::none(), &line, Some(body), How::Input)
-            .map(|_| ())
+        let line = argv::put(&self.project, t.name(), to, body.expose().len());
+        let what = What::none();
+        let done = match to.owner {
+            Owner::User(_) => {
+                let how = How::InputWithin(USER_PUT_BOUND.within);
+                self.must(Op::Put, &what, &line, Some(body), how)
+                    .map_err(|f| named(f, USER_PUT_BOUND))
+            }
+            _ => self.must(Op::Put, &what, &line, Some(body), How::Input),
+        };
+        done.map(|_| ())
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {

@@ -194,10 +194,11 @@
    "--",
    "sh",
    "-c",
-   "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" && rm -f \"$t\" && cat > \"$t\" && chmod \"$2\" \"$t\" && mv -f \"$t\" \"$1\"",
+   "umask 077 && t=\"$(dirname \"$1\")/.$(basename \"$1\").new\" && rm -f \"$t\" && { { cat > \"$t\" && { [ -z \"$3\" ] || [ \"$(wc -c < \"$t\")\" -eq \"$3\" ]; } || { echo \"$1: not the ${3:+$3 }bytes expected\" >&2; false; }; } && chmod \"$2\" \"$t\" && mv -fT \"$t\" \"$1\" || { rm -f \"$t\"; exit 1; }; }",
    "put",
    "/home/tehas/.config/x",
-   "0600"
+   "0600",
+   "14"
   ],
   "status": 0,
   "stdout": "",

@@ -1262,6 +1262,11 @@ async fn factory(
         log(&e);
         return ExitCode::from(EX_USAGE);
     }
+    // Before the settings, the tokens and the lock can refuse the command:
+    // what an earlier run left goes even where this one goes no further.
+    if matches!(op, Op::Create | Op::Upgrade) {
+        provision::create::clear_scratch(&mut |line| log(&format!("{name}: {line}")));
+    }
     // Asked before the lock, so that nothing refused here makes its file.
     if matches!(op, Op::Create | Op::Upgrade)
         && let Err(code) = settings_with(repo, name)

@@ -720,12 +720,13 @@ async fn cut_and_follow(
 ) {
     let mut seen = BTreeSet::new();
     let mut shut = Vec::new();
-    let kinds: [Kind; 7] = [
+    let kinds: [Kind; 8] = [
         ("after", How::After),
         ("halfway", |_| How::Halfway),
         ("ends", How::Ends),
         ("exec", |n| How::Fails(Op::Exec, n - 1)),
         ("push", |n| How::Fails(Op::Push, n - 1)),
+        ("put", |n| How::Fails(Op::Put, n - 1)),
         ("set note", |n| How::Fails(Op::SetNote, n - 1)),
         ("clear note", |n| How::Fails(Op::ClearNote, n - 1)),
     ];
@@ -1204,7 +1205,8 @@ async fn whatever_the_machine_and_the_settings_say_a_way_is_open() {
     every_mix(&[(TWO_TWO, TWO_THREE)]).await;
 }
 
-/// The whole replay, by hand after a change of what a create or an upgrade says.
+/// The whole replay. `scripts/ignored-tests.sh` runs it before a beta, a candidate
+/// and a final; run it by hand after a change of what a create or an upgrade says.
 #[tokio::test(start_paused = true)]
 #[ignore = "minutes long: cargo test -p provision --features fakes --test it -- --ignored lifecycle::ways"]
 async fn every_other_road_cut_anywhere_is_ended_by_what_it_names() {

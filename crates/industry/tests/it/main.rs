@@ -10,6 +10,7 @@ mod gate;
 mod host_cli;
 mod host_fleet;
 mod journal_command;
+mod left_folders;
 mod lifecycle_command;
 mod millwright;
 mod obeya_guide;

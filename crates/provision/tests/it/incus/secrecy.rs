@@ -58,6 +58,7 @@ fn a_secret_reaches_no_line() {
         "put",
         "/home/tehas/.config/x",
         "0600",
+        &TOKEN.len().to_string(),
     ]
     .map(str::to_owned)
     .to_vec();

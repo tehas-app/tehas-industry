@@ -2568,6 +2568,16 @@ work it cannot do. Commit the changed tag, then run the same command again,
 with the same `--tag`: without it the command may take the newest release,
 which is the way up again.
 
+To stay on 2.2 instead, while the factory still runs it, put the `tag` in its
+`factory.toml` back to the 2.2 release it runs, commit that, and wait for a
+settings pull that ends well. Then run `sudo industry factory upgrade
+<project> --tag <that release>`: the factory comes up again on 2.2, and the
+drain that the way back left is cleared. If you took `adapter_client_cert` and
+`adapter_client_key` out for the way back, leave them out: the factory then
+comes up on the key of the adapter's app. Go on with step 3 of "Taking a
+factory off the gateway". Where the upgrade says `already at` and the release,
+do step 2 there first.
+
 When a wrong setting in the factory's `instance.env` stopped it, put the line
 right in the settings first. The next run brings it to the machine if tehas
 accepts the wrong value and only fails with it, as with a

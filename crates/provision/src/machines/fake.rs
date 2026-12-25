@@ -11,13 +11,13 @@ use std::time::Duration;
 use super::{
     ASK_BOUND, Boot, Bound, Bridge, BridgeProbe, BridgeSpec, Did, Ended, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostPath, Ids, Kind, Limits, MachineHost,
-    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Pool,
-    Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said, Secret,
-    Sent, Service, Size, Status, Target, UserName, Version, Who,
+    MachineName, MachineSpec, MachineState, Machines, NameSuffix, Nic, Note, Op, OwnNic, Owner,
+    Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, Said,
+    Secret, Sent, Service, Size, Status, Target, UserName, Version, Who,
 };
 use super::{
     LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND, RESIZE_BOUND,
-    WriteBound,
+    USER_PUT_BOUND, WriteBound,
 };
 
 /// One call the fake was asked, with what a test may assert on. A secret
@@ -147,9 +147,14 @@ pub enum BootStep {
 /// No answer within `op`'s bound, in the words the Incus adapter says it
 /// with: for a write, it may have happened.
 pub fn times_out(op: Op) -> Fault {
-    let Some(b) = write_bound(op) else {
-        return no_answer(op, ASK_BOUND);
-    };
+    match write_bound(op) {
+        Some(b) => bounded_no_answer(op, b),
+        None => no_answer(op, ASK_BOUND),
+    }
+}
+
+/// No answer to `op` within `b`, which it names.
+fn bounded_no_answer(op: Op, b: WriteBound) -> Fault {
     let mut f = no_answer(op, b.within);
     if let Fault::NoAnswer { said, .. } = &mut f {
         *said = Said::new(&b.named(said.text()));
@@ -194,6 +199,15 @@ fn no_answer(op: Op, bound: Duration) -> Fault {
 fn at_its_bound(f: Fault, run: &Run) -> Fault {
     match (f, run.within) {
         (Fault::NoAnswer { op, .. }, Bound::Within(d)) => no_answer(op, d),
+        (f, _) => f,
+    }
+}
+
+/// A put of a user's file that gets no answer names its own bound, as the
+/// adapter's does.
+fn put_at_its_bound(f: Fault, to: &PutFile) -> Fault {
+    match (f, &to.owner) {
+        (Fault::NoAnswer { op, .. }, Owner::User(_)) => bounded_no_answer(op, USER_PUT_BOUND),
         (f, _) => f,
     }
 }
@@ -982,6 +996,7 @@ impl Machines for FakeMachines {
             ));
             Ok(())
         })
+        .map_err(|f| put_at_its_bound(f, to))
     }
 
     fn install_program(&self, t: &Target, from: &HostPath, name: &ProgramName) -> Did {

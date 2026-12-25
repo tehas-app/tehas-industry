@@ -175,6 +175,11 @@ pub fn install_from(
     )))
 }
 
+/// The command that lays the front of the pin anew, whatever industry left
+/// at its place: [`install`] is a part of it. An upgrade to the release that
+/// runs is refused, so it is none.
+const MENDS: &str = "sudo industry init --units-only";
+
 /// What `check` says of `<bin>/tehas`, for a host of `arch`: nothing when
 /// the link stands at the front of the pin, and one line naming what to
 /// mend when it is missing on an arch whose release has a front, is
@@ -189,7 +194,7 @@ pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
     match std::fs::symlink_metadata(&link) {
         Err(_) if arch != "x86_64" => None,
         Err(_) => Some(format!(
-            "{shown} is missing: the front of tehas {} is not in place (industry init)",
+            "{shown} is missing: the front of tehas {} is not in place ({MENDS})",
             pin.tag
         )),
         Ok(m) if m.file_type().is_symlink() => {
@@ -205,7 +210,7 @@ pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
             }
             if text != link_text(&pin.tag) {
                 return Some(format!(
-                    "{shown} is not the front of tehas {} (industry upgrade)",
+                    "{shown} is not the front of tehas {} ({MENDS})",
                     pin.tag
                 ));
             }
@@ -215,7 +220,7 @@ pub fn refused(l: &Layout, pin: &Pin, arch: &str) -> Option<String> {
                 .is_some();
             (!good).then(|| {
                 format!(
-                    "{shown} does not read as the front of tehas {} (industry upgrade)",
+                    "{shown} does not read as the front of tehas {} ({MENDS})",
                     pin.tag
                 )
             })

@@ -16,6 +16,10 @@ use tehas_ports::fake::{FakeSite, World};
 
 const BODY: &str = "#!/bin/sh\necho front\n";
 
+/// How a line on a front that is not in order ends. That the command mends
+/// it is held in host_init.rs, where it runs.
+const MENDS: &str = "(sudo industry init --units-only)";
+
 fn sha(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
@@ -309,7 +313,9 @@ fn the_check_asks_for_the_front_only_where_the_install_puts_one() {
     std::fs::remove_file(l.bin().join("tehas")).unwrap();
     // The same host on an arch whose release has a front: the absent link
     // is a refusal, as it was.
-    assert!(refused(&l, &p, "x86_64").unwrap().contains("is missing"));
+    let why = refused(&l, &p, "x86_64").unwrap();
+    assert!(why.contains("is missing"), "{why}");
+    assert!(why.ends_with(MENDS), "{why}");
 }
 
 /// And what it says of a link that stands at another front, or at a file
@@ -328,17 +334,13 @@ fn the_check_says_a_front_that_is_not_the_pinned_one() {
         None,
         "a standing front says nothing"
     );
-    assert!(
-        refused(&l, &pin("v1.3.0", BODY), "x86_64")
-            .unwrap()
-            .contains("is not the front of tehas v1.3.0")
-    );
+    let why = refused(&l, &pin("v1.3.0", BODY), "x86_64").unwrap();
+    assert!(why.contains("is not the front of tehas v1.3.0"), "{why}");
+    assert!(why.ends_with(MENDS), "{why}");
     std::fs::write(dir(&l).join("tehas-front-v1.2.0-linux-x86_64"), "tampered").unwrap();
-    assert!(
-        refused(&l, &p, "x86_64")
-            .unwrap()
-            .contains("does not read as")
-    );
+    let why = refused(&l, &p, "x86_64").unwrap();
+    assert!(why.contains("does not read as"), "{why}");
+    assert!(why.ends_with(MENDS), "{why}");
 }
 
 /// The name of the release tarball the front reads is its one owner's,

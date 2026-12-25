@@ -1733,8 +1733,9 @@ impl Start {
     }
 }
 
-/// What `tehas start <issue>` said, from its exit status and the first line
-/// of its standard error. An exit it does not know is [`StartAsk::Broken`].
+/// What `tehas start <issue>` said, from its exit status and what a backend
+/// keeps of its standard error ([`factory::Output::stderr`]). An exit it does
+/// not know is [`StartAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StartAsk {
@@ -1813,9 +1814,9 @@ impl Refresh {
 }
 
 /// What `tehas refresh --pr N --json` said, from its exit status, the object
-/// on its standard output and the first line of its standard error. An exit
-/// it does not know, or an object that says the other way, is
-/// [`RefreshAsk::Broken`].
+/// on its standard output and what a backend keeps of its standard error
+/// ([`factory::Output::stderr`]). An exit it does not know, or an object that
+/// says the other way, is [`RefreshAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RefreshAsk {

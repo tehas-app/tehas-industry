@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use provision::Output;
 use provision::{
-    BridgeProbe, Fault, GuestCommand, GuestFile, GuestPath, HostName, HostPath, How, IncusMachines,
-    Keep, Kind, Line, MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Run, Sent,
-    Size, Target, Transport, Who, times_out,
+    BridgeProbe, FakeMachines, Fault, GuestCommand, GuestFile, GuestPath, HostName, HostPath, How,
+    IncusMachines, Keep, Kind, Line, LostAs, MachineName, MachineSpec, Machines, Mode, Nic, Op,
+    Owner, Presence, ProgramName, PutFile, Reach, Run, Secret, Sent, Size, Target, Times,
+    Transport, UserName, Who, times_out,
 };
 
 /// Never answers a line that holds `wedge`; answers every other one, a
@@ -196,6 +197,35 @@ fn a_push_is_cut_at_its_own_bound() {
     cut_at(&e, Op::Push, 30 * 60, "a push");
     asked_within(&m, 30 * 60);
     as_the_fake_says(&e, Op::Push);
+}
+
+/// A user's file has two minutes, the time of a short step for the factory's
+/// user, and the fake says the same; root's keeps the bound on a question.
+#[test]
+fn a_put_of_a_user_s_file_has_two_minutes() {
+    let user = Owner::User(UserName::new("tehas").unwrap());
+    for (owner, how, says) in [
+        (
+            user,
+            How::InputWithin(provision::create::USER_BOUND),
+            "incus: no answer in 120s, the bound on a put of a user's file",
+        ),
+        (Owner::Root, How::Input, "incus: no answer in 25s"),
+    ] {
+        let to = PutFile {
+            path: GuestPath::new("/etc/key").unwrap(),
+            owner,
+            mode: Mode::new(0o600).unwrap(),
+        };
+        let m = Wedged::new("/etc/key", 0);
+        let e = m.put(&beta(), &to, &Secret::new("k")).unwrap_err();
+        assert_eq!(e.to_string(), says);
+        assert_eq!(m.transport().hows.lock().unwrap()[0].1, how);
+        let fake = FakeMachines::new();
+        fake.machine(&beta(), Presence::Running);
+        fake.lose_answer(Op::Put, Times::Once, LostAs::NoAnswer);
+        assert_eq!(fake.put(&beta(), &to, &Secret::new("k")), Err(e));
+    }
 }
 
 #[test]
