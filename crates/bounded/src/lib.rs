@@ -47,21 +47,18 @@ pub fn program(program: impl AsRef<OsStr>) -> Command {
 /// What a run keeps of the program's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Out {
-    /// Read both of its pipes here, and keep them.
-    Capture,
-    /// [`Capture`], but neither pipe is read further than one byte past
-    /// `cap`: an answer that keeps coming on either end is cut short
-    /// there and the command is ended, so it is never taken into memory
-    /// whole. The byte past the cap is what the run reports, which is how
-    /// the reader of the answer says it did not read.
-    CaptureUpTo(usize),
+    /// Read both of its pipes here, and keep them, each up to this many
+    /// bytes. An answer that is longer on either end is no answer: the
+    /// command is ended there, nothing of it is given on, and the failure
+    /// is [`too_long`]. A new read cannot leave the number out.
+    Capture(usize),
     /// Keep nothing: the program's output goes on to our own stdout and
-    /// stderr as it comes.
+    /// stderr line by line as it comes, as [`plain`] text.
     Stream,
-    /// Write its standard error line by line on ours as it comes, and keep
-    /// the last non-empty line for the failure: what it said last is the
-    /// likeliest reason it did not finish. Its standard output goes on to
-    /// ours.
+    /// Write its standard error line by line on ours as it comes, as
+    /// [`plain`] text, and keep the last non-empty line for the failure: what
+    /// it said last is the likeliest reason it did not finish. Its standard output goes on to
+    /// ours, as [`Out::Stream`] does it.
     LastLine,
 }
 
@@ -97,14 +94,15 @@ pub struct Ran {
 #[derive(Debug)]
 pub struct Fail {
     /// `<name>: ...`, ready to report. For a run that outlived its bound,
-    /// the line [`no_answer`]; for an I/O error, that error as `name` says
-    /// it.
+    /// the line [`no_answer`]; past the size kept, [`too_long`]; for an I/O
+    /// error, that error as `name` says it.
     pub why: String,
     /// Whether the bound ended the run, so a caller can tell its two
     /// failures apart without reading `why`.
     pub timed_out: bool,
     /// The kind of the error that ended the run: [`io::ErrorKind::TimedOut`]
-    /// for the bound, the error's own kind for an error, `Other` for one
+    /// for the bound, `FileTooLarge` past the size kept, the error's own kind
+    /// for an error, `Other` for one
     /// this module made up. A caller whose port speaks [`io::Error`]
     /// rebuilds one from it.
     pub kind: io::ErrorKind,
@@ -131,6 +129,37 @@ const READER_GRACE: Duration = Duration::from_secs(1);
 /// The line a call that outlived `bound` ends with.
 pub fn no_answer(name: &str, bound: Duration) -> String {
     format!("{name}: no answer in {bound:?}")
+}
+
+/// The line a command ends with whose answer is longer than the `cap` bytes
+/// that are kept of it.
+pub fn too_long(name: &str, cap: usize) -> String {
+    format!("{name}: its answer was longer than the {cap} bytes that are read of it")
+}
+
+/// `text` as a terminal may show it: each control character but the end of a
+/// line and a tab is a space.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Writes `text` on `terminal` at once. A terminal that is gone takes nothing
+/// and ends nothing: what is told is no answer, and the work goes on.
+pub fn tell(mut terminal: impl Write, text: &str) {
+    let _ = terminal.write_all(text.as_bytes());
+    let _ = terminal.flush();
+}
+
+/// `text` as one entry of a log: [`plain`], with every line after the first
+/// set in, so that only an entry of our own begins at the start of a line.
+pub fn entry(text: &str) -> String {
+    plain(text.trim_end()).replace('\n', "\n    ")
 }
 
 /// Runs `command`, named `name` in what it reports, with `input` as its
@@ -178,15 +207,7 @@ pub fn run_with_group(
     } else {
         Stdio::null()
     });
-    match out {
-        Out::Capture | Out::CaptureUpTo(_) => {
-            command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        }
-        Out::Stream => {}
-        Out::LastLine => {
-            command.stderr(Stdio::piped());
-        }
-    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let group = grouped && kill == Kill::Group;
     // A child can also have made itself the leader of one, as `timeout` does.
     let ends_group = |child: &Child| group || kill == Kill::Group && leads_a_group(child);
@@ -205,47 +226,49 @@ pub fn run_with_group(
     };
     // Each pipe has a thread of its own, so this one is free to watch the
     // clock; killing the child closes the pipes, which ends the readers.
-    // A capped reader that passed the cap says so here, and the watch
-    // loop ends the child instead of waiting out the bound on a pipe
-    // that will keep feeding it.
+    // A reader that passed the cap says so here, and the watch loop ends
+    // the child instead of waiting out the bound on a pipe that will keep
+    // feeding it.
     let past_cap = Arc::new(AtomicBool::new(false));
     let mut captured = match out {
-        Out::Capture => Some((reader(child.stdout.take()), reader(child.stderr.take()))),
-        Out::CaptureUpTo(cap) => Some((
-            reader_capped(child.stdout.take(), cap, Arc::clone(&past_cap)),
-            reader_capped(child.stderr.take(), cap, Arc::clone(&past_cap)),
+        Out::Capture(cap) => Some((
+            reader(child.stdout.take(), cap, Arc::clone(&past_cap)),
+            reader(child.stderr.take(), cap, Arc::clone(&past_cap)),
         )),
         Out::Stream | Out::LastLine => None,
     };
+    let too_long = || match out {
+        Out::Capture(cap) if past_cap.load(Ordering::Relaxed) => Some(Fail {
+            why: too_long(name, cap),
+            ..failed(name, &io::ErrorKind::FileTooLarge.into())
+        }),
+        _ => None,
+    };
     let mut last_line = match out {
-        Out::LastLine => Some(last_line_reader(child.stderr.take())),
-        Out::Capture | Out::CaptureUpTo(_) | Out::Stream => None,
+        Out::LastLine => Some(show(child.stderr.take(), io::stderr())),
+        Out::Capture(_) | Out::Stream => None,
+    };
+    let mut shown = match out {
+        Out::Stream => vec![
+            Some(show(child.stdout.take(), io::stdout())),
+            Some(show(child.stderr.take(), io::stderr())),
+        ],
+        Out::LastLine => vec![Some(show(child.stdout.take(), io::stdout()))],
+        Out::Capture(_) => Vec::new(),
     };
     let left = || bound.saturating_sub(began.elapsed());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             // Past the cap there is no answer to wait for: end the command
-            // now. What the capped reader kept, one byte past the cap, is
-            // what the caller reads as the refusal.
-            Ok(None) if past_cap.load(Ordering::Relaxed) => {
+            // now, and give on nothing of what was read.
+            Ok(None) if let Some(fail) = too_long() => {
                 if ends_group(&child) {
                     end_group(&child);
                 }
                 let _ = child.kill();
-                match child.wait() {
-                    Ok(status) => break status,
-                    Err(e) => {
-                        let (stdout, stderr, last_line) =
-                            kept(&mut captured, &mut last_line, Instant::now() + READER_GRACE);
-                        return Err(Fail {
-                            stdout,
-                            stderr,
-                            last_line,
-                            ..failed(name, &e)
-                        });
-                    }
-                }
+                let _ = child.wait();
+                return Err(fail);
             }
             Ok(None) if !left().is_zero() => thread::sleep(POLL.min(left())),
             Ok(None) => {
@@ -290,11 +313,19 @@ pub fn run_with_group(
     // open: the readers have what is left of the bound, and past it the run
     // has no answer.
     let until = began + bound;
+    // What was shown is no answer, so a program it left behind that holds the
+    // output open is waited for a moment alone.
+    for lines in &mut shown {
+        let _ = finished_by(lines, until.min(Instant::now() + READER_GRACE));
+    }
     match (&mut captured, &mut last_line) {
         (Some((o, e)), _) => {
-            if finished_by(&mut o.handle, until).is_none()
-                || finished_by(&mut e.handle, until).is_none()
-            {
+            let ended = finished_by(&mut o.handle, until).is_some()
+                && finished_by(&mut e.handle, until).is_some();
+            if let Some(fail) = too_long() {
+                return Err(fail);
+            }
+            if !ended {
                 let (stdout, stderr) = (take(&o.bytes), take(&e.bytes));
                 return Err(Fail {
                     why: no_answer(name, bound),
@@ -437,46 +468,11 @@ struct Pipe {
     handle: Option<thread::JoinHandle<()>>,
 }
 
-fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> Pipe {
-    let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
-    let error: Arc<Mutex<Option<io::Error>>> = Arc::default();
-    let (b, e) = (Arc::clone(&bytes), Arc::clone(&error));
-    let handle = thread::spawn(move || {
-        let Some(mut pipe) = pipe else { return };
-        let mut chunk = [0u8; 8192];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => b
-                    .lock()
-                    .map(|mut b| b.extend_from_slice(&chunk[..n]))
-                    .unwrap_or(()),
-                Err(x) if x.kind() == io::ErrorKind::Interrupted => {}
-                Err(x) => {
-                    if let Ok(mut e) = e.lock() {
-                        *e = Some(x);
-                    }
-                    break;
-                }
-            }
-        }
-    });
-    Pipe {
-        bytes,
-        error,
-        handle: Some(handle),
-    }
-}
-
-/// The reader of a capped capture: it keeps at most `cap` bytes plus one,
+/// The reader of a capture: it keeps at most `cap` bytes plus one,
 /// says so when the answer passed the cap, and stops reading. What keeps
 /// coming after that is the child's own business, and its end belongs to
 /// the watch loop.
-fn reader_capped<R: Read + Send + 'static>(
-    pipe: Option<R>,
-    cap: usize,
-    past: Arc<AtomicBool>,
-) -> Pipe {
+fn reader<R: Read + Send + 'static>(pipe: Option<R>, cap: usize, past: Arc<AtomicBool>) -> Pipe {
     let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
     let error: Arc<Mutex<Option<io::Error>>> = Arc::default();
     let (b, e) = (Arc::clone(&bytes), Arc::clone(&error));
@@ -570,26 +566,44 @@ fn take_error(error: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
     error.lock().ok().and_then(|mut e| e.take())
 }
 
-/// Streams the child's standard error line by line on ours and keeps the
-/// last non-empty line, as a run that keeps its last line has it: None
-/// when it said nothing worth saying, since an empty line is not a line
-/// the run would report.
-fn last_line_reader<R: Read + Send + 'static>(
+/// The most of one line that is held here before it is shown.
+const LINE_MAX: u64 = 8 * 1024;
+
+/// Shows what comes on `pipe` line by line on `terminal`, as [`plain`] text,
+/// and keeps the last non-empty line, as a run that keeps its last line has
+/// it: None when it said nothing worth saying, since an empty line is not a
+/// line the run would report. A line longer than [`LINE_MAX`] is shown in
+/// pieces. A terminal that is gone ends nothing: the pipe is read to its end.
+fn show<R: Read + Send + 'static>(
     pipe: Option<R>,
+    mut terminal: impl Write + Send + 'static,
 ) -> thread::JoinHandle<io::Result<Option<String>>> {
     thread::spawn(move || {
         let mut last: Option<String> = None;
-        if let Some(pipe) = pipe {
-            let mut terminal = io::stderr();
-            for line in io::BufReader::new(pipe).split(b'\n') {
-                let line = line?;
-                let _ = terminal.write_all(&line);
-                let _ = terminal.write_all(b"\n");
-                let text = first_line(&line);
-                if !text.is_empty() {
-                    last = Some(text);
-                }
+        let Some(pipe) = pipe else { return Ok(last) };
+        let mut pipe = io::BufReader::new(pipe);
+        let mut line = Vec::new();
+        loop {
+            let read = (&mut pipe).take(LINE_MAX).read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                break;
             }
+            // A piece of a longer line ends at the edge of a letter: the
+            // start of the next one goes with the next piece.
+            let mut rest = Vec::new();
+            if read as u64 == LINE_MAX && !line.ends_with(b"\n") {
+                let begun = line.utf8_chunks().last().map_or(0, |c| c.invalid().len());
+                rest = line.split_off(line.len() - begun);
+            } else if !line.ends_with(b"\n") {
+                line.push(b'\n');
+            }
+            let text = plain(&String::from_utf8_lossy(&line));
+            tell(&mut terminal, &text);
+            let text = first_line(&line);
+            if !text.is_empty() {
+                last = Some(text);
+            }
+            line = rest;
         }
         Ok(last)
     })

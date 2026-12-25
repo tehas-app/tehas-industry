@@ -9,7 +9,7 @@ use workshop_sessions::{Keep, Kind, Left, Line, ShiftEnd, Waits, Why, waits_of};
 use workshop_sync::ticket_chat::{PENDING_STALE, thread};
 use workshop_sync::{
     ChangeRow, ChatKind, CommentKey, Filed, HistoryRow, SAID_KEPT, SAID_KEYS_MAX, SENT_KEPT, Sent,
-    Store,
+    Store, Whose,
 };
 
 fn dir() -> TestDir {
@@ -389,6 +389,11 @@ fn left_by_1_0_0(sql: &str) -> (TestDir, Store) {
     (d, store)
 }
 
+/// Whose rows: a sign-in whose number is not known.
+fn who(login: &str) -> Whose<'_> {
+    Whose { login, account: "" }
+}
+
 /// The rows of the chat a ticket had before 2.3, presses among them, as they
 /// lie in the store: their text and whether plugin skills shaped them.
 fn kept(d: &TestDir) -> Vec<(String, bool)> {
@@ -417,12 +422,12 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!((state, history), (Ticket::Queued, vec![row(10, "set")]));
     store
-        .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "ann held this")
+        .chat_add("alpha", 7, who("ann"), 12, ChatKind::Press, "ann held this")
         .unwrap();
     assert_eq!(kept(&d).len(), 3);
     // The rows of the chat a ticket had before 2.3 are kept and drawn for
     // nobody, the person they are of among them.
-    let drawn = thread(&store.presses("alpha", 7).unwrap(), &[], "ann");
+    let drawn = thread(&store.presses("alpha", 7).unwrap(), &[], who("ann"));
     let texts: Vec<&str> = drawn.iter().filter_map(|r| r["text"].as_str()).collect();
     assert_eq!(texts, ["ann held this"], "{drawn:?}");
 }
@@ -434,7 +439,7 @@ fn a_store_as_1_0_0_made_it_opens_and_keeps_what_it_held() {
 fn a_store_1_0_0_brought_up_to_date_opens_and_keeps_its_chat() {
     let (d, store) = left_by_1_0_0(include_str!("../fixtures/store-1.0.0-grown.sql"));
     store
-        .chat_add("alpha", 7, "ann", 12, ChatKind::Press, "New.")
+        .chat_add("alpha", 7, who("ann"), 12, ChatKind::Press, "New.")
         .unwrap();
     assert_eq!(
         kept(&d),
@@ -511,6 +516,44 @@ fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
     let kept = store.tickets("alpha").unwrap();
     assert_eq!(kept.get(&7), Some(&(Ticket::Queued, Some(8))));
     assert!(store.tickets("beta").unwrap().is_empty());
+}
+
+/// The hold a sync read is kept beside the state, which neither ends it nor
+/// brings one back. A store of an older workshop has the state alone, and an
+/// older one reads this store as it did its own.
+#[test]
+fn a_read_hold_is_kept_beside_the_state() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let hold = |reason: &str| Hold {
+        by: "acme-owner".into(),
+        reason: reason.into(),
+        waited_on: vec![3],
+    };
+    let store = open(&path);
+    let set = |s: &Store, t: Ticket| s.set_ticket("alpha", 7, &t, Some(5), &[], 6).unwrap();
+    set(&store, Ticket::Held(hold("old")));
+    drop(store);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE read_holds").unwrap();
+    let store = open(&path);
+    let holds = |s: &Store| s.holds("alpha").unwrap().remove(&7);
+    assert_eq!(holds(&store), Some((Some((hold("old"), 5)), None)));
+
+    let new = (hold("new"), 8);
+    store.keep_hold("alpha", 7, Some(&new), 9).unwrap();
+    for state in [Ticket::Running, Ticket::Done, Ticket::Held(hold("old"))] {
+        set(&store, state);
+        assert_eq!(holds(&store), Some((Some(new.clone()), Some(9))));
+    }
+    assert!(store.holds("beta").unwrap().is_empty());
+    store.keep_hold("alpha", 7, None, 10).unwrap();
+    assert_eq!(holds(&store), Some((None, Some(10))));
+
+    // What an older workshop reads of a hold follows the state alone.
+    store.keep_hold("alpha", 7, Some(&new), 11).unwrap();
+    set(&store, Ticket::Done);
+    assert_eq!(store.hold("alpha", 7).unwrap(), None);
 }
 
 #[test]
@@ -707,6 +750,96 @@ fn the_store_keeps_by_the_keep_rules() {
         1000,
     ));
     testing::keeps_as_the_store_does(&Rules(open(&d.join("chat.db"))), some);
+}
+
+/// A press carries the number of the sign-in's account, and it is another's
+/// to a sign-in with another number, whatever login both had. A row without
+/// a number is its login's, spelled in any case. Presses are everyone's to
+/// read.
+#[test]
+fn a_press_is_the_account_s_that_made_it() {
+    let d = dir();
+    let store = open(&d.path().join("chat.db"));
+    let of = |login, account| Whose { login, account };
+    for (who, text) in [
+        (of("JuleS", ""), "No number."),
+        (of("jules", "11"), "The first's."),
+        (of("jules", "22"), "The second's."),
+        (of("jule", ""), "Someone else's."),
+    ] {
+        store
+            .chat_add("alpha", 7, who, 10, ChatKind::Press, text)
+            .unwrap();
+    }
+    let presses = store.presses("alpha", 7).unwrap();
+    assert_eq!(presses.len(), 4);
+    let theirs = |who| {
+        let drawn = thread(&presses, &[], who);
+        assert_eq!(drawn.len(), 4, "{drawn:?}");
+        let own = drawn.iter().filter(|r| r["kind"] == "press");
+        own.map(|r| r["text"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(theirs(of("jules", "11")), ["No number.", "The first's."]);
+    assert_eq!(theirs(of("jules", "22")), ["No number.", "The second's."]);
+    assert_eq!(theirs(of("jules", "")), ["No number."]);
+    assert_eq!(theirs(of("jule", "11")), ["Someone else's."]);
+}
+
+/// The table of a chat's rows as it was made without a number.
+const NO_NUMBER: &str = "CREATE TABLE IF NOT EXISTS ticket_chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    factory TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    logged TEXT,
+    shaped INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ticket_chat_of ON ticket_chat (factory, issue, login, id);";
+
+/// A store whose rows have no number opens, shows its presses as their
+/// login's and gains the column. The statements that made it still work on
+/// it then, as they name their columns, and what they write has no number.
+#[test]
+fn a_store_made_without_the_number_gains_it_and_still_serves_its_maker() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let ann = |account| Whose {
+        login: "ann",
+        account,
+    };
+    let theirs = |text: &str| {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(NO_NUMBER).unwrap();
+        let sql = "INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
+             VALUES ('alpha', 7, 'ann', 10, 'press', ?1)";
+        db.execute(sql, [text]).unwrap();
+        let mut rows = db
+            .prepare(
+                "SELECT id, login, at, kind, text, logged, shaped FROM ticket_chat
+                 WHERE factory = ?1 AND issue = ?2 AND kind = 'press'
+                 ORDER BY id DESC LIMIT ?3",
+            )
+            .unwrap();
+        let rows = rows.query_map(("alpha", 7, 500), |r| r.get::<_, String>(4));
+        rows.unwrap().map(Result::unwrap).count()
+    };
+    let own = |account| {
+        let rows = open(&path).presses("alpha", 7).unwrap();
+        let own = rows.into_iter().filter(|r| ann(account).made(r));
+        own.map(|r| r.text).collect::<Vec<_>>()
+    };
+    assert_eq!(theirs("Old."), 1);
+    assert_eq!(own("5"), ["Old."]);
+    open(&path)
+        .chat_add("alpha", 7, ann("5"), 12, ChatKind::Press, "With it.")
+        .unwrap();
+    assert_eq!(theirs("By the maker."), 3);
+    assert_eq!(own("5"), ["Old.", "With it.", "By the maker."]);
+    assert_eq!(own("6"), ["Old.", "By the maker."]);
 }
 
 /// A cut is the end of one press: the take has one winner, and a take of
@@ -1826,7 +1959,7 @@ fn of_501_presses_the_first_is_missing() {
     for n in 1..=501 {
         let text = format!("press {n}");
         store
-            .chat_add("alpha", 7, "ann", n, ChatKind::Press, &text)
+            .chat_add("alpha", 7, who("ann"), n, ChatKind::Press, &text)
             .unwrap();
     }
     let shown = store.presses("alpha", 7).unwrap();

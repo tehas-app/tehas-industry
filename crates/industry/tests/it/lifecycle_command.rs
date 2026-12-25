@@ -188,6 +188,9 @@ fn command(d: &Checkout, tag: &str) -> (i32, String) {
     run_as(d, tag, my_uid())
 }
 
+/// The program of the machines, which the tests stand in for.
+const MACHINES: &str = "incus";
+
 /// `command`, with the host's `industry` user holding `industry_uid`: a
 /// law gives the test's own uid when the caller is meant to be that user,
 /// and another uid when it is meant to be a third one.
@@ -224,7 +227,7 @@ fn run_as(d: &Checkout, tag: &str, industry_uid: u32) -> (i32, String) {
             ),
         ),
         (
-            "incus",
+            MACHINES,
             "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
         ),
         (
@@ -327,7 +330,7 @@ fn a_2_1_tag_with_the_client_pair_named_exits_78_and_writes_nothing() {
     let (code, err) = command(&d, "v2.1.7");
     assert_eq!(code, 78, "{err}");
     assert!(
-        err.contains("adapter_client_cert, adapter_client_key and adapter_spki out of factories/a/factory.toml"),
+        err.contains("take adapter_client_cert and adapter_client_key out of factories/a/factory.toml, commit that, run the upgrade, and only then take adapter_spki out"),
         "{err}"
     );
     assert_eq!(
@@ -477,4 +480,124 @@ fn a_caller_that_is_neither_root_nor_the_industry_user_is_refused_by_name() {
         Vec::<String>::new(),
         "no runuser, and no git behind one"
     );
+}
+
+/// The work of a lost terminal goes on: a line it cannot write there does not
+/// end it, and the journal still gets its end (tehas-app/tehas-industry#3322).
+#[test]
+fn a_command_whose_terminal_is_gone_runs_to_its_end() {
+    for op in ["create", "upgrade"] {
+        let d = Checkout::release("v2.30.0");
+        // Makes the test's own programs.
+        command(&d, "0.9");
+        std::fs::remove_file(d.journal_path()).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        let (gone, to) = std::io::pipe().unwrap();
+        drop(gone);
+        let ended = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["factory", op, "a", "--repo"])
+            .arg(&d.repo)
+            .arg("--secrets")
+            .arg(&d.secrets)
+            .env("PATH", format!("{}:{path}", d.root.join("bin").display()))
+            .stderr(to)
+            .status()
+            .unwrap();
+        assert_ne!(ended.code(), Some(101), "{op}: {ended}");
+        let journal = std::fs::read_to_string(d.journal_path()).unwrap();
+        let last = journal.lines().last().unwrap();
+        assert!(
+            last.contains(&format!("factory {op} a: stopped: ")),
+            "{journal}"
+        );
+    }
+}
+
+/// The work goes on after the terminal it is shown on has gone, whether it
+/// prints itself or a program that it runs does, and ends as done: an undrain
+/// leaves its end in the journal, and a rehearsed adopt runs two programs that
+/// go on printing, more than a pipe holds.
+#[test]
+fn the_work_outlives_the_terminal_it_is_shown_on() {
+    let features: Vec<&str> = factory_api::NEEDED
+        .into_iter()
+        .chain([factory_api::STORE_CHECK])
+        .collect();
+    let api =
+        serde_json::json!({"api": 1, "tehas": "v2.30.0", "repo": "acme/a", "features": features});
+    let prints = "i=0; while [ $i -lt 9000 ]; do i=$((i+1)); echo out $i || exit 9; echo err $i >&2 || exit 9; done; echo done >> done";
+    let gone = "touch asked; until [ -e gone ]; do sleep 0.05; done";
+    let store =
+        r#"{"api":1,"verb":"check","ok":true,"schema":9,"integrity":"ok","rows":{"issues":3}}"#;
+    for (op, rest, runs) in [
+        ("undrain", &[][..], 0),
+        ("adopt", &["--from", "boss@192.0.2.7", "--rehearse"][..], 2),
+    ] {
+        let d = Checkout::release("v2.30.0");
+        // Makes the test's own programs.
+        command(&d, "0.9");
+        std::fs::remove_file(d.journal_path()).unwrap();
+        let bin = d.root.join("bin");
+        let incus = format!(
+            "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n\
+             *'id -u tehas' | *'id -g tehas') echo 1000 ;;\n\
+             *'limit --json') {gone}; echo '{{\"api\":1,\"state\":\"none\"}}' ;;\n\
+             *'api --json') echo '{api}' ;;\n\
+             *'state check --json') echo '{store}' ;;\n\
+             *' stop '*) {gone}; {prints} ;;\n\
+             *unpack*) cat > /dev/null; {prints} ;;\n\
+             esac\n",
+            bin.display()
+        );
+        for (name, text) in [
+            (MACHINES, incus.as_str()),
+            ("ssh", "#!/bin/sh\necho packed\n"),
+        ] {
+            std::fs::write(bin.join(name), text).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(bin.join(name), mode).unwrap();
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        let (mut seen, to) = testing::terminal();
+        // The command goes at once, and with it what the test itself holds of
+        // the terminal's other end.
+        let mut work = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["factory", op, "a"])
+            .args(rest)
+            .arg("--repo")
+            .arg(&d.repo)
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .stdin(process::Stdio::null())
+            .stdout(to.try_clone().unwrap())
+            .stderr(to)
+            .spawn()
+            .unwrap();
+        let mut looks = 0;
+        while !bin.join("asked").exists() {
+            looks += 1;
+            if looks > 1000 || work.try_wait().unwrap().is_some() {
+                let _ = work.kill();
+                let mut said = String::new();
+                let _ = std::io::Read::read_to_string(&mut seen, &mut said);
+                panic!("{op}: not asked: {said}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(seen);
+        std::fs::write(bin.join("gone"), "").unwrap();
+        assert_eq!(work.wait().unwrap().code(), Some(0), "{op}");
+        let done = std::fs::read_to_string(bin.join("done")).unwrap_or_default();
+        assert_eq!(done.lines().count(), runs, "{op}: a program was cut");
+        let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
+        if op == "undrain" {
+            let ends: Vec<_> = journal
+                .lines()
+                .filter_map(|l| l.split_once("factory undrain a: "))
+                .map(|(_, end)| end)
+                .collect();
+            assert_eq!(ends.len(), 2, "{journal}");
+            assert_eq!(ends[0], "started");
+            assert!(!ends[1].starts_with("stopped: "), "{journal}");
+        }
+    }
 }

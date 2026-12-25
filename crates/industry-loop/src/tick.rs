@@ -26,8 +26,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe};
-use decision::{Allowance, Seconds, State, Why};
+use crate::control::{
+    Answer, LIMIT_FOR, PERIOD, ReadFrom, Sent, Stands, limit_known, limit_to_send, observe, stands,
+    theirs,
+};
+use decision::{Allowance, Seconds, State, Theirs, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
@@ -109,6 +112,11 @@ pub struct Memory {
     /// read, so the loop goes by their status's copy: said once until one
     /// reads again. Kept apart from `problem`, which says stale or held.
     limit_unread: BTreeSet<String>,
+    /// What each factory may do under a limit with an end time that industry
+    /// did not set, as last read, and when that limit ends: a factory that
+    /// does not answer is still counted at it until then, and one that goes
+    /// by its status's copy still holds it.
+    theirs: BTreeMap<String, (Theirs, chrono::DateTime<chrono::Utc>)>,
     /// The last drift logged for each factory, so a factory that stays off
     /// its tag is logged once. Drift keeps its own state: the status phase
     /// clears `problem` every turn, and a drift outlasts a turn.
@@ -534,7 +542,8 @@ pub async fn tick<B: Backend + Sync>(
     // factory undrained since.
     //
     // A limit that a person sets after this read and before the turn's send
-    // is still replaced: `tehas limit set` takes no condition. The window is
+    // is still replaced: `tehas limit set` takes no condition, and neither
+    // it nor a later read says what it replaced. The window is
     // the rest of these reads, the decision and, for a factory not reduced,
     // the reductions sent first.
     let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
@@ -558,6 +567,8 @@ pub async fn tick<B: Backend + Sync>(
     }))
     .await;
     let mut statuses: BTreeMap<&str, Status> = BTreeMap::new();
+    // The factories whose limit the loop leaves alone, and why.
+    let mut standing: BTreeMap<&str, Stands> = BTreeMap::new();
     memory.versions.clear();
     for ((name, answer), limit) in managed.iter().zip(answers).zip(limits) {
         match answer {
@@ -568,6 +579,16 @@ pub async fn tick<B: Backend + Sync>(
                         .insert((*name).to_owned(), usable_versions(v));
                 }
                 let mut limit_from = LimitSource::Status;
+                // The copy can be older than a limit read since, which holds
+                // until its end.
+                let known = match &limit {
+                    OwnLimit::GoByCopy(_) => memory
+                        .theirs
+                        .get(*name)
+                        .map(|(_, until)| *until)
+                        .filter(|until| until.timestamp() > now),
+                    _ => None,
+                };
                 match limit {
                     // tehas gives the status's copy no time of writing, so
                     // the order of the reads says which is newer: the limit
@@ -602,9 +623,34 @@ pub async fn tick<B: Backend + Sync>(
                     }
                     OwnLimit::NotAsked => {}
                 }
+                let read_from = match limit_from {
+                    LimitSource::Limit => ReadFrom::Factory,
+                    LimitSource::Status => ReadFrom::Copy,
+                };
+                let left = match (stands(&s.limit, read_from, now), known) {
+                    (None | Some(Stands::Until(_)), Some(until)) => Some(Stands::Until(until)),
+                    (left, _) => left,
+                };
+                if let Some(left) = left {
+                    standing.insert(name, left);
+                    // The factory no longer holds what was sent last, so its
+                    // next limit is due as soon as this one is gone.
+                    memory.sent.remove(*name);
+                }
+                match left {
+                    _ if known.is_some() => {}
+                    Some(Stands::Until(until)) if !upgrades.contains_key(*name) => {
+                        memory
+                            .theirs
+                            .insert((*name).to_owned(), (theirs(&s), until));
+                    }
+                    _ => {
+                        memory.theirs.remove(*name);
+                    }
+                }
                 if let Some(u) = upgrades.get(*name) {
                     note(&mut log, memory, name, u.line(name));
-                } else if let Some(why) = standing(&s) {
+                } else if let Some(why) = problem(s.stale, left) {
                     note(&mut log, memory, name, why);
                 } else if !unreadable.contains(name) {
                     clear(&mut log, memory, name);
@@ -645,7 +691,9 @@ pub async fn tick<B: Backend + Sync>(
         }
         // A poll that could not read the queue says nothing of the hold.
         if let Some(d) = &s.demand {
-            match d.refresh_hold.as_deref().filter(|t| !t.trim().is_empty()) {
+            let text = d.refresh_hold.as_deref().filter(|t| !t.trim().is_empty());
+            // One line: status shows it in a row of its own.
+            match text.map(crate::alerts::message_text) {
                 Some(text) => {
                     let since = memory
                         .saved
@@ -653,13 +701,10 @@ pub async fn tick<B: Backend + Sync>(
                         .get(*name)
                         .filter(|h| h.text == text)
                         .map_or(now, |h| h.since);
-                    memory.saved.refresh_holds.insert(
-                        (*name).to_owned(),
-                        RefreshHold {
-                            text: text.to_owned(),
-                            since,
-                        },
-                    );
+                    memory
+                        .saved
+                        .refresh_holds
+                        .insert((*name).to_owned(), RefreshHold { text, since });
                 }
                 None => {
                     memory.saved.refresh_holds.remove(*name);
@@ -671,7 +716,15 @@ pub async fn tick<B: Backend + Sync>(
             domain: f.domain.as_deref(),
         };
         let prev = memory.saved.alerts.remove(*name).unwrap_or_default();
-        let next = alerts::observe(&prev, s, name, &f.alerts, &links, now);
+        let next = alerts::observe(
+            &prev,
+            s,
+            standing.get(name).copied(),
+            name,
+            &f.alerts,
+            &links,
+            now,
+        );
         for change in alerts::changes(&prev.alerts, &next.alerts) {
             log.push(change.line(name));
         }
@@ -737,6 +790,15 @@ pub async fn tick<B: Backend + Sync>(
                     seen.sandboxes = memory.saved.sandboxes.get(&f.name).copied().unwrap_or(0);
                 }
                 seen.disk_held = disk_held;
+                // One read this turn has what it read, one not read what it
+                // last showed, while that lasts.
+                seen.theirs = memory
+                    .theirs
+                    .get(&f.name)
+                    .filter(|(_, until)| {
+                        statuses.contains_key(f.name.as_str()) || until.timestamp() > now
+                    })
+                    .map(|(t, _)| *t);
                 seen.wip = f.wip;
                 // The issues running now; the last ones known when the
                 // factory did not answer, as `known` is for the count.
@@ -817,6 +879,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.may_last.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));
     memory.limit_unread.retain(|n| known(n));
+    memory.theirs.retain(|n, _| known(n));
     memory.drift.retain(|n, _| known(n));
     memory.allowed.retain(|n, _| known(n));
     memory.pool_held.retain(|n| known(n));
@@ -846,24 +909,22 @@ pub async fn tick<B: Backend + Sync>(
     // Set the limits that changed or are due. A factory that is not managed
     // gets none: it did not say it takes one. Nor does one whose status was
     // not read this turn, as it may hold a drain that a limit would undo;
-    // its last limit expires and it starts nothing. Nor one that holds a
-    // limit until cleared, nor one under an upgrade's mark: what it runs
-    // still counts, as one kept at the limit it holds.
+    // its last limit expires and it starts nothing. Nor one whose limit
+    // stands ([`Stands`]), nor one under an upgrade's mark: what it runs
+    // still counts, and what a limit industry did not set lets it start is
+    // in its allowance.
     let due: Vec<(&String, factory_api::LimitSet)> = allowances
         .iter()
         .filter(|(n, _)| memory.managed.get(*n) == Some(&true))
         .filter(|(n, _)| !upgrades.contains_key(n.as_str()))
-        .filter(|(n, _)| {
-            statuses
-                .get(n.as_str())
-                .is_some_and(|s| !left_alone(&s.limit))
-        })
+        .filter(|(n, _)| statuses.contains_key(n.as_str()) && !standing.contains_key(n.as_str()))
         .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
         .collect();
     // A factory reduced keeps its last limit until the reduction is
     // confirmed, so reductions go first and the rest fit what they left.
     let held: BTreeMap<&str, u32> = statuses
         .iter()
+        .filter(|(n, _)| !memory.theirs.contains_key(**n))
         .filter_map(|(n, s)| Some((*n, holds(&s.limit, now)?)))
         .collect();
     let (first, mut rest): (Vec<_>, Vec<_>) = due
@@ -1124,7 +1185,7 @@ enum Role {
     /// last limit sent to it.
     Unread,
     /// Read and sent nothing more: its reduction was confirmed, its limit
-    /// is fresh, or it is held until cleared.
+    /// is fresh, or it is not the loop's to replace.
     Kept,
 }
 
@@ -1145,7 +1206,8 @@ impl Place {
 }
 
 /// The cycles of `limit` while it lasts at `now`. One held until cleared is
-/// left alone, and is not industry's to count.
+/// left alone, and is not industry's to count. One with an end time that
+/// industry did not set is counted in the allowance, not here.
 fn holds(limit: &Limit, now: Seconds) -> Option<u32> {
     let lasts = limit.state == factory_api::LimitState::Ok
         && limit.until.is_some_and(|u| u.timestamp() > now);
@@ -1333,12 +1395,6 @@ fn only_order(status: &factory_api::Status) -> Option<BTreeSet<u64>> {
         .then(|| o.issues.iter().copied().collect())
 }
 
-/// Whether the loop sends `limit`'s factory no limit: it holds one until
-/// cleared, or one in a state industry does not know.
-fn left_alone(limit: &factory_api::Limit) -> bool {
-    limit.lasts() || !limit_known(limit)
-}
-
 /// Whether the turn asks a factory for its own limit beside its status, and
 /// what a read that fails means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1379,20 +1435,24 @@ fn limit_ask(status: &Status, marked: bool) -> LimitAsk {
     }
 }
 
-/// The problem a factory's `status` shows, once its limit is the newest
-/// read. None when the loop may send it an allowance.
-fn standing(status: &Status) -> Option<String> {
-    let held = if !limit_known(&status.limit) {
-        Some("its limit is in a state industry does not know; no limit sent")
-    } else if status.limit.lasts() {
-        Some("held until cleared, by a drain or a person; no limit sent")
-    } else {
-        None
-    };
-    match (status.stale, held) {
-        (true, Some(held)) => Some(format!("stale; {held}")),
+/// The problem of a factory that answered: its status is `stale`, its limit
+/// is `left` as it is, or both. None when the loop may send it an allowance.
+fn problem(stale: bool, left: Option<Stands>) -> Option<String> {
+    let left = left.map(|s| match s {
+        Stands::Unknown => {
+            "its limit is in a state industry does not know; no limit sent".to_owned()
+        }
+        Stands::Cleared => "held until cleared, by a drain or a person; no limit sent".to_owned(),
+        Stands::Until(until) => format!(
+            "under a limit industry did not set, until {}; no limit sent",
+            wire::stamp(until.timestamp())
+        ),
+        Stands::Unreadable => "it cannot read its limit file, so it starts nothing; no limit sent: `tehas limit clear` on the factory ends it".to_owned(),
+    });
+    match (stale, left) {
+        (true, Some(left)) => Some(format!("stale; {left}")),
         (true, None) => Some("stale".to_owned()),
-        (false, held) => held.map(str::to_owned),
+        (false, left) => left,
     }
 }
 

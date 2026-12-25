@@ -251,7 +251,9 @@ them, the roll, the strays and the refill.
   plain sentence saying why not. A release takes two presses, both the
   person's. Neither step merges on its own, and the merge is a person's
   press, so a person still merges every release (AGENTS.md rule 7).
-  - **Prepare** (`POST .../releases/prepare {"kind": "minor" | "patch"}`)
+  - **Prepare** (`POST .../releases/prepare {"kind": "minor" | "patch",
+    "version"?}`, `version` the offer's own, such as `"2.3.0"`: another
+    than the next one prepares nothing)
     is the Milestones page's own press: it opens the version bump pull
     request as the person, and records it as pending. It can be made
     exactly when the page shows an enabled button for it: release settings
@@ -259,8 +261,9 @@ them, the roll, the strays and the refill.
     milestones not kept by hand, and for a minor, no open issue in next. A
     patch with nothing closed since the last release can still be
     prepared, as the page allows.
-  - **Release** (`POST .../releases/release {"kind"}`) merges the prepared
-    bump as the person, through the same client, with the head commit it
+  - **Release** (`POST .../releases/release {"kind", "version"?}`, `version`
+    as in Prepare: another than the prepared one merges nothing) merges the
+    prepared bump as the person, through the same client, with the head commit it
     was prepared with (GitHub's merge `sha`), and never with an
     administrator's bypass. Before it merges it reads the pull request
     again: it must be open, at that head, without conflicts, and `clean`

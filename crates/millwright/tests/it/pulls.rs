@@ -244,6 +244,25 @@ async fn a_failed_write_is_reported_and_the_rest_go_on() {
     assert_eq!(writes(&w), ["mark #2 needs-human-attention"]);
 }
 
+/// An old prefix that a public repository does not let off is left and not
+/// failed; where the facts do not say that it is public, the write failed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_title_refused_on_a_public_repository_is_left() {
+    let w = pull(world(), 1, 11, "WIP: a", &[], &[]);
+    let refused = || {
+        Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::EditChange), Fault::Forbidden)
+    };
+    let s: Arc<dyn Site> = Arc::new(refused());
+    assert_eq!(
+        titles(&s).await,
+        ["left #1 its title: the repository is public"]
+    );
+    let s: Arc<dyn Site> =
+        Arc::new(refused().on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden));
+    assert_eq!(titles(&s).await, ["failed #1 this actor may not do this"]);
+    assert!(w.wrote().is_empty());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_title_of_nothing_but_a_prefix_is_left_alone() {
     let w = pull(world(), 1, 11, "WIP: ", &[], &[]);

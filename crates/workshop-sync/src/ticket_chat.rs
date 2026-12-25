@@ -32,7 +32,7 @@ use tehas_ports::{
 use factory_api::ISSUE_MAX;
 use factory_api::factory::{Offered, QuestionKind, QuestionOutcome};
 
-use crate::store::{ChatRow, HistoryRow};
+use crate::store::{ChatRow, HistoryRow, Whose};
 
 /// The longest text one logbook entry shows, in characters.
 const LOGBOOK_TEXT_MAX: usize = 2000;
@@ -263,7 +263,7 @@ impl Cut {
                     .is_some_and(|a| a.login.as_str().eq_ignore_ascii_case(login))
                     && c.created.secs() >= self.at - CLOCKS_APART
                     && c.body.trim() == self.note.as_deref().unwrap_or("").trim()
-                    && c.markers == self.markers)
+                    && (c.markers == self.markers || c.markers == ticket::uncounted(&self.markers)))
         })
     }
 
@@ -353,11 +353,15 @@ pub fn pressed(a: &Action, by: &str) -> String {
     }
 }
 
+/// The press that ends a hold, by what it does: `act` puts `tehas:ready` on
+/// with it, whatever the ticket waited on.
+const RELEASE: &str = "Release and start";
+
 /// The quick actions, in the page's order.
 const QUICK: [(&str, &str); 6] = [
     ("start", "Start"),
     ("hold", "Hold"),
-    ("release", "Release"),
+    ("release", RELEASE),
     ("top", "To the top"),
     ("retry", "Retry"),
     ("plan", "Blueprint"),
@@ -698,18 +702,31 @@ fn cut(text: &str, max: usize) -> (String, usize) {
 /// without any other hidden comment.
 fn whole(item: &WorkItem) -> Vec<Value> {
     let d = &item.ticket.digest;
+    let why = crate::whose_text::says(item).map(|s| format!("{s}\n\n"));
+    let why = why.unwrap_or_default();
     let mut out = vec![json!({
         "id": "opened",
         "at": d.created.secs(),
         "who": login(d.author.as_ref()).unwrap_or("someone"),
         "kind": "opened",
-        "text": without_markers(&item.ticket.text),
+        "text": why + &without_markers(&item.ticket.text),
         "url": d.link.as_str(),
     })];
-    for c in &item.ticket_comments().items {
-        out.push(logbook_entry(c));
-    }
+    // A recalled hold is the state's: when it was said is not known here.
+    let said = item.ticket_comments().items.iter();
+    out.extend(
+        said.filter(|c| c.id.as_str() != crate::open_work::RECALLED)
+            .map(logbook_entry),
+    );
     out
+}
+
+/// What the logbook says above a hold that does not count, where no cut of
+/// a long text reaches it.
+fn not_held(who: &str) -> String {
+    format!(
+        "(This does not hold the ticket: {who} is not a person this factory takes work from and may not set labels in the repository.)"
+    )
 }
 
 fn logbook_entry(c: &Comment) -> Value {
@@ -722,6 +739,10 @@ fn logbook_entry(c: &Comment) -> Value {
     };
     let (kind, text) = match ticket::hold_live(&[said], None) {
         Some(h) => ("hold", format!("{} held this: {}", h.by, h.reason)),
+        None if ticket::is_uncounted(&c.markers) => (
+            "",
+            format!("{}\n\n{}", not_held(who), without_markers(&c.body)),
+        ),
         None => ("", without_markers(&c.body)),
     };
     json!({
@@ -760,14 +781,13 @@ pub fn logbook(item: &WorkItem) -> Vec<Value> {
 }
 
 /// What was done on a ticket as one person's page draws it, oldest first:
-/// of the ticket's `presses` their own as bubbles, matched without case as a
-/// row kept before 2.0 has the code host's spelling, everyone else's as
-/// lines, and the ticket's history as lines between them. A history row that
-/// only says again what a press just did is left out.
-pub fn thread(presses: &[ChatRow], history: &[HistoryRow], login: &str) -> Vec<Value> {
+/// of the ticket's `presses` those `who` made as bubbles ([`Whose::made`]),
+/// everyone else's as lines, and the ticket's history as lines between them. A
+/// history row that only says again what a press just did is left out.
+pub fn thread(presses: &[ChatRow], history: &[HistoryRow], who: Whose<'_>) -> Vec<Value> {
     let mut out: Vec<(i64, i64, Value)> = Vec::new();
     for r in presses {
-        let row = if queue::login::same_login(&r.login, login) {
+        let row = if who.made(r) {
             json!({
                 "id": r.id,
                 "at": r.at,
@@ -844,7 +864,8 @@ pub struct Page<'a> {
     pub now: &'a Ticket,
     pub epic: Option<(u64, usize)>,
     pub allowed: bool,
-    pub login: &'a str,
+    /// Whom the page is drawn for.
+    pub who: Whose<'a>,
     pub presses: &'a [ChatRow],
     pub history: &'a [HistoryRow],
     /// What the sync read of the factory's features: every one industry
@@ -945,15 +966,15 @@ pub fn view(p: &Page<'_>) -> Value {
         "issue": p.number,
         "title": p.issue.ticket.digest.title,
         "url": p.issue.ticket.digest.link.as_str(),
-        "you": p.login,
+        "you": p.who.login,
         "managed": p.managed,
         "state": { "says": ticket::says(p.now), "tone": tone(p.now) },
         "lock": lock,
         "waits": waits,
         "question": question,
         "stop": stop,
-        "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": thread(p.presses, p.history, p.login),
+        "actions": actions(p.now, p.managed, p.allowed, p.who.login),
+        "chat": thread(p.presses, p.history, p.who),
         // The chat had an assistant until 2.3. Obeya reads this shape.
         "assistant": { "on": false, "thinking": false },
         "logbook": as_markdown(with_question(logbook(p.issue), p.asked)),

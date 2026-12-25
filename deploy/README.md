@@ -153,8 +153,11 @@ answers 403 to a client whose address Caddy sees on the bridge, other than
 the bridge's own address (spec `2026-11-01-chat-messages.md`, "The door"):
 no factory, cycle or the workshop's container reaches the chat site or the
 landing page. The refused range is the bridge's own `/24`, from `[gateway]
-listen`. A tailnet client arrives through the subnet route as its own
-address, so it is not on that range and is answered as before. The rule
+listen`. A tailnet client that connects to the bridge's own address, where
+Caddy answers, arrives through the subnet route as its own address, so it is
+not on that range and is answered as before. That holds for the bridge's
+address alone: a client that connects to a container's address may arrive
+there from the bridge's address, as Tailscale does it by default. The rule
 refuses an address, not a client: the senders of `[chat.senders]` stay the
 real gate. `init` writes it; the check is:
 
@@ -167,6 +170,51 @@ curl -s -o /dev/null -w '%{http_code}\n' http://chat.<suffix>/
 
 The `403` case needs the container to resolve the name through the bridge's
 dnsmasq.
+
+Caddy tells the workshop the address each request came from, in a header it
+writes itself (`x-industry-caller`). Beside it Caddy sends a word that it
+shares with the workshop, and the workshop reads the address only with that
+word and from the bridge's own address. The word is in
+`/etc/caddy/industry-workshop.word`, which root and Caddy alone read, and in
+the workshop's secrets. `init` and `workshop create` write it once and keep
+it, and put back a file that is lost: `init` puts back Caddy's file alone,
+`workshop create` the workshop's too. Where both are lost, `sudo industry
+workshop create` makes a new word. If you delete Caddy's file by hand, Caddy
+does not start again until one of the two has put it back. While `workshop
+create` gives the workshop its first word, or a new one for a lost one, and the
+answer `names` and `[workshop] url` have different suffixes, the pages opened
+under `names` read 404 until the workshop has it. The word helps to
+count sign-ins, and tells the workshop that a request came by a name Caddy
+serves. It gives no right to anything.
+
+When Caddy failed to start after its file changed, the next run of `init` or
+`workshop create` starts it again. `/etc/industry/caddy-started` is the digest of
+what Caddy last started with, its files and the word. Where it is not there, or
+is of something else, Caddy is started once more, which drops the connections
+open through it. `sudo industry upgrade` does that where the workshop stands. On
+a host with names and no workshop run `sudo industry init` once after the
+upgrade. A Caddy that does not start stops the run: `sudo journalctl -u caddy`
+says why.
+
+In a site of your own in Caddy's files, never import
+`industry-workshop.word` under a name with a wildcard: with the word the
+workshop takes the name of a request as one that Caddy has checked whole.
+
+The sign-ins under way at once hold a share for each address. An address
+whose share is taken reads `The sign-in did not finish. Try again.` for one
+more, and loading that page again finishes the sign-in once a place is free.
+
+With a proxy of your own before Caddy on another machine, everyone who comes
+through it has that machine's address, and all of them together have one
+share. There is no setting for it. A proxy in a container with a network of
+its own counts as another machine too. One that runs on the host itself, in
+the host's network, is known by the bridge's address, and there is no share
+then: the bound for all holds alone.
+Such a proxy has to go through Caddy: everyone who comes through one that
+goes straight to the workshop's container has the share of one address between
+them. One that does so all the same has to send the `Host` of `[workshop]
+url`, or `chat.` or a host site under the same domain: any other name reads
+404 there.
 
 With `[annex.obeya]` the door has one exception. Obeya's container, at its
 fixed address on the bridge (the third of the bridge's top addresses,
@@ -206,8 +254,16 @@ Industry does not run such an annex yet (tehas-app/tehas-industry#3224).
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
 bridge there and sends ticket links on to the host site, with no session
-(spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
-that name stay as they were. Each such factory also has a host site,
+(spec `2026-11-08-host-bridge.md`). With `[workshop]` the pages of every
+factory and its previews have that door too, under each name of the suffix:
+they are for people on the tailnet. A program on the bridge reads two paths of
+a factory of `[workshop]`: `/mcp`, with a key, and `GET /health`. So a run
+opens its own product where it serves it, not by its tailnet name, and a proxy
+or a tailnet router of yours that passes people on runs on the host, not in a
+container on the bridge. There is no setting that lets one address through:
+people have to come from the host's own address.
+
+Each factory of `[workshop]` also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
@@ -237,6 +293,9 @@ The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
 the code host and no ticket page is put in front of the internet.
+The dashboard has no sign-in, and whoever opens it reads the titles of the
+issues, who started a cycle and the reason of a pause, also of a private
+repository: do not publish it unless all of that is for everybody.
 
 ## Units
 
@@ -342,6 +401,37 @@ the first `init`, is passed over and named: `init` starts it with the secrets
 as they are. The value is kept and the command exits 0. A unit that is there
 and does not start again is an error.
 
+A factory whose gateway key is missing, shorter than 32 characters or not one
+word does not keep the gateway from starting: the gateway serves the others,
+refuses that factory's model calls with 401 and names the factory and the key
+in its journal. `industry doctor` names them too, with what to run. The same
+holds for millwright's key, which the workshop and Obeya share, and for a
+person's. A model server's token that is not set still stops the gateway.
+
+The same holds for callers that have one key between them, for example because
+a line of the secrets was copied for a second factory: the gateway cannot tell
+whose the key is, refuses each of them and serves the others. Its journal and
+`industry doctor` name them. Each of them gets a new key, and none keeps the
+old one: until its own create has run, or the person has put the new key into
+their tool, a machine still holds the old key, and if another had kept that
+key its calls would be served and counted as that other's. So unset all of the
+shared ones, then run `init` once, then give each its key:
+
+```
+sudo industry secrets unset <NAME> <NAME>
+sudo industry init
+```
+
+- for a factory, `sudo industry factory create <name>`; when it runs,
+  `sudo industry factory drain <name>` first, wait until no cycle runs, and
+  `sudo industry factory undrain <name>` after it;
+- for millwright, the workshop and Obeya, `sudo industry workshop create` and
+  `sudo industry annex apply obeya`;
+- for a person, `sudo industry developer key <name>`, which also makes the key.
+
+The doctor names the keys and says these commands. It does not fail where
+people alone share a key.
+
 `industry doctor` names each of these secrets that is not set, with the
 command that sets it and never a value, and exits 1:
 
@@ -361,19 +451,122 @@ names it when it is missing.
 `secrets unset NAME...` removes one or more names from a layer, writes the
 layer once and restarts the same units once. Each name is checked as `set`
 checks it, and a name the layer does not set is an error that names the
-layer. Every name is checked first: when one fails, nothing is written and
+layer (for the workshop's secrets see below). Every name is checked first: when one fails, nothing is written and
 the command exits 1. Add `--factory PROJECT` for names in that factory's
 layer. It is meant for the names industry no longer uses (see "Names that are
 no longer used"); the upgrade names the command when it leaves
 `INDUSTRY_GITHUB_APP_ID` in a layer. Give several names in one call rather
 than one call each: each call restarts the units, and several restarts in a
 row can hit systemd's start limit.
-When it takes the app's key or the client ID, under either name, out of
-`industry.env` or `millwright.env`, it takes the workshop's copy of it out of
-the workshop's container too, whether the container runs or is stopped, and
-restarts a running workshop, so it no longer signs in with the old value. The
-workshop needs its sign-in to start: `sudo industry workshop create` gives it
-what the secrets hold then.
+
+The workshop's container holds copies of the secrets it is given. When
+`secrets unset` takes one of them out of `industry.env` or `millwright.env`,
+the two layers the workshop reads, it takes the copies out of the container
+too, whether the container runs or is stopped, and restarts the program that
+read the secret when it started. It takes every file that industry wrote at
+the places below; it does not search the container for others. A restart of
+`industry-workshop` signs everyone out and ends the agent's sessions:
+
+| Secret | What goes in the container | Restarted |
+| --- | --- | --- |
+| The app's key and client ID, `INDUSTRY_ADAPTER_APP_KEY` and `INDUSTRY_ADAPTER_CLIENT_ID`, or the older `INDUSTRY_GITHUB_*` names | Its files in `/var/lib/industry-workshop-keys`, under both of its names, whichever is unset | `industry-workshop` |
+| A factory's MCP key, `INDUSTRY_MCP_KEY_<PROJECT>` | Its file in `/var/lib/industry-workshop/secrets`, and pi's own copy in `/var/lib/industry-workshop-agent/keys` | `industry-workshop` |
+| A sender's key, `INDUSTRY_WORKSHOP_SENDER_<NAME>` | Its file in `/var/lib/industry-workshop/secrets` | `industry-workshop` |
+| Obeya's key, `INDUSTRY_ANNEX_OBEYA_KEY` | Its file in `/var/lib/industry-workshop/secrets` | `industry-workshop` |
+| The gateway key, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` | The relay's `/var/lib/industry-workshop-relay/gateway-key` | `industry-workshop-relay` |
+| What only an earlier release gave the workshop: the app's client secret, `INDUSTRY_GITHUB_CLIENT_SECRET` or `INDUSTRY_ADAPTER_CLIENT_SECRET`, and 2.0's `INDUSTRY_OBEYA_KEY` and `INDUSTRY_WIZARD_KEY` | Its file in `/var/lib/industry-workshop-keys` or `/var/lib/industry-workshop/secrets` | `industry-workshop` |
+
+With each file goes what a write that was cut left beside it, and a copy of
+the same name that an earlier release left in
+`/var/lib/industry-workshop/secrets`. The record of what `workshop create`
+applied goes too, so the next `sudo industry workshop create` writes what the
+secrets hold then. The workshop does not start
+without a secret its settings ask for, and the relay not without the gateway
+key, and `workshop create` stops with 78: set the new value and run `workshop
+create`, or take the factory, the sender or the annex out of the settings
+first. An unset of any other secret does not touch the container. The word
+that Caddy shares with the workshop is no secret of these layers: industry
+makes it, `secrets unset` does not take it, and it stands in the workshop's
+secrets beside these files.
+
+- When there is no copy to take, nothing is restarted. The one exception is
+  after an unset that did not finish, or that was made while the container
+  was stopped: until the next `workshop create` the restart is then made
+  again, since the program may hold the old value.
+  When you removed a file by hand, restart the program yourself: the command
+  prints how.
+- One of the app's secrets may stand under both its names. An unset of one
+  name takes the copies under both and names each. When the other name is
+  still set, the command says so: the next `workshop create` gives the
+  workshop that one, and the command says how to unset it too.
+- A copy that cannot be taken away, or a program that does not restart, is an
+  error: the command exits 1, names each secret that may still be held, and
+  says what to run once that is mended. An unset of a name that the layer no
+  longer sets takes away what is left in the workshop all the same. It exits 0
+  when it found a copy of every name. It exits 1 with "is not set" when no
+  file stands at those places, as for a name that was never set. The same
+  command clears a host where an earlier release left copies of a secret that
+  was unset. Give such names in a call of their own: beside a name that is
+  set, the command changes nothing and exits 1.
+- On a host with no workshop container the command says that nothing was
+  taken out of one. It looks in the Incus project that root's client has
+  selected (`sudo incus project list` marks it), so check that when the
+  workshop is in another.
+- `workshop create` takes the files of the table's last row out by itself, on
+  every run, and names each secret it took: 2.1 wrote the app's client secret
+  there, also on a host that went back to it for a while. After a way
+  back, the older release's `workshop create` writes its own files again from
+  the secrets. What it cannot take out, such as a folder that holds something, it
+  names with the command that removes it, and goes on. `secrets unset` of
+  that name exits 1 until the path is gone.
+- On a host that ran a version before 2.2, replace each secret of this table
+  that was set there then. `sudo industry secrets set <NAME>` takes the new
+  value on standard input. Where `sudo industry secrets list --factory
+  millwright` shows the name, set it there too, with `--factory millwright`.
+  `openssl rand -hex 32` makes a value that fits every key below but the
+  app's two:
+  - The app's key: follow "The app's key from 2.1" with a new key from the
+    app's page, also when the key stands under its new name already; then
+    leave out the unset. Put the new key into each factory on the app key's
+    path by hand, as that part says, before you delete the old one on the
+    app's page and before you give that factory a new MCP key.
+  - The app's client secret: make a new one on the app's page and set it under
+    the name that `sudo industry secrets list` shows. Once a sign-in to the
+    workshop works, delete the old one on the app's page. The client ID is no
+    secret and stays.
+  - A factory's MCP key: at least 32 characters of `A-Za-z0-9_-`. Set it, then
+    run `sudo industry factory drain <project>`, `sudo industry factory create
+    <project>` and `sudo industry factory undrain <project>` for that factory.
+    Until then the factory takes the old key alone, and the workshop with the
+    new one cannot read it.
+  - A sender's key: set it, and give the sender's program the same value (see
+    "Senders").
+  - Obeya's key and the gateway key: at least 32 characters. Set them. Where
+    Obeya is used, run `sudo industry annex apply obeya` after the `workshop
+    create` below, since Obeya holds both.
+  - 2.0's `INDUSTRY_OBEYA_KEY` and `INDUSTRY_WIZARD_KEY`: unset them. Nothing
+    reads them.
+
+  At the end run `sudo industry workshop create` once, for all of them. It
+  restarts the workshop, which signs everyone out. Do it all in one go: until
+  this create the workshop cannot reach the models with a new gateway key, nor
+  read a factory whose key is new.
+- When both layers set the name, the copy goes too, and the command says
+  which layer still sets it: the next `workshop create` gives the workshop
+  that value.
+- `secrets set` of a new value does not change the container. The workshop
+  keeps the old value, in its files and in memory, until `sudo industry
+  workshop create` has run. After a leak, run it at once.
+- Do not run `secrets unset` while a `workshop create`, or an `industry
+  upgrade`, which runs one, is going on: that run read the secrets when it
+  started, and may write the old value again after the unset
+  (tehas-app/tehas-industry#3287).
+- Only the workshop's container is cleared. Obeya's container holds
+  `INDUSTRY_ANNEX_OBEYA_KEY` and `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` until
+  `sudo industry annex apply obeya` writes new ones
+  (tehas-app/tehas-industry#3286), and a factory holds its MCP key until
+  industry pushes to it again. A key that leaked has to be
+  replaced or revoked where it is accepted as well.
 
 `secrets list` tells some lines by their number and a reason, and not by a
 name: a line the grammar refuses, and one that may be a value with no name:
@@ -996,6 +1189,12 @@ for them (a press, a move, a filing) spend. A person's budget is theirs
 across every program that uses their account, so their own use elsewhere
 spends it too.
 
+The workshop's reads of whether a repository is public spend the app's REST
+budget: about 15 calls an hour for a factory with a public repository and 4 for
+one with a private repository, whether anybody looks or not. An hour in which
+the reads of a factory fail costs at most 23. A repository that
+was renamed costs twice that until the settings hold its new name.
+
 A budget that runs out holds the requests on it until the reset, as the
 lines "GitHub's rate limit for this app is spent" and "... is renewed" say.
 
@@ -1161,6 +1360,16 @@ says so once at its start, with both numbers and the descriptors it has.
 The workshop's web server keeps up to 384 connections open in the same way,
 and its unit asks for `LimitNOFILE=2048`. `incus exec workshop -- journalctl
 -u industry-workshop` says when it takes fewer.
+
+Every browser reaches the workshop through Caddy on the host, so there is no
+share for one person here: 384 calls at once are the limit for everybody
+together. A page that is live holds one of them while it is open, and Caddy may
+keep the connection of somebody signed in for up to 150 seconds after its last
+answer. One call more reads 503 and `too many connections are open here`, or an
+error of the proxy where the workshop closed the connection without a word.
+Nothing was done then: the person loads the page again, and it answers once a
+place is free. The container's journal names a refusal at most once a minute, and
+the address in it is Caddy's.
 
 A caller past a limit reads a 503, or finds its connection closed with no
 answer, and may send its request again; `journalctl -u industry-gateway` names
@@ -1436,11 +1645,22 @@ no installer of the release: what root runs of it is the root step,
 working from the tarball this run fetched and checked before its bump
 and drain, and pushed into its work directory under root's own home.
 
-Take the two settings out before a factory goes to a 2.1 release of tehas,
-and commit that. No 2.1 release runs behind the gateway in the machine
-industry makes, so `factory create` and `factory upgrade` stop with 78 for
-such a tag while one of the two settings is named, before they touch
-anything.
+No 2.1 release of tehas runs behind the gateway in the machine industry makes.
+Before a factory goes to one, take its settings out, in this order:
+
+- If the factory runs behind the gateway: take `adapter_client_cert` and
+  `adapter_client_key` out, commit that, run the upgrade, and only then take
+  `adapter_spki` out and commit that. Until the upgrade the factory reaches the
+  code host with that key.
+- If it does not: take all three out in one commit.
+
+"Taking a factory off the gateway" has the steps, and says how to see which.
+
+`factory create` and `factory upgrade` stop with 78 for such a tag while one of
+the first two is named, before they touch anything. A 2.0 release has no way through the gateway either: an upgrade
+that takes a factory from a later release down to one stops the same way. A
+factory that runs a 2.0 release already is moved within 2.0 with the settings
+named.
 
 When the two settings stop being named, the factory's next upgrade brings
 it whole back from the path: the App key is pushed again, where the
@@ -1541,9 +1761,13 @@ The two files stay in `/etc/industry/upstream/<project>/`. Industry never
 changes or deletes a file there; `sudo industry doctor` names each folder no
 setting names. Remove the files yourself when you need them no more. Before
 you take the host back to a release before v2.2.2, move them to a safe place:
-an older release can replace or delete them. While they stay there and
-`adapter_spki` is still named, each settings pull of that release fails.
-`sudo industry upgrade` names the folders and the command.
+an older release can replace or delete them. `sudo industry upgrade` names the
+folders and the command. For a factory on tehas v2.2 or later without an app of
+its own, that way back stops before it changes anything, until the folder is
+moved away, in two cases: `adapter_spki` still names the key of the files, on
+which a release from v2.2.0-alpha.10 on would fail its check; or `adapter_spki`
+is still set and the key cannot be read, since the older release can write over
+the files.
 
 To keep a factory behind the gateway, change its key instead, as above.
 
@@ -1627,6 +1851,34 @@ one has stored.
 A command that was cut is run again. `industry factory upgrade` leaves the
 factory drained and says where it stopped, and the same command goes on from
 there. An archive keeps its cursor, and the next run copies those cycles again.
+
+Ctrl-C ends a factory command and its work, as a `kill` of the command does.
+A create or an upgrade first puts back, or finishes, what must not stay half
+done (the factory's files that it had pushed, the timers of an upgrade), so the
+end can take up to 15 minutes, and the command waits for it. A create that is
+cut after `tehas setup` leaves the timers to the next create. Any other factory
+command is cut where it stands and nothing is put back: after a `drain`
+the factory may stand drained, and `sudo industry factory undrain <project>`
+lets it go on. After a `stop` it is still drained and its machine may be
+stopped: `sudo industry factory start <project>`, then `sudo industry factory
+undrain <project>`, lets it go on. A work that has not
+ended by then is killed, and the command says that what it had begun may not
+be put back. A second Ctrl-C ends only the wait: the command names the systemd
+unit, in which the work is still ending. Where the work cannot be ended, the
+command says so and names the unit it goes on in. A terminal that is lost, as
+when an ssh connection closes, ends only the command: the work goes on in its
+unit, `systemctl list-units 'industry-factory-*'` shows it, and
+`journalctl -t industry-factory` says how a create, drain, undrain or upgrade
+ended.
+
+A second create or upgrade of the same factory does not start while the first
+runs: it changes nothing, names the unit of the first and exits 75. The lock is
+a file of `/run/industry-factory`, free again when the work ends in any way:
+there is nothing to delete. To end the first, `sudo systemctl stop <unit>` with
+the unit it names, and run the command again. Where no unit is named,
+`sudo fuser -v /run/industry-factory/<project>.lock` shows the process.
+`destroy`, `stop`, `drain`, `undrain` and the other factory commands do not take
+the lock: do not run them on a factory while it is created or upgraded.
 
 That repository has no Incus for Ubuntu 25.10: move the host to 26.04 first.
 
@@ -1783,6 +2035,33 @@ then run `sudo industry upgrade --version vX.Y.Z --force` with the same
 version, which finishes the upgrade from whichever program is in place,
 and `sudo industry doctor` to see what runs.
 
+An upgrade that is cut (Ctrl-C, a lost connection, a restart of the host)
+goes on when you run the same command again. Where the new `industry` was
+already in place, it is that program that goes on. From 2.2.3 on an
+upgrade writes `/var/lib/industry-upgrade/cut` before it replaces the first
+program, and takes the file away once its check has passed or the release
+before is back whole. While the file stands no run writes over the `.prev`
+copies, whatever version you ask for, so a check that fails puts the
+release before the cut back. An upgrade that 2.2.1 or 2.2.2 began left no
+such file: there 2.2.3 knows the cut by the release still unpacked in the
+work folder, and writes the file itself. Until the upgrade is finished
+`sudo industry doctor` names it, the programs still as before it and the
+command, and ends with 1, and each adapter host
+(`industry-adapter@<row>.service`) stays on the program it runs.
+
+A cut upgrade is not known when the program in place is another build, or
+when `industry.prev` was written or changed after the file, as by a restore
+of the host from a backup. The upgrade then asks for `--force`, and with it
+writes over the `.prev` copies: copy them away first if you want the
+release before. Where only `industry.prev` was changed and another program
+is still the old one, `sudo industry doctor` says that the upgrade may not
+have finished, and ends with 1. Where another build of the same version is put in
+by hand after a cut, doctor says `all is well`. A way back to 2.2.2 that is cut needs `--force` as well and
+writes over them, since that release knows nothing of the file. When the
+cut fell while `industry` itself was written, that program does not run:
+`sudo cp /usr/local/bin/industry.prev /usr/local/bin/industry`, then the
+upgrade again.
+
 A host that runs Obeya on 2.0, or whose settings still hold `[obeya]` or an
 `obeya` line under `[workshop]`, takes those names out before the upgrade to
 2.1 and writes them back in 2.1's names after it. With them in place the
@@ -1820,22 +2099,83 @@ base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY && sudo 
 The key goes on standard input, never on the command line. A missing or
 empty `app.pem` gives `set` an empty value, which it refuses, and the old
 name stays. Each command restarts the gateway and the loop, which read
-`industry.env`. With a workshop, the unset takes the key under the old name
-out of the workshop's container and restarts the workshop, which waits for
-its key until you run `sudo industry workshop create`, which gives the
-workshop's container the key under the new name. From
-then on no part says the notice. With a new key, keep the old one on the
-app's page: each factory on the app key's path holds its own copy of the
-key it was given, and takes the new one only when industry pushes to it
-again. A `sudo industry factory upgrade <project>` that moves the
-factory's tag pushes it, but one with `--no-drain` pushes no key. At the
-tag it runs an upgrade pushes nothing once its install is on record as
-done, so run
+`industry.env`. With a workshop, the unset takes the copies under both names
+out of the workshop's container and restarts the workshop: everyone is signed
+out, and the workshop is down until `sudo industry workshop create` gives it
+the key under the new name. So run that at once, as the next command. From
+then on no part says the notice. Keep `app.pem` for the way back below.
+
+With a new key, keep the old one on the app's page until the end of this part
+says that it may go. Each factory on the app key's path holds a copy of its
+own.
 `sudo industry factory drain <project>`, then
 `sudo industry factory create <project>`, then
-`sudo industry factory undrain <project>`. Once every factory on the path
-has had one of those after the move, the old key may be deleted on the
-app's page. Keep `app.pem` for the way back below.
+`sudo industry factory undrain <project>` do not replace that copy: the create
+stops, because the key on the machine differs, and the factory keeps the old
+key. Nor does `sudo industry factory upgrade <project>` in every case: one that
+moves the tag brings the new key only where the factory has `github-app.pem`
+alone, as after a move from 2.1. Where it has `adapter-app.pem`, the upgrade
+stops and the factory stays drained, and with `--no-drain` it brings no key. So
+in every case put the new file there yourself first, for each such factory,
+while it is drained, and only then run a create or an upgrade of it. A factory
+behind the gateway holds no key and needs none of this; one with an app of its
+own keeps its own key. `<user>` is `user` under `[backend]` in `industry.toml`.
+`<file>` is `github-app.pem` on tehas 2.1, whatever else stands there. On tehas
+2.2 it is `adapter-app.pem`, or `github-app.pem` where the second command does
+not show the first name. If `adapter-app.pem` stands there on tehas 2.1, put
+the new file there too, with the same command: tehas 2.2 reads it after the
+next upgrade. When it shows neither, the factory holds no key: leave it as it
+is.
+
+Type the third command whole. It replaces the key in the factory, and typed
+short it empties the file or shows the key on the screen. If that happens, run
+it again whole; do not undrain before the check is right.
+
+```
+sudo industry factory drain <project>
+sudo incus exec <project> -- ls /home/<user>/.config/tehas
+test -s app.pem && sudo incus exec <project> -- tee /home/<user>/.config/tehas/<file> < app.pem > /dev/null
+sudo incus exec <project> -- rm -f /home/<user>/tehas/state/github/token /home/<user>/tehas/state/github/token.expires
+sudo incus exec <project> -- runuser -l <user> -c '. ~/tehas/env.sh && tehas adapter check'
+```
+
+The check must say `installed here on` and the repository. On tehas 2.1 it is
+`tehas github check`, which says that it reaches the repository. When the check
+says anything else, leave the factory drained: see that `<file>` is the name
+that the second command showed, put the file there again and repeat the check.
+For up to an hour a factory may still use a token made with the old key, so its
+first cycle does not prove the new one either.
+
+The check says that a key works, not that it is the new one. So compare the
+files before the undrain. Both commands must print the same long number, and
+where the second shows two files, the one that counts is `adapter-app.pem` on
+tehas 2.2 and `github-app.pem` on tehas 2.1:
+
+```
+sha256sum app.pem
+sudo incus exec <project> -- runuser -l <user> -c 'sha256sum ~/.config/tehas/*-app.pem'
+```
+
+If the factory gets a new MCP key too, run its create after that and before the
+undrain. At the end, undrain it:
+
+```
+sudo industry factory undrain <project>
+```
+
+Before you delete anything, see that `app.pem` is the new key:
+
+```
+openssl pkey -in app.pem -pubout -outform DER | openssl sha256 -binary | openssl base64
+```
+
+It prints the fingerprint that the app's page on GitHub shows beside the new
+key. `47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=` is the fingerprint of
+nothing: the file is empty or no key. Delete the old key on the app's page only
+when three things are done: every factory has passed the check with the same
+number, on a host with a workshop `sudo industry workshop create` has ended
+well after the new key was set, and every other host that uses the same app has
+the new key. Only the deletion ends the old key, and it cannot be undone.
 
 `sudo industry doctor` takes the key under either name, so it says the
 same before the move and after it: nothing of the key, and `all is well`
@@ -1884,16 +2224,18 @@ use the millwright there:
 
 ```
 sudo incus exec workshop -- systemctl stop industry-workshop.service
-sudo incus exec workshop -- ls /var/lib/industry-workshop-agent/memory
-```
-
-If `memory.db-journal` stands there, a write was cut: start the service again
-and leave the memory as it is. Otherwise:
-
-```
-sudo incus exec workshop -- runuser -u millwright -- mkdir -p /home/millwright/.local/share/millwright
-sudo incus exec workshop -- sh -c 'set -e; m=/var/lib/industry-workshop-agent/memory/memory.db; [ -f "$m" ] && [ ! -L "$m" ] || { echo "no plain memory.db there: nothing changed"; exit 1; }; cd /home/millwright/.local/share/millwright; [ ! -e memory.db.before ] || { echo "memory.db.before stands already: done before"; exit 1; }; for s in "" -journal; do [ ! -e "memory.db$s" ] || mv -T "memory.db$s" "memory.db.before$s"; done; install -o millwright -g millwright -m 644 "$m" memory.db'
+sudo incus exec workshop -- bash -c 'set -eu -o pipefail; cd /; from=/var/lib/industry-workshop-agent/memory; to=/home/millwright/.local/share/millwright; a() { runuser -u workshop-agent -- "$@"; }; m() { runuser -u millwright -- "$@"; }; no() { echo "$1: nothing changed" >&2; exit 1; }; a sh -c "cd $from && test -f memory.db && test ! -L memory.db" || no "no plain memory.db there"; a sh -c "cd $from && test ! -e memory.db-journal" || no "a write was cut, memory.db-journal stands there"; m sh -c "mkdir -p $to && cd $to && test ! -e memory.db.before && test ! -L memory.db.before" || no "memory.db.before stands already, or its folder cannot be made"; a cat $from/memory.db | m sh -c "cd $to && rm -f memory.db.new && umask 022 && cat > memory.db.new" || { m rm -f $to/memory.db.new; no "memory.db was not copied"; }; m sh -c "cd $to && if test -e memory.db-journal; then mv -T memory.db-journal memory.db.before-journal; fi && if test -e memory.db; then mv -T memory.db memory.db.before; fi && mv -T memory.db.new memory.db"'
 sudo incus exec workshop -- systemctl start industry-workshop.service
+```
+
+Each file is copied by its own user. Where the command says `nothing changed`,
+the memory is as it was: start the service all the same. With
+`memory.db-journal` there, leave the memory as it is. Where the command was cut,
+run it again. Only where `memory.db` is missing and both `memory.db.before` and
+`memory.db.new` are there, rename `memory.db.new` first:
+
+```
+sudo incus exec workshop -- runuser -u millwright -- mv -nT /home/millwright/.local/share/millwright/memory.db.new /home/millwright/.local/share/millwright/memory.db
 ```
 
 The old file stays beside it as `memory.db.before`. This takes the place of
@@ -1901,6 +2243,17 @@ what 2.1 had recorded, and it goes one way: what 2.1 records from then on does
 not reach 2.2 when you come up again. On a second way back, move
 `memory.db.before` away first. Approvals are not in this file and have to be
 given again.
+
+### Sign-ins on the way back to 2.2.2
+
+On the way back to 2.2.2 or an older release, some sign-ins may be refused
+for a few minutes: Caddy is changed before the workshop is, and until the
+workshop is replaced too, everyone shares the places of one address. A
+refused sign-in reads `The sign-in did not finish. Try again.` Load that page
+again, or sign in again once the command has ended. Where the answer `names`
+and `[workshop] url` have different suffixes, the pages opened under `names`
+read 404 for those minutes. Nobody is locked out for good, and there is nothing
+to set or to undo.
 
 ### Skills from other repositories
 
@@ -1996,11 +2349,54 @@ command says `already at <tag>` and that industry keeps no record of the end
 of its install: drain it with `sudo industry factory drain <project>`, run the
 upgrade, then undrain it.
 
-**A factory's way back to 2.1 stopped.** `sudo industry factory upgrade
-<project> --tag <its 2.1 tag>` wrote the tag into the factory's
-`factory.toml`. Commit that change, then run the same command again, with
-the same `--tag`: without it the command may take the newest release, which
-is the way up again.
+**A factory's way back to 2.1 stopped.** Read what `sudo industry factory
+upgrade <project> --tag <its 2.1 tag>` said last.
+
+The ordinary stop is that 2.1 cannot read the store of 2.2. The factory's own
+`tehas update` then prints the steps, some of them for root. Do first what
+tehas printed. Commit the changed tag in the factory's `factory.toml`, then
+run the same command again.
+
+It stops before its drain when one of its two reads of the code host fails.
+Before it writes the tag, it asks for a token with the key of the adapter's
+app that the factory is about to get, and lets the factory read the list of
+the releases with its own `tehas update --check`. The command says why and
+that it changed nothing, and the factory is as it was. Take the cause away,
+then run the command again.
+
+When it stopped later, the tag stands in the factory's `factory.toml` and the
+factory is drained. The factory's own `tehas update` reads the code host once
+more after the drain, so this can still happen when the code host stops
+answering in between. Leave the factory drained: the settings of one that ran
+behind the gateway no longer name it by then, and undrained it would start
+work it cannot do. Commit the changed tag, then run the same command again,
+with the same `--tag`: without it the command may take the newest release,
+which is the way up again.
+
+When a wrong setting in the factory's `instance.env` stopped it, put the line
+right in the settings first. The next run brings it to the machine if tehas
+accepts the wrong value and only fails with it, as with a
+`TEHAS_RELEASE_REPO` that is not there. A value that tehas refuses stops the
+next run at its first question, with `tehas api: exit 78`, before it pushes
+anything. Then put the same line right on the machine too, in the copy that
+the stopped run left, and run the same command again. `tehas` is the `user`
+of `[backend]` here:
+
+```
+sudo incus exec <project> -- runuser -u tehas -- sed -i 's|^<NAME>=.*|<NAME>=<right value>|' /home/tehas/.config/tehas/instance/instance.env
+```
+
+In the value, write `\&`, `\|` and `\\` for the signs `&`, `|` and `\`, and
+look at the line afterwards, since `sed` also ends 0 when it changed nothing,
+as where the line is not there or begins with `export`:
+
+```
+sudo incus exec <project> -- runuser -u tehas -- grep -E '^(export +)?<NAME>=' /home/tehas/.config/tehas/instance/instance.env
+```
+
+It stops with 78 while the factory's `instance.env` says
+`TEHAS_UPDATE_FROM=git`: such a factory updates from its platform checkout
+and takes no release. Take the line out and commit that.
 
 **A `drain`, `stop` or `destroy` says that the machine holds no tehas
 program.** The factory's instance is there, but not its `~/tehas/bin/tehas`.
@@ -2097,6 +2493,24 @@ step of the clock between turns moves both, so it changes nothing. A
 forward step of more than 30 seconds inside one turn can free a slot early,
 and the pool can run over its ceiling until that limit expires, at most 90
 seconds (#2225).
+
+**A factory is `under a limit industry did not set`.** Somebody set a limit
+with an end time on the factory, with `tehas limit set ... --for` or
+`--until`. The loop leaves it until that time, which the line names, and sends
+its own limit in its first turn after it, within about half a minute. Between
+the end and that turn the factory starts nothing. To end it before, run `tehas limit clear` as
+the factory's user. While it stands, the factory's `wip`, a token budget and
+the disk guard's hold do not lower it, and the other factories of the pool get only the room that
+the factory cannot use under it. A limit counts as industry's own only when
+its reason is one that industry writes, so give yours a reason in your own
+words. Only the loop leaves it alone: `industry factory drain`, and an upgrade,
+which drains first, replace it with the drain and do not say so, and an undrain
+does not bring it back. Set it again after that.
+
+**A factory `cannot read its limit file`.** It starts nothing until the limit
+is cleared or set again, and the loop leaves the file alone. Look at what
+damaged `state/limit.json` first, then run `tehas limit clear` as the
+factory's user. The loop sends its limit in the next turn.
 
 **The loop's log says a factory's `own limit not read`.** The status of a
 factory holds a copy of its limit from its last poll. The loop also reads
@@ -2297,6 +2711,10 @@ an idle mesh. Remove `records` from `[gateway]`, or set it to
 programs and skills back and restarted the units. `journalctl -u
 industry-gateway -u industry-loop` shows why it failed.
 
+**`industry doctor` says an upgrade did not finish.** It was cut after the
+new `industry` was in place. Run the command the line names, `sudo industry
+upgrade --version vX.Y.Z`: it does the whole upgrade again and checks it.
+
 **A settings merge has not arrived.** Read `journalctl -u industry-pull`.
 Look at the checkout as its owner, with `sudo -u industry git -C
 /var/lib/industry/settings log -1`. As root, git refuses it for dubious
@@ -2387,9 +2805,15 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
 
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one
-   needs a sign-in and read access to that repository. What is not a
-   page of one repository stays behind the sign-in. The landing page, its
-   usage and the chat's list show a person the factories whose repository
+   needs a sign-in and read access to that repository. The chat always needs a
+   sign-in and read access, also when the repository is public. Everybody who can
+   sign in to the workshop then reads the chat of a public repository. Who can
+   sign in is GitHub's rule for industry's App: for a private App, as the setup
+   makes it, the members of the organization that owns it; for a public App,
+   every GitHub account. GitHub does not say it for an App that a personal
+   account owns: there, count on every GitHub account. So write nothing private
+   there. What is not a page of one repository stays behind the sign-in. The
+   landing page, its usage and the chat's list show a person the factories whose repository
    they may read; the names of all factories stand in the menu for whoever is
    signed in. The pages of a factory whose repository the workshop does not
    know, one that `[workshop] factories` does not name, answer the people on
@@ -2411,9 +2835,11 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    sudo industry secrets set INDUSTRY_ADAPTER_CLIENT_SECRET
    ```
 
-   Any account on the code host may sign in. Reading a page of a private factory needs
-   read access to the factory's repository, the same way the Obeya room
-   checks: a person whose account cannot read it is refused the page. What a
+   Who can sign in is GitHub's rule for the App, as said above. Reading a page
+   of a private factory needs read access to the factory's repository, the same way the Obeya room
+   checks: a person whose account cannot read it is refused the page. The page of a
+   factory without a chat answers that factory's labellers alone ("A factory's
+   token use"). What a
    person can change is still the factory's rule (its allowed labellers),
    applied to their own account. A restart of the workshop signs everyone
    out. The releases view and its JSON follow the repository too: public for
@@ -2534,9 +2960,9 @@ container gets a new industry release or a changed secret:
   `NoNewPrivileges=yes`, `ProtectProc=invisible` and
   `RestrictNamespaces=yes` said again in its drop-in `zzzz-agent.conf`. The
   agent tries to make a user namespace before it starts pi, and where it can
-  it starts none and says so in the journal. `sudo incus exec workshop --
-  systemctl cat industry-agent@.service` then shows each file that sets the
-  line, and the last counts. While `sudo industry workshop create` says
+  it starts none and says so in the journal and in the chat. `sudo incus
+  exec workshop -- systemctl cat industry-agent@.service` then shows each file
+  that sets the line, and the last counts. While `sudo industry workshop create` says
   "already applied", it leaves a unit or a drop-in changed by hand as it is.
   To have both written again, remove `/var/lib/industry-workshop.applied` in
   the container and run it once more; it restarts the workshop, and a drop-in
@@ -2545,9 +2971,11 @@ container gets a new industry release or a changed secret:
   writes and `read` for reads, and opens none of the workshop's sockets.
   Its unit hides `/home/millwright` (`ProtectHome=tmpfs`) and shows of it
   pi's skills and extensions alone, read only, with the pi-rukas checkout
-  they point into, and the `factories` of the settings folder in the clone
-  (the clone itself, or its subfolder where `industry.toml` is) read only
-  in `settings`. Its own `.config/millwright/<factory>.env`, mode 600, names
+  they point into, and in `settings`, read only, the folder of each factory
+  that `[workshop] factories` names, from the `factories` of the settings
+  folder in the clone (the clone itself, or its subfolder where
+  `industry.toml` is). A factory that is not named there is not shown, and one
+  added is shown after `sudo industry workshop create`. Its own `.config/millwright/<factory>.env`, mode 600, names
   those settings, its own key and no gate: a session holds none. The
   millwright's memory is `memory/memory.db`, in a folder of
   `workshop-agent`'s whose group is the workshop's (2750): the sessions
@@ -2566,6 +2994,8 @@ container gets a new industry release or a changed secret:
   neither folder; only plain files with no other name are carried, not a
   link. Root then marks it done in `carried`, which the agent can not take
   away. The old files stay in place;
+- the network fence, `/etc/industry-fence.nft`, which `industry-fence.service`
+  loads at each start of the container ("The network fence");
 - `industry-workshop-relay.service` and `industry-workshop.service` in the
   container, restarted when any of the above changed, or any setting the
   workshop reads when it starts: `industry.toml`, and each factory's
@@ -2582,7 +3012,7 @@ gateway key, and it then stays in the old transcripts in
 
 **Who drained a factory.** Each request through the gate leaves one line in
 the host's journal, with its UTC time, the request, the factory and the
-outcome: `journalctl -t industry-millwright-gate`. A drain, undrain or
+outcome: `journalctl -t industry-millwright-gate`. A create, drain, undrain or
 upgrade run on the host with `industry factory` leaves the same kind of line
 under `journalctl -t industry-factory`, and sudo's own lines name who ran
 it. A drain, undrain or upgrade writes a `started` line before it waits for a
@@ -2599,8 +3029,109 @@ for a restart. `industry factory undrain <project>` clears it.
 
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is
-answered. The sites of the factories answer as they always did, since
-the workshop reads each factory's MCP server over the bridge.
+answered. On the factories' sites the bridge reads `/mcp` and `GET /health`,
+since the workshop reads each factory's MCP server over it, and no page.
+
+### The network fence
+
+The chat's sessions reach the model, the queue and the factories' records
+alone. nftables in the workshop's container holds that, by user, address and
+port: `workshop-agent` reaches the relay and the queue on the container's own
+loopback, and Caddy on port 80 of the bridge's address; the user of each
+adapter host, `tehas-ad-<id>`, reaches the gateway's adapter listener. All
+else is refused, over IPv6 too. The workshop's own user is not fenced. None of
+the fenced users listens for connections: the relay, the queue and the adapter
+hosts' unix sockets are how they are reached. A program that did would have
+its answers refused too.
+
+A session asks no DNS either: `workshop create` writes the names of the
+factories' records to the container's `/etc/hosts`, in a block of its own. A
+factory whose MCP URL is not `http` on port 80 of the bridge's address is out
+of its session's reach, and the fence stays shut for it: `workshop create`
+warns, the chat says so when the session starts, and `sudo industry doctor`
+names the factory. Set `MW_MCP_URL` in its `millwright.env` to its name on this
+host, `http://<project>.<suffix>/mcp`, and run `sudo industry workshop create`
+once the settings are pulled. The bridge's bare address does not do: Caddy
+knows a factory by its name. A host that was set up without `names` has no such
+name and gets it first, before `workshop create`, from `sudo industry init
+--preseed FILE`, where FILE is what `init --dump` prints with `names` added; or
+take the factory out of `[workshop] factories`.
+
+So a session reads no web page, and an audit or a remanufacture, which needs a
+clone, runs on a machine of yours. A session says so when it is asked.
+
+A session and an adapter host start only where the fence holds. Each asks it
+first, as its own user, with `industry-workshop fence`: it sends one packet
+that the fence must refuse. Where it is not refused no session starts, and the
+chat says why; an adapter host says why in its journal, and tries again every
+ten seconds until the fence is there. A session that already runs is not asked
+again.
+
+nftables.service, which comes with the package and which nothing here turns
+on, empties every table when it is started, stopped or reloaded, and the fence
+goes with them: what runs then runs without it. `sudo industry workshop create`
+brings it back, and so does a restart of the container.
+
+`sudo industry doctor` asks the same for each of these users, where the
+workshop runs. `the workshop's network fence does not hold ... for` some of
+them means that nothing starts behind it. `the workshop's network fence is not
+set up yet, so the chat is not fenced` is what an upgrade leaves whose last
+step, the workshop's own, failed. Where only adapter hosts, `tehas-ad-<id>`, are
+named as not set up yet, `workshop create` has not made them so far, and the
+chat is fenced. For all of these, the steps below;
+`cannot be asked without a network` means that the container has no way out,
+and no session starts until it has one again.
+
+1. Run `sudo industry workshop create`. It loads the fence again, also where
+   nothing else changed, and starts the sessions after it.
+2. If that stops at `the workshop was not changed`, it could not install or
+   use nftables in the container: the line before says why, such as a package
+   source that does not answer. The workshop is as it was. Put that right and
+   run it again.
+3. If the fence still does not hold, `incus exec workshop -- journalctl -u
+   industry-fence` says what nft refused.
+
+An upgrade looks first. Before it replaces a program the workshop's container
+fetches the package nftables, where it has none, and installs nothing. When it
+clearly cannot get it, the upgrade stops with the host as it was and says why.
+When that is not clear in 12 seconds, as from a slow package source, the
+upgrade goes on, and the workshop's own step at its end installs it or says
+why not. A workshop that is stopped is not asked. An upgrade run by a release
+that has the fence also installs the package before it replaces a program.
+`industry settings check` run by hand does none of this.
+
+An upgrade run by a release that has the fence also stops when nft in the
+container does not take the fence's rules, even where the release to come would
+put that right. Then stop the container first, `sudo incus stop workshop`, which
+ends the chat's sessions, and run the upgrade again: a stopped workshop is not
+asked. The upgrade's last step starts the container and loads the fence. When
+that step stops at nft too, the new release stays on the host, and the workshop
+runs with the programs it had: `sudo industry doctor` says whether its fence
+holds. Put right what nft said and run `sudo industry workshop create`.
+
+On the way back to v2.2.2 the fence stays and the workshop works behind it.
+That release does not write it again, so an address changed there is not let
+through, and a factory added there has no name in the container's `/etc/hosts`:
+its session does not read its records. If you need either, take the fence away
+with `incus exec workshop -- sh -c 'systemctl disable --now
+industry-fence; nft delete table inet industry_fence'`. The chat then reaches
+the network and the host again. The next `workshop create` of a release with
+the fence brings it back.
+
+### A public repository beside a private one
+
+Where a public repository and a private one share the workshop, as projects,
+backlogs or components, the chat opens, edits, comments on and closes nothing on the
+public one: it gives you the text, and you post it yourself. It reads there
+and sets labels as elsewhere. Your own presses in the workshop, the factories'
+runs and the private repositories are as before. `industry doctor` and
+`industry workshop create` name the repositories.
+
+| | |
+|---|---|
+| To let the chat write there all the same | `public_text = true` under `[workshop]` in `industry.toml`. `industry doctor` says so while it is set |
+| Before a way back to 2.2.2 or older | Take that line out: those releases refuse it. `industry upgrade --version` names it and changes nothing |
+| When a repository changes its visibility | The gateway keeps what GitHub said of it for 50 minutes. After a repository is made public, the chat may write there for up to an hour more. |
 
 ### Senders
 
@@ -2678,15 +3209,17 @@ anyone but its owner can read, and `workshop create` stops with 78 while
 industry's secrets lack it. Nothing it prints holds a key.
 
 To revoke one, take its section out of the settings in a pull request, and
-after the merge remove its file and restart the workshop:
+after the merge, once the container's clone has pulled it (up to five
+minutes), unset its key:
 
 ```
-incus exec workshop -- rm /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_SENDER_WORK_SESSION
-incus exec workshop -- systemctl restart industry-workshop
+sudo industry secrets unset INDUSTRY_WORKSHOP_SENDER_WORK_SESSION
 ```
 
-The old value stays in industry's secrets but goes nowhere while no sender of
-that name is listed. Set a new key there before listing the name again.
+This takes the key out of industry's secrets and out of the workshop's
+container, and restarts the workshop. To stop a sender at once, unset the key
+first: the workshop then stays down until the section is out of the settings.
+Set a new key before listing the name again.
 
 ### A factory's token use
 
@@ -2699,10 +3232,78 @@ own `models.json` that points straight at a server has no rows.
 
 The page is for the tailnet only. It follows the factory's repository: a page
 of a public repository answers without a sign-in, and a page of a private one
-needs a sign-in and read access to that repository. The page of a factory
+needs a sign-in and read access to that repository. The chat always needs a
+sign-in and read access, also when the repository is public. The page of a factory
 that `[workshop] factories` does not name needs a sign-in too, and answers the
 people on that factory's `TEHAS_ALLOWED_LABELERS`. No page of the site
 may be framed.
+
+A factory that `[workshop] factories` does not name has no chat, and the workshop
+does not reach its repository. Its page, and the files and the stream the page
+loads, answer the factory's labellers alone: the accounts that
+`TEHAS_ALLOWED_LABELERS` of its `instance.env` names, in any case, once they are
+signed in. Everybody else who is signed in reads "Only this factory's labellers
+may see its page here: ask one of them.", also when the repository is public or
+they can read it. The workshop reads the list again every minute from its clone
+of the settings, which it pulls every five minutes. So a person put on the list
+or taken off it gains or loses the page some minutes after the change is merged,
+with no restart. The change counts once the workshop's clone has pulled it: while
+that pull fails, the old list counts on. Take a login off the list when its
+person leaves or changes their login.
+
+To shut somebody out at once, merge the change and pull it; within a minute the
+page is shut to them:
+
+```sh
+sudo incus exec workshop -- systemctl start industry-workshop-pull.service
+```
+
+When that pull fails, take the name out by hand in the container, in
+`/var/lib/industry-workshop/settings/factories/<project>/instance.env`: that
+counts within a minute too. Git then refuses a pull that changes this file, so
+once the clone can be pulled again, undo the edit and pull as above:
+
+```sh
+sudo incus exec workshop -- runuser -u millwright -- git -C /var/lib/industry-workshop/settings checkout -- factories/<project>/instance.env
+```
+
+A list that names nobody shuts the page to everybody. While the file does not
+read, the last list counts for 5 minutes, and then the page is shut.
+Either way `journalctl -u industry-workshop` in the container says so once. To
+give its page to all who can read its repository, name the factory in
+`[workshop] factories` and run `sudo industry workshop create`; that gives it a
+chat too.
+
+For its own pages the workshop reads by itself whether each factory's repository
+is public: every 4 minutes for a public one, every 15 minutes for a private one.
+For some seconds after a start the pages of a public repository show the sign-in
+too. Once a repository is made private, a page asked for without a sign-in shows
+the sign-in within 5 minutes, not counting time in which the host was suspended;
+once it is made public, such a page opens within about 15 minutes. A read that
+fails has a second try 30 seconds after it began. If that fails too, the pages
+of that factory show the sign-in from 5 minutes after the last good read, and
+the workshop asks once a minute until it is answered, and after ten failures in
+a row every 4 minutes, or every 15 for a private one. So after a long outage a
+public page may open up to 4 minutes later. When the app's budget at the code
+host is used up, they show it until the budget is renewed. Signed-in readers
+need no such read. A factory added to the settings is read from the next start
+of the workshop on.
+
+A chat, ticket or factory page that stays open is live for as long as the page
+itself would answer. Its stream ends within 15 seconds of a sign-out or of the
+end of a sign-in, and a person who may no longer read the repository loses it
+within about 5 minutes. While the code host cannot be reached, it goes on for up
+to 15 minutes after the last answer about that person, and a factory page
+opened without a sign-in for up to 5 after the last good read of the repository.
+The chat then says that it is not live, and asks again by itself: every 30
+seconds after a refusal, every 3 while nothing answers. After an outage of the code host it may take about a
+minute and a half to be live. A ticket page that is refused says so in a line
+and keeps what is typed. It and a factory page are to be loaded again then. After
+a new sign-in too a ticket page has to be loaded again; the chat goes on once it
+is opened again in that browser. After an outage a ticket page goes on by
+itself, and a factory page that was not loaded again moves its numbers every 30
+seconds and not every second. The page of a factory without a chat goes by the
+list of its labellers and not by the repository.
 
 There is no **Tokens** item in a factory's dashboard any more: tehas has no
 `panel` command (tehas#1145 was never released), and over http a session
@@ -2718,9 +3319,23 @@ sign-in:
 url = "http://industry.tehas"
 ```
 
-It is an origin, and its first label must be `industry`. `workshop create`
-restarts the workshop when it changes, after pulling the settings into its clone.
-The gateway reads it when it starts, so when it changes between `http` and
+It is an origin, and its first label must be `industry`. The landing page,
+the chat and the host sites answer under its whole domain alone, and under the
+answer `names` when the request comes through industry's Caddy; under any other
+name they read 404. So look for a second name before you upgrade to the release
+that brings this: in DNS records, in a proxy or a tunnel in front of the host, in
+bookmarks and scripts. Move them to the name in `[workshop] url`, or put the name
+people use there. The workshop's log names one that is still in use:
+
+```sh
+sudo incus exec workshop -- journalctl -u industry-workshop | grep 'not under'
+```
+
+A request whose body rests for 30 seconds, or takes longer than 10 minutes in
+all, is given up: the answer says that nothing was done and to send it again.
+
+`workshop create` restarts the workshop when `url` changes, after pulling the
+settings into its clone. The gateway reads it when it starts, so when it changes between `http` and
 `https`, also run `sudo systemctl restart industry-gateway`, and change the two
 callback URLs of the App.
 
@@ -2881,7 +3496,9 @@ as local work. On the landing page the person is named to those who may read
 the repository of the factory the work was on. It counts against no budget, the factory's or the pool's. With
 `[workshop] url`, the landing page lists the endpoints and their models, at the bottom.
 
-`industry doctor` says when a person has no key yet, when a
+`industry doctor` says when a person has no key yet or one that cannot be a
+key, such as one shorter than 32 characters, when another caller has the same
+key, when a
 `INDUSTRY_GATEWAY_KEY_DEV_*` key belongs to no one in the settings, and when
 the host has no `names`, so the gateway has no name on the tailnet. Removing a
 person from the settings and restarting the gateway ends their key.
@@ -2902,7 +3519,9 @@ Obeya's chat, which is to file tickets, cannot be reached in 2.1 (see
    repository once no host that shares it runs industry 2.0.x`. Take them
    out then. Deprecated: from v3.0 they are refused as unknown keys.
 2. `INDUSTRY_WIZARD_KEY` is read nowhere. Unset it by hand:
-   `sudo industry secrets unset INDUSTRY_WIZARD_KEY`.
+   `sudo industry secrets unset INDUSTRY_WIZARD_KEY`. Where the workshop
+   still holds a copy, this restarts it, which signs everyone out and ends
+   the agent's sessions.
 3. The container `wizard` is no longer made, started or answered: the
    workshop serves no `/wizard/` route, and the bridge offers no "New
    ticket". Stop and delete it by hand: `sudo incus stop wizard; sudo
@@ -3321,8 +3940,9 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
 
 6. Unset 2.0's key, which 2.1 reads nowhere, and remove the copy
    of it that 2.0's `workshop create` left in the workshop's container. The
-   workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
-   create` leaves that copy where it is:
+   workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone. The second command is for
+   a release before v2.2.3, whose `workshop create` and `secrets unset` leave
+   the copy where it is:
 
    ```
    sudo industry secrets unset INDUSTRY_OBEYA_KEY
@@ -3331,9 +3951,9 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
 
    `secrets unset` restarts the units that read the shared layer:
    `industry-gateway.service` and `industry-loop.service`, so run it when
-   that suits, as for any secret change. The workshop and Obeya do not
-   restart: the workshop read its key at step 4 and reads no other, and a
-   host that has not taken step 4 gives the workshop no Obeya key at all.
+   that suits, as for any secret change. From v2.2.3 it restarts a running
+   workshop too where that still holds a copy, which signs everyone out and
+   ends the agent's sessions. Obeya does not restart.
    `secrets unset` keeps the previous copy of the shared layer at
    `/etc/credstore.encrypted/industry.env.previous`, which still holds
    `INDUSTRY_OBEYA_KEY`: delete it with

@@ -940,6 +940,7 @@ fn the_place_is_the_start_order_of_what_can_start() {
         releases: Default::default(),
         working: Default::default(),
         refreshing: Default::default(),
+        unread: Default::default(),
     };
     let order = Order {
         priority: vec![Pin::Issue(4)],

@@ -48,6 +48,12 @@ pub(crate) struct Rig {
 /// A workshop with something to answer to each call, whose one repository is
 /// public or not.
 pub(crate) async fn rig(public: bool) -> Rig {
+    rig_with(public, true).await
+}
+
+/// [`rig`], where the word whether the repository is public was `heard`
+/// ahead of the calls, or never yet.
+async fn rig_with(public: bool, heard: bool) -> Rig {
     let (w, cookie) = Workshop::read().await;
     let world = World::new().with_account(PERSON, AccountKind::Person, Standing::Read);
     let world = world.with_account("stranger", AccountKind::Person, Standing::None);
@@ -81,6 +87,11 @@ pub(crate) async fn rig(public: bool) -> Rig {
         }],
         BTreeMap::from([(FACTORY.to_owned(), persons.site())]),
     );
+    // Read ahead, and not by the person's site, which counts what is asked.
+    let ahead = BTreeMap::from([(FACTORY.to_owned(), site.site())]);
+    if heard {
+        w.app.read_public_words(&ahead).await;
+    }
     w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
     w.app.note(FACTORY, "one");
     w.app.note(FACTORY, "two");
@@ -232,6 +243,25 @@ fn all_but(word: &str, others: &[(u8, &str)]) -> Vec<(u8, String)> {
         other.map_or(word, |(_, w)| *w).to_owned()
     };
     (9..=17).map(|n| (n, word(n))).collect()
+}
+
+/// What the code host said of one sign-in is that sign-in's alone, also where
+/// another has the same login: here one that may read the repository, and one
+/// of another account that may not.
+#[tokio::test]
+async fn each_sign_in_of_a_login_reads_its_own_answer_on_the_socket() {
+    let r = rig(false).await;
+    let next = "next-of-the-login";
+    let person = Person::signed_in(PERSON.into(), "9".into(), "made-up".into(), i64::MAX);
+    r.world.clone().person(person.key(), "stranger");
+    r.w.people.lock().unwrap().insert(next.to_owned(), person);
+    let own = all_but("answered", &[]);
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, own);
+    // The site hides the repository from whoever is asked about from now on.
+    r.persons.hide(true);
+    let want = all_but("403 not-a-reader", &[(9, "answered")]);
+    assert_eq!(every(&r, FACTORY, &of(next)).await, want);
+    assert_eq!(every(&r, FACTORY, &of(READER)).await, own, "what was kept");
 }
 
 /// Nobody signed in reads what a public repository shows anyone, and of a
@@ -422,7 +452,7 @@ async fn a_code_host_that_does_not_answer_lets_nobody_in() {
         sent: Sent::Maybe,
     };
     for why in [Passing::Server, Passing::Timeout] {
-        let r = rig(true).await;
+        let r = rig_with(true, false).await;
         r.persons.facts_fail(Some(away(why)));
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, FACTORY, &Call::none()).await, want, "{why:?}");
@@ -661,6 +691,22 @@ async fn a_live_stream_ends_with_its_reader_and_waits_for_none() {
     assert!(soon(&|| live.is_empty()).await, "the stream waits");
     drop(s);
     assert!(soon(&|| live.receiver_count() == 0).await, "it is held");
+}
+
+/// The streams of the program take none of the places that callers with no
+/// sign-in have for theirs, of which there are 64.
+#[tokio::test]
+async fn the_program_s_streams_take_no_place_of_the_others() {
+    let r = rig(true).await;
+    set_live(&r.w.app, 1);
+    let call = of(READER).window(WINDOW);
+    let (mut live, mut chats) = (Vec::new(), Vec::new());
+    for n in 0..70 {
+        let of = [None, Some(FACTORY)][n % 2];
+        live.push(r.inside.live(of, None, &Call::none()).await.unwrap());
+        chats.push(r.inside.events(FACTORY, None, None, &call).await.unwrap());
+    }
+    assert_eq!((live.len(), chats.len()), (70, 70));
 }
 
 /// A line too old to draw is none: the stream opens with a comment.

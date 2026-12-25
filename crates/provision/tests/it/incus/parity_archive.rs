@@ -161,7 +161,8 @@ fn the_run(d: &Path) -> Vec<Asked> {
         ("ask", ID_U),
         ("ask", ID_G),
         ("ask", &mktemp()),
-        ("ask", &export()),
+        // Read up to a size of its own.
+        ("ask_within 25s", &export()),
         (PULL, &pull_cycles(d)),
         ("ask", &api()),
         ("ask", &copy()),

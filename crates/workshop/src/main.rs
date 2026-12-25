@@ -8,7 +8,7 @@
 //! on the socket for the agent's user (`queue_command`).
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ use workshop_sync::Store;
 use workshop_sync::{Gate, Watched};
 
 mod agent;
+mod fence;
 mod queue_command;
 
 use queue_command::LISTEN_ENV;
@@ -41,7 +42,8 @@ const USAGE: &str =
                               [--relay URL] [--github-api URL] [--github-web URL]
                               [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
        industry-workshop agent --pi PROGRAM --home DIR --scratch DIR --keys DIR --shared DIR
-                               --memory FILE
+                               --memory FILE --refused ADDRESS
+       industry-workshop fence --refused ADDRESS
        industry-workshop queue <factory> [<move json>]
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
@@ -58,8 +60,8 @@ const USAGE: &str =
           --keys     the sign-in as root's files of mode 600, in a folder of
                      mode 700: with it serve must start as root, reads the
                      adapter's app's key there, and becomes --user before
-                     anything else runs; any of the three still in --secrets
-                     stops the start, as does a start that is not root
+                     anything else runs; the app's key or its client ID still in
+                     --secrets stops the start, as does a start that is not root
           --user     the user to become; belongs with --keys, and one without
                      the other stops the start
           --pi       pi's program (pi)
@@ -82,7 +84,10 @@ const USAGE: &str =
   agent   one agent session, as the agent's unit starts it on the agent's
           socket: reads one line, then runs pi on the same stream with its
           home, scratch and key in these folders, the skills and extensions
-          of --shared linked in, and MW_MEMORY the --memory file
+          of --shared linked in, and MW_MEMORY the --memory file. It starts
+          no pi where fence says no
+  fence   whether the container's network fence holds for the user who asks
+          --refused   an address the fence opens only the user's own ports of
   queue   with no move, read the factory's queue: one line of JSON with
           order, view, next and paused, generatedAt, when the adapter was
           last read for it, and age, its seconds now (both null before the first
@@ -146,6 +151,7 @@ struct RelayArgs {
 enum Command {
     Serve(Serve),
     Agent(agent::Args),
+    Fence(std::net::IpAddr),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -224,6 +230,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
             }))
         }
         [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
+        [verb, rest @ ..] if verb == "fence" => fence::parse(rest).map(Command::Fence),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -324,6 +331,7 @@ fn main() -> ExitCode {
             run(|| serve(s, handed, served_by, sockets))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
+        Command::Fence(refused) => ExitCode::from(fence::command(refused)),
         Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
     }
@@ -422,6 +430,9 @@ struct Ready {
     gate: Gate,
     scrub: redact::Known,
     sites: auth::Sites,
+    /// The host's bridge, whose address its Caddy answers on, and the word
+    /// that Caddy sends, where `workshop create` gave one.
+    proxy: Option<(Ipv4Addr, redact::Secret)>,
     /// The client id the sign-in's authorize link names. Not a secret;
     /// the secret of the pair is the gateway's to hold.
     client_id: String,
@@ -512,6 +523,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         ));
     }
     secret(GATE_KEY, &mut problems);
+    // Absent where industry writes no Caddyfile: people are then not told
+    // apart by address.
+    let word = settings::bridge::CALLER_WORD;
+    let word = std::fs::symlink_metadata(s.secrets.join(word))
+        .is_ok()
+        .then(|| secret(word, &mut problems))
+        .flatten();
+    let proxy = settings::bridge::bridge(&settings)
+        .ok()
+        .and_then(|(ip, _)| Some((ip, redact::Secret::new(word?))));
     // A sender with no key stops the start. Scrubbed like every other
     // secret.
     let senders = match workshop::sender_keys(&s.secrets, workshop.senders.keys()) {
@@ -653,6 +674,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
                     .parse::<u64>()
                     .ok()
                     .filter(|n| *n > 0),
+                allowed: c.markers.clone(),
             });
         }
         let mcp_key_name = settings::mcp_key_env(name);
@@ -727,6 +749,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         senders,
         milestones,
         sites,
+        proxy,
         client_id: client_id.unwrap_or_default(),
         obeya,
         obeya_annex: settings::view::annex::registered(&settings, settings::view::annex::NAME)
@@ -920,6 +943,7 @@ async fn serve(
                         // Not read at the start: each sync asks again
                         // until one reads it, quietly, and says it once read.
                         me: me.clone(),
+                        holders: Default::default(),
                     },
                 );
             }
@@ -1072,6 +1096,9 @@ async fn serve(
     sites.lend_people(people_of(&app, &auth));
     app.sign_in_with(auth);
     app.sign_in_via(r.client_id);
+    if let Some((ip, word)) = r.proxy {
+        app.behind(ip, word);
+    }
     // Where industry has no row yet, the opener's refusal answers the one
     // plain sentence and nobody signs in (fail closed).
     app.credential_via(Arc::new(HomeCredentials {
@@ -1145,6 +1172,7 @@ async fn serve(
             }
         }
     }
+    let public_sites = ticket_sites.clone();
     app.keep_tickets(
         watched
             .iter()
@@ -1177,6 +1205,7 @@ async fn serve(
     app.set_known(r.known);
     app.read_labellers(&r.chatless);
     tokio::spawn(Arc::clone(&app).keep_labellers(r.chatless));
+    tokio::spawn(Arc::clone(&app).keep_public_words(public_sites));
     app.keep_milestones(r.milestones.clone(), milestone_sites.clone());
     for setup in r.milestones {
         let Some(sites) = milestone_sites.get(&setup.factory).cloned() else {

@@ -366,6 +366,13 @@ impl Runner for Host {
             .push((repo.to_owned(), if shown { "stranger" } else { "app" }));
         Ok((site, shown))
     }
+
+    /// Whether a stranger is shown each of `repos`, from its world and the
+    /// faults laid on it.
+    fn public(&self, repos: &[String]) -> Vec<Result<bool, Unanswered>> {
+        let shown = |repo: &String| self.release_site(repo).map(|(_, shown)| shown);
+        repos.iter().map(shown).collect()
+    }
 }
 
 impl HostRunner for Host {

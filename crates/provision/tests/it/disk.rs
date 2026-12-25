@@ -464,7 +464,9 @@ fn the_finding_says_when_others_hold_most_of_the_disk() {
 #[test]
 fn a_machine_whose_state_cannot_be_read_is_said() {
     let h = at(50);
-    h.port.machine(&machine("acme-docs"), Presence::Missing);
+    // The first machine asked is acme-docs's.
+    h.port
+        .fail(Op::RootDiskUsed, Times::Once, refuses(Refusal::Invalid));
     let f = disk::read(&h, &settings(), T, None);
     let docs = f.factories.iter().find(|x| x.name == "acme-docs").unwrap();
     assert_eq!(docs.held, None);
@@ -480,6 +482,137 @@ fn a_machine_whose_state_cannot_be_read_is_said() {
         "{:#?}",
         f.lines
     );
+}
+
+/// What the guard says of a factory whose machine is not there.
+const NO_MACHINE: &str =
+    "acme-docs: no machine yet in the Incus project lab, or it was destroyed: it was asked nothing";
+
+/// [`at`], with no machine for acme-docs in the client's project, `lab`.
+fn docs_absent(percent: u64) -> OnPort {
+    let h = at(percent);
+    h.port
+        .with_project(Some("lab"))
+        .machine(&machine("acme-docs"), Presence::Missing);
+    h
+}
+
+/// The line of an absent machine names the project it was asked for in: the
+/// settings' own, else the client's, else that the client chose it. With no
+/// machine absent the client's is not asked.
+#[test]
+fn an_absent_machine_is_said_with_its_incus_project() {
+    let asked = |h: &OnPort| h.port.calls().iter().any(|c| matches!(c, Call::Project));
+    let mut s = settings();
+    let h = docs_absent(50);
+    h.port.with_project(None);
+    let f = disk::read(&h, &s, T, None);
+    assert!(said(&f, "yet in the Incus project its client selected, or"));
+    assert!(f.unread.is_empty(), "{:#?}", f.unread);
+    let h = at(50);
+    disk::read(&h, &s, T, None);
+    assert!(!asked(&h));
+
+    let settings::Backend::Incus { project, .. } = &mut s.backend;
+    *project = Some("own".to_owned());
+    let h = docs_absent(50);
+    let f = disk::read(&h, &s, T, None);
+    assert!(
+        said(&f, "yet in the Incus project own, or"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!asked(&h));
+}
+
+/// With every machine absent no share was read, so nothing is said of who
+/// holds the disk. The steps are the pool's own, as ever.
+#[test]
+fn with_every_machine_absent_nobody_is_said_to_hold_the_disk() {
+    let h = docs_absent(95);
+    h.port.machine(&machine("acme-web"), Presence::Missing);
+    let (f, ok) = turn(&h, &settings(), T, None);
+    assert!(ok && f.unread.is_empty(), "{:#?}", f.unread);
+    assert!(!said(&f, "the factories hold"), "{:#?}", f.lines);
+    assert!(!said(&f, "tenants industry"), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(On, On));
+}
+
+/// A factory of the settings whose machine is not there is a plain line and
+/// no failed read (#3393). Nothing runs in it, its share is not called
+/// unknown, and the other factory is read as ever.
+#[test]
+fn a_machine_that_is_not_there_is_no_failed_read() {
+    let h = docs_absent(50);
+    let (f, ok) = turn(&h, &settings(), T, None);
+    assert!(ok && f.unread.is_empty(), "{:#?}", f.unread);
+    assert!(f.lines.iter().any(|l| l == NO_MACHINE), "{:#?}", f.lines);
+    let of_docs = f.lines.iter().filter(|l| l.contains("acme-docs")).count();
+    assert_eq!(of_docs, 1, "{:#?}", f.lines);
+    assert!(!said(&f, "unknown"), "{:#?}", f.lines);
+    assert!(!ran(&h, &tehas("acme-docs", "")), "{:#?}", h.all());
+    assert!(said(&f, "the factories hold 100.0 GiB of the 500.0 GiB"));
+    assert_eq!(f.writer.unwrap().factory, "acme-web");
+}
+
+/// Beside a machine that is not there, one whose state fails is still a
+/// failed read, and the only one named as such.
+#[test]
+fn a_failed_state_beside_an_absent_machine_is_still_a_failure() {
+    let h = docs_absent(50);
+    // acme-docs is asked first, so the second answer is acme-web's.
+    h.port
+        .fail(Op::RootDiskUsed, Times::Nth(1), refuses(Refusal::Invalid));
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(f.unread.len(), 1, "{:#?}", f.unread);
+    assert!(f.unread[0].starts_with("acme-web: its machine's state: "));
+    assert!(f.lines.iter().any(|l| l == NO_MACHINE), "{:#?}", f.lines);
+    assert!(said(&f, "is unknown: no usage for acme-web"));
+}
+
+/// On a disk over its lines the guard does to the others what it does with
+/// the absent factory out of the settings: the same steps and the same
+/// cleaner. The absent one is not cleaned and its place in the history went
+/// with the machine. The clean it owed waits: it runs when the machine is
+/// there again, and goes when the factory leaves the settings.
+#[test]
+fn an_absent_machine_changes_nothing_for_the_others() {
+    let s = settings();
+    let mut without = settings();
+    without.factories.remove("acme-docs");
+    let mut last = with_cursors(&s);
+    last.owed = vec![Owed {
+        factory: "acme-docs".to_owned(),
+        since: T - 60,
+        tried: None,
+    }];
+    for percent in [50, 80, 95] {
+        let h = docs_absent(percent);
+        let (f, ok) = turn(&h, &s, T, Some(&last));
+        let (want, want_ok) = turn(&at(percent), &without, T, Some(&last));
+        assert!(ok && want_ok, "{percent}: {:#?}", f.lines);
+        assert_eq!(
+            (f.steps, &f.actions, f.acted, &f.writer, &f.factories),
+            (
+                want.steps,
+                &want.actions,
+                want.acted,
+                &want.writer,
+                &want.factories
+            )
+        );
+        assert_eq!(f.cursors, want.cursors);
+        assert_eq!(f.owed, last.owed, "{percent}: kept while absent");
+        assert!(want.owed.is_empty(), "gone with the settings");
+        let back = at(percent);
+        let (after, _) = turn(&back, &s, T + 60, Some(&f));
+        assert_eq!(cleaned(&back, "acme-docs"), 1, "{percent}");
+        assert!(after.owed.is_empty(), "{percent}");
+        assert_eq!(f.actions.len(), usize::from(percent > 50));
+        assert_eq!(cleaned(&h, "acme-docs"), 0);
+        let hold = disk::hold(Ok(Some(&f)), T);
+        assert_eq!(hold.holding, percent == 95);
+    }
 }
 
 /// A state answer that is not text is said in the finding; a figure that
@@ -541,6 +674,29 @@ fn a_state_answer_that_is_not_text_is_said() {
         !f.unread.iter().any(|u| u.contains("its machine's state")),
         "{:?}",
         f.unread
+    );
+}
+
+/// A factory's history grows with it: it has a size of its own, 64 MiB.
+#[test]
+fn the_history_is_read_up_to_a_size_of_its_own() {
+    let h = at(60);
+    disk::read(&h, &settings(), T, None);
+    let sizes: Vec<_> = h
+        .port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _) if run.cmd.args().iter().any(|a| a == "history") => {
+                Some(run.keep)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!sizes.is_empty());
+    assert!(
+        sizes.iter().all(|k| *k == provision::Keep::UpTo(64 << 20)),
+        "{sizes:?}"
     );
 }
 
@@ -688,6 +844,42 @@ fn the_system_runner_keeps_the_bound_it_is_given() {
         )
         .unwrap();
     assert_eq!(out.stdout, b"done\n");
+}
+
+/// A run read to a bound is ended once it prints more, on either end, and
+/// keeps its own time.
+#[test]
+fn the_system_runner_reads_an_answer_to_the_cap_it_is_given() {
+    let r = provision::create::System;
+    let ask = |script: &str, bound| {
+        r.ask_capped_within("sh", &["-c".to_owned(), script.to_owned()], bound, 1000)
+    };
+    let long = Duration::from_secs(60);
+    let began = std::time::Instant::now();
+    for past in ["yes", "yes >&2"] {
+        let e = ask(past, long).unwrap_err();
+        let why = "sh: its answer was longer than the 1000 bytes that are read of it";
+        assert_eq!(e.to_string(), why);
+    }
+    // The runner the factory commands use keeps to the size it is given too,
+    // and no question goes without one.
+    let on = provision::create::OnProject::new(None);
+    let yes = ["-c".to_owned(), "yes".to_owned()];
+    let e = on.ask_capped("sh", &yes, 1000).unwrap_err();
+    assert!(e.to_string().contains("the 1000 bytes"), "{e}");
+    for e in [
+        on.ask("sh", &yes),
+        on.ask_within("sh", &yes, long),
+        on.ask_env("sh", &yes, &[]),
+        on.input("sh", &yes, b""),
+        on.input_within("sh", &yes, b"", long),
+    ] {
+        assert_eq!(e.unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
+    }
+    assert_eq!(ask("sleep 0.1; echo done", long).unwrap().stdout, b"done\n");
+    assert!(began.elapsed() < long, "ended at the cap");
+    let e = ask("sleep 5", Duration::from_millis(100)).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::TimedOut, "{e}");
 }
 
 /// With the prune step on, each factory runs its own cleaner as its user,
@@ -1823,6 +2015,8 @@ fn guard_wrote(d: &std::path::Path, at: i64, percent: u64, hold: State) -> Findi
         }),
         steps: Steps { prune: hold, hold },
         factories: Vec::new(),
+        absent: Vec::new(),
+        absent_in: None,
         writer: None,
         unread: Vec::new(),
         actions: Vec::new(),

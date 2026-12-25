@@ -33,7 +33,7 @@ impl App {
     /// millwright of this machine.
     pub(crate) async fn passed_on(self: Arc<Self>, req: AxumRequest) -> Option<Response<Out>> {
         let host = req.headers().get(header::HOST)?.to_str().ok()?;
-        let site = self.site_of(host)?;
+        let site = self.site_of(host, caller::came(req.extensions()))?;
         if !passes(&site, req.method(), req.uri().path()) {
             return None;
         }

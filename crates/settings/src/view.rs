@@ -51,4 +51,6 @@ pub(crate) use upstream::{Names as ServerNames, plain_text, server_cert, upstrea
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 use upstream::{is_path, is_pins, is_upstream, pins_value, upstream_value};
-pub use workshop::{Endpoint, endpoints, millwright_repos, workshop_millwright_repos};
+pub use workshop::{
+    Endpoint, endpoints, millwright_repos, workshop_millwright_repos, workshop_repos,
+};

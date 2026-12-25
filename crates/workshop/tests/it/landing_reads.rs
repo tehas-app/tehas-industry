@@ -150,6 +150,10 @@ impl Host {
                 }
                 site.code_host(by, caller)
             })),
+            // The view with a deadline asks the same host.
+            until: Some(Arc::new(|site: &PassSite, at| {
+                Arc::new(site.rebase(site.inner().until(at))) as Arc<dyn Site>
+            })),
             ..Hooks::default()
         };
         Arc::new(PassSite::with(Arc::new(FakeSite::new(world)), hooks))
@@ -788,8 +792,8 @@ async fn a_new_sign_in_stays_after_one_that_was_refused() {
 }
 
 /// A question asked with one sign-in is under way when the person signs in
-/// again. Its refusal ends the session that asked, and what waited behind it
-/// asks with its own sign-in.
+/// again. Its refusal ends the session that asked, and the newer one asks with
+/// its own sign-in.
 #[tokio::test]
 async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     let r = rig().await;

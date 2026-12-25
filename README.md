@@ -13,7 +13,8 @@ What industry does:
   install on a machine of its own.
 - Shares the model servers between projects by priority, with a waiting
   limit so low-priority projects still get work done.
-- Puts each project's dashboard at a name of its own, behind a sign-in.
+- Puts each project's dashboard at a name of its own on your tailnet.
+  The dashboard has no sign-in.
 - Gives the factories one model gateway: it holds the real model tokens,
   counts token spend per project and holds each project to its daily and
   monthly token budget.

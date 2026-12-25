@@ -12,6 +12,10 @@ use serde_json::Value;
 use testing::{Port, TestDir};
 
 const KEY: &str = "sk-factory-a-0123456789-0123456789";
+/// Too short to be a key.
+const SHORT: &str = "sk-factory-c";
+/// A key that two callers hold.
+const TWICE: &str = "sk-twice-0123456789-0123456789-0123";
 /// More than `live::EVERY`, so a file has its chance to change.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -45,6 +49,7 @@ key_env = "KEY"
 fn gateway(config: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_industry-gateway"));
     c.arg("--config").arg(config).env("KEY", KEY);
+    c.env("KEY_SHORT", SHORT).env("KEY_TWICE", TWICE);
     c
 }
 
@@ -61,10 +66,24 @@ impl Drop for Running {
 /// Start a gateway on a port of its own and connect to it. The gateway starts writing
 /// `live.json` only once it listens, so the file is waited for.
 fn start(dir: &Path, records: &Path, server: SocketAddr) -> (Running, TcpStream) {
+    start_with(dir, records, server, "")
+}
+
+/// [`start`] with `callers` added to the config, and what the gateway says
+/// in `said.txt` of `dir`.
+fn start_with(
+    dir: &Path,
+    records: &Path,
+    server: SocketAddr,
+    callers: &str,
+) -> (Running, TcpStream) {
     let live = records.with_file_name("live.json");
     let port = Port::hold();
     let path = config(dir, records, port.at(), server);
-    let mut gw = Running(gateway(&path).stderr(Stdio::null()).spawn().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text + callers).unwrap();
+    let said = std::fs::File::create(dir.join("said.txt")).unwrap();
+    let mut gw = Running(gateway(&path).stderr(said).spawn().unwrap());
     let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         assert!(gw.0.try_wait().unwrap().is_none(), "the gateway stopped");
@@ -250,6 +269,75 @@ fn a_gaps_file_that_cannot_be_made_stops_the_gateway() {
     }
     assert_eq!(status.and_then(|s| s.code()), Some(78), "{stderr}");
     assert!(stderr.contains("gaps.jsonl"), "{stderr}");
+}
+
+/// The gateway starts without the callers that have no usable key, and names
+/// each with its variable, never with what the variable holds (#3318).
+#[test]
+fn a_start_names_each_caller_it_leaves_out() {
+    let d = dir("left-out");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let callers: String = [
+        ("factory-b", "KEY_UNSET"),
+        ("factory-c", "KEY_SHORT"),
+        ("factory-d", "KEY_TWICE"),
+        ("factory-e", "KEY_TWICE"),
+    ]
+    .map(|(name, var)| format!("[[caller]]\nname = {name:?}\npool = \"main\"\nkey_env = {var:?}\n"))
+    .concat();
+    let records = d.join("records.jsonl");
+    let at = server.local_addr().unwrap();
+    let (_gw, _socket) = start_with(&d, &records, at, &callers);
+    let said = std::fs::read_to_string(d.join("said.txt")).unwrap();
+    let refused = "its model calls are refused until the key is right and the gateway starts again";
+    for why in [
+        "caller factory-b: KEY_UNSET is not set",
+        "caller factory-c: KEY_SHORT is shorter than 32 characters",
+        "caller factory-d: its key is also that of caller factory-e",
+        "caller factory-e: its key is also that of caller factory-d",
+    ] {
+        let line = format!("{why}: {refused}");
+        assert!(said.lines().any(|l| l == line), "{said}");
+    }
+    assert!(!said.contains("factory-a"), "{said}");
+    assert!(!said.contains(KEY) && !said.contains(SHORT), "{said}");
+    assert!(!said.contains(&TWICE[..6]), "{said}");
+    assert!(!said.contains(NOBODY), "{said}");
+}
+
+/// What the gateway says when it left out every caller.
+const NOBODY: &str = "no caller is served: every model call is refused";
+
+/// A gateway that left out every caller says so in one line of its own. One
+/// with no caller in its settings left nobody out.
+#[test]
+fn a_start_that_leaves_out_every_caller_says_so() {
+    let d = dir("nobody");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let path = config(
+        &d,
+        &d.join("records.jsonl"),
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        server.local_addr().unwrap(),
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (none, _) = text.split_once("[[caller]]").unwrap();
+    for (text, lines) in [
+        (text.replace("\"KEY\"", "\"KEY_UNSET\""), 1),
+        (none.to_owned(), 0),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        // A folder where the records belong ends the start after its words.
+        let _ = std::fs::create_dir(d.join("records.jsonl"));
+        let out = gateway(&path).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            said.lines().filter(|l| *l == NOBODY).count(),
+            lines,
+            "{said}"
+        );
+        assert_eq!(out.status.code(), Some(78), "{said}");
+    }
 }
 
 const TOKEN: &str = "INDUSTRY_MODEL_TOKEN_MAIN";

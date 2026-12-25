@@ -598,6 +598,7 @@ async fn signed_in(d: &mut Drawn) {
             release: None,
             mode: settings::Milestones::Industry,
             control: None,
+            allowed: Default::default(),
         }],
         BTreeMap::new(),
     );

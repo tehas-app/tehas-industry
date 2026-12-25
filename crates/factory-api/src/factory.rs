@@ -227,10 +227,16 @@ impl<'a, B: Backend> Factory<'a, B> {
             .await
             .map_err(|e| ReadFailure::failed(LIMIT, e))?;
         if !out.ok() {
-            return Err(ReadFailure::failed(LIMIT, out.failure()));
+            return Err(ReadFailure::failed(LIMIT, one_line(&out.failure())));
+        }
+        if out.stdout.len() > LIMIT_ANSWER_MAX {
+            return Err(ReadFailure::unreadable(
+                LIMIT,
+                format!("an answer of more than {LIMIT_ANSWER_MAX} bytes"),
+            ));
         }
         LimitShow::parse(&String::from_utf8_lossy(&out.stdout))
-            .map_err(|e| ReadFailure::unreadable(LIMIT, e))
+            .map_err(|e| ReadFailure::unreadable(LIMIT, one_line(&e.to_string())))
     }
 
     /// `tehas drain --json`, read into its type: which cycles still run.
@@ -749,6 +755,30 @@ pub fn update_args(tag: &str) -> Vec<String> {
     words(&["update", "--to", tag])
 }
 
+/// The arguments after `tehas` for `tehas update --check`: what an update
+/// would do. It reads the list of the releases from the code host and
+/// changes nothing on the factory; [`update_check_failed`] reads its answer.
+/// No `--to`: a 2.2 release that names an upstream refuses one below v2.2
+/// before it reads anything.
+pub fn update_check_args() -> Vec<String> {
+    words(&["update", "--check"])
+}
+
+/// Whether `tehas update --check`, which ended with `status` and printed
+/// `stdout`, asked for the list of the releases and did not get it. It names
+/// the installed release once it holds the list, and never before. Without
+/// that line it did not ask when it ends 0 or 3, as a factory that updates
+/// from its platform checkout does (`TEHAS_UPDATE_FROM=git`), nor when it
+/// ends 78: it refuses a setting on its machine. It ends 1 when the list
+/// cannot be read, and also, with that line, when it found something an
+/// update does not fix, such as a tool of the host.
+pub fn update_check_failed(status: Option<i32>, stdout: &[u8]) -> bool {
+    !matches!(status, Some(0 | 3 | 78))
+        && !String::from_utf8_lossy(stdout)
+            .lines()
+            .any(|line| line.starts_with("release: installed "))
+}
+
 /// The arguments after `tehas` for `tehas update --pending`: the follow-ups
 /// an install recorded, and nothing else.
 pub fn update_pending_args() -> Vec<String> {
@@ -889,6 +919,22 @@ fn first_line(bytes: &[u8]) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     line.trim().chars().take(ANSWER_LINE_MAX).collect()
 }
+
+/// `text`, a factory's own words, as one line of a log: each control
+/// character a space, and cut to [`REASON_LINE_MAX`] characters.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(REASON_LINE_MAX)
+        .collect()
+}
+
+/// Room for an exit status and the error line a backend keeps.
+const REASON_LINE_MAX: usize = 300;
+
+/// The most `tehas limit --json` may answer, in bytes. An answer is five
+/// short fields and a reason of at most 200 characters.
+const LIMIT_ANSWER_MAX: usize = 8 * 1024;
 
 /// The most of a first line of an answer kept in a reason.
 const ANSWER_LINE_MAX: usize = 200;

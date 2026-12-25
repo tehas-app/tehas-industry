@@ -34,7 +34,9 @@ use factory_api::factory::quote;
 use crate::analytics;
 use crate::bounds::STEP_BOUND;
 use crate::create::{Ids, Machine, Runner, ask_as_user, ids, streamed};
-use crate::machines::{Ended, GuestPath, HostPath, MachineHost, Machines, Version};
+use crate::machines::{
+    Ended, GuestPath, HISTORY_MAX, HostPath, Keep, MachineHost, Machines, Run, Version,
+};
 
 mod arrival;
 
@@ -323,14 +325,15 @@ fn export<R: Runner>(
         &m.home(),
         &format!("export --json --after {} {}", cursor.quoted(), quote(tmp)),
     );
-    ask_as_user(
-        runner,
-        m,
-        ids,
-        &home,
-        "export the cycles",
-        &["bash", "-c", &script],
-    )
+    let what = "export the cycles";
+    let run = m
+        .user_run(ids, &home, &["bash", "-c", &script])
+        .map_err(|e| format!("{what}: {e}"))?;
+    let run = Run {
+        keep: Keep::UpTo(HISTORY_MAX),
+        ..run
+    };
+    m.ask_in(runner, what, &run)
 }
 
 /// Remove the export's directory from the machine. Said, and not fatal: the

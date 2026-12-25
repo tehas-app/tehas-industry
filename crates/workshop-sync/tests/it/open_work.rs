@@ -1092,6 +1092,7 @@ async fn unreadable_status_sends_no_order() {
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await;
@@ -1123,6 +1124,7 @@ async fn status_of_another_repo_sends_no_order() {
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await
@@ -1167,6 +1169,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await
@@ -1205,6 +1208,7 @@ async fn sync_with(
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await;
@@ -1288,6 +1292,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await
@@ -1397,6 +1402,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         let q = open_work::QueueSite {
             site: Arc::new(faulty),
             me: workshop_sync::open_work::Me::known(),
+            holders: Default::default(),
         };
         let mcp_fake = fake_mcp::start(
             fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
@@ -1421,6 +1427,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
                 refreshes: &set(&[140]),
                 milestones: settings::Milestones::Industry,
                 stalls: &Default::default(),
+                holds: &Default::default(),
             },
         )
         .await
@@ -1456,6 +1463,7 @@ async fn ask_me_knows_the_site_though_it_cannot_tell_the_kind_of_its_own_account
         me: workshop_sync::open_work::Me::unread(move |id, login| {
             sites.lock().unwrap().push((id, login.to_owned()));
         }),
+        holders: Default::default(),
     };
     assert_eq!(
         open_work::ask_me(&q).await,
@@ -1483,6 +1491,7 @@ async fn ask_me_stays_unknown_on_a_site_that_answers_its_own_account_a_person() 
     let q = open_work::QueueSite {
         site: Arc::new(FakeSite::new(&world)),
         me: workshop_sync::open_work::Me::unread(|id, _| panic!("{id} is a person's")),
+        holders: Default::default(),
     };
     assert_eq!(open_work::ask_me(&q).await, None, "a person is not the App");
     assert!(!q.me.is_known(), "the site stays unknown");
@@ -1555,6 +1564,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await
@@ -1683,6 +1693,7 @@ async fn order_reserved(
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls: &Default::default(),
+            holds: &Default::default(),
         },
     )
     .await;
@@ -1724,6 +1735,7 @@ async fn stall_sync(
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
             stalls,
+            holds: &Default::default(),
         },
     )
     .await
@@ -1939,6 +1951,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         refreshes: &BTreeSet::new(),
         milestones: settings::Milestones::Industry,
         stalls: &Default::default(),
+        holds: &Default::default(),
     };
     let report = open_work::sync(&q, &mcp, REPO, &order, &rules)
         .await

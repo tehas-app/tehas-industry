@@ -1,21 +1,20 @@
 //! The workshop's read gate (tehas-app/tehas-industry#2943): a page or a
 //! file of a factory follows that factory's repository, the way the Obeya
 //! room's check does. A page of a public repository answers without a
-//! sign-in at all. A page of a private repository keeps the sign-in gate,
-//! and answers only a person who may read the repository. What GitHub
-//! cannot tells refuses as well, so a page never answers on a guess. The
-//! releases view and its JSON follow their repository too, by the owner's
-//! ruling on the open question of the ticket.
+//! sign-in at all, but for the chat: its page and its calls ask for a
+//! sign-in whatever the repository is. A page of a private repository keeps
+//! the sign-in gate, and answers only a person who may read the repository,
+//! as the chat always does. What GitHub cannot tells refuses as well, so a
+//! page never answers on a guess. The releases view and its JSON follow
+//! their repository too, by the owner's ruling on the open question of the
+//! ticket.
 //!
 //! A press follows it as well: [`PRESSES`] names every one, and a request
 //! that is no read and is not named there reaches nothing.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::MutexGuard;
 
 use super::*;
-use port_site::{callers, pass};
-use tehas_ports::{Actor, Scope};
 #[cfg(test)]
 use tests::now;
 use tokio::sync::watch;
@@ -34,6 +33,14 @@ impl Served for OnFor {
     fn not_on(&self) -> &'static str {
         NOTHING_HERE
     }
+}
+
+/// A page or a file of a factory.
+pub(super) struct FactoryPage {
+    pub(super) factory: String,
+    /// Whether it needs a signed-in person also where the repository is
+    /// public. False: it follows the repository.
+    pub(super) signed_in: bool,
 }
 
 /// Whether somebody may read a factory's repository, as [`App::reads`] says.
@@ -73,53 +80,24 @@ impl Drop for Question {
     }
 }
 
-/// Who the gate reads a repository's facts as: the factory's App, for
-/// reading, as every code host read of this line's goes.
-const PAGE: Actor = Actor::Ours(Scope::Read);
-
-/// Whether GitHub said `f`'s repository is public, the gate's one word on
-/// it (#2943), the same question the 2.1 line asked before its check moved
-/// through the roads this line keeps: [`ticket_acts::repo_of`] for a
-/// repository the board is on for and can name, [`ticket_acts::site_of`]
-/// for the site that reaches GitHub for the factory, and the code host's
-/// facts read as the App by the `workshop.page` caller. A missing road is
-/// a closed door, never a guess: None answers no page, as the error of a
-/// missing road did there. What GitHub said now stands beside the person's
-/// standing in the same [`ticket_acts::Kept`], kept for the same [`KEEP`].
-fn public_now<'a>(env: &'a ticket_acts::Env<'_>) -> MutexGuard<'a, HashMap<String, (i64, bool)>> {
-    env.kept.public.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-async fn repo_public(env: &ticket_acts::Env<'_>, f: &str) -> Option<bool> {
-    ticket_acts::repo_of(env, f).ok()?;
-    let kept = public_now(env).get(f).cloned();
-    if let Some((at, public)) = kept
-        && env.now - at < ticket_acts::KEEP
-    {
-        return Some(public);
-    }
-    let site = ticket_acts::site_of(env, f).ok()?;
-    let facts = pass::blocking(&site, callers::WORKSHOP_PAGE, move |h| {
-        h.code_host(&PAGE)?.facts()
-    })
-    .await
-    .ok()?;
-    public_now(env).insert(f.to_owned(), (env.now, facts.public));
-    Some(facts.public)
-}
-
 /// The factory whose page or file `parts` is, when the read gate answers
-/// it: the one owner of the rule's road, read by the gate's own table and
-/// by the door's layer that asks [`App::page_gate`] (#2943). A path that
-/// names no factory (the landing page, the whole chat, the usage file of
-/// every factory, the room) is no one repository's page: the sign-in's
-/// tail keeps it, as it keeps the sign-in's own arms. The machine roads
-/// that name a factory hold their own doors before this is asked: the
-/// millwright's queue arm, the senders' messages, health and the files the
-/// pages load, Obeya's annex routes, and a factory site, which holds no
-/// session at all (#816).
-pub(super) fn page_factory(site: &Site, parts: &[&str]) -> Option<String> {
-    let named = |f: &str| (!f.is_empty()).then(|| f.to_owned());
+/// it, and whether it is the chat's, which needs a sign-in: the one owner
+/// of the rule's road, read by the gate's own table, by the door's layer
+/// that asks [`App::page_gate`] (#2943) and by the streams that go on
+/// ([`App::held`]). A path that names no factory (the landing page, the
+/// whole chat, the usage file of every factory, the room) is no one
+/// repository's page: the sign-in's tail keeps it, as it keeps the
+/// sign-in's own arms. The machine roads that name a factory hold their own
+/// doors before this is asked: the millwright's queue arm, the senders'
+/// messages, health and the files the pages load, Obeya's annex routes, and
+/// a factory site, which holds no session at all (#816).
+pub(super) fn page_factory(site: &Site, parts: &[&str]) -> Option<FactoryPage> {
+    let named = |f: &str| {
+        (!f.is_empty()).then(|| FactoryPage {
+            factory: f.to_owned(),
+            signed_in: needs_a_sign_in(site, parts),
+        })
+    };
     match site {
         Site::Industry => match parts {
             ["factory", f] => named(f),
@@ -142,9 +120,29 @@ pub(super) fn page_factory(site: &Site, parts: &[&str]) -> Option<String> {
             _ => None,
         },
         Site::Host(f) => match parts {
-            ["ticket", _] | ["api", "ticket", _, ..] => Some(f.clone()),
+            ["ticket", _] | ["api", "ticket", _, ..] => named(f),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// Whether the page or file of a factory at `parts` is the chat's, which
+/// needs a sign-in also where the repository is public. On the chat's own
+/// site that is every address but a ticket's, so one added there needs it
+/// too.
+fn needs_a_sign_in(site: &Site, parts: &[&str]) -> bool {
+    match site {
+        Site::Chat => !matches!(parts, [_, "ticket", _] | ["api", _, "ticket", _, ..]),
+        _ => matches!(parts, ["chat", ..]),
+    }
+}
+
+/// The factory a view opened as a page is told by its `factory` query, read
+/// as that page reads it ([`App::view_page`]).
+fn view_factory(site: &Site, parts: &[&str], query: &str) -> Option<String> {
+    match (site, parts) {
+        (Site::Industry, ["v", _, _]) => param(query, "factory").map(str::to_owned),
         _ => None,
     }
 }
@@ -267,19 +265,30 @@ fn own_door(site: &Site, path: &str) -> bool {
 pub(super) fn answers_get(app: &App, site: &Site, parts: &[&str], method: &Method) -> bool {
     *method == Method::GET
         && page_factory(site, parts)
-            .is_some_and(|f| lock(&app.board.known).repos.contains_key(f.as_str()))
+            .is_some_and(|p| lock(&app.board.known).repos.contains_key(&p.factory))
 }
 
 impl App {
+    /// Whether `page` answers somebody not signed in: one that follows its
+    /// repository, by [`App::open_to_anyone`].
+    pub(super) fn answers_anyone(&self, page: &FactoryPage) -> bool {
+        !page.signed_in && self.open_to_anyone(&page.factory)
+    }
+
     /// The door's read gate (#2943), asked by the gate's layer once the
     /// gate's own table passed the request: the response when the page of
     /// the factory the path names must not answer, None when it may. A
-    /// public repository answers anyone, with no sign-in; a private one
-    /// answers a signed-in reader only, refused as Obeya's gate refuses.
+    /// public repository answers anyone, with no sign-in; a private one,
+    /// and the chat of either, answers a signed-in reader only, refused as
+    /// Obeya's gate refuses.
     /// A person the door holds no session of keeps the gate's own answer:
     /// the sign-in's page, or the sign-in's answer of a call. The page of
     /// the repository never answers on a guess: with no word from GitHub
-    /// the check fails closed, and the page stays shut.
+    /// the check fails closed, and the page stays shut. Only a signed-in
+    /// person's request asks GitHub; the word of a public repository is
+    /// read ahead ([`public_word`]).
+    /// The page of a view follows the factory it is told, as that factory's
+    /// own page does.
     /// The page of a factory without a chat answers its labellers alone
     /// ([`labellers`]).
     /// The parts it reads are those the door's layer holds before the
@@ -287,10 +296,12 @@ impl App {
     /// the method, the path and the headers across the call to GitHub,
     /// never the body's handle.
     pub(super) async fn page_gate(
-        &self,
+        self: &Arc<Self>,
         headers: HeaderMap,
         path: String,
+        query: String,
         method: Method,
+        from: caller::CameFrom,
     ) -> Option<Response<Out>> {
         let path = path.as_str();
         let auth = self.auth.get()?;
@@ -298,7 +309,7 @@ impl App {
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
-        let site = self.site_of(host)?;
+        let site = self.site_of(host, from)?;
         // A factory site holds no session and an annex's view site is
         // answered before the gate: neither is read through this rule, as
         // neither ever passed the gate (#816, #2528).
@@ -315,8 +326,15 @@ impl App {
             return None;
         }
         let mut window = false;
-        let f = match method {
-            Method::GET => page_factory(&site, &site::segments(path))?,
+        let parts = site::segments(path);
+        let view = view_factory(&site, &parts, &query).filter(|_| method == Method::GET);
+        // A press is a person's whatever its page is, which is asked below.
+        let follows = |factory| FactoryPage {
+            factory,
+            signed_in: false,
+        };
+        let page = match method {
+            Method::GET => page_factory(&site, &parts).or_else(|| view.clone().map(follows))?,
             _ if own_door(&site, path) => return None,
             // A press shows what a page shows, and works on it: it is for
             // who may read the page. Any other request that is no read is
@@ -324,20 +342,20 @@ impl App {
             _ => match press_at(&site, path).filter(|_| method == Method::POST) {
                 Some((p, f)) => {
                     window = p.window;
-                    if !window && let Err(r) = self.check_origin(&headers) {
+                    if !window && let Err(r) = self.check_origin(&headers, from) {
                         return Some(*r);
                     }
-                    f
+                    follows(f)
                 }
                 None => return Some(nothing(path)),
             },
         };
-        let f = f.as_str();
+        let f = page.factory.as_str();
         let here = self.tail_here(auth, &site);
-        let cookie = headers.get(header::COOKIE).and_then(|c| c.to_str().ok());
+        let cookie = cookies(&headers);
         let person = here
             .as_deref()
-            .and_then(|h| auth.person_at(h, cookie, now()));
+            .and_then(|h| auth.person_at(h, cookie.as_deref(), now()));
         // No press is nobody's, whether there is such a factory or not.
         if person.is_none() && method != Method::GET {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
@@ -346,6 +364,11 @@ impl App {
             repos, factories, ..
         } = lock(&self.board.known).clone();
         if !repos.contains_key(f) {
+            if view.is_some() {
+                // The arm itself answers a view of a factory without a chat,
+                // which has none, and of a name that is no factory's.
+                return None;
+            }
             if !factories.contains(f) {
                 // There is no factory of that name.
                 return Some(nothing(path));
@@ -356,36 +379,34 @@ impl App {
                 Some(_) if method != Method::GET => Some(nothing(path)),
                 Some(_) => Some(error(StatusCode::FORBIDDEN, NOT_A_LABELLER)),
                 None => Some(
-                    self.gate_tail(auth, &site, path, &headers)
+                    self.gate_tail(auth, &site, path, &headers, from.0)
                         .unwrap_or_else(not_found),
                 ),
             };
         }
-        let on = OnFor(factories);
-        let env = self.read_env(&repos, &on);
         let Some(person) = person else {
-            // Nobody is signed in: public stays public, and only GitHub's
-            // own word of a public repository opens a page. With the word
-            // of a private one, and with no word at all, the gate's own
-            // answer stands as it did before the rule: the sign-in's page,
-            // or the sign-in's answer of a call. No page of the repository
-            // answers on a guess. No press is nobody's.
-            return match repo_public(&env, f).await {
-                Some(true) if method == Method::GET => None,
-                _ => Some(
-                    self.gate_tail(auth, &site, path, &headers)
-                        .unwrap_or_else(not_found),
-                ),
-            };
+            // Nobody is signed in: public stays public, the chat aside, and
+            // only the kept word of a public repository opens a page, as it
+            // stands: this answer waits for nothing. For the chat, with the
+            // word of a private one, and with no word at all, the gate's own
+            // answer stands as it did before the rule: the sign-in's page, or
+            // the sign-in's answer of a call. No page of the repository
+            // answers on a guess.
+            if self.answers_anyone(&page) {
+                return None;
+            }
+            let refused = self.gate_tail(auth, &site, path, &headers, from.0);
+            return Some(refused.unwrap_or_else(not_found));
         };
-        // Signed in: the page answers the person who may read the
-        // repository, and refuses one who may not as Obeya's gate refuses.
-        // The question is the one Obeya's door asks, by the same call: a
-        // person it answers None for may not read, and its error of what
-        // GitHub cannot tells is no page either, fail closed, as the
-        // Obeya gate's.
-        if let Some(refused) = self.reader_only(auth, &env, &person, f).await {
-            return Some(refused);
+        let read = match parts.last() {
+            // A page whose stream is refused asks for it again by itself.
+            Some(&("events" | "live")) if method == Method::GET => {
+                self.right_shared(&person, f).await
+            }
+            _ => self.right_to(&person, f).await,
+        };
+        if let Err(refused) = Self::shown(read) {
+            return Some(*refused);
         }
         // A press in the chat is an operator's besides, from one window.
         if window && self.board.tabs.contains_key(f) {
@@ -400,7 +421,10 @@ impl App {
     /// press goes on with its body whole, and after the same questions again,
     /// so that none of its handlers has a body that was not asked for twice.
     /// Every other request goes on as it came.
-    pub(super) async fn whole(&self, req: AxumRequest) -> Result<AxumRequest, Box<Response<Out>>> {
+    pub(super) async fn whole(
+        self: &Arc<Self>,
+        req: AxumRequest,
+    ) -> Result<AxumRequest, Box<Response<Out>>> {
         let Some(press) = self.press_of(&req) else {
             return Ok(req);
         };
@@ -409,7 +433,15 @@ impl App {
         *sent.headers_mut() = parts.headers.clone();
         let body = read_body_within(sent, press.max, press.time).await?;
         let path = parts.uri.path().to_owned();
-        let again = self.page_gate(parts.headers.clone(), path, parts.method.clone());
+        let query = parts.uri.query().unwrap_or("").to_owned();
+        let from = caller::came(&parts.extensions);
+        let again = self.page_gate(
+            parts.headers.clone(),
+            path,
+            query,
+            parts.method.clone(),
+            from,
+        );
         match again.await {
             Some(refused) => Err(Box::new(refused)),
             None => Ok(Request::from_parts(parts, axum::body::Body::from(body))),
@@ -423,7 +455,7 @@ impl App {
             return None;
         }
         let host = req.headers().get(header::HOST)?.to_str().ok()?;
-        press_at(&self.site_of(host)?, path).map(|(press, _)| press)
+        press_at(&self.site_of(host, caller::came(req.extensions()))?, path).map(|(press, _)| press)
     }
 
     /// What the gate's questions of the code host are asked with.
@@ -436,39 +468,37 @@ impl App {
             kept: &self.obeya_kept,
             store: &self.store,
             repos,
+            board: &self.board,
             sites: self.tickets.get().map(|t| &t.sites),
             access: on,
             now: now(),
         }
     }
 
-    /// Why `person` may not read `f`'s repository, or None when they may.
-    async fn reader_only(
-        &self,
-        auth: &Auth,
-        env: &ticket_acts::Env<'_>,
-        person: &auth::Person,
-        f: &str,
-    ) -> Option<Response<Out>> {
-        let person = &person.looked_up();
-        match self.right_of(env, person, f).await {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(error(StatusCode::FORBIDDEN, NOT_A_READER)),
-            Err(r) => {
-                if r.signed_out {
-                    self.refused_by_provider(auth, person);
-                }
-                Some(replied(r.status, StatusCode::BAD_GATEWAY, &r.body))
-            }
+    /// What a person is told where the code host said `read` of them: nothing
+    /// where they may read. A page refuses one who may not as Obeya's gate
+    /// refuses. The question is the one Obeya's door asks, by the same call: a
+    /// person it answers None for may not read, and its error of what GitHub
+    /// cannot tell is no page either, fail closed, as the Obeya gate's. A
+    /// refused sign-in was ended by [`App::right_to`], which knows when it asked.
+    fn shown(read: Result<Option<bool>, ticket_acts::Reply>) -> Result<(), Box<Response<Out>>> {
+        match read {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(refuse(StatusCode::FORBIDDEN, NOT_A_READER)),
+            Err(r) => Err(Box::new(replied(
+                r.status,
+                StatusCode::BAD_GATEWAY,
+                &r.body,
+            ))),
         }
     }
-
-    /// What the code host says of the right of `person` to `f`'s repository.
-    /// One question is asked at a time for each sign-in and factory: whoever
-    /// comes meanwhile waits for it and takes how it ended.
-    async fn right_of(
+    /// What the code host says of `person` and the repository of `f`, as
+    /// [`ticket_acts::triage`] keeps it for [`ticket_acts::KEEP`]: None when
+    /// they may not read it. One question is asked at a time for each sign-in
+    /// and factory: whoever comes meanwhile waits for it and takes how it
+    /// ended.
+    pub(super) async fn right_to(
         &self,
-        env: &ticket_acts::Env<'_>,
         person: &auth::Person,
         f: &str,
     ) -> Result<Option<bool>, ticket_acts::Reply> {
@@ -477,19 +507,21 @@ impl App {
         if let Some(r) = self.rights.unsure(f, person, came.elapsed()) {
             return Err(r);
         }
-        let got = ticket_acts::triage(env, person, f).await;
-        self.rights.ended(f, person, got.as_ref().map(|_| ()));
-        got
-    }
-
-    /// Whether anybody may read `f`'s repository, signed in or not: only on
-    /// the code host's own word that it is public, and never for a name the
-    /// workshop knows no repository of.
-    pub(crate) async fn open_to_anyone(&self, f: &str) -> bool {
         let known = lock(&self.board.known).clone();
         let on = OnFor(known.factories);
         let env = self.read_env(&known.repos, &on);
-        repo_public(&env, f).await == Some(true)
+        let person = &person.looked_up();
+        let got = ticket_acts::triage(&env, person, f).await;
+        // Ended here, by whom this question was asked for, before any who
+        // share its answer have it: they came later, as other sign-ins may.
+        if let Err(r) = &got
+            && r.signed_out
+            && let Some(auth) = self.auth.get()
+        {
+            self.refused_by_provider(auth, person);
+        }
+        self.rights.ended(f, person, got.as_ref().map(|_| ()));
+        got
     }
 
     /// Whether `person`, or anybody where it is None, may read `f`'s
@@ -561,24 +593,15 @@ impl App {
 
     async fn ask_reads(&self, person: Option<&auth::Person>, f: &str) -> Reads {
         let Some(person) = person else {
-            return match self.open_to_anyone(f).await {
+            return match self.open_to_anyone(f) {
                 true => Reads::Yes,
                 false => Reads::No,
             };
         };
-        let known = lock(&self.board.known).clone();
-        let on = OnFor(known.factories);
-        let env = self.read_env(&known.repos, &on);
-        let person = &person.looked_up();
-        match self.right_of(&env, person, f).await {
+        match self.right_to(person, f).await {
             Ok(Some(_)) => Reads::Yes,
             Ok(None) => Reads::No,
-            Err(r) if r.signed_out => {
-                if let Some(auth) = self.auth.get() {
-                    self.refused_by_provider(auth, person);
-                }
-                Reads::SignedOut
-            }
+            Err(r) if r.signed_out => Reads::SignedOut,
             Err(_) => Reads::Unsure,
         }
     }
@@ -591,24 +614,14 @@ impl App {
     ///
     /// [`KEEP`]: ticket_acts::KEEP
     pub(crate) async fn press_gate(&self, person: &auth::Person, f: &str) -> Option<Response<Out>> {
-        let auth = self.auth.get()?;
+        self.auth.get()?;
         let known = lock(&self.board.known).clone();
         if !known.repos.contains_key(f) {
             let theirs = known.factories.contains(f) && self.shows_labeller(f, &person.login);
             return (!theirs).then(|| error(StatusCode::NOT_FOUND, NOTHING_HERE));
         }
-        let on = OnFor(known.factories);
-        let env = self.read_env(&known.repos, &on);
-        self.reader_only(auth, &env, person, f).await
-    }
-
-    /// Whether the word kept of `f`'s repository says it is public. Nothing
-    /// is asked.
-    pub(super) fn known_public(&self, f: &str) -> bool {
-        let kept = self.obeya_kept.public.lock();
-        let kept = kept.unwrap_or_else(|e| e.into_inner());
-        kept.get(f)
-            .is_some_and(|(at, public)| *public && now() - at < ticket_acts::KEEP)
+        let read = self.right_to(person, f).await;
+        Self::shown(read).err().map(|r| *r)
     }
 }
 
@@ -616,7 +629,7 @@ impl App {
 mod tests {
     use std::cell::Cell;
 
-    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Gate, Op, World};
 
     use super::*;
 
@@ -631,47 +644,107 @@ mod tests {
         TIME.get().unwrap_or_else(net::now)
     }
 
-    /// An answer is kept five minutes from its question, for a person and for
-    /// nobody signed in, and then the code host is asked again.
+    /// An answer about a person is kept five minutes from its question, and
+    /// then the code host is asked again.
     #[tokio::test]
     async fn an_answer_is_asked_again_after_five_minutes() {
-        for (signed_in, then) in [(true, Reads::Unsure), (false, Reads::No)] {
-            let dir = testing::TestDir::new("reader-age");
-            let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
-            let (notify, _) = broadcast::channel(1);
-            let app = App::new(store, notify, Vec::new());
-            let (f, repo) = ("acme-web".to_owned(), "acme/web".to_owned());
-            app.set_known(Known {
-                factories: BTreeSet::from([f.clone()]),
-                repos: BTreeMap::from([(f.clone(), repo.clone())]),
-                endpoints: Vec::new(),
-            });
-            let person = auth::Person::new("person-1".into(), "made-up".into());
-            let world = World::new().person(person.key(), "person-1");
-            // It says the first time and refuses to say the next.
-            let once = Faulty::new(FakeSite::new(&world))
-                .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
-                .after(1);
-            let site: Arc<dyn tehas_ports::Site> = Arc::new(once);
-            let setup = TicketSetup {
-                factory: f.clone(),
-                repo,
-                tickets: settings::Tickets::Managed,
-                markers: Default::default(),
-                machine: Default::default(),
-            };
-            app.keep_tickets(vec![setup], BTreeMap::from([(f.clone(), site)]));
-            let person = signed_in.then_some(&person);
+        let dir = testing::TestDir::new("reader-age");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(1);
+        let app = App::new(store, notify, Vec::new());
+        let (f, repo) = ("acme-web".to_owned(), "acme/web".to_owned());
+        app.set_known(Known {
+            factories: BTreeSet::from([f.clone()]),
+            repos: BTreeMap::from([(f.clone(), repo.clone())]),
+            endpoints: Vec::new(),
+        });
+        let person = auth::Person::new("person-1".into(), "made-up".into());
+        let world = World::new().person(person.key(), "person-1");
+        // It says two times and refuses to say the next.
+        let once = Faulty::new(FakeSite::new(&world))
+            .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
+            .after(2);
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(once);
+        let setup = TicketSetup {
+            factory: f.clone(),
+            repo,
+            tickets: settings::Tickets::Managed,
+            markers: Default::default(),
+            machine: Default::default(),
+        };
+        app.keep_tickets(vec![setup], BTreeMap::from([(f.clone(), site)]));
+        let person = Some(&person);
 
-            // Set back, so that a word dated by the machine's clock shows.
-            let start = net::now() - 1000;
-            TIME.set(Some(start));
-            assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
-            TIME.set(Some(start + 299));
-            assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
-            TIME.set(Some(start + 300));
-            assert_eq!(app.reads(person, &f, None).await, then);
+        // A word is as old as its question: this one's is over already.
+        TIME.set(Some(net::now() - 1000));
+        assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
+        TIME.set(None);
+        assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
+        app.obeya_kept.age(ticket_acts::KEEP - 10);
+        assert_eq!(app.reads(person, &f, None).await, Reads::Yes);
+        app.obeya_kept.age(10);
+        assert_eq!(app.reads(person, &f, None).await, Reads::Unsure);
+    }
+
+    /// A question that has no answer in its time is kept as one that ended
+    /// so, for the lists to go by, and nobody asks it again at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_without_an_answer_is_kept_as_not_known() {
+        /// Opens with the end of the test, also of one that fails: the runtime
+        /// waits for the call the gate holds.
+        struct Opened(Gate);
+        impl Drop for Opened {
+            fn drop(&mut self) {
+                self.0.open();
+            }
         }
+        let dir = testing::TestDir::new("reader-late");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(1);
+        let app = App::new(store, notify, Vec::new());
+        let (f, repo) = ("acme-web".to_owned(), "acme/web".to_owned());
+        app.set_known(Known {
+            factories: BTreeSet::from([f.clone()]),
+            repos: BTreeMap::from([(f.clone(), repo.clone())]),
+            endpoints: Vec::new(),
+        });
+        let person = auth::Person::new("person-1".into(), "made-up".into());
+        let world = World::new().person(person.key(), "person-1");
+        let gate = Opened(Gate::new());
+        let held = gate.0;
+        let site: Arc<dyn tehas_ports::Site> = Arc::new(
+            Faulty::new(FakeSite::new(&world))
+                .on(Op::CodeHost(CodeHostOp::Facts), Fault::Held(held)),
+        );
+        let setup = TicketSetup {
+            factory: f.clone(),
+            repo,
+            tickets: settings::Tickets::Managed,
+            markers: Default::default(),
+            machine: Default::default(),
+        };
+        app.keep_tickets(vec![setup], BTreeMap::from([(f.clone(), site)]));
+        let kept = |app: &App| {
+            app.rights
+                .unsure(&f, &person, READS_ASKING)
+                .map(|r| r.status)
+        };
+
+        let asks = tokio::spawn({
+            let (app, person, f) = (Arc::clone(&app), person.clone(), f.clone());
+            async move { app.reads(Some(&person), &f, None).await }
+        });
+        tokio::task::spawn_blocking(move || held.arrived())
+            .await
+            .unwrap();
+        tokio::time::advance(READS_WAIT).await;
+        assert_eq!(asks.await.unwrap(), Reads::Unsure);
+        assert_eq!(kept(&app), None, "it is still being asked");
+        tokio::time::advance(READS_ASKING - READS_WAIT).await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(kept(&app), Some(504));
     }
 
     /// An annex that is not on for the factory is a no, and nobody is asked.
@@ -726,7 +799,15 @@ mod tests {
         ] {
             let mut headers = HeaderMap::new();
             headers.insert(header::HOST, HeaderValue::from_static(host));
-            let got = app.page_gate(headers, path.into(), method.clone()).await;
+            let got = app
+                .page_gate(
+                    headers,
+                    path.into(),
+                    String::new(),
+                    method.clone(),
+                    caller::CameFrom::default(),
+                )
+                .await;
             let got = got.map(|r| r.status());
             assert_eq!(got, Some(StatusCode::NOT_FOUND), "{method} {host}{path}");
         }
@@ -778,8 +859,8 @@ mod tests {
         ));
         for (site, shape) in presses() {
             let host = match site {
-                HOST => format!("acme-web{}.example.org", settings::HOST_LABEL),
-                CHAT => "chat.example.org".into(),
+                super::HOST => format!("acme-web{}.example.org", settings::HOST_LABEL),
+                super::CHAT => "chat.example.org".into(),
                 _ => "industry.example.org".into(),
             };
             let path = shape.replace("{f}", "acme-web").replace("{n}", "9");
@@ -862,7 +943,7 @@ mod tests {
         assert_eq!(ask().await, Err(StatusCode::FORBIDDEN));
     }
 
-    /// The word that a repository is public counts for
+    /// The word that a repository is public, read ahead, counts for
     /// [`ticket_acts::KEEP`]: once it is over, a repository made private
     /// shows on the landing page and at its own page to its readers alone.
     #[tokio::test]
@@ -900,19 +981,354 @@ mod tests {
             if let Some(c) = cookie {
                 headers.insert(header::COOKIE, c.parse().unwrap());
             }
-            app.page_gate(headers, "/factory/acme-web".to_owned(), Method::GET)
+            app.page_gate(
+                headers,
+                "/factory/acme-web".to_owned(),
+                String::new(),
+                Method::GET,
+                caller::CameFrom::default(),
+            )
         };
         let kims = format!("{}={id}", auth::COOKIE);
+        app.read_public_words(&app.tickets.get().unwrap().sites)
+            .await;
+        assert_eq!(app.reads(None, "acme-web", None).await, Reads::Yes);
         assert!(page(None).await.is_none(), "public answers anyone");
         assert!(landing().await, "public shows to anyone");
         let _ = world.clone().private();
-        app.obeya_kept.age(ticket_acts::KEEP - 10);
+        app.public_words.age(ticket_acts::KEEP - 10);
         assert!(page(None).await.is_none(), "the word still counts");
         assert!(landing().await, "the word still counts");
-        app.obeya_kept.age(10);
+        app.public_words.age(10);
+        assert_eq!(app.reads(None, "acme-web", None).await, Reads::No);
         assert!(!landing().await, "the landing page after the word");
         assert!(page(None).await.is_some(), "its page after the word");
         let answer = page(Some(kims)).await.map(|r| r.status());
         assert_eq!(answer, Some(StatusCode::FORBIDDEN));
+    }
+
+    /// The workshop of acme-web, whose repository is public, and of
+    /// acme-api, whose is private, each with its chat and its host site, and
+    /// the cookie of kim, who holds no role in either repository.
+    async fn door(d: &testing::TestDir) -> (Arc<App>, String) {
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let names = ["acme-web", "acme-api"].map(str::to_owned);
+        let tab = |f: &String| (f.clone(), Arc::new(Still) as Arc<dyn Sink>);
+        let tabs = names.iter().map(tab).collect();
+        let app = App::new(store, broadcast::channel(16).0, tabs);
+        let sites = auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        };
+        let auth = Auth::new(sites).with_factories(names.clone());
+        let auth = Arc::new(auth.with_host_sites(true));
+        app.sign_in_with(Arc::clone(&auth));
+        app.set_known(Known {
+            factories: names.clone().into(),
+            repos: names
+                .clone()
+                .map(|f| (f.clone(), format!("acme/{f}")))
+                .into(),
+            endpoints: Vec::new(),
+        });
+        let kim = auth::Person::new("kim".into(), "kims-token".into());
+        let worlds = [World::new(), World::new().private()];
+        let site = |world: World| {
+            let world = world.person(kim.key(), "kim");
+            world.clone().ticket(9, |t| t.title("A ticket"));
+            Arc::new(FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>
+        };
+        let setup = |f: &String| TicketSetup {
+            factory: f.clone(),
+            repo: format!("acme/{f}"),
+            tickets: settings::Tickets::Labels,
+            markers: Default::default(),
+            machine: Default::default(),
+        };
+        let setups = names.iter().map(setup).collect();
+        let sites = names.into_iter().zip(worlds.map(site)).collect();
+        app.keep_tickets(setups, sites);
+        app.read_public_words(&app.tickets.get().unwrap().sites)
+            .await;
+        assert!(app.open_to_anyone("acme-web") && !app.open_to_anyone("acme-api"));
+        let id = auth.session_for(kim, now()).unwrap();
+        (app, format!("{}={id}", auth::COOKIE))
+    }
+
+    /// What the workshop answers a GET of `path` on `host` that came from
+    /// `peer`, with the headers `with`: its status and its body.
+    async fn answer(
+        app: &Arc<App>,
+        host: &str,
+        path: &str,
+        peer: &str,
+        with: &[(&str, &str)],
+    ) -> (StatusCode, String) {
+        let mut req = Request::get(path).header(header::HOST, host);
+        for (k, v) in with {
+            req = req.header(*k, *v);
+        }
+        let mut req = req.body(axum::body::Body::empty()).unwrap();
+        req.extensions_mut().insert(Peer(peer.parse().unwrap()));
+        let answer = Arc::clone(app).ask_door(req).await;
+        let status = answer.status();
+        // A stream that is open has no end to wait for: what it says at once.
+        let (mut body, mut said) = (answer.into_body(), Vec::new());
+        let wait = Duration::from_millis(500);
+        while let Ok(Some(block)) = tokio::time::timeout(wait, body.frame()).await {
+            said.extend_from_slice(&block.unwrap().into_data().unwrap_or_default());
+        }
+        (status, String::from_utf8_lossy(&said).into_owned())
+    }
+
+    /// Whether a GET of `path` on `host` gets past the door.
+    async fn passes(app: &Arc<App>, host: &str, path: &str, cookie: Option<&str>) -> bool {
+        let mut req = Request::get(path).header(header::HOST, host);
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        let req = req.body(axum::body::Body::empty()).unwrap();
+        let (headers, path) = (req.headers().clone(), path.to_owned());
+        let from = caller::CameFrom::default();
+        app.gate_check(&req).is_none()
+            && app
+                .page_gate(headers, path, String::new(), Method::GET, from)
+                .await
+                .is_none()
+    }
+
+    const LANDING: &str = "industry.tehas";
+    const CHAT: &str = "chat.tehas";
+    const HOST: &str = "acme-web-host.tehas";
+
+    /// The pages and files that follow the repository.
+    const FOLLOWS: [(&str, &str); 16] = [
+        (LANDING, "/factory/acme-web"),
+        (LANDING, "/factory/acme-web/milestones"),
+        (LANDING, "/factory/acme-web/milestones.json"),
+        (LANDING, "/factory/acme-web/releases"),
+        (LANDING, "/factory/acme-web/releases.json"),
+        (LANDING, "/factory/acme-web/usage.json"),
+        (LANDING, "/factory/acme-web/live"),
+        (LANDING, "/f/acme-web/t/9"),
+        (LANDING, "/api/acme-web/ticket/9"),
+        (LANDING, "/api/acme-web/ticket/9/events"),
+        (CHAT, "/acme-web/ticket/9"),
+        (CHAT, "/api/acme-web/ticket/9"),
+        (CHAT, "/api/acme-web/ticket/9/events"),
+        (HOST, "/ticket/9"),
+        (HOST, "/api/ticket/9"),
+        (HOST, "/api/ticket/9/events"),
+    ];
+
+    /// The chat's, which need a sign-in and the right to read.
+    const CHATS: [(&str, &str); 6] = [
+        (LANDING, "/chat/acme-web"),
+        (CHAT, "/chat/acme-web"),
+        (CHAT, "/api/acme-web/lines"),
+        (CHAT, "/api/acme-web/events"),
+        (CHAT, "/api/acme-web/queue"),
+        (CHAT, "/api/acme-web/waits"),
+    ];
+
+    /// The words the table of [`page_factory`] itself names, so that one
+    /// added to it is asked about here too.
+    fn words() -> BTreeSet<&'static str> {
+        let table = include_str!("reader.rs");
+        let table = table.split_once("pub(super) fn page_factory(").unwrap().1;
+        let table = table.split_once("\n}\n").unwrap().0;
+        table.split('"').skip(1).step_by(2).collect()
+    }
+
+    /// Of every address made of the words of the table, those that follow a
+    /// public repository answer without a sign-in, and no other does: the
+    /// chat's never. With the word of a private one none does.
+    #[tokio::test]
+    async fn without_a_sign_in_the_pages_that_follow_the_repository_alone_answer() {
+        let words = words();
+        for w in ["chat", "lines", "events", "queue", "waits", "live"] {
+            assert!(words.contains(w), "{w} is not read from the table");
+        }
+        let mut paths = BTreeSet::new();
+        for (_, path) in FOLLOWS.iter().chain(&CHATS) {
+            paths.insert((*path).to_owned());
+        }
+        for w in &words {
+            for path in [
+                "/{w}/{f}",
+                "/api/{f}/{w}",
+                "/{f}/{w}/9",
+                "/{f}/{w}",
+                "/{w}/9",
+            ] {
+                paths.insert(path.replace("{w}", w).replace("{f}", "acme-web"));
+            }
+            for v in &words {
+                for path in ["/{w}/{f}/{v}", "/{w}/{f}/{v}/9", "/{w}/{f}/{v}/9/events"] {
+                    let path = path.replace("{w}", w).replace("{v}", v);
+                    paths.insert(path.replace("{f}", "acme-web"));
+                }
+            }
+        }
+        let d = testing::TestDir::new("workshop-door");
+        let (app, _) = door(&d).await;
+        let mut open = BTreeSet::new();
+        for path in &paths {
+            for host in [LANDING, CHAT, HOST] {
+                if passes(&app, host, path, None).await {
+                    open.insert((host, path.as_str()));
+                }
+                let [host, path] = [host, path].map(|at| at.replace("acme-web", "acme-api"));
+                assert!(!passes(&app, &host, &path, None).await, "{host}{path}");
+            }
+        }
+        let mut follow = BTreeSet::from(FOLLOWS);
+        // The ticket page's address on the host site, whatever its number.
+        follow.insert((HOST, "/ticket/acme-web"));
+        assert_eq!(open, follow);
+    }
+
+    /// Somebody signed in gets the chat of a public repository without any
+    /// role in it, as they get its other pages.
+    #[tokio::test]
+    async fn somebody_signed_in_gets_the_chat_of_a_public_repository() {
+        let d = testing::TestDir::new("workshop-door-signed-in");
+        let (app, kims) = door(&d).await;
+        for (host, path) in CHATS.iter().chain(&FOLLOWS[..13]) {
+            assert!(passes(&app, host, path, Some(&kims)).await, "{host}{path}");
+        }
+    }
+
+    /// Beside a private repository the chat of a public one answers nobody
+    /// who is not signed in either: its page and its calls answer as the
+    /// private one's do. The factory page of the public one answers.
+    #[tokio::test]
+    async fn without_a_sign_in_the_chats_of_two_repositories_answer_alike() {
+        let d = testing::TestDir::new("workshop-door-both");
+        let (app, _) = door(&d).await;
+        let window = [("x-viewer", "w1")];
+        for (host, path) in CHATS {
+            let path = format!("{path}?viewer=w1");
+            let (status, public) = answer(&app, host, &path, "127.0.0.1:9", &window).await;
+            let other = path.replace("acme-web", "acme-api");
+            let private = answer(&app, host, &other, "127.0.0.1:9", &window).await;
+            let public = public.replace("acme-web", "acme-api");
+            match host {
+                LANDING => assert!(public.contains("/auth/signin?back="), "{path}: {public}"),
+                _ if path.starts_with("/chat/") => assert_eq!(status, StatusCode::SEE_OTHER),
+                _ => assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}"),
+            }
+            assert_eq!((status, public), private, "{path}");
+        }
+        for (f, open) in [("acme-web", true), ("acme-api", false)] {
+            let path = format!("/factory/{f}");
+            let (_, page) = answer(&app, LANDING, &path, "127.0.0.1:9", &[]).await;
+            assert_eq!(!page.contains("/auth/signin?back="), open, "{path}");
+        }
+    }
+
+    /// Millwright on this machine reads the queue without a sign-in, of a
+    /// public repository and of a private one. A window does not, nor does
+    /// anybody who asks from elsewhere.
+    #[tokio::test]
+    async fn millwright_reads_the_queue_from_this_machine_alone() {
+        let d = testing::TestDir::new("workshop-door-millwright");
+        let (app, _) = door(&d).await;
+        let window: &[(&str, &str)] = &[("x-viewer", "w1")];
+        for f in ["acme-web", "acme-api"] {
+            let path = format!("/api/{f}/queue");
+            for (peer, with, status) in [
+                ("127.0.0.1:9", &[][..], StatusCode::OK),
+                ("127.0.0.1:9", window, StatusCode::UNAUTHORIZED),
+                ("192.0.2.7:9", &[][..], StatusCode::UNAUTHORIZED),
+            ] {
+                let got = answer(&app, CHAT, &path, peer, with).await;
+                assert_eq!(got.0, status, "{path} from {peer} with {with:?}");
+            }
+        }
+    }
+
+    /// The chat about a ticket that the workshop keeps is for people signed
+    /// in, also where the repository is public: without a sign-in the
+    /// ticket's page is an empty frame, its JSON and its stream answer 401,
+    /// and nothing under it that a GET reaches holds a word of the chat or a
+    /// login. A person signed in reads the presses on each site, and no more.
+    #[tokio::test]
+    async fn without_a_sign_in_no_word_of_a_tickets_kept_chat_is_answered() {
+        use workshop_sync::ChatKind;
+        let d = testing::TestDir::new("workshop-door-ticket");
+        let (app, kims) = door(&d).await;
+        let whose = |login| Whose { login, account: "" };
+        for f in ["acme-web", "acme-api"] {
+            for (login, kind, text) in [
+                ("kim", ChatKind::Say, "marmalade of kim"),
+                ("kim", ChatKind::Assistant, "a persimmon in reply"),
+                ("kim", ChatKind::Assistant, "Is it the quince?"),
+                ("wrenna", ChatKind::Press, "wrenna pressed the tamarind"),
+            ] {
+                app.store
+                    .chat_add(f, 9, whose(login), now(), kind, text)
+                    .unwrap();
+            }
+        }
+        let words = [
+            "marmalade",
+            "persimmon",
+            "quince",
+            "tamarind",
+            "wrenna",
+            "kim",
+        ];
+        let held = |body: &str| -> Vec<&str> {
+            let held = words.iter().filter(|w| body.contains(**w));
+            held.copied().collect()
+        };
+        // The host's site has a session of its own, by the hand-off.
+        let auth = &app.auth.get().unwrap().auth;
+        let there = auth.host_site("acme-web").unwrap();
+        let asked = auth.ask(&there, "/ticket/9", now(), None).unwrap();
+        let state = asked.url.split_once("state=").unwrap().1;
+        let to = auth.pass(state, Some(&kims), now()).unwrap().unwrap();
+        let code = to.split_once("code=").unwrap().1;
+        let nonce = format!("{}={}", auth::NONCE, asked.nonce);
+        let (id, _) = auth.take(&there, code, Some(&nonce), now()).unwrap();
+        let kims_there = format!("{}={id}", auth::COOKIE);
+
+        let mut wrong = Vec::new();
+        for (host, page, api, cookie) in [
+            (LANDING, "/f/acme-web/t/9", "/api/acme-web/ticket/9", &kims),
+            (CHAT, "/acme-web/ticket/9", "/api/acme-web/ticket/9", &kims),
+            (HOST, "/ticket/9", "/api/ticket/9", &kims_there),
+        ] {
+            let mut asks = vec![(page.to_owned(), StatusCode::OK)];
+            asks.push((api.to_owned(), StatusCode::UNAUTHORIZED));
+            asks.push((format!("{api}/events"), StatusCode::UNAUTHORIZED));
+            for rest in [
+                "", "say", "act", "chat", "logbook", "files", "text", "events/1",
+            ] {
+                asks.push((format!("{api}/{rest}"), StatusCode::NOT_FOUND));
+            }
+            for (path, status) in asks {
+                let got = answer(&app, host, &path, "192.0.2.7:9", &[]).await;
+                if got.0 != status || !held(&got.1).is_empty() {
+                    wrong.push(format!("{host}{path}: {} {:?}", got.0, held(&got.1)));
+                }
+                let [host, path] = [host, &path].map(|at| at.replace("acme-web", "acme-api"));
+                let got = answer(&app, &host, &path, "192.0.2.7:9", &[]).await;
+                if !held(&got.1).is_empty() {
+                    wrong.push(format!("{host}{path}: {} {:?}", got.0, held(&got.1)));
+                }
+            }
+            let with = [("cookie", cookie.as_str())];
+            // Their own login stands in the JSON and not in the stream.
+            for (path, seen) in [
+                (api.to_owned(), &words[3..]),
+                (format!("{api}/events"), &words[3..5]),
+            ] {
+                let (status, body) = answer(&app, host, &path, "192.0.2.7:9", &with).await;
+                assert_eq!(status, StatusCode::OK, "{host}{path}: {body}");
+                assert_eq!(held(&body), seen, "{host}{path}: {body}");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

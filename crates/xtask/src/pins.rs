@@ -38,6 +38,11 @@ const PIN_FILES: [&str; 3] = [ADAPTER_PIN, FRONT_PIN, COMPONENT_PIN];
 /// seconds, and past this the answer is not found out.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The most that is read of one answer of git's. The largest is the list of a
+/// repository's tags, some 60 bytes for each: 21 KB for industry's 338 lines
+/// in December 2026. Past this the answer is not found out.
+const ANSWER_MAX: usize = 1 << 20;
+
 /// One release this tree pins, and the files that pin it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
@@ -377,7 +382,8 @@ fn run_git(args: &[&str], limit: Duration) -> Result<Ran, String> {
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
     let name = format!("git {}", args.join(" "));
-    bounded::run(&name, &mut command, None, limit, Kill::Group, Out::Capture).map_err(|f| f.why)
+    let out = Out::Capture(ANSWER_MAX);
+    bounded::run(&name, &mut command, None, limit, Kill::Group, out).map_err(|f| f.why)
 }
 
 #[cfg(test)]

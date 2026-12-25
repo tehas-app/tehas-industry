@@ -233,6 +233,7 @@ factory-api field mcp::Decision::reason
 factory-api field mcp::Event::kind
 factory-api field mcp::Event::text
 factory-api field mcp::Events::events
+factory-api field mcp::LogChunk::next
 factory-api field mcp::LogChunk::offset
 factory-api field mcp::LogChunk::size
 factory-api field mcp::LogChunk::text
@@ -1352,6 +1353,7 @@ setting industry.toml [workshop] listen
 setting industry.toml [workshop] model
 setting industry.toml [workshop] pass_minutes
 setting industry.toml [workshop] pool
+setting industry.toml [workshop] public_text
 setting industry.toml [workshop] shift_context_tokens
 setting industry.toml [workshop] shift_hours
 setting industry.toml [workshop] tickets

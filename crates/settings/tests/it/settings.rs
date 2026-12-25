@@ -3605,6 +3605,7 @@ fn workshop_loads() {
             shift_context_tokens: 56000,
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
+            public_text: false,
             url: None,
             tickets: settings::Tickets::Labels,
             senders: Default::default(),
@@ -4070,6 +4071,22 @@ fn a_model_that_reads_images_says_so_wherever_models_json_goes() {
         problems.iter().any(|p| p.starts_with("models.json: ")),
         "{problems:#?}"
     );
+}
+
+/// `[workshop] public_text` is a bool, and no other word stands for it.
+#[test]
+fn public_text_is_true_or_false() {
+    for (value, reads) in [
+        ("true", Some(true)),
+        ("false", Some(false)),
+        ("\"yes\"", None),
+    ] {
+        let repo = workshop_repo();
+        let line = format!("pool = \"main\"\npublic_text = {value}");
+        rewrite_industry(&repo, "pool = \"main\"", &line);
+        let got = repo.load().ok().map(|s| s.workshop.unwrap().public_text);
+        assert_eq!(got, reads, "{value}");
+    }
 }
 
 /// A host of 2.2 or before keeps its settings repository as it was: a

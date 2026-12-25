@@ -37,12 +37,13 @@
 
 mod program;
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
+use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
@@ -62,6 +63,13 @@ use provision::{
 };
 use settings::view::{Place, Purpose, Row};
 use tehas_ports::Scope;
+
+mod copies;
+
+pub use copies::{
+    Forgotten, Held, files_of, forget_copies, given, given_by_create, restart_command, spellings,
+};
+use copies::{Given, RELAY_UNIT, WORKSHOP_UNIT, cut, take_earlier};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -148,6 +156,9 @@ const APPLIED_BEFORE: &str = "/var/lib/industry-workshop/applied";
 /// The word at [`APPLIED_BEFORE`]. It is no digest, so a release that looks
 /// there for its own finds none and writes everything.
 const MOVED: &str = "moved";
+/// The word at [`APPLIED`] after an unset that took copies out and finished.
+/// It is no digest, so the next run writes everything.
+const UNSET: &str = "unset";
 /// Says `yes` where the file `$1` is the one line `$2` and `no` where it is
 /// not, and nothing of the file itself.
 const IS_LINE_SH: &str = "if [ -f \"$1\" ] && echo \"$2\" | cmp -s - \"$1\"; \
@@ -168,7 +179,7 @@ pub const AGENT_HOME: &str = "/var/lib/industry-workshop-agent/home";
 pub const AGENT_SCRATCH: &str = "/var/lib/industry-workshop-agent/tmp";
 /// pi's keys to the factories, a copy of the workshop's each.
 pub const AGENT_KEYS: &str = "/var/lib/industry-workshop-agent/keys";
-/// Where the agent's unit shows the `factories` of the settings folder in
+/// Where the agent's unit shows the workshop's own of the `factories` in
 /// the clone (the clone, or its subfolder where `industry.toml` is), read
 /// only: the clone itself is the workshop's and hidden from it.
 pub const AGENT_SETTINGS: &str = "/var/lib/industry-workshop-agent/settings";
@@ -247,6 +258,8 @@ pub const CARRY_TAKE_SH: &str = "set -e; umask 027; \
 pub const AGENT_SOCKET: &str = "/run/industry-agent.sock";
 /// The folder of the agent unit's drop-in.
 const AGENT_DROPIN_DIR: &str = "/etc/systemd/system/industry-agent@.service.d";
+/// Where the relay's drop-in goes.
+const RELAY_DROPIN_DIR: &str = "/etc/systemd/system/industry-workshop-relay.service.d";
 
 /// The user of the relay, which alone holds the gateway key.
 pub const RELAY_USER: &str = "workshop-relay";
@@ -444,6 +457,12 @@ pub struct WorkshopMachine<'a> {
     /// change did not need costs a moment, the sessions resuming from the
     /// state.
     pub start_settings: Vec<(String, Vec<u8>)>,
+    /// The users behind the network fence: the agent's, and each adapter
+    /// host's.
+    pub behind: Vec<String>,
+    /// The bridge's address, on which the fence lets no user reach a port
+    /// but the one or two it needs.
+    pub bridge: IpAddr,
 }
 
 /// What the container answered once its first part was made.
@@ -534,12 +553,13 @@ fn dir_of(owner: &str, path: &str, mode: &str) -> Built<Step> {
 /// the same way.
 pub const PUT_SH: &str = provision::PUT_SH;
 
-/// A root file on the host, written from the step's input by [`PUT_SH`].
-fn host_put(name: &str, path: &str, mode: &str) -> Step {
+/// A file of `owner` on the host, written from the step's input by
+/// [`PUT_SH`].
+pub(crate) fn host_put(name: &str, path: &str, owner: &str, mode: &str) -> Step {
     Step::new(
         name,
         "sh",
-        strings(&["-c", PUT_SH, "put", path, "root:root", mode]),
+        strings(&["-c", PUT_SH, "put", path, owner, mode]),
     )
 }
 
@@ -547,9 +567,11 @@ fn put(p: &Put) -> Built<Step> {
     machine::put_in(ON, p)
 }
 
-/// The container, its user, its directories and tools, pi and pi-rukas,
-/// and the gate's key pair.
-pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
+/// The container, running; its tools, with the check that its nftables takes
+/// the fence's rules; and its user, its directories, pi and pi-rukas, and the
+/// gate's key pair. The tools come before anything of the workshop's is
+/// touched, so one that has no fence yet and cannot have it stays as it was.
+pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<[Vec<Step>; 3]> {
     let t = c.tools;
     let pi_at = format!("test \"$(pi --version)\" = {}", t.pi);
     let node_at = format!("test \"$(node --version)\" = v{}", t.node);
@@ -586,7 +608,18 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         nic: ISOLATED,
         kind: Kind::Service,
     };
-    let mut steps = machine::isolated_steps(ON, spec)?;
+    let made = machine::isolated_steps(ON, spec)?;
+    let have = root(&["sh", "-c", TOOLS])?;
+    let mut tools = vec![
+        unless(machine::apt_update(ON)?, ON, have.clone()),
+        unless(
+            machine::apt_install("install the tools", ON, &PACKAGES)?,
+            ON,
+            have,
+        ),
+    ];
+    tools.extend(fence::nftables()?);
+    let mut steps = Vec::new();
     if c.user_missing {
         steps.push(forget_applied()?);
     }
@@ -651,32 +684,28 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
         agent_folder(&format!("{AGENT_HOME}/.local"))?,
         agent_folder(&format!("{AGENT_HOME}/.local/share"))?,
         agent_folder(&format!("{AGENT_HOME}/.local/share/millwright"))?,
-        // Where the agent's unit shows the settings' factories, read only.
+        // Where the agent's unit shows its factories' settings, read only.
         dir_of("root", AGENT_SETTINGS, "0755")?,
         // The agent's sessions write the memory; the workshop reads it by
         // the folder's group, and new files take that group.
         machine::dir_of(ON, AGENT_USER, USER, AGENT_MEMORY_DIR, "2750")?,
         // Where the workshop's user hands 2.1's records to the agent's.
         machine::dir_of(ON, USER, AGENT_USER, HANDOVER_DIR, "2750")?,
-        dir_of("root", AGENT_DROPIN_DIR, "0755")?,
     ]);
     if c.program.is_some() {
         steps.extend(program::user_steps()?);
     }
+    steps.extend([
+        dir_of("root", AGENT_DROPIN_DIR, "0755")?,
+        dir_of("root", RELAY_DROPIN_DIR, "0755")?,
+    ]);
     for d in [".ssh", ".config", ".config/millwright", ".pi", ".pi/agent"] {
         steps.push(dir(&format!("{HOME}/{d}"), "0700")?);
     }
     // pi reads its skills and extensions where the workshop keeps them, by
     // the agent unit's binds alone: the workshop's home stays closed.
     steps.push(dir(&format!("{HOME}/.pi/agent/skills"), "0755")?);
-    let tools = root(&["sh", "-c", TOOLS])?;
     steps.extend([
-        unless(machine::apt_update(ON)?, ON, tools.clone()),
-        unless(
-            machine::apt_install("install the tools", ON, &PACKAGES)?,
-            ON,
-            tools,
-        ),
         unless(
             exec(
                 &format!("install node {}", t.node),
@@ -720,7 +749,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Built<Vec<Step>> {
             root(&["test", "-d", &format!("{PI_RUKAS}/.git")])?,
         ),
     ]);
-    Ok(steps)
+    Ok([made, tools, steps])
 }
 
 /// The `git ls-remote --tags` of pi-rukas, as the container's user, which
@@ -1128,6 +1157,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             host_put(
                 "the gate's sudoers rule, beside the one in use",
                 &new,
+                "root:root",
                 "0440",
             )
             .input(rules),
@@ -1164,6 +1194,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             host_put(
                 "let the gate's key run the gate, and nothing else",
                 &keys,
+                "root:root",
                 "0644",
             )
             .input(want),
@@ -1223,7 +1254,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
             "-f",
             &[
                 &format!("{SECRETS}/{name}"),
-                &format!("{SECRETS}/.{name}.new"),
+                &cut(&format!("{SECRETS}/{name}")),
             ],
         )?);
     }
@@ -1386,6 +1417,8 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         "systemd: read the units",
         &systemd_argv_no_unit("daemon-reload", &[]),
     )?);
+    // Before a session or an adapter host can start behind it.
+    steps.extend(fence::load(&c.behind, c.bridge)?);
     steps.extend([
         exec(
             "pull the settings every five minutes",
@@ -1404,18 +1437,18 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         )?,
         exec(
             "start the relay at boot",
-            &systemd_argv("enable", &[], "industry-workshop-relay.service"),
+            &systemd_argv("enable", &[], RELAY_UNIT),
         )?,
         exec(
             "start the relay with what was written",
-            &systemd_argv("restart", &[], "industry-workshop-relay.service"),
+            &systemd_argv("restart", &[], RELAY_UNIT),
         )?,
         // Before the agent's sessions start, with the workshop of before and
         // its sessions stopped, so the files are still.
         unless(
             exec(
                 "stop the workshop to carry its sessions' records",
-                &systemd_argv("stop", &[], "industry-workshop.service"),
+                &systemd_argv("stop", &[], WORKSHOP_UNIT),
             )?,
             ON,
             carried()?,
@@ -1495,7 +1528,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         )?,
         exec(
             "start the workshop at boot",
-            &systemd_argv("enable", &[], "industry-workshop.service"),
+            &systemd_argv("enable", &[], WORKSHOP_UNIT),
         )?,
     ]);
     if c.program.is_some() {
@@ -1506,7 +1539,7 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found, hosts: Vec<Step>) -> B
         // when serve starts. The sessions resume from the state.
         exec(
             "start the workshop with what was written",
-            &systemd_argv("restart", &[], "industry-workshop.service"),
+            &systemd_argv("restart", &[], WORKSHOP_UNIT),
         )?,
         patrol_left_in_container()?,
         user_rm(
@@ -1986,69 +2019,6 @@ fn is_sign_in(name: &str) -> bool {
     sign_in_names().iter().any(|(_, n)| *n == name)
 }
 
-/// The workshop container's copies of the sign-in secrets among `names`
-/// taken away, for `industry secrets unset`, which took them out of a layer
-/// the workshop reads (tehas-app/tehas-industry#3162): each one's file in
-/// [`KEYS`], and in [`SECRETS`] where a run of 2.0 left it, with what a put
-/// that was cut leaves beside either. The record of what a run applied goes
-/// first, so the next `workshop create` writes what the secrets hold then,
-/// though it be the same value. The files go whether the container runs or
-/// is stopped. A running workshop read its sign-in when it started, so it
-/// is restarted and holds no old value; a stopped one reads the folder as
-/// it is when it starts. With no container, or no sign-in among `names`,
-/// nothing is done; only the second asks the machines nothing.
-pub fn forget_sign_in<R: Runner>(
-    r: &R,
-    names: &[&str],
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    use provision::Machines as _;
-    let gone: Vec<&str> = names.iter().copied().filter(|n| is_sign_in(n)).collect();
-    if gone.is_empty() {
-        return Ok(());
-    }
-    let held = |why: String| {
-        format!(
-            "the workshop's container may still hold its copy of {}: {why}",
-            gone.join(" and ")
-        )
-    };
-    let on = Target::Service(ON);
-    let presence = r
-        .machines()
-        .state(&on)
-        .map_err(|e| held(format!("cannot tell whether it is there: {e}")))?;
-    if presence == provision::Presence::Missing {
-        return Ok(());
-    }
-    let mut paths = vec![APPLIED.to_owned()];
-    for name in &gone {
-        for dir in [KEYS, SECRETS] {
-            paths.push(format!("{dir}/{name}"));
-            paths.push(format!("{dir}/.{name}.new"));
-        }
-    }
-    for path in &paths {
-        let at = provision::GuestPath::new(path).map_err(|e| held(e.to_string()))?;
-        r.machines()
-            .remove(&on, &at)
-            .map_err(|e| held(format!("{path}: {e}")))?;
-    }
-    for name in &gone {
-        say(&format!("{name} taken out of the workshop's container"));
-    }
-    if presence == provision::Presence::Running {
-        let again = exec(
-            "restart the workshop, so it holds no sign-in that was taken out",
-            &systemd_argv("try-restart", &[], "industry-workshop.service"),
-        )?;
-        run_steps(r, &[again], say)
-            .map_err(|e| format!("the workshop may still sign in with what was taken out: {e}"))?;
-    }
-    say("sudo industry workshop create gives the workshop what the secrets hold now");
-    Ok(())
-}
-
 /// The files the container gets: the secrets, the gate's SSH settings,
 /// pi's models, each factory's local settings for the skill, and git's
 /// credential helper.
@@ -2059,39 +2029,25 @@ fn puts(
     models: String,
     settings_dir: &str,
     factories: &[String],
-) -> Vec<Put> {
-    let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
-    // pi's own copy of each factory's MCP key, the one secret it is given.
-    let agent_keys: Vec<Put> = secrets
-        .iter()
-        .filter(|(name, _)| factories.iter().any(|f| settings::mcp_key_env(f) == *name))
-        .map(|(name, value)| Put {
-            path: format!("{AGENT_KEYS}/{name}"),
-            owner: AGENT_USER,
-            mode: "0600",
-            text: format!("{}\n", value.trim_end()),
-        })
-        .collect();
-    let mut out: Vec<Put> = secrets
-        .into_iter()
-        .map(|(name, value)| {
-            let (path, owner) = if name == gateway_key {
-                (RELAY_KEY.to_owned(), RELAY_USER)
-            } else if is_sign_in(&name) {
-                // Root's, in their one folder: serve reads these two as
-                // root and becomes the user before anything else runs.
-                (format!("{KEYS}/{name}"), "root")
-            } else {
-                (format!("{SECRETS}/{name}"), USER)
-            };
-            Put {
+) -> Result<Vec<Put>, Stop> {
+    let mut out = Vec::new();
+    for (name, value) in secrets {
+        // The list of the copies says where each secret goes, and so what an
+        // unset takes away: one that is not on it is not written.
+        let given = Given::of(&name).ok_or_else(|| {
+            Stop::Failed(format!(
+                "{name}: the workshop's list of the secrets it is given has no place for it"
+            ))
+        })?;
+        for (path, owner) in given.written(&name) {
+            out.push(Put {
                 path,
                 owner,
                 mode: "0600",
                 text: format!("{}\n", value.trim_end()),
-            }
-        })
-        .collect();
+            });
+        }
+    }
     out.push(Put {
         path: format!("{HOME}/.ssh/config"),
         owner: USER,
@@ -2110,7 +2066,6 @@ fn puts(
         mode: "0644",
         text: format!("{bridge} {host_key}\n"),
     });
-    out.extend(agent_keys);
     // Every provider is at the relay, and no key is in this file. pi reads
     // its own copy.
     out.push(Put {
@@ -2153,7 +2108,7 @@ fn puts(
     // The pull's unit asks it, also where the checkout stood and this run
     // asked no token.
     out.push(git_helper());
-    out
+    Ok(out)
 }
 
 /// The settings file of factory `factory` for the agent's sessions of the
@@ -2171,6 +2126,19 @@ pub fn agent_factory_env(factory: &str, shown: &str, keys: &str) -> String {
          MW_MCP_KEY_FILE={keys}/{key}\nMW_GATE=\n",
         key = settings::mcp_key_env(factory),
     )
+}
+
+/// The agent unit's drop-in that shows a session the settings of each of
+/// `factories`, the workshop's own, from `settings_dir`, read only, and of no
+/// other. One whose folder is not there is left out, so that it stops no
+/// session of the others.
+fn agent_settings(settings_dir: &str, factories: &[String]) -> String {
+    let shown = |f: &String| {
+        format!("BindReadOnlyPaths=-{settings_dir}/factories/{f}:{AGENT_SETTINGS}/{f}\n")
+    };
+    let head = "# Written by industry workshop create, one line for each factory of\n\
+                # [workshop] factories. An edit here is lost.\n[Service]\n";
+    head.to_owned() + &factories.iter().map(shown).collect::<String>()
 }
 
 /// What a command on the host printed, trimmed, when it exited 0.
@@ -2197,7 +2165,7 @@ fn repo_skills_before<R: Runner>(r: &R) -> Vec<String> {
 }
 
 /// The digest the container has applied: `None` when it has applied
-/// nothing yet, or when [`MOVED`] does not stand where it was left, as after
+/// nothing yet, when an unset took copies out since ([`UNSET`]), or when [`MOVED`] does not stand where it was left, as after
 /// a run of an earlier release. A read that fails for any other reason stops
 /// the verb, since taking it as "nothing applied" would push every file again
 /// to a container that may well be live.
@@ -2207,7 +2175,7 @@ fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
             "workshop's container did not answer what it has applied ({APPLIED}): {e}"
         ))
     })?;
-    if digest.is_none() {
+    if digest.as_deref().is_none_or(|d| d == UNSET) {
         return Ok(None);
     }
     let ask = ["sh", "-c", IS_LINE_SH, "sh", APPLIED_BEFORE, MOVED];
@@ -2229,23 +2197,31 @@ fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
 fn sign_in_in_secrets<R: Runner>(r: &R) -> Result<bool, Stop> {
     let names: Vec<String> = sign_in_names()
         .iter()
-        .flat_map(|(_, n)| [format!("{SECRETS}/{n}"), format!("{SECRETS}/.{n}.new")])
+        .map(|(_, n)| format!("{SECRETS}/{n}"))
+        .flat_map(|at| [cut(&at), at])
         .collect();
-    let mut ask = vec![
-        "sh",
-        "-c",
-        "for f; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo \"$f\"; fi; done",
-        "sh",
-    ];
-    ask.extend(names.iter().map(String::as_str));
-    let ask = root(&ask).map_err(Stop::Failed)?;
-    machine::asked(r, ON, &ask)
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    standing(r, &names)
+        .map_err(Stop::Failed)?
         .map(|there| !there.is_empty())
         .ok_or_else(|| {
             Stop::Failed(format!(
                 "workshop's container did not answer what stands in {SECRETS}"
             ))
         })
+}
+
+/// Which of `paths` stand in the container, a link that leads nowhere too:
+/// None when it does not answer.
+fn standing<R: Runner>(r: &R, paths: &[&str]) -> Built<Option<Vec<String>>> {
+    let mut ask = vec![
+        "sh",
+        "-c",
+        "for f; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then echo \"$f\"; fi; done",
+        "sh",
+    ];
+    ask.extend(paths);
+    Ok(machine::asked(r, ON, &root(&ask)?).map(|there| there.lines().map(str::to_owned).collect()))
 }
 
 /// A path that can stand in the gate's command: absolute, with nothing that
@@ -2397,6 +2373,8 @@ fn create_all<R: Runner>(
         .workshop
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [workshop]".to_owned()))?;
+    let shared = crate::public_text::notes(r, s);
+    shared.iter().for_each(|n| say(n));
     let g = s
         .gateway
         .as_ref()
@@ -2496,7 +2474,7 @@ fn create_all<R: Runner>(
             models,
             &settings_dir,
             &chat.factories,
-        ),
+        )?,
         program: on.then_some(chat.listen.port()),
         user_missing: false,
         url: chat.url.as_deref(),
@@ -2507,10 +2485,12 @@ fn create_all<R: Runner>(
                 .map(|(name, f)| (name.as_str(), f.dir.as_path())),
         )
         .map_err(Stop::Settings)?,
+        behind: vec![AGENT_USER.to_owned()],
+        bridge: bridge.into(),
     };
 
     forget_rows(r, l, s, say).map_err(Stop::Failed)?;
-    let units = workshop_units(&settings_dir, &g.url, &origin);
+    let units = workshop_units(&settings_dir, &g.url, &origin, bridge.into());
     c.puts.extend(units.into_iter().map(|(name, text)| Put {
         path: format!("/etc/systemd/system/{name}"),
         owner: "root",
@@ -2520,12 +2500,40 @@ fn create_all<R: Runner>(
     if on {
         c.puts.extend(program::puts());
     }
-    if !on {
+    c.puts.push(Put {
+        path: format!("{AGENT_DROPIN_DIR}/settings.conf"),
+        owner: "root",
+        mode: "0644",
+        text: agent_settings(&settings_dir, &chat.factories),
+    });
+    c.user_missing = on && !program::users_there(r);
+    // A container that this run makes has nothing of the program.
+    let may_have_it = !on && program::is_there(r)?;
+    let [made, packages, rest] = container_steps(&c).map_err(Stop::Failed)?;
+    run_steps(r, &made, say).map_err(Stop::Failed)?;
+    run_steps(r, &packages, say).map_err(|e| {
+        Stop::Failed(format!(
+            "{e}: the workshop was not changed. Its network fence needs nftables, and nothing \
+             starts there without it; put that right and run sudo industry workshop create again"
+        ))
+    })?;
+    if may_have_it {
         program::clear(r, taken, say)?;
     }
-    names_again(r, l, loaded, say)?;
-    c.user_missing = on && !program::users_there(r);
-    run_steps(r, &container_steps(&c).map_err(Stop::Failed)?, say).map_err(Stop::Failed)?;
+    let (names, shut) = fence::records(r, s, bridge.into());
+    shut.iter().for_each(|line| say(line));
+    run_steps(r, &rest, say).map_err(Stop::Failed)?;
+    // Caddy sends the word from here on, and the workshop asks for it only
+    // once these files are there and it starts again. The container runs by
+    // now, so the word it holds can be read.
+    let word = names_again(r, l, loaded, true, say)?;
+    let lacks_word = word.as_ref().is_some_and(|w| w.lacks);
+    c.puts.extend(word.map(|w| Put {
+        path: format!("{SECRETS}/{}", settings::bridge::CALLER_WORD),
+        owner: USER,
+        mode: "0600",
+        text: format!("{}\n", w.word),
+    }));
     let industry = c.start_settings.first().ok_or_else(|| {
         Stop::Settings(format!(
             "{}: the settings name no industry file",
@@ -2551,6 +2559,21 @@ fn create_all<R: Runner>(
     let mut applied = applied(r)?;
     let adapter = stand_adapter_hosts(r, l, s, repo, bridge, applied.is_some(), say)?;
     c.puts.extend(adapter.puts);
+    let front = SocketAddr::from((bridge, port_site::FRONT_PORT));
+    let relay = RELAY_LISTEN.parse().expect("the relay's own address");
+    let mut users = vec![(
+        AGENT_USER.to_owned(),
+        vec![relay, loopback(chat.listen), front],
+    )];
+    let listener = SocketAddr::from((bridge, adapter.port));
+    users.extend(adapter.users.into_iter().map(|u| (u, vec![listener])));
+    c.behind = users.iter().map(|(u, _)| u.clone()).collect();
+    let fenced = users.into_iter().map(|(user, to)| {
+        let uid = fence::uid(r, &user)?;
+        Ok(Fenced { user, uid, to })
+    });
+    let fenced: Vec<Fenced> = fenced.collect::<Built<_>>().map_err(Stop::Failed)?;
+    c.puts.push(fence::file(&fenced));
     let digest = digest(&c).map_err(Stop::Failed)?;
     if applied.as_deref() == Some(digest.as_str()) && sign_in_in_secrets(r)? {
         say("workshop's secrets hold a sign-in file that belongs in root's folder");
@@ -2558,6 +2581,21 @@ fn create_all<R: Runner>(
     }
     if c.user_missing {
         say("a user the workshop's sockets go by was not there: the workshop is started again");
+        applied = None;
+    }
+    if applied.as_deref() == Some(digest.as_str())
+        && !fence::stands(r, &c.behind, c.bridge).map_err(Stop::Failed)?
+    {
+        say("the workshop's network fence does not hold");
+        applied = None;
+    }
+    // Not in the digest: the rest of that file is the container's own.
+    if let Some(hosts) = fence::hosts(r, c.bridge, &names).map_err(Stop::Failed)? {
+        c.puts.push(hosts);
+        applied = None;
+    }
+    if lacks_word {
+        // Its file is gone, whatever the record says.
         applied = None;
     }
     if checkout.moved {
@@ -2590,36 +2628,52 @@ fn create_all<R: Runner>(
     let mut hosts = adapter.gone;
     hosts.extend(adapter.starts);
     let steps = workshop_steps(&c, &found, hosts).map_err(Stop::Failed)?;
-    run_steps(r, &steps, say).map_err(Stop::Failed)
+    run_steps(r, &steps, say).map_err(Stop::Failed)?;
+    // After the restart: until then a workshop of 2.1 may run, which reads
+    // its client secret when it starts.
+    take_earlier(r, say).map_err(Stop::Failed)
+}
+
+/// Where a program in the container reaches a server that listens on `at`.
+fn loopback(at: SocketAddr) -> SocketAddr {
+    let ip = match at.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    SocketAddr::new(ip, at.port())
 }
 
 /// Caddy's names written again from the settings, so a site the settings
-/// add or move is served. Caddy restarts only when they change. Only on a
+/// add or move is served. Caddy restarts where the record of its last start
+/// ([`Layout::caddy_started`]) is not of these files and this word. Only on a
 /// host init set up with names: elsewhere there is no Caddy of industry's to
-/// change.
+/// change. Returns the word the workshop is to know Caddy by,
+/// which a run that `gives` it hands over after this.
 pub(crate) fn names_again<R: Runner>(
     r: &R,
     l: &Layout,
     loaded: &provision::layout::Loaded,
+    gives: bool,
     say: &mut impl FnMut(&str),
-) -> Result<(), Stop> {
+) -> Result<Option<crate::names::CallerWord>, Stop> {
     let Some(domain) = provision::layout::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)
     else {
-        return Ok(());
+        return Ok(None);
     };
-    crate::names::write(r, l, &domain, loaded, say).map(|_| ())
+    crate::names::write_for(r, l, &domain, loaded, gives, say).map(|(_, word)| word)
 }
 
-const WORKSHOP: [(&str, &str); 7] = [
+const WORKSHOP: [(&str, &str); 9] = [
     (
-        "industry-workshop.service",
+        WORKSHOP_UNIT,
         include_str!("../../../deploy/workshop/industry-workshop.service"),
     ),
     (
-        "industry-workshop-relay.service",
+        RELAY_UNIT,
         include_str!("../../../deploy/workshop/industry-workshop-relay.service"),
     ),
     (
@@ -2642,14 +2696,28 @@ const WORKSHOP: [(&str, &str); 7] = [
         "industry-agent@.service.d/zzzz-agent.conf",
         include_str!("../../../deploy/workshop/zzzz-agent.conf"),
     ),
+    (
+        fence::UNIT,
+        include_str!("../../../deploy/workshop/industry-fence.service"),
+    ),
+    (
+        "industry-workshop-relay.service.d/zzzz-relay.conf",
+        include_str!("../../../deploy/workshop/zzzz-relay.conf"),
+    ),
 ];
 
 /// The units inside the workshop's container, from `deploy/workshop/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
 /// the gateway's URL, which the relay forwards to. `origin` is the one git
-/// pulls from, whose credential its helper answers.
-pub fn workshop_units(settings: &str, gateway: &str, origin: &str) -> Vec<(String, String)> {
+/// pulls from, whose credential its helper answers. `bridge` is the address a
+/// session asks its fence at.
+pub fn workshop_units(
+    settings: &str,
+    gateway: &str,
+    origin: &str,
+    bridge: IpAddr,
+) -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@SETTINGS@", settings)
             .replace("@CLONE@", CLONE)
@@ -2672,6 +2740,7 @@ pub fn workshop_units(settings: &str, gateway: &str, origin: &str) -> Vec<(Strin
             .replace("@AGENT_SETTINGS@", AGENT_SETTINGS)
             .replace("@AGENT_MEMORY@", AGENT_MEMORY)
             .replace("@RELAY_HOME@", RELAY_HOME)
+            .replace("@BRIDGE@", &bridge.to_string())
             .replace("@USER@", USER)
     };
     WORKSHOP
@@ -2736,6 +2805,11 @@ fn adapters_on_host(l: &Layout) -> PathBuf {
     l.root
         .join(ADAPTER_LIB.trim_start_matches('/'))
         .join("adapter")
+}
+
+/// The user the adapter host of the row `id` runs as.
+pub fn adapter_user(id: &str) -> String {
+    format!("tehas-ad-{id}")
 }
 
 fn adapter_unit_name(id: &str) -> String {
@@ -2830,6 +2904,9 @@ struct AdapterHosts {
     puts: Vec<Put>,
     gone: Vec<Step>,
     starts: Vec<Step>,
+    /// The hosts' users, and the port of the gateway's listener they reach.
+    users: Vec<String>,
+    port: u16,
 }
 
 /// The machine's rows file, as far as the container needs it: the listener
@@ -3206,7 +3283,7 @@ fn adapter_stand_steps(rows: &[Row]) -> Built<Vec<Step>> {
     ];
     for row in rows {
         let id = row.id.as_str();
-        let user = format!("tehas-ad-{id}");
+        let user = adapter_user(id);
         let cert_dir = adapter_cert_dir(id);
         let cert = format!("{cert_dir}/client.pem");
         let key = format!("{cert_dir}/client.key");
@@ -3330,6 +3407,8 @@ fn stand_adapter_hosts<R: Runner>(
             puts: Vec::new(),
             gone: Vec::new(),
             starts: Vec::new(),
+            users: Vec::new(),
+            port: 0,
         });
     };
     let settings_name = settings_repo_name(r, repo)?;
@@ -3496,6 +3575,7 @@ fn stand_adapter_hosts<R: Runner>(
             });
         }
     }
+    let port = listener.port;
     let doc = ContainerListener {
         name: listener.name,
         port: listener.port,
@@ -3520,7 +3600,13 @@ fn stand_adapter_hosts<R: Runner>(
         mode: "0644",
         text,
     });
-    Ok(AdapterHosts { puts, gone, starts })
+    Ok(AdapterHosts {
+        puts,
+        gone,
+        starts,
+        users: ids.iter().map(|id| adapter_user(id)).collect(),
+        port,
+    })
 }
 
 #[cfg(test)]
@@ -3605,9 +3691,29 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let machine = include_str!("../../../deploy/system/industry-adapter@.service");
+        // The fence is the container's: on the machine the list of addresses
+        // holds.
+        let fence = [
+            "After=industry-fence.service",
+            "Wants=industry-fence.service",
+            "ExecStartPre=/usr/local/bin/industry-workshop fence --refused @LISTENER_ADDRESSES@",
+            "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
+        ];
+        let (its, rest): (Vec<_>, Vec<_>) = same(ADAPTER_TEMPLATE)
+            .into_iter()
+            .partition(|l| fence.contains(&l.as_str()));
+        assert_eq!(its, fence);
+        // A host that the fence refuses tries again, more slowly.
+        let rest: Vec<_> = rest
+            .into_iter()
+            .map(|l| match l.as_str() {
+                "RestartSec=10" => "RestartSec=2".to_owned(),
+                _ => l,
+            })
+            .collect();
         assert_eq!(
             same(machine),
-            same(ADAPTER_TEMPLATE),
+            rest,
             "the container's unit and the machine's must say the same lines"
         );
     }
@@ -3695,6 +3801,7 @@ mod tests {
         assert_eq!(says(), "no\n", "a pipe");
         // What an earlier release compares it with is a digest in hex.
         assert!(!is_hex64(MOVED));
+        assert!(!is_hex64(UNSET));
     }
 
     /// The drop-in's name sorts after the one the image's own generator
@@ -3974,6 +4081,7 @@ mod tests {
             "/s",
             "http://192.0.2.1:8480",
             "https://example.invalid/s.git",
+            IpAddr::from([192, 0, 2, 1]),
         );
         let text = |name: &str| {
             units

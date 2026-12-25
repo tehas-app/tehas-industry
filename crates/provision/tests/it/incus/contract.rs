@@ -465,6 +465,69 @@ fn a_removal_is_one_file_delete_and_a_path_not_there_is_no_failure() {
     assert!(e.to_string().contains("permission denied"), "{e:?}");
 }
 
+/// One file goes with no `--force`, so a link a user of the machine put there
+/// is taken away and not followed, and a folder is refused. Whether the file
+/// was there is told apart from a failure by the client's whole line for this
+/// path alone.
+#[test]
+fn one_file_is_removed_unforced_and_told_from_one_not_there() {
+    use std::cell::RefCell;
+    struct Says(RefCell<Vec<Vec<String>>>, i32, &'static str);
+
+    impl Transport for Says {
+        fn call(&self, line: &Line, _stdin: Option<&[u8]>, _how: How) -> std::io::Result<Output> {
+            self.0.borrow_mut().push(line.argv());
+            Ok(Output {
+                status: Some(self.1),
+                stdout: Vec::new(),
+                stderr: self.2.to_owned(),
+                stderr_bytes: self.2.len(),
+            })
+        }
+    }
+
+    let at = GuestPath::new("/var/lib/keys/A").unwrap();
+    let says = |status, said| IncusMachines::new(Says(RefCell::default(), status, said));
+    let m = says(0, "");
+    assert_eq!(m.remove_file(&factory("own"), &at), Ok(true));
+    assert_eq!(
+        *m.transport().0.borrow(),
+        [["incus", "file", "delete", "own/var/lib/keys/A"]]
+    );
+    for gone in [
+        "Error: file does not exist\n",
+        "Error: remove /var/lib/keys/A: file does not exist\n",
+        "Error: remove var/lib/keys/A: file does not exist\n",
+    ] {
+        assert_eq!(
+            says(1, gone).remove_file(&factory("own"), &at),
+            Ok(false),
+            "{gone}"
+        );
+    }
+    for failed in [
+        "Error: remove /var/lib/keys/A: directory not empty",
+        "Error: remove /var/lib/keys/B: file does not exist",
+        "Error: Instance not found",
+    ] {
+        says(1, failed)
+            .remove_file(&factory("own"), &at)
+            .expect_err(failed);
+    }
+    // The file's own refusal is not a daemon that does not answer.
+    let refused = says(1, "Error: remove /var/lib/keys/A: permission denied")
+        .remove_file(&factory("own"), &at)
+        .unwrap_err();
+    assert!(matches!(refused, Fault::Refused(..)), "{refused:?}");
+    for down in [
+        "Error: Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: permission denied",
+        "Error: Failed to connect to local daemon: permission denied",
+    ] {
+        let e = says(1, down).remove_file(&factory("own"), &at).unwrap_err();
+        assert!(matches!(e, Fault::Unreachable(_)), "{e:?}");
+    }
+}
+
 /// A size that does not hold names the key that is wrong.
 #[test]
 fn a_zero_memory_names_limits_memory() {

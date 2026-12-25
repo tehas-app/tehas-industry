@@ -82,7 +82,7 @@ mod tests {
             let id = auth.session_for(person.clone(), net::now()).unwrap();
             Web {
                 auth: Arc::clone(auth),
-                cookie: format!("{}={id}", workshop_auth::COOKIE),
+                cookie: format!("{}={id}", workshop_auth::cookie_names(LANDING).0),
                 person,
             }
         }
@@ -182,11 +182,14 @@ mod tests {
             let now = Moment::now();
             people.person(handle.expose(), now).unwrap()
         };
-        let (of_first, given_back) = (asked(&first), handle_of(&person("of-three")));
-        let of_given_back = asked(&given_back);
+        let of_first = asked(&first);
 
-        // A call of a handle that was given back meanwhile is refused.
+        // A handle that was given back before its question was asked.
+        let given_back = handle_of(&person("of-three"));
+        let of_given_back = asked(&given_back);
         people.end(given_back.expose());
+        let lender = Sessions::new(Arc::clone(&auth), app.people());
+        assert_eq!(token_of(&lender, of_given_back.key()), None);
         app.refused_by_provider(&auth, &of_given_back);
         assert!(lives(&first) && lives(&second) && web.is_in());
         app.refused_by_provider(&auth, &of_first);
@@ -199,5 +202,35 @@ mod tests {
         assert!(lives(&again) && lives(&others) && web.is_in());
         app.refused_by_provider(&auth, &web.person);
         assert!(!web.is_in() && lives(&others));
+    }
+    /// Whether somebody is still signed in is no question of the code host. A
+    /// refusal that comes after it, for a sign-in that ended meanwhile, still
+    /// ends the others of the account that were there, on either door.
+    #[test]
+    fn a_look_at_who_is_signed_in_hides_no_refusal() {
+        let dir = testing::TestDir::new("lender-looked");
+        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let app = App::new(Arc::new(store), notify, Vec::new());
+        let (auth, people) = (auth(), app.people());
+        app.sign_in_with(Arc::clone(&auth));
+
+        let open = |token| people.open(person(token), Moment::now()).unwrap();
+        let (one, beside) = (open("of-one"), open("of-two"));
+        let person_of = |handle: &redact::Secret| people.person(handle.expose(), Moment::now());
+        let asked = person_of(&one).unwrap();
+        assert!(app.is_signed_in(&asked));
+        people.end(one.expose());
+        assert!(!app.is_signed_in(&asked));
+        app.refused_by_provider(&auth, &asked);
+        assert!(person_of(&beside).is_none(), "the program's");
+
+        let (one, beside) = (Web::of(&auth, "of-one"), Web::of(&auth, "of-two"));
+        let asked = auth.person(Some(&one.cookie), net::now()).unwrap();
+        assert!(app.is_signed_in(&asked));
+        auth.sign_out(Some(&one.cookie), net::now());
+        assert!(!app.is_signed_in(&asked));
+        app.refused_by_provider(&auth, &asked);
+        assert!(!beside.is_in(), "the web's");
     }
 }

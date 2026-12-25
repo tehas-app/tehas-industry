@@ -262,7 +262,8 @@ the factory's own front page.
 `HttpOnly`, `SameSite=Lax`. Over https it is `__Host-industry_session`
 (`Secure`), and the nonce `__Host-industry_signin`; the host site reads the
 prefixed name alone, so a cookie without the prefix that another name set is
-nothing there. Over http a browser refuses the prefix, so the names stay
+nothing there. The landing and the chat site go by the same names. Over
+http a browser refuses the prefix, so the names stay
 `industry_session` and `industry_signin`, which only a suffix of one label
 keeps apart. The landing site's hand-off fills it: the host site sends the
 browser to the landing site's `/auth/pass` with a state, and the landing

@@ -212,7 +212,7 @@ fn a_manifest_of_another_form_is_refused() {
         assert!(got.contains(why), "{got}");
     };
     repo.write(MANIFEST, &vec![b'x'; MANIFEST_MAX + 1]);
-    refused("longer than 65536 bytes");
+    refused("longer than the 65536 bytes");
     std::fs::remove_file(dir.join(MANIFEST)).unwrap();
     refused("there is no such file");
     std::os::unix::fs::symlink("other", dir.join(MANIFEST)).unwrap();

@@ -97,7 +97,7 @@ async fn ask(
                 let why = format!("{at} is not there, and {LISTEN_ENV} is not an address and port");
                 return Err((78, why));
             };
-            // The server answers the chat by the Host's first label.
+            // The chat site answers to this name of the machine itself too.
             let req = request("chat.localhost", &format!("/api/{factory}/queue"), body)?;
             let at = addr.to_string();
             let stream = tokio::time::timeout_at(limit, TcpStream::connect(addr))

@@ -411,3 +411,53 @@ fn a_pull_changes_no_mode_through_a_link() {
     assert!(said.iter().any(|e| e.contains("is a link")), "{said:?}");
     assert!(elsewhere.join("rows.json").exists());
 }
+
+/// After an upgrade that was cut, the new `industry` runs the pull and its
+/// pinned adapter program is not here yet: each host stays on the program it
+/// runs. Once the program is here the unit names it and the host restarts. A
+/// unit whose own program is gone names the pinned one at once.
+#[test]
+fn a_pull_leaves_an_adapter_host_on_its_program_until_the_pinned_one_is_here() {
+    for old_stands in [true, false] {
+        let w = World::new("pair-adapter-program");
+        w.pull().unwrap();
+        let pin = common::carried_pin().tag;
+        let program =
+            |tag: &str| industry_host::adapter::program_dir(&w.l, tag).join("tehas-adapter");
+        let stand = |tag: &str| {
+            std::fs::create_dir_all(program(tag).parent().unwrap()).unwrap();
+            std::fs::write(program(tag), "a program").unwrap();
+        };
+        let units = industry_host::adapter::host_units(&w.l);
+        assert!(!units.is_empty());
+        let names = |tag: &str| {
+            let line = format!("ExecStart={}\n", program(tag).display());
+            units.iter().all(|u| {
+                let text = std::fs::read_to_string(w.l.units().join(u)).unwrap();
+                text.contains(&line)
+            })
+        };
+        for u in &units {
+            let at = w.l.units().join(u);
+            let text = std::fs::read_to_string(&at).unwrap();
+            let (new, old) = (program(&pin), program("v2.0.9"));
+            let text = text.replace(&new.display().to_string(), &old.display().to_string());
+            std::fs::write(&at, text).unwrap();
+        }
+        assert!(names("v2.0.9"));
+        if old_stands {
+            stand("v2.0.9");
+        }
+        let restarts = || w.h.0.count("systemctl try-restart industry-adapter@");
+        let before = restarts();
+        let said = w.pull().unwrap();
+        assert_eq!(names("v2.0.9"), old_stands);
+        assert_eq!(restarts() == before, old_stands, "{said:?}");
+        let of_it = |e: &String| e.contains("stays on the program it runs");
+        assert_eq!(said.iter().any(of_it), old_stands, "{said:?}");
+        stand(&pin);
+        w.pull().unwrap();
+        assert!(names(&pin));
+        assert_eq!(restarts(), before + units.len());
+    }
+}

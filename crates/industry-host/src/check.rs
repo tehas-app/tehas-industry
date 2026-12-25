@@ -186,6 +186,9 @@ fn secrets<R: Runner>(
             ));
         }
     }
+    if let Some(text) = text.as_deref().filter(|_| s.gateway.is_some()) {
+        gateway_keys(s, text, &mut tell);
+    }
     // The other layers: each must read, and a factory's with an App of its
     // own must hold the key.
     for layer in creds::layers(s).into_iter().skip(1) {
@@ -201,6 +204,95 @@ fn secrets<R: Runner>(
         }
     }
     text
+}
+
+/// The callers the gateway takes from the settings (its
+/// `Config::from_settings`), each as a person reads it, with the variable of
+/// its key. A factory with models of its own is none.
+fn callers(s: &Settings) -> Vec<(String, String)> {
+    let factories = s.factories.values().filter(|f| !f.has_own_models());
+    let own = s.millwright.is_some() || s.workshop.is_some();
+    let own = own.then(|| {
+        let key = settings::gateway_key_env(settings::MILLWRIGHT);
+        ("millwright and the workshop".to_owned(), key)
+    });
+    let people = s.developers.keys();
+    factories
+        .map(|f| {
+            (
+                format!("factory {}", f.name),
+                settings::gateway_key_env(&f.name),
+            )
+        })
+        .chain(own)
+        .chain(people.map(|d| (format!("developer {d}"), settings::developer_key_env(d))))
+        .collect()
+}
+
+/// Why the gateway refuses the caller whose key is `var` of the shared layer
+/// `text`, None when it does not: there is no usable key, or another caller
+/// has the same (#3363). It never says the value. With it the keys to unset
+/// before a new one is made: of callers with one key each, and all at once. A
+/// machine holds the old key until its own create, and would be served as the
+/// one that kept it.
+fn no_gateway_key(s: &Settings, text: &str, var: &str) -> Option<(String, Vec<String>)> {
+    let held = settings::envfile::value_of(text, var);
+    let Some(key) = &held else {
+        return Some((format!("{var} is not set"), Vec::new()));
+    };
+    if let Some(why) = settings::gateway_key_fault(key) {
+        return Some((format!("{var} {why}"), vec![var.to_owned()]));
+    }
+    let mut same = callers(s);
+    same.retain(|(_, v)| settings::envfile::value_of(text, v) == held);
+    let twins = same.iter().filter(|(_, v)| v != var);
+    let twins: Vec<String> = twins.map(|(who, _)| format!("of {who}")).collect();
+    (!twins.is_empty()).then(|| {
+        let why = format!("{var} is also the key {}", twins.join(" and "));
+        (why, same.into_iter().map(|(_, v)| v).collect())
+    })
+}
+
+/// Tells each caller of the gateway, a person aside, whose key in the shared
+/// layer `text` is missing, cannot be one or is another caller's too: the
+/// gateway runs and refuses it (#3318). `init` makes a key that is not there
+/// and keeps one that is.
+fn gateway_keys(s: &Settings, text: &str, tell: &mut impl FnMut(String)) {
+    let factories = s.factories.values().filter(|f| !f.has_own_models());
+    let own = s.millwright.is_some() || s.workshop.is_some();
+    let own = own.then_some(settings::MILLWRIGHT);
+    for name in factories.map(|f| f.name.as_str()).chain(own) {
+        let key = &settings::gateway_key_env(name);
+        let Some((why, unset)) = no_gateway_key(s, text, key) else {
+            continue;
+        };
+        let make = match unset.len() {
+            0 => "sudo industry init, which makes one".to_owned(),
+            1 => format!(
+                "sudo industry secrets unset {key} and sudo industry init, which makes a new one"
+            ),
+            _ => format!(
+                "sudo industry secrets unset {} and sudo industry init, once for all of them, which makes new ones",
+                unset.join(" ")
+            ),
+        };
+        // The workshop holds the key too, and so does Obeya.
+        let gives = match (s.workshop.is_some(), s.obeya_on()) {
+            (_, true) => {
+                ", then sudo industry workshop create and sudo industry annex apply obeya, which give it to them"
+            }
+            (true, false) => ", then sudo industry workshop create, which gives it to the workshop",
+            (false, false) => "",
+        };
+        tell(match name == settings::MILLWRIGHT {
+            true => format!(
+                "millwright and the workshop: {why}, so the gateway refuses their model calls: run {make}{gives}"
+            ),
+            false => format!(
+                "factory {name}: {why}, so the gateway refuses its model calls: run {make}, then sudo industry factory create {name}, which gives the factory its key (when it runs, sudo industry factory drain {name} before that create, and sudo industry factory undrain {name} after it)"
+            ),
+        });
+    }
 }
 
 /// Millwright's unit against the settings: the credential lines it has and
@@ -267,8 +359,9 @@ fn millwright<R: Runner>(
 }
 
 /// What a person needs to reach the gateway, said and not failed: the
-/// factories run without it. A person with no key yet, a key no person
-/// names any more, and a host whose gateway has no name on the tailnet.
+/// factories run without it. A person with no key yet, with one that cannot
+/// be a key or with another caller's, a key no person names any more, and a
+/// host whose gateway has no name on the tailnet.
 /// `text` is the shared layer, None when it does not read. A key no person
 /// names is told by its name only where a person may be shown that name: a
 /// line told by its number alone is left out, since what stands before its
@@ -282,12 +375,21 @@ fn developers(s: &Settings, text: Option<String>, named: bool, say: &mut impl Fn
     let Some(text) = text else {
         return;
     };
-    let have = creds::names(&text);
     for d in s.developers.keys() {
         let key = settings::developer_key_env(d);
-        if !have.contains(&key) {
+        if let Some((why, unset)) = no_gateway_key(s, &text, &key) {
+            let (why, first) = match unset.len() {
+                0 => (" has no key yet".to_owned(), String::new()),
+                1 => (format!(": {why}"), String::new()),
+                _ => {
+                    let unset = unset.join(" ");
+                    let first =
+                        format!("sudo industry secrets unset {unset}, once for all of them, then ");
+                    (format!(": {why}"), first)
+                }
+            };
             say(&format!(
-                "developer {d} has no key yet: sudo industry developer key {d}"
+                "developer {d}{why}: {first}sudo industry developer key {d}"
             ));
         }
     }
@@ -461,10 +563,7 @@ fn workshop_pins<R: HostRunner>(
     if let Some(line) = held {
         say(&line);
     }
-    let settings_repo = answers
-        .and_then(|a| super::adapter::settings_repo(&a.settings_url).ok())
-        .unwrap_or_default();
-    let mut unknown = provision::workshop_rows(s, &settings_repo, say).unwrap_or_default();
+    let mut unknown = provision::workshop_rows(s, &settings_repo(l), say).unwrap_or_default();
     unknown.retain(|want| {
         !rows
             .rows
@@ -480,6 +579,37 @@ fn workshop_pins<R: HostRunner>(
             row.repository
         ));
     }
+}
+
+/// What is wrong with the network fence of the workshop's container, asked as
+/// each user behind it: the chat's agent, and the adapter host of each row.
+/// Then each factory whose records its session does not reach through it. A
+/// container that is stopped, or whose `[workshop]` is taken out of the
+/// settings, is not asked.
+fn workshop_fence<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String> {
+    let bridge = settings::bridge::bridge(s).map(|(ip, _)| ip.into());
+    let (Some(_), Ok(bridge)) = (&s.workshop, bridge) else {
+        return Vec::new();
+    };
+    if !service_containers::workshop_runs(r) {
+        return Vec::new();
+    }
+    // What of the rows does not read is said with the adapter hosts' pins.
+    let rows = provision::workshop_rows(s, &settings_repo(l), &mut |_| {}).unwrap_or_default();
+    let hosts = rows.iter().map(|row| row.id.as_str());
+    let mut users = vec![service_containers::workshop::AGENT_USER.to_owned()];
+    users.extend(hosts.map(service_containers::workshop::adapter_user));
+    let mut out = service_containers::fence_problem(r, &users, bridge);
+    out.extend(service_containers::records_shut(r, s, bridge));
+    out
+}
+
+/// The settings' own repository, or no name on a host with no answers.
+fn settings_repo(l: &Layout) -> String {
+    let answers = provision::layout::load(l).ok().flatten();
+    answers
+        .and_then(|a| super::adapter::settings_repo(&a.settings_url).ok())
+        .unwrap_or_default()
 }
 
 /// Whether factory `name`'s machine runs on the gateway and holds the App's
@@ -598,7 +728,8 @@ pub fn run<R: HostRunner>(
 /// The check `doctor` runs: as `run`, and millwright's last run and a secret
 /// not set fail it.
 /// It also names each extra milestone ([`extra_milestones`]) and each line
-/// of the secrets that may be a value with no name ([`creds::doubts`]).
+/// of the secrets that may be a value with no name ([`creds::doubts`]), and
+/// what the chat does not do where public and private share the workshop.
 pub fn doctor<R: HostRunner>(
     r: &R,
     l: &Layout,
@@ -608,6 +739,8 @@ pub fn doctor<R: HostRunner>(
     extra_milestones(r, s, say);
     doubts(r, l, s, say);
     unnamed_pairs(l, s, say);
+    let shared = service_containers::public_text_notes(r, s);
+    shared.iter().for_each(|n| say(n));
     check(r, l, s, LastRun::Fails, say)
 }
 
@@ -705,6 +838,11 @@ fn check<R: HostRunner>(
         Err(e) => say(&e),
     }
     developers(s, shared, names.is_some(), say);
+    // Not in the check an upgrade ends with: the workshop is brought up to
+    // date, its fence with it, only after that.
+    if matches!(last, LastRun::Fails) {
+        failed.extend(workshop_fence(r, l, s));
+    }
     adapter_hosts(r, l, s, &mut failed, say);
     if failed.is_empty() {
         say("the check passed");

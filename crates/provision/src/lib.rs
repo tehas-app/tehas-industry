@@ -76,6 +76,8 @@ pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, FIRST_CURSOR, HISTORY_DIR_MODE, Job, LOCK, Unready,
     archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
 };
+/// What a terminal may show of a text a machine gave, and how it is told.
+pub use bounded::{entry, plain, tell};
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
 /// The vendored kit's feature words, which `cargo xtask config-check`'s
 /// push is held to as the install's is ([`create::plugin_push`],

@@ -32,9 +32,9 @@
 //! code by `postMessage` to Obeya's origin alone. Obeya trades the code and
 //! the verifier, with its key, for a frame session, which the frame sends
 //! as a header, never as a cookie. A frame session lives in memory beside
-//! the others and ends when its person signs out. Each code and frame
-//! session belongs to the program it was made for, its [`Seat`], and only
-//! that program's routes take it.
+//! the others and ends when its person signs out or its token's time is
+//! over. Each code and frame session belongs to the program it was made
+//! for, its [`Seat`], and only that program's routes take it.
 //!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser. GitHub's side of
@@ -44,15 +44,19 @@
 //! (the workshop does both through tehas's identity port, I4 slice 20a), so
 //! this crate holds no GitHub client and no forge settings.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use redact::Secret;
 use settings::secrets::{random_id, same};
 use sha2::{Digest, Sha256};
+
+use crate::Caller;
+use crate::ends::Ends;
 pub use site::callback;
 
 /// The cookie that holds a session id.
@@ -60,11 +64,11 @@ pub const COOKIE: &str = "industry_session";
 /// The cookie that ties a sign-in to the browser that started it, so no one
 /// can hand a person a callback that signs them in as someone else.
 pub const NONCE: &str = "industry_signin";
-/// [`COOKIE`] on an https host site. A browser takes a `__Host-` cookie only
-/// from that origin itself, over https, at `Path=/` and with no `Domain`, so
-/// no other name under the suffix can set one the host site reads.
+/// [`COOKIE`] on https. A browser takes a `__Host-` cookie only from that
+/// origin itself, over https, at `Path=/` and with no `Domain`, so no other
+/// name under the suffix can set one the site reads.
 pub const HOST_COOKIE: &str = "__Host-industry_session";
-/// [`NONCE`] on an https host site, for the same reason.
+/// [`NONCE`] on https, for the same reason.
 pub const HOST_NONCE: &str = "__Host-industry_signin";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
@@ -72,13 +76,27 @@ pub const STATE_TTL: i64 = 600;
 pub const HANDOFF_TTL: i64 = 60;
 /// How long a session lives without a request, in seconds.
 pub const IDLE: i64 = 12 * 3600;
-/// The most sign-ins kept under way at once. A full table drops its oldest,
-/// so a flood of starts delays no one but the oldest of them.
+/// The most sign-ins kept under way at once. A full table drops the oldest
+/// of the address that holds the most of them, so no one address takes the
+/// room of the others; where no address holds more than [`STATES_FEW`], or
+/// more than the starts without one, it drops the oldest of all.
 pub const STATES_MAX: usize = 1024;
+/// As many as people at one address begin in the ordinary way: each site
+/// asks for one of its own, and each open page may.
+const STATES_FEW: usize = 16;
 /// The most sign-ins whose codes are traded at once. Each is a connection to
 /// the adapter host of the home row, which takes 16 callers at once: this is
 /// half of them, so the other half is left to the rest of the workshop.
 pub const TRADES_MAX: usize = 8;
+/// The most of them for one address.
+pub const TRADES_EACH: usize = 3;
+/// The most frame sessions of one account: past it the one used longest ago
+/// goes.
+const FRAMES_EACH: usize = 32;
+/// A refusal this many seconds before a token's known end is that end. It is
+/// known from the seconds the code host gave the token, by this host's clock,
+/// so the two differ by the answer's way and by what a clock drifts.
+const OWN_END: i64 = 5 * 60;
 /// A signed-in person: their GitHub login and account id, the kept end of
 /// their user token, and the Secret of it, which the pages write to GitHub
 /// with. The token lives in this process's memory alone: nothing of it goes
@@ -102,16 +120,16 @@ pub struct Person {
     /// Whether the Interface's program holds the sign-in, by a handle.
     by_handle: bool,
     /// Which sign-in of this run it is, counted from the first; 0 before it is
-    /// opened.
+    /// opened. Its sessions on each site and its frames have the same.
     nth: u64,
     /// The last sign-in there was when this was looked up; every one there is,
     /// where it was not.
     seen: u64,
 }
 
-/// How many sign-ins were opened in this run. Sessions are in memory only, so
-/// both begin anew with the process.
-static SIGN_INS: AtomicU64 = AtomicU64::new(0);
+/// How many sign-ins were opened in this run, with each time that some were
+/// ended. Sessions are in memory only, so both begin anew with the process.
+pub(crate) static SIGN_INS: AtomicU64 = AtomicU64::new(0);
 
 impl Person {
     /// A person with a token, for a test and for the hand-offs of one
@@ -147,7 +165,7 @@ impl Person {
     }
 
     /// The same person, looked up now: who asks the code host with their token
-    /// does this right before, so that [`Auth::end_refused`] knows when the
+    /// does this right before, so that [`Auth::end_sign_in`] knows when the
     /// question began. The order is a count, never the clock.
     #[must_use]
     pub fn looked_up(&self) -> Person {
@@ -169,6 +187,11 @@ impl Person {
             by_handle: true,
             ..self
         }
+    }
+
+    /// How many sign-ins there were when this was looked up.
+    pub(crate) fn seen(&self) -> u64 {
+        self.seen
     }
 
     /// Whether a handle names the sign-in.
@@ -194,6 +217,21 @@ impl Person {
     /// The session's key: what the lender knows this person by.
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// Whether this is a sign-in of `who`: of their account, by its number.
+    /// Where the number of `who` is not known, their login says it.
+    pub fn is(&self, who: &Person) -> bool {
+        match who.account() {
+            "" => self.login.eq_ignore_ascii_case(&who.login),
+            number => self.account == number,
+        }
+    }
+
+    /// Whether a refusal of the token now is its end, which says nothing of the
+    /// person's other sign-ins: it has come, or does within [`OWN_END`].
+    pub fn runs_out(&self, now: i64) -> bool {
+        self.ends.saturating_sub(now) <= OWN_END
     }
 
     /// True when the token's kept end has come: nothing is lent after it,
@@ -225,6 +263,7 @@ impl Sites {
 
 struct Pending {
     at: i64,
+    from: Option<Caller>,
     nonce: String,
     /// The site it started on, which GitHub sends the person back to.
     site: String,
@@ -237,6 +276,8 @@ struct Kept {
     /// The session this one was handed from, or its own id: sign-out ends
     /// every session of a family, so signing out on one site signs out on both.
     family: String,
+    /// The site a hand-off opened it for; None is a sign-in's own.
+    site: Option<String>,
 }
 
 /// A landing session handed to an asking site, until that site takes it.
@@ -296,8 +337,11 @@ pub struct Auth {
     handoffs: Mutex<HashMap<String, Handoff>>,
     frame_codes: Mutex<HashMap<String, FrameCode>>,
     frames: Mutex<HashMap<String, Frame>>,
-    /// How many codes are being traded now.
-    trades: Arc<AtomicUsize>,
+    /// The sign-ins that ended lately, by their key. It is locked before the
+    /// sessions and the frames, never after them.
+    ended: Mutex<Ends>,
+    /// The codes being traded now, each by whom it is traded for.
+    trades: Arc<Mutex<Vec<Option<Caller>>>>,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
     /// Whether each factory's ticket pages are on its host site, and its
@@ -369,22 +413,35 @@ impl IdSource for SystemIds {
 /// One of the [`TRADES_MAX`] places, given back when it is dropped, however
 /// the trade ends.
 #[derive(Debug)]
-pub struct Trade(Arc<AtomicUsize>);
+pub struct Trade {
+    trades: Arc<Mutex<Vec<Option<Caller>>>>,
+    from: Option<Caller>,
+}
 
 impl Drop for Trade {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut trades = lock(&self.trades);
+        if let Some(i) = trades.iter().position(|t| *t == self.from) {
+            trades.swap_remove(i);
+        }
     }
 }
 
 impl Auth {
-    /// A place to trade a code in, or None when each is taken.
-    pub fn trade(&self) -> Option<Trade> {
-        let one_more = |n| (n < TRADES_MAX).then_some(n + 1);
-        self.trades
-            .try_update(Ordering::AcqRel, Ordering::Acquire, one_more)
-            .ok()
-            .map(|_| Trade(Arc::clone(&self.trades)))
+    /// A place to trade a code in for `from`, or None when each is taken or
+    /// `from` has its [`TRADES_EACH`]. A caller without an address has no
+    /// share to keep to.
+    pub fn trade(&self, from: Option<Caller>) -> Option<Trade> {
+        let mut trades = lock(&self.trades);
+        let its = trades.iter().filter(|t| **t == from).count();
+        if trades.len() >= TRADES_MAX || (from.is_some() && its >= TRADES_EACH) {
+            return None;
+        }
+        trades.push(from);
+        Some(Trade {
+            trades: Arc::clone(&self.trades),
+            from,
+        })
     }
 
     pub fn new(sites: Sites) -> Auth {
@@ -395,6 +452,7 @@ impl Auth {
             handoffs: Mutex::new(HashMap::new()),
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
+            ended: Mutex::default(),
             trades: Arc::default(),
             factories: BTreeSet::new(),
             host_sites: false,
@@ -443,15 +501,6 @@ impl Auth {
             .is_some_and(|h| h == site)
     }
 
-    /// The names of the session's and the nonce's cookies on `site`.
-    pub fn names(&self, site: &str) -> (&'static str, &'static str) {
-        if self.is_host_site(site) {
-            host_names(site)
-        } else {
-            (COOKIE, NONCE)
-        }
-    }
-
     /// The same sign-in, with a site of its own for each of `factories`,
     /// the factories of `[workshop]`. None given, no factory site signs in.
     pub fn with_factories(mut self, factories: impl IntoIterator<Item = String>) -> Auth {
@@ -476,16 +525,17 @@ impl Auth {
         (site == self.sites.site(true) || self.is_host_site(site)).then_some("/auth/take")
     }
 
-    /// The person a request's `Cookie` header names, if their session is
-    /// live; a live session's clock starts again.
+    /// The person a request's `Cookie` header names on the landing site or
+    /// the chat's, if their session is live; a live session's clock starts
+    /// again.
     pub fn person(&self, cookie_header: Option<&str>, now: i64) -> Option<Person> {
-        self.person_named(COOKIE, cookie_header, now)
+        self.person_at(&self.sites.site(false), cookie_header, now)
     }
 
     /// [`Auth::person`] on `site`, by the cookie of its session's name: on
-    /// an https host site the `__Host-` one alone.
+    /// https the `__Host-` one alone.
     pub fn person_at(&self, site: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
-        self.person_named(self.names(site).0, cookie_header, now)
+        self.person_named(cookie_names(site).0, cookie_header, now)
     }
 
     fn person_named(&self, name: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
@@ -497,39 +547,62 @@ impl Auth {
             return None;
         }
         if kept.person.ended(now) {
-            // The kept end is end_login's second reason, beside the
-            // refusal it answers today: the token died in the middle of
-            // the person's day, so every session of the login goes and
-            // the person sees the sign-in page again.
-            let login = kept.person.login.clone();
+            // The token ran out in the middle of the person's day, and none
+            // is renewed: this sign-in goes, on each site, and they see the
+            // sign-in page again. Another browser's has its own token.
+            let person = kept.person.clone();
             drop(sessions);
-            self.end_login(&login);
+            self.end_sign_in(&person, now);
             return None;
         }
         kept.last = now;
         Some(kept.person.looked_up())
     }
 
+    /// Whether the session a `Cookie` header names on `site` is live. Only a
+    /// look: the session's clock goes on as it was.
+    pub fn alive(&self, site: &str, cookie_header: &str, now: i64) -> bool {
+        session_named(cookie_header, cookie_names(site).0).is_some_and(|id| {
+            lock(&self.sessions)
+                .get(id)
+                .is_some_and(|k| now - k.last <= IDLE && !k.person.ended(now))
+        })
+    }
+
     /// The person of the session or frame made with `key`, the session's
     /// own random word: the door the workshop's lender lends through. A
-    /// token that reached its kept end lends nothing and ends its login
+    /// token that reached its kept end lends nothing and ends its sign-in
     /// on the way out, so a press after the end answers the one sentence.
     pub fn person_by_key(&self, key: &str, now: i64) -> Option<Person> {
-        let found = lock(&self.sessions)
-            .values()
-            .find(|k| k.person.key() == key)
-            .map(|k| k.person.looked_up())
-            .or_else(|| {
-                lock(&self.frames)
-                    .values()
-                    .find(|f| f.person.key() == key)
-                    .map(|f| f.person.looked_up())
-            })?;
+        let Some(found) = self.holder(key) else {
+            lock(&self.ended).lent_nothing(key);
+            return None;
+        };
         if found.ended(now) {
-            self.end_login(&found.login);
+            self.end_sign_in(&found, now);
             return None;
         }
         Some(found)
+    }
+
+    /// Whether the sign-in with `key` has not ended. It lends nothing, so unlike
+    /// [`Auth::person_by_key`] it counts as no question of the code host.
+    pub fn is_there(&self, key: &str, now: i64) -> bool {
+        self.holder(key).is_some_and(|p| !p.ended(now))
+    }
+
+    /// The person of the live session or frame made with `key`.
+    fn holder(&self, key: &str) -> Option<Person> {
+        let session = lock(&self.sessions)
+            .values()
+            .find(|k| k.person.key() == key)
+            .map(|k| k.person.looked_up());
+        session.or_else(|| {
+            lock(&self.frames)
+                .values()
+                .find(|f| f.person.key() == key)
+                .map(|f| f.person.looked_up())
+        })
     }
 
     /// GitHub's sign-in for someone on `site` who will come back to `path`
@@ -542,27 +615,31 @@ impl Auth {
         site: &str,
         path: &str,
         now: i64,
+        from: Option<Caller>,
         link: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<Started, String> {
-        let (state, nonce) = self.pend(site, path, now)?;
+        let (state, nonce) = self.pend(site, path, now, from)?;
         let url = link(&state).inspect_err(|_| {
             lock(&self.states).remove(&state);
         })?;
         Ok(Started { url, nonce })
     }
 
-    /// A sign-in under way on `site`, back to `path`: its state and nonce.
-    fn pend(&self, site: &str, path: &str, now: i64) -> Result<(String, String), String> {
+    /// A sign-in of `from` under way on `site`, back to `path`: its state
+    /// and nonce.
+    fn pend(
+        &self,
+        site: &str,
+        path: &str,
+        now: i64,
+        from: Option<Caller>,
+    ) -> Result<(String, String), String> {
         let state = self.ids.next_id()?;
         let nonce = self.ids.next_id()?;
         let mut states = lock(&self.states);
         states.retain(|_, p| now - p.at <= STATE_TTL);
         while states.len() >= STATES_MAX {
-            let Some(oldest) = states
-                .iter()
-                .min_by_key(|(_, p)| p.at)
-                .map(|(k, _)| k.clone())
-            else {
+            let Some(oldest) = one_to_drop(&states) else {
                 break;
             };
             states.remove(&oldest);
@@ -571,6 +648,7 @@ impl Auth {
             state.clone(),
             Pending {
                 at: now,
+                from,
                 nonce: nonce.clone(),
                 site: site.to_owned(),
                 path: path.to_owned(),
@@ -584,11 +662,17 @@ impl Auth {
     /// `/auth/pass` for a new state, and the nonce cookie to set on `site`.
     /// `site` is the chat site's origin or a host site's; any other is
     /// refused.
-    pub fn ask(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
+    pub fn ask(
+        &self,
+        site: &str,
+        path: &str,
+        now: i64,
+        from: Option<Caller>,
+    ) -> Result<Started, String> {
         if self.take_path(site).is_none() {
             return Err(format!("{site} may not ask for a hand-off"));
         }
-        let (state, nonce) = self.pend(site, path, now)?;
+        let (state, nonce) = self.pend(site, path, now, from)?;
         Ok(Started {
             url: format!("{}/auth/pass?state={state}", self.sites.site(false)),
             nonce,
@@ -620,7 +704,8 @@ impl Auth {
             }
             (pending.site.clone(), take)
         };
-        let Some(id) = cookie_header.and_then(session_of) else {
+        let name = cookie_names(&self.sites.site(false)).0;
+        let Some(id) = cookie_header.and_then(|h| session_named(h, name)) else {
             return Ok(None);
         };
         let Some(person) = self.person(cookie_header, now) else {
@@ -662,9 +747,11 @@ impl Auth {
     /// `site`, the chat site or a host site, takes a code the landing
     /// site handed it: once, within [`HANDOFF_TTL`] seconds, only on the
     /// site that asked, and only in the browser holding the nonce of the
-    /// hand-off it asked for. Opens that site's session, of the same family
-    /// as the landing one. Returns the session id and the path to go back
-    /// to.
+    /// hand-off it asked for, while the sign-in it was handed from lives.
+    /// Opens that site's session, of the same family as the landing one and
+    /// in place of the one the site had of it. A session of another sign-in
+    /// that the browser held on `site` ends with its family. Returns the
+    /// session id and the path to go back to.
     pub fn take(
         &self,
         site: &str,
@@ -675,40 +762,104 @@ impl Auth {
         let refused =
             || "the hand-off is not one this browser asked for, or it took too long".to_owned();
         let handoff = lock(&self.handoffs).remove(code).ok_or_else(refused)?;
-        let nonce = cookie_header.and_then(|h| cookie_of(h, self.names(site).1));
+        let nonce = cookie_header.and_then(|h| cookie_of(h, cookie_names(site).1));
         if now - handoff.at > HANDOFF_TTL
             || handoff.site != site
             || nonce != Some(handoff.nonce.as_str())
         {
             return Err(refused());
         }
-        let id = self.open(handoff.person, Some(handoff.family), now)?;
+        let id = self.ids.next_id()?;
+        let (family, person) = (handoff.family, handoff.person.clone());
+        let kept = Kept {
+            person: handoff.person,
+            last: now,
+            family: family.clone(),
+            site: Some(handoff.site),
+        };
+        // The look at the family and the insert are under one lock, so a
+        // sign-out beside this take leaves no session of it.
+        let mut sessions = lock(&self.sessions);
+        if !sessions.values().any(|k| k.family == family) {
+            return Err(refused());
+        }
+        sessions.retain(|_, k| now - k.last <= IDLE && (k.family != family || k.site != kept.site));
+        sessions.insert(id.clone(), kept);
+        drop(sessions);
+        let name = cookie_names(site).0;
+        self.end_older(name, cookie_header, &family, &person, now);
         Ok((id, handoff.path))
+    }
+
+    /// [`Auth::open_session`] on `site` for a browser that signed in there:
+    /// the sign-in it held before ends, on each site.
+    pub fn sign_in(
+        &self,
+        site: &str,
+        person: Person,
+        cookie_header: Option<&str>,
+        now: i64,
+    ) -> Result<String, String> {
+        let id = self.open_session(person.clone(), now)?;
+        self.end_older(cookie_names(site).0, cookie_header, &id, &person, now);
+        Ok(id)
+    }
+
+    /// Ends the sign-in of the session the cookie names, unless it is
+    /// `family` itself. Its person's frames end where `new` is another: the
+    /// same person's open pages go on.
+    fn end_older(
+        &self,
+        name: &str,
+        cookie_header: Option<&str>,
+        family: &str,
+        new: &Person,
+        now: i64,
+    ) {
+        self.ending(now, || {
+            let was = self.end_family(name, cookie_header, Some(family));
+            if let Some(was) = was.filter(|was| !was.is(new)) {
+                self.end_frames(|p| p.is(&was));
+            }
+        });
+    }
+
+    /// Runs `end`, and keeps which sign-ins are over by it, on every site and
+    /// in every frame: [`Auth::end_sign_in`] reads it.
+    fn ending<T>(&self, now: i64, end: impl FnOnce() -> T) -> T {
+        let mut ended = lock(&self.ended);
+        let before = self.keys();
+        let done = end();
+        let left = self.keys();
+        ended.note(before.difference(&left).cloned(), now);
+        done
+    }
+
+    /// The key of each sign-in that has a session or a frame.
+    fn keys(&self) -> BTreeSet<String> {
+        let of = |p: &Person| p.key().to_owned();
+        let mut keys: BTreeSet<_> = lock(&self.sessions)
+            .values()
+            .map(|k| of(&k.person))
+            .collect();
+        keys.extend(lock(&self.frames).values().map(|f| of(&f.person)));
+        keys
     }
 
     /// A session for `person`: what the caller opens once the code
     /// [`Auth::finish`] gave was traded for them, or a test with a token
     /// had some other way. Returns the session id the cookie carries.
     pub fn open_session(&self, person: Person, now: i64) -> Result<String, String> {
-        self.open(person, None, now)
-    }
-
-    /// A new session for `person`, of `family` or a family of its own.
-    fn open(&self, person: Person, family: Option<String>, now: i64) -> Result<String, String> {
         let id = self.ids.next_id()?;
-        // A session of a family is of the sign-in it was handed from.
-        let person = match family {
-            Some(_) => person,
-            None => person.opened(),
-        };
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, k| now - k.last <= IDLE);
         sessions.insert(
             id.clone(),
             Kept {
-                person,
+                person: person.opened(),
                 last: now,
-                family: family.unwrap_or_else(|| id.clone()),
+                family: id.clone(),
+                site: None,
             },
         );
         Ok(id)
@@ -731,7 +882,7 @@ impl Auth {
         let refused =
             || "the sign-in is not one this browser started, or it took too long".to_owned();
         let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
-        let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
+        let nonce = cookie_header.and_then(|h| cookie_of(h, cookie_names(site).1));
         if now - pending.at > STATE_TTL
             || pending.site != site
             || nonce != Some(pending.nonce.as_str())
@@ -752,59 +903,80 @@ impl Auth {
     }
 
     /// Forgets the session the cookie names, and every session of its
-    /// family: the landing one and those handed from it to the chat. Every
-    /// frame session of its person ends too: a frame's session is not tied
+    /// family: the landing one and those handed from it to the chat, with
+    /// the hand-offs under way. Every frame session of its person ends too: a frame's session is not tied
     /// to one browser's cookie, so it goes with the person.
-    pub fn sign_out(&self, cookie_header: Option<&str>) {
-        self.sign_out_named(COOKIE, cookie_header);
+    pub fn sign_out(&self, cookie_header: Option<&str>, now: i64) {
+        self.sign_out_at(&self.sites.site(false), cookie_header, now);
     }
 
     /// [`Auth::sign_out`] on `site`, by its session cookie's name.
-    pub fn sign_out_at(&self, site: &str, cookie_header: Option<&str>) {
-        self.sign_out_named(self.names(site).0, cookie_header);
+    pub fn sign_out_at(&self, site: &str, cookie_header: Option<&str>, now: i64) {
+        self.sign_out_named(cookie_names(site).0, cookie_header, now);
     }
 
-    fn sign_out_named(&self, name: &str, cookie_header: Option<&str>) {
-        let Some(id) = cookie_header.and_then(|h| session_named(h, name)) else {
-            return;
-        };
+    fn sign_out_named(&self, name: &str, cookie_header: Option<&str>, now: i64) {
+        self.ending(now, || {
+            if let Some(was) = self.end_family(name, cookie_header, None) {
+                self.end_frames(|p| p.is(&was));
+            }
+        });
+    }
+
+    /// Ends the family of the session the cookie `name` holds, its sessions
+    /// and its hand-offs under way, unless it is `but`. Returns its person.
+    fn end_family(
+        &self,
+        name: &str,
+        cookie_header: Option<&str>,
+        but: Option<&str>,
+    ) -> Option<Person> {
+        let id = session_named(cookie_header?, name)?;
         let mut sessions = lock(&self.sessions);
-        let Some((family, login)) = sessions
+        let (family, person) = sessions
             .get(id)
-            .map(|k| (k.family.clone(), k.person.login.clone()))
-        else {
-            return;
-        };
+            .filter(|k| Some(k.family.as_str()) != but)
+            .map(|k| (k.family.clone(), k.person.clone()))?;
         sessions.retain(|_, k| k.family != family);
         drop(sessions);
-        let its = |p: &Person| p.login.eq_ignore_ascii_case(&login);
-        lock(&self.frame_codes).retain(|_, c| !its(&c.person));
-        lock(&self.frames).retain(|_, f| !its(&f.person));
+        // Memory only: `take` opens no session for a family that has none
+        // left, whether its hand-offs went here or not.
+        lock(&self.handoffs).retain(|_, h| h.family != family);
+        Some(person)
     }
 
-    /// Ends every session of `login`, and its frames: the kept end of the
-    /// token has come, so the next press has to go through the sign-in again.
-    pub fn end_login(&self, login: &str) {
-        self.end_where(|p| p.login.eq_ignore_ascii_case(login));
-    }
-
-    /// GitHub no longer takes the token of `asked`, as a call looked them up
-    /// before it asked: ends the sessions of that login up to the question,
-    /// with their frames. One made since has a newer token and stays.
-    pub fn end_refused(&self, asked: &Person) {
-        let its = |p: &Person| p.key() == asked.key();
-        let lasts = lock(&self.sessions).values().any(|k| its(&k.person))
-            || lock(&self.frames).values().any(|f| its(&f.person));
-        if lasts {
-            self.end_where(|p| {
-                p.login.eq_ignore_ascii_case(&asked.login) && p.was_there_for(asked)
-            });
+    /// Ends the sign-in of `person`, whose token was not taken, on each site
+    /// with its hand-offs under way and its frames. A token that has run out,
+    /// or does within [`OWN_END`], ends its own sign-in alone: the others end
+    /// by what the code host says of their own tokens. One that the code host
+    /// refuses before that ends each sign-in of the account, by its number; by
+    /// the login where the number is not known. One that opened after the
+    /// question began, when `person` was [`Person::looked_up`], has a newer
+    /// token and stays, with all that is its own. It is the same where the
+    /// sign-in ended since the question began. Where it was over before, or was
+    /// lent no token for the question, nothing was refused, and no other ends
+    /// for it. Each answer is told here once: a second time would count as
+    /// another question's.
+    pub fn end_sign_in(&self, person: &Person, now: i64) {
+        let ran_out = person.runs_out(now);
+        let over = self.holder(person.key()).is_none();
+        if !ran_out && over && !lock(&self.ended).refused_since(person, now) {
+            return;
         }
+        let its = |p: &Person| match ran_out {
+            true => p.key() == person.key(),
+            false => p.is(person) && p.was_there_for(person),
+        };
+        self.ending(now, || {
+            lock(&self.sessions).retain(|_, k| !its(&k.person));
+            lock(&self.handoffs).retain(|_, h| !its(&h.person));
+            self.end_frames(its);
+        });
     }
 
-    /// Ends the sessions of whom `its` names, and their frames.
-    fn end_where(&self, its: impl Fn(&Person) -> bool) {
-        lock(&self.sessions).retain(|_, k| !its(&k.person));
+    /// Ends the frame sessions of whom `its` names, and the frame codes made
+    /// for them.
+    fn end_frames(&self, its: impl Fn(&Person) -> bool) {
         lock(&self.frame_codes).retain(|_, c| !its(&c.person));
         lock(&self.frames).retain(|_, f| !its(&f.person));
     }
@@ -850,8 +1022,9 @@ impl Auth {
     /// `seat` takes a frame's code with the verifier the frame kept: once,
     /// right or wrong, within [`HANDOFF_TTL`] seconds, and only when the code
     /// was made for `seat` and the verifier's [`challenge`] is the one it was
-    /// made for. Another seat's try leaves the code as it is. The answer is a
-    /// new frame session of the same person.
+    /// made for, while the person's sign-in lives. Another seat's try leaves
+    /// the code as it is. The answer is a new frame session of the same
+    /// person.
     pub fn frame_take(
         &self,
         seat: Seat<'_>,
@@ -859,17 +1032,31 @@ impl Auth {
         verifier: &str,
         now: i64,
     ) -> Option<String> {
-        let c = {
-            let mut codes = lock(&self.frame_codes);
-            codes.get(code).filter(|c| c.seat == seat.name())?;
-            codes.remove(code)?
-        };
-        if now - c.at > HANDOFF_TTL || !answers(verifier, &c.challenge) {
+        let id = self.ids.next_id().ok()?;
+        // Held to the end: `end_frames` takes the codes before the frames,
+        // so it finds the code or the session made of it.
+        let mut codes = lock(&self.frame_codes);
+        codes.get(code).filter(|c| c.seat == seat.name())?;
+        let c = codes.remove(code)?;
+        if now - c.at > HANDOFF_TTL
+            || !answers(verifier, &c.challenge)
+            || !lock(&self.sessions)
+                .values()
+                .any(|k| k.person.key() == c.person.key())
+        {
             return None;
         }
-        let id = self.ids.next_id().ok()?;
         let mut frames = lock(&self.frames);
         frames.retain(|_, f| now - f.last <= IDLE);
+        let its = |f: &Frame| f.person.is(&c.person);
+        if frames.values().filter(|f| its(f)).count() >= FRAMES_EACH {
+            let oldest = frames
+                .iter()
+                .filter(|(_, f)| its(f))
+                .min_by_key(|(_, f)| f.last)
+                .map(|(k, _)| k.clone());
+            oldest.and_then(|k| frames.remove(&k));
+        }
         frames.insert(
             id.clone(),
             Frame {
@@ -882,12 +1069,19 @@ impl Auth {
     }
 
     /// The person a frame session of `seat` belongs to, if it is live; a
-    /// live session's clock starts again.
+    /// live session's clock starts again. The kept end of its token ends the
+    /// sign-in it came from, and no other.
     pub fn frame_person(&self, seat: Seat<'_>, id: &str, now: i64) -> Option<Person> {
         let mut frames = lock(&self.frames);
         let f = frames.get_mut(id).filter(|f| f.seat == seat.name())?;
         if now - f.last > IDLE {
             frames.remove(id);
+            return None;
+        }
+        if f.person.ended(now) {
+            let person = f.person.clone();
+            drop(frames);
+            self.end_sign_in(&person, now);
             return None;
         }
         f.last = now;
@@ -899,23 +1093,22 @@ impl Auth {
     pub fn frame_alive(&self, seat: Seat<'_>, id: &str, now: i64) -> bool {
         lock(&self.frames)
             .get(id)
-            .is_some_and(|f| f.seat == seat.name() && now - f.last <= IDLE)
+            .is_some_and(|f| f.seat == seat.name() && now - f.last <= IDLE && !f.person.ended(now))
     }
 
     /// Ends one frame session of `seat`, as its program signs the person
     /// out. Whether it was there.
-    pub fn frame_end(&self, seat: Seat<'_>, id: &str) -> bool {
-        let mut frames = lock(&self.frames);
-        if frames.get(id).is_some_and(|f| f.seat == seat.name()) {
-            frames.remove(id);
-            return true;
-        }
-        false
+    pub fn frame_end(&self, seat: Seat<'_>, id: &str, now: i64) -> bool {
+        self.ending(now, || {
+            let mut frames = lock(&self.frames);
+            let its = frames.get(id).is_some_and(|f| f.seat == seat.name());
+            its && frames.remove(id).is_some()
+        })
     }
 
     /// A landing session for `person` without GitHub's web flow: for a test.
     pub fn session_for(&self, person: Person, now: i64) -> Result<String, String> {
-        self.open(person, None, now)
+        self.open_session(person, now)
     }
 
     /// How many sign-ins are kept under way: for a test.
@@ -924,11 +1117,36 @@ impl Auth {
     }
 }
 
-/// A cookie's value in a `Cookie` header.
+/// The sign-in a full table drops: the oldest of the address that holds the
+/// most, or the oldest of all where that is few or those without an address
+/// are as many.
+/// Between two addresses that hold as many it is the older sign-in.
+fn one_to_drop(states: &HashMap<String, Pending>) -> Option<String> {
+    let mut held: HashMap<Option<Caller>, (usize, Reverse<i64>)> = HashMap::new();
+    for p in states.values() {
+        let (many, oldest) = held.entry(p.from).or_insert((0, Reverse(p.at)));
+        *many += 1;
+        *oldest = Reverse(oldest.0.min(p.at));
+    }
+    let unnamed = held.remove(&None).map_or(0, |(many, _)| many);
+    let most = held
+        .into_iter()
+        .max_by_key(|(_, held)| *held)
+        .filter(|(_, (many, _))| *many > unnamed.max(STATES_FEW))
+        .map(|(from, _)| from);
+    states
+        .iter()
+        .filter(|(_, p)| most.is_none_or(|from| p.from == from))
+        .min_by_key(|(_, p)| p.at)
+        .map(|(state, _)| state.clone())
+}
+
+/// A cookie's value in a `Cookie` header. Only a space or a tab may stand
+/// before its name: another blank is part of the name.
 fn cookie_of<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     header
         .split(';')
-        .filter_map(|p| p.trim().split_once('='))
+        .filter_map(|p| p.trim_matches([' ', '\t']).split_once('='))
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v)
 }
@@ -937,22 +1155,18 @@ fn is_id(v: &str) -> bool {
     v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The session id in a `Cookie` header, if it holds one that could be ours.
-pub fn session_of(header: &str) -> Option<&str> {
-    session_named(header, COOKIE)
-}
-
-/// The session id in the cookie `name` of a `Cookie` header.
+/// The session id in the cookie `name` of a `Cookie` header, if it holds one
+/// that could be ours.
 fn session_named<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     cookie_of(header, name).filter(|v| is_id(v))
 }
 
-/// The names of the session's and the nonce's cookies on the host site
-/// `site`: with the `__Host-` prefix on https, where a browser keeps it to
-/// that origin. Over http a browser refuses the prefix, and the settings
-/// allow http only under a suffix of one label, where no other name can set
-/// a cookie this one is sent (`settings::host_sites_apart`).
-pub fn host_names(site: &str) -> (&'static str, &'static str) {
+/// The names of the session's and the nonce's cookies on `site`: with the
+/// `__Host-` prefix on https, where a browser keeps it to that origin. Over
+/// http a browser refuses the prefix, and the settings allow a host site on
+/// http only under a suffix of one label, where no other name can set a cookie
+/// this one is sent (`settings::host_sites_apart`).
+pub fn cookie_names(site: &str) -> (&'static str, &'static str) {
     if site.starts_with("https://") {
         (HOST_COOKIE, HOST_NONCE)
     } else {
@@ -960,52 +1174,39 @@ pub fn host_names(site: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// [`set_cookie`] on a host site: at `Path=/`, host-only and `Secure` on
-/// https, as the `__Host-` prefix asks.
-pub fn host_site_cookie(site: &str, id: &str) -> String {
-    cookie(site, &format!("{}={id}", host_names(site).0), "/", IDLE)
-}
-
-/// [`clear_cookie`] on a host site.
-pub fn clear_host_site_cookie(site: &str) -> String {
-    cookie(site, &format!("{}=", host_names(site).0), "/", 0)
-}
-
-/// [`nonce_cookie`] on a host site. At `Path=/`, as the prefix asks.
-pub fn host_site_nonce_cookie(site: &str, nonce: &str) -> String {
-    cookie(
-        site,
-        &format!("{}={nonce}", host_names(site).1),
-        "/",
-        STATE_TTL,
-    )
-}
-
-/// [`clear_nonce`] on a host site.
-pub fn clear_host_site_nonce(site: &str) -> String {
-    cookie(site, &format!("{}=", host_names(site).1), "/", 0)
-}
-
 /// The `Set-Cookie` value of a new session on `site`: host-only, so it goes
 /// to that site alone; `Secure` when the site is https.
 pub fn set_cookie(site: &str, id: &str) -> String {
-    cookie(site, &format!("{COOKIE}={id}"), "/", IDLE)
+    cookie(site, &format!("{}={id}", cookie_names(site).0), "/", IDLE)
 }
 
 /// The `Set-Cookie` value that forgets the session in the browser.
 pub fn clear_cookie(site: &str) -> String {
-    cookie(site, &format!("{COOKIE}="), "/", 0)
+    cookie(site, &format!("{}=", cookie_names(site).0), "/", 0)
 }
 
-/// The `Set-Cookie` value of a sign-in's nonce, sent back with GitHub's
-/// answer only.
+/// The `Set-Cookie` value of a sign-in's nonce.
 pub fn nonce_cookie(site: &str, nonce: &str) -> String {
-    cookie(site, &format!("{NONCE}={nonce}"), "/auth", STATE_TTL)
+    let pair = format!("{}={nonce}", cookie_names(site).1);
+    cookie(site, &pair, nonce_path(site), STATE_TTL)
 }
 
 /// The `Set-Cookie` value that forgets the nonce once it is used.
 pub fn clear_nonce(site: &str) -> String {
-    cookie(site, &format!("{NONCE}="), "/auth", 0)
+    let pair = format!("{}=", cookie_names(site).1);
+    cookie(site, &pair, nonce_path(site), 0)
+}
+
+/// Where a browser sends the nonce back: on https everywhere, as the
+/// `__Host-` prefix asks, and from a host site; else to the sign-in's paths
+/// only.
+fn nonce_path(site: &str) -> &'static str {
+    let first = site.split(['.', ':']).nth(1).unwrap_or("");
+    if site.starts_with("https://") || first.ends_with(settings::HOST_LABEL) {
+        "/"
+    } else {
+        "/auth"
+    }
 }
 
 fn cookie(site: &str, pair: &str, path: &str, max_age: i64) -> String {

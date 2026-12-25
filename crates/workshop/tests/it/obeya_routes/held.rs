@@ -70,7 +70,7 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
             let before = all(&r);
             let ends = || {
                 if want == 401 {
-                    r.auth.sign_out(Some(&r.cookie));
+                    r.auth.sign_out(Some(&r.cookie), now());
                 } else {
                     r.tracker.person.hide(true);
                     r.app.rights_run_out();

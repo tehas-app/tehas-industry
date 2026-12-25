@@ -40,7 +40,7 @@ pub use board::{Chain, Park, Sites, chain, park, queued, stops};
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -183,6 +183,9 @@ const VERBS: &[&str] = &[
 /// How long a read the adapter captures may take before it is given up.
 const READ_BOUND: Duration = Duration::from_secs(300);
 
+/// The most that is read of one answer.
+const READ_MAX: usize = 64 << 20;
+
 /// The settings `mw-env.sh` loaded, as the one scan of the process
 /// environment read them (#2131: the scan belongs to `main`; a getter here
 /// reads the map, never the environment again).
@@ -260,7 +263,14 @@ fn forward(stderr: &[u8]) {
 /// ours, masked ([`forward`]), unless `quiet`.
 fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    match bounded::run(&name, cmd, input, READ_BOUND, Kill::Child, Out::Capture) {
+    match bounded::run(
+        &name,
+        cmd,
+        input,
+        READ_BOUND,
+        Kill::Child,
+        Out::Capture(READ_MAX),
+    ) {
         Ok(ran) => {
             if !quiet {
                 forward(&ran.stderr);
@@ -273,7 +283,7 @@ fn capture(cmd: &mut Command, input: Option<&[u8]>, quiet: bool) -> Read {
         Err(fail) => {
             if !quiet {
                 forward(&fail.stderr);
-                if fail.timed_out {
+                if fail.timed_out || fail.kind == ErrorKind::FileTooLarge {
                     say(&fail.why);
                 }
             }

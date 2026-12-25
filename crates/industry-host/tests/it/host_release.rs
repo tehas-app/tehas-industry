@@ -96,8 +96,9 @@ const PROOFS_IF: &str =
     "${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') }}";
 /// When the release runs. `!cancelled()` takes the place of the success()
 /// that GitHub puts before a condition without a status function, which
-/// a skipped job does not meet.
-const RELEASE_IF: &str = "${{ !cancelled() && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}";
+/// a skipped job does not meet, so the success of the gate and of the build
+/// is asked for by name.
+const RELEASE_IF: &str = "${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}";
 
 /// The lines that run the proofs, each whole: every crate named is proved,
 /// with every feature, none is missed without a word, and a red proof is
@@ -112,8 +113,8 @@ const PROOFS_RUN: [&str; 7] = [
     r##"cargo kani "${args[@]}" --output-format=terse"##,
 ];
 
-/// What stands wrong between the jobs `proofs` and `release` of a
-/// workflow: each condition is held whole, since a word more or less in
+/// What stands wrong between the job `release` of a workflow and the jobs
+/// `proofs`, `gate` and `build` before it: each condition is held whole, since a word more or less in
 /// it releases without proofs, or releases nothing.
 fn gate_faults(flow: &str) -> Vec<String> {
     let jobs = workflow_jobs(flow);
@@ -125,8 +126,8 @@ fn gate_faults(flow: &str) -> Vec<String> {
     };
     let (proofs, release) = (lines("proofs"), lines("release"));
     let mut faults = Vec::new();
-    if !release.contains(&"    needs: proofs") {
-        faults.push("the release job does not need the proofs job".to_owned());
+    if !release.contains(&"    needs: [proofs, gate, build]") {
+        faults.push("the release job does not need the proofs, the gate and the build".to_owned());
     }
     for (job, body, want) in [
         ("proofs", &proofs, PROOFS_IF),
@@ -177,13 +178,16 @@ fn the_release_is_gated_on_the_kani_proofs() {
 
     assert_eq!(gate_faults(&flow), Vec::<String>::new());
     // Each change that would release a candidate on red or unrun proofs,
-    // or no alpha and beta at all, is told.
+    // any tag on a red gate or build, or no alpha and beta at all, is told.
     for (from, to) in [
-        ("    needs: proofs\n", ""),
+        ("    needs: [proofs, gate, build]\n", ""),
+        ("[proofs, gate, build]", "[proofs, build]"),
+        ("needs.gate.result == 'success' && ", ""),
+        ("needs.build.result == 'success' && ", ""),
         ("--output-format=terse\n", "--output-format=terse || true\n"),
         ("          cargo kani \"", "          # cargo kani \""),
-        ("!cancelled() && (needs", "(needs"),
-        ("!cancelled() && (needs", "always() || (needs"),
+        ("!cancelled() && needs", "needs"),
+        ("!cancelled() && needs", "always() || needs"),
         (
             "'success' ||",
             "'success' || needs.proofs.result == 'failure' ||",
@@ -332,7 +336,7 @@ fn holds_kani_proof(dir: &Path) -> bool {
     false
 }
 
-/// The line of the release job that runs the count of lines that still
+/// The line of the build job that runs the count of lines that still
 /// name GitHub, whole: the counter of the tag's own commit, read from git
 /// alone, in its gate mode (decisions 381 and 384).
 const COUNT_GATE: &str = "python3 -I scripts/riphub-count.py --commit HEAD --gate";
@@ -424,25 +428,22 @@ fn run_count_step(at: &Path, script: &str, tag: &str, rc: u8) -> (bool, Option<S
     (out.status.success(), args, said)
 }
 
-/// What stands wrong with the count gate of the release job: it runs after
+/// What stands wrong with the count gate of the build job: it runs after
 /// the checkout and before the first step that builds or publishes, with
 /// no condition of its own that could pass it over and no way to go on past
 /// a refusal; for a candidate and a final it runs the counter on the tag's
 /// commit and fails on any refusal, printing it, and for an alpha and a
 /// beta it runs nothing and says so.
 fn count_gate_faults(at: &Path, flow: &str) -> Vec<String> {
-    let Some((_, release)) = workflow_jobs(flow)
-        .into_iter()
-        .find(|(n, _)| n == "release")
-    else {
-        return vec!["release.yml has no release job".to_owned()];
+    let Some((_, build)) = workflow_jobs(flow).into_iter().find(|(n, _)| n == "build") else {
+        return vec!["release.yml has no build job".to_owned()];
     };
-    let steps = job_steps(&release);
+    let steps = job_steps(&build);
     let Some(gate) = steps
         .iter()
         .position(|s| step_code(s).lines().any(|l| l.contains(COUNT_GATE)))
     else {
-        return vec![format!("the release job does not run {COUNT_GATE:?}")];
+        return vec![format!("the build job does not run {COUNT_GATE:?}")];
     };
     let mut faults = Vec::new();
     if !steps[..gate]
@@ -514,9 +515,9 @@ fn count_gate_faults(at: &Path, flow: &str) -> Vec<String> {
 
 /// Decisions 381 and 384: a candidate and a final are released only when
 /// the count of lines that still name GitHub holds on the tag's commit.
-/// The release job runs scripts/riphub-count.py in its gate mode for an
-/// rc and a final tag, after the checkout and before anything is built or
-/// published, and fails on a refusal; for an alpha and a beta it runs
+/// The build job runs scripts/riphub-count.py in its gate mode for an
+/// rc and a final tag, after the checkout and before anything is built,
+/// and fails on a refusal, and nothing is released without that job; for an alpha and a beta it runs
 /// nothing, since it would refuse there, and says so.
 #[test]
 fn the_release_of_a_candidate_and_a_final_is_gated_on_the_count() {
@@ -524,32 +525,32 @@ fn the_release_of_a_candidate_and_a_final_is_gated_on_the_count() {
     let at = testing::TestDir::new("industry-count-gate");
     assert_eq!(count_gate_faults(&at, &flow), Vec::<String>::new());
     let step_of = |flow: &str| {
-        let (_, release) = workflow_jobs(flow)
+        let (_, build) = workflow_jobs(flow)
             .into_iter()
-            .find(|(n, _)| n == "release")
+            .find(|(n, _)| n == "build")
             .unwrap();
-        job_steps(&release)
+        job_steps(&build)
             .into_iter()
             .find(|s| s.contains(COUNT_GATE))
             .unwrap()
     };
     let step = step_of(&flow);
-    let the_gate = "      - name: the gate\n";
+    let the_build = "      - name: build both architectures, static\n";
     // Each change that would release a candidate or a final past a refused
     // count, or would refuse every alpha and beta, is told.
-    let moved_after_the_gate = {
+    let moved_after_the_build = {
         let without = flow.replacen(&step, "", 1);
-        let at_gate = without.find(the_gate).unwrap();
-        let end = at_gate
-            + the_gate.len()
-            + without[at_gate + the_gate.len()..]
+        let at_build = without.find(the_build).unwrap();
+        let end = at_build
+            + the_build.len()
+            + without[at_build + the_build.len()..]
                 .find("      - ")
                 .unwrap();
         format!("{}{}{}", &without[..end], step, &without[end..])
     };
     let mut changes: Vec<(String, String)> = vec![
         ("without the step".to_owned(), flow.replacen(&step, "", 1)),
-        ("after the gate".to_owned(), moved_after_the_gate),
+        ("after the build".to_owned(), moved_after_the_build),
     ];
     for (from, to) in [
         (

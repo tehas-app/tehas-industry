@@ -28,7 +28,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use settings::Settings;
-use settings::view::{Named, Place, Purpose, annex, rows};
+use settings::view::{Named, Place, Purpose, annex, rows, workshop_repos};
 
 /// The least between two readings of settings that gave nothing and whose
 /// files stand as they were: what stopped it can lie outside them, as a
@@ -44,6 +44,10 @@ pub(crate) struct Shown {
 
 /// Repositories, or why there are none.
 type Repos = Result<Vec<String>, String>;
+
+/// The workshop's repositories, its components' names and `[workshop]
+/// public_text`, or why the settings do not say.
+type Chat = Result<(Vec<String>, Vec<String>, bool), String>;
 
 /// What one kind of row is given.
 struct List {
@@ -69,6 +73,9 @@ struct State {
     /// The repositories the factories of the workshop name for the chat's
     /// verbs, beside the projects.
     named: List,
+    /// All the workshop works on, and whether its chat may write text on a
+    /// public one beside a private one.
+    chat: Chat,
     #[cfg(test)]
     said: Vec<String>,
     #[cfg(test)]
@@ -102,6 +109,7 @@ impl Shown {
                     "the workshop's chat is given the agent's scope and the reads alone on",
                     "the workshop's chat reaches no repository beside the projects",
                 )),
+                chat: Err(String::new()),
                 #[cfg(test)]
                 said: Vec::new(),
                 #[cfg(test)]
@@ -158,6 +166,12 @@ impl Shown {
             state.say(|state| &mut state.on_host);
         }
         yes
+    }
+
+    /// All the workshop works on and `[workshop] public_text`, by the
+    /// settings as they stand.
+    pub(crate) fn chat(&self) -> Chat {
+        self.now().chat.clone()
     }
 
     /// The state, of the settings as they stand.
@@ -253,6 +267,10 @@ impl State {
         if let Ok(works) = read.as_ref().map_err(String::clone).and_then(works) {
             self.works = Ok(works);
         }
+        self.chat = read.as_ref().map_err(Clone::clone).and_then(|s| {
+            let public_text = s.workshop.as_ref().is_some_and(|w| w.public_text);
+            workshop_repos(s).map(|(repos, components)| (repos, components, public_text))
+        });
         (self.projects.now, self.on_host.now, self.named.now) = match read {
             Ok(s) => (projects(&s), on_host(&s), named(&s)),
             Err(why) => (Err(why.clone()), Err(why.clone()), Err(why)),

@@ -436,7 +436,8 @@ pub(super) fn github(goes: Goes) -> Script {
             }
             // GitHub answers each repository of the mint as a whole
             // object, not the bare name it was asked with: its id, its
-            // name and its full name of owner and name.
+            // name, its full name of owner and name, and whether it is
+            // private.
             let repositories: Vec<serde_json::Value> = asked["repositories"]
                 .as_array()
                 .into_iter()
@@ -447,6 +448,7 @@ pub(super) fn github(goes: Goes) -> Script {
                         "id": REPOSITORY_ID,
                         "name": name,
                         "full_name": format!("{owner}/{name}"),
+                        "private": true,
                     })
                 })
                 .collect();

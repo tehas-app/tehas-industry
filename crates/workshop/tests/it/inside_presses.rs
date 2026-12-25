@@ -159,7 +159,10 @@ async fn rig_with(
     let auth = auth.with_factories([FACTORY.to_owned()]);
     let auth = Arc::new(auth.with_host_sites(true));
     w.app.sign_in_with(Arc::clone(&auth));
-    let person = |login: &str| Person::new(login.to_owned(), "made-up".into());
+    let person = |login: &str| {
+        let account = if login == READER { "2" } else { "1" };
+        Person::signed_in(login.to_owned(), account.into(), "made-up".into(), i64::MAX)
+    };
     let first = person(who);
     let key = first.key().to_owned();
     let mut site = None;
@@ -415,6 +418,35 @@ async fn each_press_does_its_own_work_alone() {
         if [18, 20].contains(&p.n) {
             assert!(!by_person.is_empty());
         }
+    }
+}
+
+/// A pull over the socket is of a person who may write to the repository, as
+/// one on the web is. For another nothing is written and the handle lives on.
+#[tokio::test]
+async fn a_pull_over_the_socket_asks_whether_the_person_may_write() {
+    for (standing, want) in [
+        (Standing::Read, 409),
+        (Standing::Triage, 409),
+        (Standing::Write, 200),
+    ] {
+        let r = rig().await;
+        let _ = r
+            .world
+            .clone()
+            .with_account(PERSON, AccountKind::Person, standing);
+        let (status, body) = r.pressed(PERSON, &press(18)).await;
+        assert_eq!(status, want, "{standing:?}: {body}");
+        assert_eq!(r.targets() > 0, want == 200, "{standing:?}");
+        if want == 409 {
+            let said = body.to_string();
+            assert!(
+                said.contains(workshop_sync::milestones::MAY_NOT_PULL),
+                "{said}"
+            );
+        }
+        let (status, _) = r.pressed(PERSON, &press(22)).await;
+        assert_eq!(status, 200, "{standing:?}: signed out");
     }
 }
 
@@ -798,7 +830,7 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
                     403
                 }
                 Gone::SignIn => {
-                    r.auth.end_login(PERSON);
+                    r.auth.sign_out(Some(&cookie), net::now());
                     401
                 }
             };
@@ -1927,7 +1959,7 @@ async fn a_release_names_the_version_the_page_showed() {
         (
             json!({"action": "release", "version": "0.11.0"}),
             409,
-            "The page showed 0.11.0, but 0.10.0 waits to be released.",
+            "The page showed 0.11.0, but the next release is 0.10.0.",
         ),
     ] {
         let (got, v) = r.pressed(PERSON, &press(18).with(body.clone())).await;
@@ -1939,7 +1971,7 @@ async fn a_release_names_the_version_the_page_showed() {
         let body = json!({"action": "release", "version": made_up});
         let (status, v) = r.pressed(PERSON, &press(18).with(body)).await;
         assert_eq!(status, 409, "{made_up:?}: {v}");
-        let says = "The page showed another version, but 0.10.0 waits to be released. \
+        let says = "The page showed another version, but the next release is 0.10.0. \
                     Load the page again.";
         assert_eq!(v["title"], says, "{made_up:?}");
     }

@@ -808,7 +808,7 @@ const SHARED: [(&str, &str, &str); 6] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 180] = [
+const NAMED: [(&str, u16, &str, &str, &str); 181] = [
     ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
      "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
     ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
@@ -839,6 +839,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 180] = [
      "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
     ("POST /relay/<annex>/<path>", 413, RELAY, "relay",
      "dispatch -> App::relay; a call over CALL_MAX is PAYLOAD_TOO_LARGE in relay's own body"),
+    ("GET /v/<part>/<view>", 403, "crates/workshop/src/web/reader.rs", "page_gate",
+     "gate_layer -> App::page_gate; a person who may not read the told factory's repository is FORBIDDEN in page_gate's own body"),
     ("GET /v/<part>/<view>", 404, SITE, "not_found",
      "landing_router -> h_view_page -> App::view_page; the page's 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /api/<factory>/messages/<id>", 401, WEB, "message_answer",
@@ -993,8 +995,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 180] = [
      "the standing read reaches refused, whose Conflict arm answers CONFLICT"),
     ("GET /annex/obeya/who", 422, ACTS, "refused",
      "obeya_route -> who -> standing; refused maps GitHub's Refused outcome to fail(422,"),
-    ("GET /annex/obeya/who", 502, ACTS, "refused",
-     "the standing read reaches refused, whose fallback arm answers BAD_GATEWAY"),
+    ("GET /annex/obeya/who", 502, ACTS, "not_known",
+     "the standing read reaches refused, whose fallback not_known answers BAD_GATEWAY"),
     ("GET /annex/obeya/who", 503, ACTS, "site_of",
      "obeya_route -> who -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /api/<factory>/messages", 400, WEB, "post_message",
@@ -1127,8 +1129,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 180] = [
      "obeya_walk -> unfrozen; text frozen while the ticket or its epic is planned or built is refuse(StatusCode::CONFLICT in unfrozen"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 422, ACTS, "refused",
      "change -> save -> refused maps GitHub's Refused outcome on the edit to fail(422,"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 502, ACTS, "refused",
-     "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 502, ACTS, "not_known",
+     "the door's presses reach refused, whose fallback not_known answers BAD_GATEWAY"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/change", 503, ACTS, "site_of",
      "change -> target -> standing -> site_of; no site for the factory answers fail(503,"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/comment", 400, OBEYA, "obeya_comment",
@@ -1163,8 +1165,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 180] = [
      "obeya_walk -> walk -> serve -> withdraw; the issue already closed is fail(409, in withdraw's own body"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 422, ACTS, "refused",
      "withdraw -> ticket_port::press_as, whose Pressed::Failed goes to refused mapping GitHub's Refused outcome to fail(422,"),
-    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 502, ACTS, "refused",
-     "the door's presses reach refused, whose fallback arm answers BAD_GATEWAY"),
+    ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 502, ACTS, "not_known",
+     "the door's presses reach refused, whose fallback not_known answers BAD_GATEWAY"),
     ("POST /annex/obeya/f/<factory>/ticket/<n>/withdraw", 503, ACTS, "site_of",
      "withdraw -> site_of; no site reaching GitHub for the factory answers fail(503,"),
     ("POST /annex/obeya/take", 400, WEB, "take",

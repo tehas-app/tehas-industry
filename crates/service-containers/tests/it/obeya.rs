@@ -1330,7 +1330,7 @@ fn the_container_is_pinned_and_filtered_at_obeyas_address() {
         .find(|l| l.contains("apt-get install"))
         .unwrap_or_else(|| panic!("{ran:#?}"));
     assert!(
-        install.ends_with("--no-install-recommends ca-certificates"),
+        install.contains(" --no-install-recommends ") && install.ends_with(" ca-certificates"),
         "{install}"
     );
     assert!(!ran.iter().any(|l| l.contains("vipune")), "no vipune yet");

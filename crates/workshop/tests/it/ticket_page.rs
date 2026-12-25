@@ -26,14 +26,14 @@ use workshop::{
     KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
     TICKET_JS,
 };
-use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
+use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, IDLE, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::Floor;
 
 use crate::ports_fake;
 use crate::support::{Quiet, item, page_file, seconds};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
-use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store};
+use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store, Whose};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -386,6 +386,7 @@ fn view() -> View {
 struct Server {
     _dir: TestDir,
     app: Arc<App>,
+    auth: Arc<Auth>,
     addr: SocketAddr,
     store: Arc<Store>,
     fake: Arc<Fake>,
@@ -444,14 +445,19 @@ async fn server_read(
     );
     let at = seconds();
     let jules = Person::new("jules".into(), "tok-jules".into());
-    let mate = Person::new("teammate".into(), "tok-mate".into());
-    let reader = Person::new("reader".into(), "tok-reader".into());
-    let ghost = Person::new("ghost".into(), "tok-ghost".into());
+    // Each has an account of their own: a refusal of a token ends each sign-in
+    // of its account.
+    let of = |login: &str, account: &str, token: &str| {
+        Person::signed_in(login.into(), account.into(), token.into(), i64::MAX)
+    };
+    let ghost = of("ghost", "2", "tok-ghost");
+    let mate = of("teammate", "3", "tok-mate");
+    let reader = of("reader", "4", "tok-reader");
     let jules_id = auth.open_session(jules.clone(), at).unwrap();
     let mate_id = auth.open_session(mate.clone(), at).unwrap();
     let reader_id = auth.open_session(reader.clone(), at).unwrap();
     let ghost_id = auth.open_session(ghost.clone(), at).unwrap();
-    app.sign_in_with(auth);
+    app.sign_in_with(auth.clone());
     let fake = Arc::new(Fake::default());
     // The World knows each by the key of their own session. `ghost` is
     // signed in to the workshop, and GitHub no longer takes their token:
@@ -504,6 +510,7 @@ async fn server_read(
     Server {
         _dir: d,
         app,
+        auth,
         addr,
         store,
         fake,
@@ -558,7 +565,8 @@ impl Server {
             .uri(path)
             .header("host", CHAT);
         if let Some(s) = session {
-            req = req.header("cookie", format!("{COOKIE}={s}"));
+            // By either name: the site reads its own scheme's.
+            req = req.header("cookie", format!("{COOKIE}={s}; {HOST_COOKIE}={s}"));
         }
         if let Some(o) = origin {
             req = req.header("origin", o);
@@ -880,7 +888,7 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_presses() {
         .chat_add(
             MANAGED,
             398,
-            "JuleS",
+            who("JuleS"),
             seconds(),
             ChatKind::Press,
             "Kept before 2.0.",
@@ -913,6 +921,36 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_presses() {
     assert_eq!(status, 200, "{v}");
     let (_, _, token) = s.fake.writes().last().cloned().unwrap();
     assert_eq!(token, "tok-jules");
+}
+
+/// Two accounts that had one login after each other: a press of the first is
+/// a line to the second, on the page as in its first view, and a bubble to
+/// the first alone.
+#[tokio::test]
+async fn a_press_of_a_login_another_account_had_is_a_line() {
+    let s = server().await;
+    let mut sessions = Vec::new();
+    for account in ["11", "22"] {
+        let token = format!("tok-{account}");
+        let p = Person::signed_in("jules".into(), account.into(), token, i64::MAX);
+        s.fake.sign_in(&p);
+        sessions.push(s.auth.open_session(p, seconds()).unwrap());
+    }
+    let (first, second) = (&sessions[0], &sessions[1]);
+    let hold = json!({"kind": "hold", "reason": "not yet"});
+    let (status, v) = s.act(first, MANAGED, 398, hold).await;
+    assert_eq!(status, 200, "{v}");
+    let held = |v: &Value| {
+        let chat = v["chat"].as_array().unwrap();
+        let of = |r: &&Value| r["text"] == "jules held this: not yet";
+        let kinds = chat.iter().filter(of).map(|r| r["kind"].clone());
+        kinds.collect::<Vec<_>>()
+    };
+    assert_eq!(held(&v), ["press"], "{v}");
+    let theirs = s.view(second, MANAGED, 398).await;
+    assert_eq!(held(&theirs), ["line"], "{theirs}");
+    let rows = s.store.presses(MANAGED, 398).unwrap();
+    assert_eq!(rows[0].account.as_deref(), Some("11"));
 }
 
 #[tokio::test]
@@ -979,7 +1017,7 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         .chat_add(
             MANAGED,
             398,
-            "jules",
+            who("jules"),
             seconds(),
             ChatKind::Press,
             "Kept in the workshop",
@@ -1661,7 +1699,7 @@ async fn markdown_comes_rendered_by_the_server() {
         )],
     ));
     s.store
-        .chat_add(MANAGED, 398, "jules", 1, ChatKind::Press, "**mine**")
+        .chat_add(MANAGED, 398, who("jules"), 1, ChatKind::Press, "**mine**")
         .unwrap();
     let v = s.view(&s.jules, MANAGED, 398).await;
     let book = v["logbook"].as_array().unwrap();
@@ -1692,7 +1730,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
     }
     let store = workshop_sync::Store::open(&path).unwrap();
     store
-        .chat_add("acme", 398, "jules", 2, ChatKind::Press, "New.")
+        .chat_add("acme", 398, who("jules"), 2, ChatKind::Press, "New.")
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -2057,6 +2095,18 @@ fn a_part_waits_only_on_its_blockers_not_on_the_parts_before_it() {
     );
 }
 
+/// Whose rows of a chat, each with the number the fixtures sign them in
+/// with; `JuleS` is how rows from before the number name `jules`.
+fn who(login: &str) -> Whose<'_> {
+    let account = match login {
+        "teammate" => "3",
+        "reader" => "4",
+        "JuleS" => "",
+        _ => "1",
+    };
+    Whose { login, account }
+}
+
 fn row(id: i64, login: &str, at: i64, kind: ChatKind, text: &str) -> ChatRow {
     ChatRow {
         id,
@@ -2066,6 +2116,7 @@ fn row(id: i64, login: &str, at: i64, kind: ChatKind, text: &str) -> ChatRow {
         text: text.into(),
         logged: (kind == ChatKind::Press).then(|| "https://github.com/a/b/issues/1".into()),
         shaped: false,
+        account: None,
     }
 }
 
@@ -2097,7 +2148,7 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
         history(320, "jules held this"),
         history(5000, "jules held this"),
     ];
-    let t = ticket_chat::thread(&presses, &rows, "jules");
+    let t = ticket_chat::thread(&presses, &rows, who("jules"));
     let shown: Vec<(&str, &str)> = t
         .iter()
         .map(|r| (r["kind"].as_str().unwrap(), r["text"].as_str().unwrap()))
@@ -2118,16 +2169,16 @@ fn a_store_reads_the_presses_of_one_ticket_alone() {
     let d = dir();
     let store = Store::open(&d.path().join("chat.db")).unwrap();
     store
-        .chat_add("f", 398, "jules", 1, ChatKind::Say, "mine")
+        .chat_add("f", 398, who("jules"), 1, ChatKind::Say, "mine")
         .unwrap();
     store
-        .chat_add("f", 398, "teammate", 2, ChatKind::Say, "theirs")
+        .chat_add("f", 398, who("teammate"), 2, ChatKind::Say, "theirs")
         .unwrap();
     store
-        .chat_add("f", 399, "jules", 3, ChatKind::Press, "elsewhere")
+        .chat_add("f", 399, who("jules"), 3, ChatKind::Press, "elsewhere")
         .unwrap();
     let a = store
-        .chat_add("f", 398, "teammate", 4, ChatKind::Press, "pressed")
+        .chat_add("f", 398, who("teammate"), 4, ChatKind::Press, "pressed")
         .unwrap();
     let presses = store.presses("f", 398).unwrap();
     assert_eq!(presses.len(), 1);
@@ -2244,7 +2295,7 @@ async fn the_old_chat_is_kept_and_shown_to_nobody() {
     let s = server().await;
     for (kind, text) in old_rows() {
         s.store
-            .chat_add(MANAGED, 398, "jules", seconds(), kind, &text)
+            .chat_add(MANAGED, 398, who("jules"), seconds(), kind, &text)
             .unwrap();
     }
     let kept = s.kept();
@@ -2286,7 +2337,7 @@ async fn an_own_press_stays_on_the_page_behind_many_old_rows() {
     let s = server().await;
     let add = |kind, text: &str| {
         s.store
-            .chat_add(MANAGED, 398, "jules", seconds(), kind, text)
+            .chat_add(MANAGED, 398, who("jules"), seconds(), kind, text)
             .unwrap();
     };
     add(ChatKind::Press, "jules held this");
@@ -2523,7 +2574,7 @@ async fn host_session(s: &Server, landing: &str) -> String {
             && !nonce[0].contains("Domain"),
         "{nonce:?}"
     );
-    let landing = format!("{COOKIE}={landing}");
+    let landing = format!("{HOST_COOKIE}={landing}");
     let (status, h, body) = s
         .on(
             "industry.example.org",
@@ -2785,8 +2836,8 @@ async fn a_host_site_takes_a_press_and_lends_a_read_to_no_other_origin() {
 #[tokio::test]
 async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     let s = host_server().await;
-    // The landing session, as a script on the factory's site could carry it.
-    let cookie = format!("{COOKIE}={}", s.jules);
+    // The landing session, as if another site were handed it.
+    let cookie = format!("{HOST_COOKIE}={}", s.jules);
     let (status, h, body) = s
         .on(
             HTTPS_SITE,
@@ -3150,10 +3201,16 @@ impl Server {
     /// Presses `first` as jules on ticket 398 and, while that one reads the
     /// ticket, `second` as `who`. The read ends `well`, or has no answer in
     /// time. What each of the two was answered.
-    async fn press_behind(
+    async fn press_behind(&self, first: Value, behind: (&str, Value), well: bool) -> (Told, Told) {
+        self.press_behind_while(first, behind, async {}, well).await
+    }
+
+    /// [`Server::press_behind`], and `meanwhile` runs while the second waits.
+    async fn press_behind_while(
         &self,
         first: Value,
         (who, second): (&str, Value),
+        meanwhile: impl Future<Output = ()>,
         well: bool,
     ) -> (Told, Told) {
         let go = self.fake.site.hold_next(398);
@@ -3161,6 +3218,7 @@ impl Server {
             self.fake.read_times(398, 1).await;
             let end = async {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                meanwhile.await;
                 if well {
                     go.send(()).unwrap();
                 }
@@ -3231,6 +3289,149 @@ async fn a_press_behind_another_one_is_judged_for_itself() {
     assert_ne!(writes[0].2, writes[1].2, "each as themselves");
 }
 
+impl Server {
+    /// A session of its own for `login`, whose account has the number
+    /// `account`, with a token that is good until `ends`. It was last used so
+    /// long ago that `within` seconds after `at` it has been idle for too long.
+    fn session_of(
+        &self,
+        login: &str,
+        account: &str,
+        (at, within): (i64, i64),
+        ends: i64,
+    ) -> String {
+        let token = format!("tok-{login}");
+        let person = Person::signed_in(login.into(), account.into(), token, ends);
+        self.fake.sign_in(&person);
+        self.auth.open_session(person, at + within - IDLE).unwrap()
+    }
+
+    /// Ends once a press has used `own`, a [`Server::session_of`] with the same times: its
+    /// sign-in stood, so with a press under way it waits. Fails when none has
+    /// before the session is over.
+    async fn waits(&self, own: &str, (at, within): (i64, i64)) {
+        let over = at + within + 1;
+        let cookie = format!("{COOKIE}={own}");
+        let site = self.auth.sites.site(false);
+        while !self.auth.alive(&site, &cookie, over) {
+            assert!(seconds() <= over, "the press came too late to wait");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// An equal press has the answer of the one before it for the same account
+/// alone, in the same browser or in another.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_equal_press_has_the_answer_of_the_same_account_alone() {
+    let top = json!({"kind": "top"});
+    for (login, account, made) in [("jules", "1", 1), ("jules", "99", 2), ("renamed", "1", 1)] {
+        let s = server().await;
+        let other = s.session_of(login, account, (seconds(), 10), i64::MAX);
+        let (first, second) = s
+            .press_behind(top.clone(), (&other, top.clone()), true)
+            .await;
+        assert_eq!((first.0, second.0), (200, 200), "{first:?} {second:?}");
+        assert_eq!(s.fake.writes().len(), made, "{login} {account}");
+    }
+}
+
+/// A press that waited is one of nobody when its sign-in ended or ran out
+/// meanwhile: it is not made, and is told nothing of the ticket, whether it
+/// would have had the first one's answer, been made, or been refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_whose_sign_in_ends_while_it_waits_is_told_to_sign_in() {
+    let top = json!({"kind": "top"});
+    let presses = [
+        (top.clone(), 200, 1),
+        (json!({"kind": "hold", "reason": "not yet"}), 200, 2),
+        (json!({"kind": "release"}), 409, 1),
+    ];
+    for (press, signed_in, made) in presses {
+        for runs_out in [None, Some(false), Some(true)] {
+            let s = server().await;
+            let at = seconds();
+            // Where nothing runs out, a slow machine has more time.
+            let (within, ends) = match runs_out {
+                Some(true) => (2, at + 4),
+                _ => (10, i64::MAX),
+            };
+            let own = s.session_of("jules", "1", (at, within), ends);
+            let meanwhile = async {
+                s.waits(&own, (at, within)).await;
+                match runs_out {
+                    None => {}
+                    Some(false) => {
+                        let (status, _) = s.ask("POST", "/auth/signout", Some(&own), None).await;
+                        assert!(status < 400, "{status}");
+                    }
+                    Some(true) => tokio::time::sleep(Duration::from_millis(4100)).await,
+                }
+            };
+            let behind = (own.as_str(), press.clone());
+            let (first, second) = s
+                .press_behind_while(top.clone(), behind, meanwhile, true)
+                .await;
+            assert_eq!(first.0, 200, "{first:?}");
+            let writes = s.fake.writes().len();
+            match runs_out {
+                None => assert_eq!((second.0, writes), (signed_in, made), "{press}: {second:?}"),
+                Some(_) => {
+                    let none = s.act("", MANAGED, 398, press.clone()).await;
+                    assert_eq!((second, writes), (none, 1), "{press} {runs_out:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A press whose sign-in ends while its body still comes, after the first
+/// part was read as the person's: it is not made, and has the answer of one
+/// who is not signed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_whose_sign_in_ends_between_its_parts_is_not_made() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for ends in ["stays", "signs out", "runs out"] {
+        let s = server().await;
+        let at = seconds();
+        let (within, until) = match ends {
+            "runs out" => (2, at + 4),
+            _ => (10, i64::MAX),
+        };
+        let own = s.session_of("jules", "1", (at, within), until);
+        let press = json!({"kind": "top"}).to_string();
+        let (one, two) = press.split_at(5);
+        let mut stream = TcpStream::connect(s.addr).await.unwrap();
+        let head = format!(
+            "POST /api/{MANAGED}/ticket/398/act HTTP/1.1\r\nhost: {CHAT}\r\n\
+             origin: http://{CHAT}\r\ncookie: {COOKIE}={own}; {HOST_COOKIE}={own}\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{one}",
+            press.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        s.waits(&own, (at, within)).await;
+        match ends {
+            "signs out" => {
+                let (status, _) = s.ask("POST", "/auth/signout", Some(&own), None).await;
+                assert!(status < 400, "{status}");
+            }
+            "runs out" => tokio::time::sleep(Duration::from_millis(4100)).await,
+            _ => {}
+        }
+        assert!(s.fake.writes().is_empty(), "{ends}: half a press");
+        stream.write_all(two.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        let (status, made) = match ends {
+            "stays" => ("200", 1),
+            _ => ("401", 0),
+        };
+        let line = answer.lines().next().unwrap_or_default();
+        assert!(line.contains(status), "{ends}: {answer}");
+        assert_eq!(s.fake.writes().len(), made, "{ends}");
+    }
+}
+
 /// An equal press is made when the first has ended before it, and when it
 /// is on another ticket.
 #[tokio::test(flavor = "multi_thread")]
@@ -3267,6 +3468,13 @@ async fn a_press_behind_one_that_hangs_waits_for_a_while_only() {
                 "{body}"
             );
             assert!(s.fake.writes().is_empty());
+            // One whose sign-in runs out meanwhile is not told of it.
+            s.app.presses_wait_for(4100);
+            let at = seconds();
+            let own = s.session_of("jules", "1", (at, 2), at + 4);
+            let press = s.act(&own, MANAGED, 398, first.clone());
+            let (told, ()) = tokio::join!(press, s.waits(&own, (at, 2)));
+            assert_eq!(told.0, 401);
         })
         .await;
     assert_eq!(status, 200, "{body}");
@@ -3573,6 +3781,7 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let queue = workshop_sync::open_work::QueueSite {
         site: Arc::new(faulty),
         me: workshop_sync::open_work::Me::unread(|_, _| ()),
+        holders: Default::default(),
     };
     let me = queue.me.clone();
     let (watched, _log, _mcp) = in_process(&s, queue);
@@ -3609,6 +3818,471 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
         Source::Bot("tehas-app[bot]".into()),
         "{rows:?}"
     );
+}
+
+/// A hold of somebody the factory takes no work from, who may not write
+/// either, counts until a sync has asked about them. After it no page shows
+/// the ticket held, though the page's own read has the comment, and Start
+/// works beside it.
+#[tokio::test]
+async fn a_hold_counts_on_the_page_as_the_sync_read_its_author() {
+    let s = server().await;
+    let hold = hold_comment("reader", "not now", &[]);
+    s.fake.put(issue(398, &[], vec![comment("reader", &hold)]));
+    let before = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(before["state"]["says"], "Held: not now");
+    let site = Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world()));
+    let queue = workshop_sync::open_work::QueueSite::new(site);
+    let (watched, _log, _mcp) = in_process(&s, queue);
+    workshop_sync::queue_pass(&*s.app, &s.store, &watched)
+        .await
+        .unwrap();
+    assert_eq!(s.store.hold(MANAGED, 398).unwrap(), None);
+    let after = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(after["state"]["says"], "Not assigned");
+    assert_eq!(action(&after, "start")["enabled"], true);
+    let start = json!({"kind": "start"});
+    let (status, why) = s.act(&s.jules, MANAGED, 398, start).await;
+    assert_eq!(status, 200, "{why}");
+    assert_eq!(s.fake.writes()[0].1.add, vec!["tehas:ready".to_owned()]);
+}
+
+/// What a sync read of whose hold counts lasts for a while. When no sync
+/// succeeds any more, every hold counts again.
+#[tokio::test]
+async fn while_no_sync_reads_whose_hold_counts_every_hold_does() {
+    let s = server().await;
+    let hold = hold_comment("reader", "not now", &[]);
+    s.fake.put(issue(398, &[], vec![comment("reader", &hold)]));
+    for (age, says) in [(400, "Not assigned"), (430, "Held: not now")] {
+        let judged = workshop_sync::Judged {
+            at: net::now() - age,
+            strangers: ["reader".to_owned()].into(),
+            ..Default::default()
+        };
+        s.app.board().judged_read(MANAGED, judged);
+        let v = s.view(&s.jules, MANAGED, 398).await;
+        assert_eq!(v["state"]["says"], says, "{age}");
+    }
+}
+
+/// The first view comes from the last sync, but not once it says that a hold
+/// does not count and no sync has read that for a while.
+#[tokio::test]
+async fn an_old_sync_paints_no_ticket_without_its_hold() {
+    for (age, paints) in [(400, true), (430, false)] {
+        let s = server().await;
+        let hold = hold_comment("reader", "not now", &[]);
+        s.fake.put(issue(398, &[], vec![comment("reader", &hold)]));
+        let open = [(398, s.fake.issues.lock().unwrap()[&398].clone())].into();
+        let mut open = crate::ports_fake::open_items(open);
+        let strangers = std::collections::BTreeSet::from(["reader".to_owned()]);
+        queue::ticket::settle(open.get_mut(&398).unwrap(), &strangers);
+        let board = s.app.board();
+        board.open_read(MANAGED, open, BTreeMap::new());
+        let judged = workshop_sync::Judged {
+            at: net::now() - age,
+            strangers,
+            ..Default::default()
+        };
+        board.judged_read(MANAGED, judged);
+        let parts = s.stream(&s.jules, 398).await.view().await;
+        let head = &parts["head"];
+        assert_eq!(head.contains("data-partial"), paints, "{age}: {head}");
+    }
+}
+
+/// A hold not known to count never stands in the way of a person's own: it
+/// is written, beside the other. Over one that counts there is nothing to
+/// write.
+#[tokio::test]
+async fn a_hold_is_taken_over_one_not_known_to_count() {
+    for counted in [false, true] {
+        let s = server().await;
+        let hold = hold_comment("reader", "not now", &[]);
+        s.fake.put(issue(398, &[], vec![comment("reader", &hold)]));
+        if counted {
+            let judged = workshop_sync::Judged {
+                at: net::now(),
+                counted: ["reader".to_owned()].into(),
+                ..Default::default()
+            };
+            s.app.board().judged_read(MANAGED, judged);
+        }
+        let press = json!({"kind": "hold", "reason": "the schema first"});
+        let (status, why) = s.act(&s.jules, MANAGED, 398, press).await;
+        assert_eq!(status, if counted { 409 } else { 200 }, "{why}");
+        assert_eq!(s.fake.writes().len(), usize::from(!counted));
+        let v = s.view(&s.jules, MANAGED, 398).await;
+        let says = if counted {
+            "Held: not now"
+        } else {
+            "Held: the schema first"
+        };
+        assert_eq!(v["state"]["says"], says);
+    }
+}
+
+/// A hold the last sync kept stands on the page and against a start, when
+/// the ticket has more comments than are read; `tehas:ready` ends it.
+#[tokio::test]
+async fn a_hold_stands_behind_a_hundred_comments() {
+    let s = server().await;
+    let hold = hold_comment("jules", "not now", &[]);
+    let queue = || {
+        let site = Arc::new(tehas_ports::fake::FakeSite::new(s.fake.world()));
+        workshop_sync::open_work::QueueSite::new(site)
+    };
+    let mut comments = vec![comment("jules", &hold)];
+    s.fake.put(issue(398, &[], comments.clone()));
+    let sync = async || {
+        let (watched, _log, _mcp) = in_process(&s, queue());
+        workshop_sync::queue_pass(&*s.app, &s.store, &watched)
+            .await
+            .unwrap();
+        s.store.hold(MANAGED, 398).unwrap().map(|h| h.by)
+    };
+    assert_eq!(sync().await.as_deref(), Some("jules"));
+    comments.extend((0..100).map(|i| comment("reader", &format!("word {i}"))));
+    s.fake.put(issue(398, &[], comments));
+    let v = s.view(&s.jules, MANAGED, 398).await;
+    assert_eq!(v["state"]["says"], "Held: not now");
+    let (status, why) = s
+        .act(&s.jules, MANAGED, 398, json!({"kind": "start"}))
+        .await;
+    assert_eq!(status, 409, "{why}");
+    assert_eq!(sync().await.as_deref(), Some("jules"));
+    assert_eq!(sync().await.as_deref(), Some("jules"));
+    let (status, why) = s
+        .act(&s.jules, MANAGED, 398, json!({"kind": "release"}))
+        .await;
+    assert_eq!(status, 200, "{why}");
+    assert_eq!(sync().await, None);
+}
+
+/// Ticket 398 with jules's hold among its comments, `after` later ones,
+/// `labels`, and `tehas:ready` put on after the hold by `ready`.
+fn held_398(labels: &[&str], after: usize, ready: Option<Value>) -> Value {
+    let mut comments = vec![comment("jules", &hold_comment("jules", "not now", &[]))];
+    comments.extend((0..after).map(|i| comment("reader", &format!("word {i}"))));
+    let mut v = issue(398, labels, comments);
+    if let Some(actor) = ready {
+        v["timelineItems"]["nodes"] = json!([{
+            "__typename": "LabeledEvent",
+            "createdAt": "2026-11-04T10:00:00Z",
+            "label": {"name": "tehas:ready"},
+            "actor": actor,
+        }]);
+    }
+    v
+}
+
+/// A site that holds `tickets`, and one more that can start.
+fn site_of(tickets: &[Value]) -> tehas_ports::fake::FakeSite {
+    use tehas_ports::{AccountKind, Standing};
+    let world = tehas_ports::fake::World::new()
+        .with_account("jules", AccountKind::Person, Standing::Write)
+        .with_account("reader", AccountKind::Person, Standing::Read)
+        .with_account("helper", AccountKind::Bot, Standing::None);
+    let other = issue(399, &["tehas:ready"], Vec::new());
+    for v in tickets.iter().chain([&other]) {
+        ports_fake::put(&world, v);
+    }
+    tehas_ports::fake::FakeSite::new(&world)
+}
+
+/// The state a sync of `site` keeps of ticket `n`.
+async fn synced(s: &Server, site: Arc<dyn tehas_ports::Site>, n: u64) -> queue::ticket::Ticket {
+    let queue = workshop_sync::open_work::QueueSite::new(site);
+    synced_by(s, &queue, n).await
+}
+
+/// The state the next sync of `queue`'s factory keeps of ticket `n`.
+async fn synced_by(
+    s: &Server,
+    queue: &workshop_sync::open_work::QueueSite,
+    n: u64,
+) -> queue::ticket::Ticket {
+    let (watched, _log, _mcp) = in_process(s, queue.clone());
+    workshop_sync::queue_pass(&*s.app, &s.store, &watched)
+        .await
+        .unwrap();
+    s.store.ticket(MANAGED, n).unwrap().unwrap().0
+}
+
+fn is_held(t: &queue::ticket::Ticket) -> bool {
+    matches!(t, queue::ticket::Ticket::Held(h) if h.by == "jules" && h.reason == "not now")
+}
+
+/// A hold ends by a person's release and by nothing else: no state of the
+/// ticket, no close and no reopening ends it, whenever the syncs read it.
+#[tokio::test]
+async fn a_hold_ends_by_a_release_alone() {
+    use queue::ticket::Ticket;
+    let jules = || Some(json!({"login": "jules"}));
+    for (label, state) in [
+        ("tehas:running", Ticket::Running),
+        ("tehas:planning", Ticket::Planning),
+        ("tehas:refreshing", Ticket::Refreshing),
+        ("closed", Ticket::Done),
+    ] {
+        let s = server().await;
+        let step = async |labels: &[&str], after, ready| {
+            let mut v = held_398(labels, after, ready);
+            if labels == ["closed"] {
+                v["state"] = json!("CLOSED");
+            }
+            synced(&s, Arc::new(site_of(&[v])), 398).await
+        };
+        if label == "closed" {
+            assert!(is_held(&step(&[], 0, None).await));
+        }
+        // The hold is read in this state, or was before it.
+        assert_eq!(step(&[label], 0, None).await, state);
+        assert_eq!(step(&[label], 100, None).await, state);
+        assert!(is_held(&step(&[], 100, None).await), "{label}");
+        assert!(is_held(&step(&[], 200, None).await), "{label}");
+        // Released in this state, it does not come back.
+        assert_eq!(step(&[label], 200, jules()).await, state);
+        assert_eq!(step(&[], 200, jules()).await, Ticket::NotReady, "{label}");
+        assert_eq!(step(&[], 300, None).await, Ticket::NotReady, "{label}");
+    }
+}
+
+/// `tehas:ready` ends a hold when a person put it on. While one of an App is
+/// on, the factory may start the ticket; once it is off, the hold stands.
+#[tokio::test]
+async fn a_hold_ends_by_a_persons_ready_alone() {
+    for (actor, ends) in [
+        (json!({"login": "jules"}), true),
+        (json!({"login": "helper"}), false),
+        (Value::Null, false),
+    ] {
+        for after in [0, 100] {
+            let s = server().await;
+            let step = async |labels: &[&str], after, ready| {
+                let v = held_398(labels, after, ready);
+                synced(&s, Arc::new(site_of(&[v])), 398).await
+            };
+            assert!(is_held(&step(&[], 0, None).await));
+            let ready = Some(actor.clone());
+            let on = step(&["tehas:ready"], after, ready.clone()).await;
+            assert_eq!(on, queue::ticket::Ticket::Queued);
+            let off = step(&[], after, ready).await;
+            assert_eq!(is_held(&off), !ends, "{actor} {after}: {off:?}");
+        }
+    }
+}
+
+/// A hold behind a hundred comments that no sync read is looked for with all
+/// of the ticket's comments, once, and again after a time without a sync. A
+/// read that fails is made again by the next sync.
+#[tokio::test]
+async fn a_hold_no_sync_read_is_looked_for_once() {
+    use tehas_ports::fake::{BoardOp, Fault, Faulty, Op};
+    let s = server().await;
+    let read = Op::Board(BoardOp::WorkItem);
+    let site = |after| Faulty::new(site_of(&[held_398(&[], after, None)]));
+    let down = Arc::new(site(100).on(read, Fault::Unreachable));
+    assert!(!is_held(&synced(&s, down, 398).await));
+    let up = Arc::new(site(100));
+    assert!(is_held(&synced(&s, up.clone(), 398).await));
+    assert_eq!(up.calls(read), 1);
+    assert!(is_held(&synced(&s, up.clone(), 398).await));
+    assert_eq!(up.calls(read), 1);
+    // The last sync that read it is from before the oldest comment read.
+    s.store.keep_hold(MANAGED, 398, None, 0).unwrap();
+    assert!(is_held(&synced(&s, up.clone(), 398).await));
+    assert_eq!(up.calls(read), 2);
+}
+
+/// One sync looks for the holds of five such tickets, and the next goes on.
+/// One with more comments than any read takes is asked about once.
+#[tokio::test]
+async fn a_few_tickets_a_sync_are_read_with_all_comments() {
+    use tehas_ports::fake::{BoardOp, Faulty, Op};
+    let s = server().await;
+    let of = |n: u64, after| {
+        let mut v = held_398(&[], after, None);
+        v["number"] = json!(n);
+        v
+    };
+    let tickets: Vec<Value> = (391..398)
+        .map(|n| of(n, 100))
+        .chain([of(390, 1000)])
+        .collect();
+    let site = Arc::new(Faulty::new(site_of(&tickets)));
+    let read = Op::Board(BoardOp::WorkItem);
+    let held = || {
+        let kept = s.store.tickets(MANAGED).unwrap();
+        (391..398).filter(|n| is_held(&kept[n].0)).count()
+    };
+    synced(&s, site.clone(), 391).await;
+    assert_eq!((site.calls(read), held()), (5, 4));
+    synced(&s, site.clone(), 391).await;
+    assert_eq!((site.calls(read), held()), (8, 7));
+    synced(&s, site.clone(), 391).await;
+    assert_eq!(site.calls(read), 8);
+}
+
+/// A read of all comments that ends in an answer which may be whole the next
+/// time is made again. One that is past what a read takes is not.
+#[tokio::test]
+async fn an_answer_that_did_not_read_is_asked_for_again() {
+    use tehas_ports::fake::{BoardOp, Fault, Faulty, Op};
+    let read = Op::Board(BoardOp::WorkItem);
+    for (fault, again) in [
+        (Fault::Inconsistent, true),
+        (Fault::Malformed, true),
+        (Fault::Cut, false),
+        (Fault::TooLarge, false),
+    ] {
+        let s = server().await;
+        let said = format!("{fault:?}");
+        let site = Faulty::new(site_of(&[held_398(&[], 100, None)]));
+        let site = Arc::new(site.on(read, fault).times(1));
+        assert!(!is_held(&synced(&s, site.clone(), 398).await), "{said}");
+        let next = synced(&s, site.clone(), 398).await;
+        assert_eq!(is_held(&next), again, "{said}");
+        assert_eq!(site.calls(read), 1 + u32::from(again), "{said}");
+    }
+}
+
+/// The tickets asked for the longest ago go first, and a read that failed
+/// is one asked for: neither five that fail nor five with new comments all
+/// the time keep a sixth from its turn.
+#[tokio::test]
+async fn the_ticket_longest_untried_is_looked_at_first() {
+    use tehas_ports::fake::{BoardOp, Fault, Faulty, Op};
+    let read = Op::Board(BoardOp::WorkItem);
+    let of = |busy: bool| {
+        let tickets: Vec<Value> = (391..397)
+            .map(|n| {
+                let mut v = held_398(&[], 100, None);
+                v["number"] = json!(n);
+                if busy && n < 396 {
+                    let now = chrono::Utc::now().to_rfc3339();
+                    for c in v["comments"]["nodes"].as_array_mut().unwrap() {
+                        c["createdAt"] = json!(now);
+                    }
+                }
+                v
+            })
+            .collect();
+        Faulty::new(site_of(&tickets))
+    };
+    for site in [of(false).on(read, Fault::Timeout).times(5), of(true)] {
+        let s = server().await;
+        let site = Arc::new(site);
+        let queue = workshop_sync::open_work::QueueSite::new(site.clone());
+        assert!(!is_held(&synced_by(&s, &queue, 396).await));
+        assert_eq!(site.calls(read), 5);
+        assert!(is_held(&synced_by(&s, &queue, 396).await));
+        assert_eq!(site.calls(read), 10);
+    }
+}
+
+/// An epic whose text does not count is said once in the log and on its
+/// page, gets no label, and is left where it is. What it names is placed as
+/// any ticket. One that is not known holds the milestones.
+#[tokio::test]
+async fn an_epic_that_does_not_count_is_said() {
+    use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op};
+    let s = server().await;
+    let epic = |n: u64, who: &str, labels: &[&str], body: &str| {
+        let mut v = issue(n, labels, Vec::new());
+        v["title"] = json!("Epic: export");
+        v["author"]["login"] = json!(who);
+        v["body"] = json!(body);
+        v
+    };
+    let tickets = [
+        epic(380, "reader", &["epic"], "- #381\n- #382"),
+        epic(383, "reader", &[], "- #381"),
+        epic(384, "jules", &["epic"], "- #382"),
+        issue(381, &[], Vec::new()),
+        issue(382, &[], Vec::new()),
+    ];
+    let site = Arc::new(site_of(&tickets));
+    synced(&s, site.clone(), 380).await;
+    let l = s.app.lineup(MANAGED).unwrap();
+    assert!(!l.unknown);
+    assert!(l.skip.contains(&380), "{:?}", l.skip);
+    let named = [381, 382].iter().any(|n| l.skip.contains(n));
+    assert!(!named, "what it names goes its own way: {:?}", l.skip);
+    let epics: Vec<u64> = l.view.epics.keys().copied().collect();
+    assert_eq!(epics, [384]);
+    let got = ports_fake::item(&ports_fake::Counted::new(site.world()), 383);
+    assert!(got.ticket.digest.marks.is_empty(), "no label is put on");
+
+    // Said by the first sync, and by no later one.
+    let said = |n: u64, why: &str| workshop_sync::Epics {
+        said: [(n, why.to_owned())].into(),
+        ..Default::default()
+    };
+    let board = s.app.board();
+    assert_eq!(board.epics_settled(MANAGED, said(1, "why")), ["#1: why"]);
+    assert!(board.epics_settled(MANAGED, said(1, "why")).is_empty());
+
+    synced(&s, site, 380).await;
+    s.fake.put(tickets[0].clone());
+    let v = s.view(&s.jules, MANAGED, 380).await;
+    let text = v["logbook"][0]["text"].as_str().unwrap();
+    let why = "(What the text of this ticket says of an epic does not count: reader may not write to the repository. A person who may can put the label `epic` on it, and takes it off first when it is on.)";
+    assert_eq!(text, format!("{why}\n\n- #381\n- #382"));
+
+    let s = server().await;
+    let down = Faulty::new(site_of(&tickets));
+    let down = down.on(Op::Identity(IdentityOp::Standing), Fault::Unreachable);
+    synced(&s, Arc::new(down), 380).await;
+    let l = s.app.lineup(MANAGED).unwrap();
+    assert!(l.unknown);
+    assert!(l.view.epics.contains_key(&380) && !l.view.epics.contains_key(&383));
+}
+
+/// A read that left out comments and saw no hold says nothing of one: no
+/// row is kept, so it never stands for a ticket read whole. One that saw a
+/// release of the hold kept before empties its row, as read at no time.
+#[tokio::test]
+async fn a_read_with_comments_left_out_is_not_one_without_a_hold() {
+    use queue::ticket::Ticket;
+    use tehas_ports::fake::{BoardOp, Fault, Faulty, Op};
+    let said = |n: usize| {
+        let words = (0..n).map(|i| comment("reader", &format!("word {i}")));
+        words.collect::<Vec<_>>()
+    };
+    let kept = |s: &Server| s.store.holds(MANAGED).unwrap().remove(&398);
+    let site = |v: Value| Arc::new(site_of(&[v]));
+    // Its older comments cannot be read either.
+    let down = |v: Value| {
+        let read = Op::Board(BoardOp::WorkItem);
+        Arc::new(Faulty::new(site_of(&[v])).on(read, Fault::Unreachable))
+    };
+
+    let s = server().await;
+    let cut = held_398(&[], 100, None);
+    assert_eq!(synced(&s, down(cut), 398).await, Ticket::NotReady);
+    assert_eq!(kept(&s), None);
+
+    let s = server().await;
+    let whole = issue(398, &[], said(99));
+    assert_eq!(synced(&s, site(whole), 398).await, Ticket::NotReady);
+    assert!(matches!(kept(&s), Some((None, Some(at))) if at > 0));
+
+    let s = server().await;
+    let mut seen = said(100);
+    seen.push(comment("jules", &hold_comment("jules", "not now", &[])));
+    let seen = issue(398, &[], seen);
+    assert!(is_held(&synced(&s, site(seen), 398).await));
+    assert!(matches!(kept(&s), Some((Some((h, _)), Some(at))) if h.by == "jules" && at > 0));
+
+    // The last sync that read it is from before the oldest comment read, so
+    // not every comment since is seen.
+    let (hold, _) = kept(&s).unwrap();
+    s.store.keep_hold(MANAGED, 398, hold.as_ref(), 0).unwrap();
+    let released = held_398(&[], 100, Some(json!({"login": "jules"})));
+    assert_eq!(synced(&s, down(released), 398).await, Ticket::NotReady);
+    assert_eq!(kept(&s), Some((None, Some(0))));
 }
 
 // --- inside the shell, on the landing site (#2098, spec 2026-12-01-ui-layer.md, section 5)
@@ -4007,6 +4681,7 @@ async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
             release: None,
             mode: settings::Milestones::Industry,
             control: None,
+            allowed: Default::default(),
         }],
         Default::default(),
     );
@@ -4092,7 +4767,7 @@ fn homes(n: u64) -> [(&'static str, &'static str, String); 3] {
 async fn cookie_on(s: &Server, host: &str, session: &str) -> String {
     match host {
         HOST => jar(&[host_session(s, session).await]),
-        _ => format!("{COOKIE}={session}"),
+        _ => format!("{HOST_COOKIE}={session}"),
     }
 }
 
@@ -4154,7 +4829,7 @@ async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
     let s = &standing_server(false).await;
     with_milestones(s);
     s.fake.site.tell("jules", Some(SILENT));
-    let cookie = format!("{COOKIE}={}", s.jules);
+    let cookie = format!("{HOST_COOKIE}={}", s.jules);
     let headers = [
         ("cookie", cookie.as_str()),
         ("origin", "https://industry.example.org"),
@@ -4207,6 +4882,7 @@ fn with_milestones(s: &Server) {
             }),
             mode: settings::Milestones::Industry,
             control: None,
+            allowed: Default::default(),
         }],
         BTreeMap::from([(
             MANAGED.to_owned(),
@@ -4294,7 +4970,7 @@ async fn a_press_is_refused_as_its_page_is() {
         wrong.push(format!("written: {w:?}"));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let cookie = format!("{COOKIE}={}", s.reader);
+    let cookie = format!("{HOST_COOKIE}={}", s.reader);
     let headers = [
         ("cookie", cookie.as_str()),
         ("origin", "https://industry.example.org"),
@@ -4349,7 +5025,7 @@ async fn a_factory_with_no_known_repository_takes_the_presses_of_its_own_list() 
         ("/factory/F/milestones", json!({"action": "patch"}), 409),
     ];
     let press = async |session: &str, f: &str, i: usize| {
-        let cookie = format!("{COOKIE}={session}");
+        let cookie = format!("{HOST_COOKIE}={session}");
         let headers = [
             ("cookie", cookie.as_str()),
             ("origin", "https://industry.example.org"),
@@ -4403,7 +5079,7 @@ async fn statuses_of(s: &Server, bytes: &str) -> Vec<u16> {
 fn raw_note(method: &str, path: &str, more: &str, session: &str) -> String {
     let body = note().to_string();
     format!(
-        "{method} {path} HTTP/1.1\r\nhost: {CHAT}\r\n{more}cookie: {COOKIE}={session}\r\n\
+        "{method} {path} HTTP/1.1\r\nhost: {CHAT}\r\n{more}cookie: {HOST_COOKIE}={session}\r\n\
          origin: https://chat.example.org\r\ncontent-length: {}\r\n\r\n{body}",
         body.len()
     )

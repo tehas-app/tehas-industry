@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
@@ -17,6 +18,7 @@ use provision::Incus;
 use provision::layout::Loaded;
 use provision::lifecycle;
 use settings::{Backend, Settings};
+use tokio::signal::unix::{SignalKind, signal};
 
 // One literal, as the surface generator reads it: its label placeholders
 // are filled where it is printed.
@@ -80,7 +82,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   install.sh --check does not pass, the release's
                   bootstrap.sh user runs before it is checked again. The
                   follow-ups the install recorded run before that last
-                  check (tehas update --pending). Safe to run again
+                  check (tehas update --pending). Safe to run again. While
+                  a create or an upgrade of the same factory runs, a second
+                  one of either changes nothing and exits 75
   factory upgrade move the factory to the newest release it names when it
                   runs the tag in its factory.toml and says it is behind, or
                   else to that tag: drain, factory archive when industry.toml has
@@ -222,7 +226,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   Malformed settings exit 78 before anything is read;
                   anything that could not be read, or a clean that
                   failed, is said and exits 1; an unread step is unknown,
-                  not off, and takes no action
+                  not off, and takes no action. A factory with no machine
+                  yet is said, asked nothing, and is no failure
   workshop create  make the workshop's container, `workshop`, or bring it
                   up to date: the container, pi and pi-rukas at the pinned
                   versions, the skills from --skills (by default
@@ -865,17 +870,29 @@ fn edit_args(
 fn log(line: &str) {
     #[cfg(test)]
     tests::said(line);
-    eprintln!("industry: {line}");
+    warn("industry", line);
+}
+
+/// `line` on stderr after `prefix`, as one entry.
+fn warn(prefix: &str, line: &str) {
+    let text = format!("{prefix}: {}\n", provision::entry(line));
+    provision::tell(std::io::stderr(), &text);
+}
+
+/// The answer `text` on stdout, as a terminal may show it: a factory's words
+/// are in it. One that cannot be written fails the command.
+fn show(text: &str) {
+    println!("{}", provision::plain(text));
 }
 
 /// `line` on stderr after `prefix`, and with the UTC time in the host's
 /// journal under `tag`. A journal that cannot be written says so on stderr
 /// and changes nothing else: what was done is done.
 fn journal(tag: &str, prefix: &str, line: &str) {
-    eprintln!("{prefix}: {line}");
+    warn(prefix, line);
     let at = provision::line(Utc::now(), line);
     if let Err(e) = provision::journal_write(&provision::create::System, tag, &at) {
-        eprintln!("{prefix}: {e}");
+        warn(prefix, &e.to_string());
     }
 }
 
@@ -1073,14 +1090,32 @@ fn asked_by() -> String {
 /// The settings are loaded as root loads them ([`provision::layout::load_settings`]):
 /// run as root, from a copy of root's own, kept while they are.
 fn first_settings(repo: &Path) -> Result<Loaded, ExitCode> {
-    let loaded = provision::layout::load_settings(&host(), repo).map_err(|problems| {
+    let loaded = settings_of(repo)?;
+    loaded.settings.notes.iter().for_each(|n| log(n));
+    Ok(loaded)
+}
+
+/// [`settings_of`] with the factory `name` in them, or exit 78.
+fn settings_with(repo: &Path, name: &str) -> Result<Loaded, ExitCode> {
+    let loaded = settings_of(repo)?;
+    if !loaded.settings.factories.contains_key(name) {
+        log(&format!(
+            "no factory {name} in {}/factories",
+            repo.display()
+        ));
+        return Err(ExitCode::from(EX_CONFIG));
+    }
+    Ok(loaded)
+}
+
+/// [`first_settings`] with their notes not said.
+fn settings_of(repo: &Path) -> Result<Loaded, ExitCode> {
+    provision::layout::load_settings(&host(), repo).map_err(|problems| {
         for p in &problems.0 {
             log(p);
         }
         ExitCode::from(EX_CONFIG)
-    })?;
-    loaded.settings.notes.iter().for_each(|n| log(n));
-    Ok(loaded)
+    })
 }
 
 /// One turn of the disk guard: read, say, record, then take the safe
@@ -1130,7 +1165,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
         Err(code) => return code,
     };
     let s = &loaded.settings;
-    let say = |line: &str| println!("industry disk: {line}");
+    let say = |line: &str| println!("industry disk: {}", provision::entry(line));
     // A last finding that does not read is said in the finding, and its
     // steps count as unknown rather than off.
     let last = provision::disk::load(state);
@@ -1218,17 +1253,11 @@ async fn factory(
         log(&e);
         return ExitCode::from(EX_USAGE);
     }
-    let loaded = match first_settings(repo) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let s = &loaded.settings;
-    if !s.factories.contains_key(name) {
-        log(&format!(
-            "no factory {name} in {}/factories",
-            repo.display()
-        ));
-        return ExitCode::from(EX_CONFIG);
+    // Asked before the lock, so that nothing refused here makes its file.
+    if matches!(op, Op::Create | Op::Upgrade)
+        && let Err(code) = settings_with(repo, name)
+    {
+        return code;
     }
     // A tokens line the grammar does not take, or a token industry refuses,
     // is a setting: 78, before anything touches a machine.
@@ -1241,6 +1270,35 @@ async fn factory(
             return ExitCode::from(EX_CONFIG);
         }
     }
+    let lock = match op {
+        Op::Create | Op::Upgrade => lifecycle::change_lock(&host(), name),
+        _ => Ok(None),
+    };
+    // Held to the end of the work.
+    let _lock = match lock {
+        Ok(lock) => lock,
+        Err(settings::Locked::Held(unit)) => {
+            let at = match unit.as_str() {
+                "" => ", its unit not known (systemctl list-units 'industry-factory-*' shows them)",
+                unit => &format!(" in {unit}"),
+            };
+            log(&format!(
+                "{name}: another create or upgrade of it runs{at}: this one changed nothing"
+            ));
+            return ExitCode::from(EX_BUSY);
+        }
+        Err(settings::Locked::Failed(e)) => {
+            log(&format!("{name}: {e}"));
+            return ExitCode::from(EX_FAILED);
+        }
+    };
+    // The settings that count: another create or upgrade changes them no more.
+    let loaded = match settings_with(repo, name) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let s = &loaded.settings;
+    s.notes.iter().for_each(|n| log(n));
     if let Some((from, _)) = adopt
         && !provision::valid_source(from)
     {
@@ -1263,6 +1321,17 @@ async fn factory(
         project: project.clone(),
     };
     let runner = provision::create::OnProject::new(project);
+    if matches!(op, Op::Create | Op::Upgrade) {
+        for kind in [SignalKind::interrupt(), SignalKind::terminate()] {
+            if let Ok(mut asked) = signal(kind) {
+                let interrupted = runner.interrupted.clone();
+                tokio::spawn(async move {
+                    asked.recv().await;
+                    interrupted.store(true, Ordering::Relaxed);
+                });
+            }
+        }
+    }
     // The note a drain or stop keeps: who asked.
     let hold = provision::Hold {
         since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -1270,11 +1339,12 @@ async fn factory(
         reason: reason.map(str::to_owned),
         stopped: false,
     };
-    // A drain, undrain or upgrade leaves its lines in the journal, as the
+    // A create, drain, undrain or upgrade leaves its lines in the journal, as the
     // gate's do, so every drain industry starts has one. The first is
     // written before anything waits: a drain cut off while it waits for a
     // cycle is still on the host.
     let verb = match op {
+        Op::Create => Some("create"),
         Op::Drain => Some("drain"),
         Op::Undrain => Some("undrain"),
         Op::Upgrade => Some("upgrade"),
@@ -1881,7 +1951,8 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let runner = provision::create::OnProject::new(project.clone());
     let mut said = String::new();
     let mut say = |line: &str| {
-        println!("{line}");
+        let text = format!("{}\n", provision::plain(line));
+        provision::tell(std::io::stdout(), &text);
         said = line.to_owned();
     };
     let done = match &request {
@@ -1892,7 +1963,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             };
             return match status_json(state, Some(s), &runner) {
                 Ok(text) => {
-                    println!("{text}");
+                    show(&text);
                     record(&format!("{asked}: printed the status"));
                     ExitCode::SUCCESS
                 }
@@ -1980,7 +2051,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return match read_disk(&backend, name, *full).await {
                 Ok(lines) => {
                     for l in &lines {
-                        println!("{l}");
+                        show(l);
                     }
                     record(&format!("{asked}: done"));
                     ExitCode::SUCCESS
@@ -2083,7 +2154,8 @@ fn pass_through(
 ) -> ExitCode {
     match out {
         Ok(out) => {
-            print!("{}", String::from_utf8_lossy(&out.stdout));
+            let said = String::from_utf8_lossy(&out.stdout);
+            print!("{}", provision::plain(&said));
             if out.status == Some(0) {
                 record(&format!("{asked}: done"));
                 return ExitCode::SUCCESS;
@@ -2120,7 +2192,7 @@ async fn gate_plugin_skills(
     let code = out.status.unwrap_or(-1);
     match factory_api::PluginSkills::read(code, &out.stdout, chat) {
         Ok(skills) => {
-            println!("{}", serde_json::to_string(&skills).unwrap_or_default());
+            show(&serde_json::to_string(&skills).unwrap_or_default());
             record(&format!("{asked}: {} skills", skills.skills.len()));
             ExitCode::SUCCESS
         }
@@ -2196,7 +2268,7 @@ async fn gate_question(
             .map_err(|e| e.to_string())
     }) {
         Ok((o, text)) => {
-            println!("{text}");
+            show(&text);
             let said = match o {
                 QuestionOutcome::Waits { question } => {
                     format!("{} choices", question.choices().len())
@@ -2590,7 +2662,7 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     } else {
         industry_loop::status::render(&view, t, totals.as_ref())
     };
-    println!("{text}");
+    show(&text);
     ExitCode::SUCCESS
 }
 
@@ -2609,7 +2681,7 @@ fn status_line(state: &Path) -> ExitCode {
         return ExitCode::from(EX_FAILED);
     }
     let columns = industry_loop::columns(&snapshot.lines);
-    print!("{}", queue::line::table(&columns, now()));
+    print!("{}", provision::plain(&queue::line::table(&columns, now())));
     ExitCode::SUCCESS
 }
 
@@ -3273,6 +3345,41 @@ mod tests {
         });
     }
 
+    /// A second create or upgrade of a factory does not start while one
+    /// runs, and says so (tehas-app/tehas-industry#3322).
+    #[test]
+    fn a_second_create_or_upgrade_of_a_factory_says_that_one_runs() {
+        let root = testing::TestDir::new("industry-change-lock");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        let held = lifecycle::change_lock(&l, "acme-web").unwrap();
+        assert!(held.is_some());
+        let unit = "industry-factory-create-acme-web-7.service";
+        for (op, unit, at) in [
+            (Op::Create, unit, format!("runs in {unit}: ")),
+            (Op::Upgrade, unit, format!("runs in {unit}: ")),
+            (Op::Upgrade, "", "runs, its unit not known (".to_owned()),
+        ] {
+            std::fs::write(l.factory_lock("acme-web"), unit).unwrap();
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            SAID.with(|s| s.borrow_mut().clear());
+            let code = block_on(factory(op, "acme-web", &repo, None, None, no_flags()));
+            HOST.with(|h| *h.borrow_mut() = None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", ExitCode::from(EX_BUSY)),
+                "{said:#?}"
+            );
+            assert!(
+                said.iter()
+                    .any(|l| l.contains(&at) && l.contains("changed nothing")),
+                "{said:#?}"
+            );
+        }
+    }
+
     #[test]
     fn every_factory_command_loads_the_settings_as_root() {
         for (op, name) in Op::ALL {
@@ -3282,6 +3389,29 @@ mod tests {
                 eprintln!("factory {name}: {code:?}");
                 code
             });
+        }
+    }
+
+    /// What the settings refuse is refused with 78 before any lock is made.
+    #[test]
+    fn a_name_the_settings_do_not_have_makes_no_lock() {
+        let root = testing::TestDir::new("industry-no-lock");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        for op in [Op::Create, Op::Upgrade] {
+            for name in ["other", "../x", ""] {
+                HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+                SAID.with(|s| s.borrow_mut().clear());
+                let code = block_on(factory(op, name, &repo, None, None, no_flags()));
+                HOST.with(|h| *h.borrow_mut() = None);
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                let none = format!("no factory {name} in {}/factories", repo.display());
+                assert_eq!(said.last(), Some(&none), "{said:#?}");
+                let want = ExitCode::from(EX_CONFIG);
+                assert_eq!(format!("{code:?}"), format!("{want:?}"));
+                assert!(!l.factory_lock("x").parent().unwrap().exists(), "{name:?}");
+            }
         }
     }
 

@@ -20,6 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   advisories:
+    # A push starts it, and a pull request from a branch of this repository.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     # The org's own runner: rustup and cargo on its PATH, no sudo. cargo-deny
     # reads the crate graph through cargo metadata.
     runs-on: [self-hosted, tehas]

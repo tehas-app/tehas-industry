@@ -64,8 +64,8 @@ async fn nobody_hears_the_same_of_all_that_is_not_public() {
     }
 }
 
-/// What the code host does not say is never a no to a person, never a yes to
-/// anybody, and not kept.
+/// What the code host does not say of a person is never a no and never a yes,
+/// and not kept. Nobody signed in goes by the word read ahead.
 #[tokio::test]
 async fn what_the_code_host_does_not_say_is_no_no() {
     let quiet = |why| Outcome::Unavailable {
@@ -85,7 +85,7 @@ async fn what_the_code_host_does_not_say_is_no_no() {
     ] {
         r.persons.facts_fail(Some(o.clone()));
         let said = reads(&r, FACTORY, [READER, ""]).await;
-        assert_eq!(said, [Reads::Unsure, Reads::No], "{o:?}");
+        assert_eq!(said, [Reads::Unsure, Reads::Yes], "{o:?}");
     }
     r.persons.facts_fail(None);
     let who = [READER, ""];
@@ -96,41 +96,39 @@ async fn what_the_code_host_does_not_say_is_no_no() {
 /// one question, and its answer is there for the next one.
 #[tokio::test]
 async fn a_slow_code_host_is_asked_once() {
-    for (handle, doubt) in [(READER, Reads::Unsure), ("", Reads::No)] {
-        let r = std::sync::Arc::new(rig(true).await);
-        let hold = r.persons.hold();
-        // The clock moves by this test alone while a read waits.
-        tokio::time::pause();
-        let ask = || {
-            let r = std::sync::Arc::clone(&r);
-            tokio::spawn(async move { reads(&r, FACTORY, [handle]).await[0] })
-        };
-        let both = [ask(), ask()];
-        let began = std::time::Instant::now();
-        while r.persons.facts_asked() == 0 {
-            assert!(began.elapsed() < Duration::from_secs(10), "nothing asked");
-            tokio::task::yield_now().await;
-        }
-        settle().await;
-        tokio::time::advance(Duration::from_millis(7900)).await;
-        settle().await;
-        assert!(both.iter().all(|asked| !asked.is_finished()));
-        tokio::time::advance(Duration::from_millis(200)).await;
-        settle().await;
-        assert!(both.iter().all(|asked| asked.is_finished()));
-        for asked in both {
-            assert_eq!(asked.await.unwrap(), doubt);
-        }
-        // One that comes meanwhile waits for the same question.
-        let late = ask();
-        settle().await;
-        assert_eq!(r.persons.facts_asked(), 1);
-        drop(hold);
-        assert_eq!(late.await.unwrap(), Reads::Yes);
-        tokio::time::resume();
-        assert_eq!(reads(&r, FACTORY, [handle]).await, [Reads::Yes]);
-        assert_eq!(r.persons.facts_asked(), 1);
+    let r = std::sync::Arc::new(rig(true).await);
+    let hold = r.persons.hold();
+    // The clock moves by this test alone while a read waits.
+    tokio::time::pause();
+    let ask = || {
+        let r = std::sync::Arc::clone(&r);
+        tokio::spawn(async move { reads(&r, FACTORY, [READER]).await[0] })
+    };
+    let both = [ask(), ask()];
+    let began = std::time::Instant::now();
+    while r.persons.facts_asked() == 0 {
+        assert!(began.elapsed() < Duration::from_secs(10), "nothing asked");
+        tokio::task::yield_now().await;
     }
+    settle().await;
+    tokio::time::advance(Duration::from_millis(7900)).await;
+    settle().await;
+    assert!(both.iter().all(|asked| !asked.is_finished()));
+    tokio::time::advance(Duration::from_millis(200)).await;
+    settle().await;
+    assert!(both.iter().all(|asked| asked.is_finished()));
+    for asked in both {
+        assert_eq!(asked.await.unwrap(), Reads::Unsure);
+    }
+    // One that comes meanwhile waits for the same question.
+    let late = ask();
+    settle().await;
+    assert_eq!(r.persons.facts_asked(), 1);
+    drop(hold);
+    assert_eq!(late.await.unwrap(), Reads::Yes);
+    tokio::time::resume();
+    assert_eq!(reads(&r, FACTORY, [READER]).await, [Reads::Yes]);
+    assert_eq!(r.persons.facts_asked(), 1);
 }
 
 /// Those who ask at once hear each their own answer.
@@ -141,8 +139,11 @@ async fn each_hears_their_own_answer() {
     let one = async |handle| reads(&r, FACTORY, [handle]).await[0];
     let let_go = async {
         let began = std::time::Instant::now();
-        while r.persons.facts_asked() < 3 {
-            assert!(began.elapsed() < Duration::from_secs(5), "each is asked of");
+        while r.persons.facts_asked() < 2 {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "each person is asked of"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         drop(hold);
@@ -235,13 +236,15 @@ async fn each_factory_has_its_own_answer() {
         machine: Default::default(),
     };
     let sites = [(FACTORY, &open), (OFF, &shut)].map(|(f, s)| (f.to_owned(), s.site()));
-    w.app
-        .keep_tickets(repos.map(setup).into(), BTreeMap::from(sites));
+    let sites = BTreeMap::from(sites);
+    w.app.read_public_words(&sites).await;
+    w.app.keep_tickets(repos.map(setup).into(), sites);
     w.people.lock().unwrap().insert(READER.to_owned(), person);
     let inside = interface_inside::Inside::new(&w.socket);
     let holds = (open.hold(), shut.hold());
     let let_go = async {
-        // Until both ask, or for as long as they take when they do not.
+        // Until the person's questions are under way, beside the reads ahead,
+        // or for as long as they take when they are not.
         let began = std::time::Instant::now();
         while open.facts_asked() < 2 || shut.facts_asked() < 2 {
             if began.elapsed() > Duration::from_secs(5) {
