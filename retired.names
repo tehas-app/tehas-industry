@@ -1792,8 +1792,8 @@ github_client::remote_repo_path	#2902
 github_client::split_repo	#2902
 github_client::app	#2902
 # The fake's code stays as xtask's own module for the hop from 2.1,
-# crates/xtask/src/hop/fake_github.rs, until the hop's new side is written
-# again (tehas-app/tehas-industry#3199); it names none of these names.
+# crates/xtask/src/hop/fake_github.rs, for as long as that hop runs, and goes
+# with it (tehas-app/tehas-industry#3199); it names none of these names.
 github_client::fake	#2902
 github_client::limit	#2902
 github_client::ports	#2902
