@@ -9300,8 +9300,8 @@ impl Runner for Looks {
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let pem = std::str::from_utf8(stdin).unwrap();
-        let tmp = std::env::temp_dir();
-        let found = common::files_with_key(&tmp, Path::new(""), pem);
+        // The real temporary folder: a file with the key would be made there.
+        let found = common::files_with_key(&std::env::temp_dir(), Path::new(""), pem);
         let line = format!("{program} {}", args.join(" "));
         self.0.lock().unwrap().push((line, stdin.to_vec(), found));
         Ok(out(0, "", ""))
