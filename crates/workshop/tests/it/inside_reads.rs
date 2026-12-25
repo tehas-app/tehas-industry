@@ -6,19 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Full};
 use interface_inside::{Call, Error, Event, Events, Inside, Live, PersonHandle, Start};
 use interface_model::usage::LiveLine;
 use serde_json::{Value, json};
 use tehas_ports::fake::World;
 use tehas_ports::{AccountKind, Lost, Outcome, Passing, Refusal, Sent, Standing};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 use workshop::web::App;
 use workshop_auth::Person;
 use workshop_sessions::Keep;
 use workshop_sync::ticket_chat::Setup;
 
 use crate::inside::{ACCOUNT, PERSON, Program, State, Workshop, cut_run, cut_seen};
+use crate::inside_public::send;
 use crate::ports_fake::{self, Counted, PersonSite};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
@@ -246,24 +248,13 @@ async fn the_lines_begin_after_the_one_named() {
     let first = all[0]["seq"].as_u64().unwrap();
     let rest = r.inside.lines(FACTORY, Some(first), &of(READER)).await;
     assert_eq!(json(&rest.unwrap()), json!([all[1]]));
-    let (status, body) = r.w.call("GET", "/v1/f/acme-web/lines?after=x").await;
+    let path = "/v1/f/acme-web/lines?after=x";
+    let (status, _, body) = r.w.call_as(READER, "GET", path).await;
     assert_eq!(status, 400);
     assert_eq!(json(&body)["title"], "after is not a number");
 }
 
 // --- who is answered ------------------------------------------------------------
-
-const PRIVATE: [(u8, &str); 9] = [
-    (9, "401 sign-in"),
-    (10, "401 sign-in"),
-    (11, "401 sign-in"),
-    (12, "401 sign-in"),
-    (13, "401 sign-in"),
-    (14, "401 sign-in"),
-    (15, "401 sign-in"),
-    (16, "401 sign-in"),
-    (17, "401 sign-in"),
-];
 
 fn all_but(word: &str, others: &[(u8, &str)]) -> Vec<(u8, String)> {
     let word = |n| {
@@ -292,12 +283,88 @@ async fn each_sign_in_of_a_login_reads_its_own_answer_on_the_socket() {
     assert_eq!(every(&r, FACTORY, &of(READER)).await, own, "what was kept");
 }
 
-/// Nobody signed in reads what a public repository shows anyone, and of a
-/// private one no more than of a name that is no factory.
+/// What the socket answers of a factory with a public repository to nobody
+/// signed in, with why. Every other call under `/v1/f/` wants a person.
+const OPEN_TO_NOBODY: [(&str, &str, &str); 2] = [
+    (
+        "GET",
+        "/v1/f/{f}/milestones",
+        "the Milestones page of a public repository is shown to anybody",
+    ),
+    (
+        "GET",
+        "/v1/f/{f}/releases",
+        "the Releases page of a public repository is shown to anybody",
+    ),
+];
+
+/// Every call of a factory that the router has, read from the router itself,
+/// refuses nobody signed in also where the repository is public, but for
+/// [`OPEN_TO_NOBODY`]. So a call that is added is shut, or named there.
+#[tokio::test]
+async fn every_call_of_a_factory_wants_a_person_or_is_named() {
+    let r = rig(true).await;
+    let mut wrong = Vec::new();
+    let (mut open, mut walked) = (BTreeSet::new(), 0);
+    for (method, shape) in crate::inside_calls::routes() {
+        let Some(rest) = shape.strip_prefix("/v1/f/{f}") else {
+            continue;
+        };
+        let rest = rest.split('/').map(|part| match part {
+            "{n}" => "9",
+            part if part.starts_with('{') => "1",
+            part => part,
+        });
+        let path = format!("/v1/f/{FACTORY}{}", rest.collect::<Vec<_>>().join("/"));
+        let named = OPEN_TO_NOBODY
+            .iter()
+            .find(|o| (o.0, o.1) == (&method, &shape));
+        // Whatever takes every method is asked by each.
+        let methods = match method.as_str() {
+            "ANY" => vec!["GET", "POST", "PUT", "PATCH", "DELETE"],
+            one => vec![one],
+        };
+        for method in methods {
+            let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+            let body = Full::new(Bytes::from(if method == "GET" { "" } else { "{}" }));
+            let with = [("x-industry-viewer", WINDOW)];
+            let got = send(stream, (method, "ui.sock", &path), &with, body).await;
+            let status = got.status().as_u16();
+            // What is let in may be a stream, which has no end to read to.
+            let kind = match status {
+                401 => {
+                    let body = got.into_body().collect().await.unwrap().to_bytes();
+                    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    body["type"].as_str().unwrap_or_default().to_owned()
+                }
+                _ => String::new(),
+            };
+            let shut = (status, kind.as_str()) == (401, "urn:tehas:industry:sign-in");
+            walked += 1;
+            match named {
+                Some((method, shape, _)) if status == 200 => {
+                    open.insert((*method, *shape));
+                }
+                None if shut => {}
+                _ => wrong.push(format!("{method} {shape}: {status} {kind}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "to nobody signed in: {wrong:#?}");
+    let named = OPEN_TO_NOBODY.map(|(method, shape, _)| (method, shape));
+    assert_eq!(open, BTreeSet::from(named), "take off what is no more");
+    assert!(walked >= 14, "only {walked} were walked");
+}
+
+/// Nobody signed in reads what a public repository shows anyone, which its
+/// chat is not, and of a private one no more than of a name that is no factory.
+///
+/// Two locks hold the chat's stream: the call asks for a person, and what holds
+/// the stream refuses nobody as well. With one of them gone this stays green.
 #[tokio::test]
 async fn nobody_reads_a_public_repository_alone() {
     let r = rig(true).await;
-    let want = all_but("answered", &[PRIVATE[0], PRIVATE[3], PRIVATE[4]]);
+    let want = all_but("401 sign-in", &[(10, "answered"), (11, "answered")]);
     assert_eq!(every(&r, FACTORY, &Call::none()).await, want);
     for f in [OFF, "no-such"] {
         let want = all_but("401 sign-in", &[]);
@@ -424,7 +491,7 @@ async fn written(r: &Rig, path: &str, lines: &[u8]) -> String {
 }
 
 /// A handle that is empty or no text is a handle still, and two are none
-/// that is good, each also where nobody signed in is answered.
+/// that is good. None is taken for nobody, who is told to sign in.
 #[tokio::test]
 async fn an_odd_handle_or_two_are_refused() {
     let r = rig(true).await;
@@ -435,10 +502,11 @@ async fn an_odd_handle_or_two_are_refused() {
         written(&r, queue, &lines).await
     };
     let good = READER.as_bytes();
-    for one in [&[][..], &[good]] {
-        let got = ask(one).await;
-        assert!(got.starts_with("HTTP/1.0 200 "), "{one:?}: {got}");
-    }
+    let got = ask(&[good]).await;
+    assert!(got.starts_with("HTTP/1.0 200 "), "{got}");
+    let got = ask(&[]).await;
+    assert!(got.starts_with("HTTP/1.0 401 "), "{got}");
+    assert!(got.contains("urn:tehas:industry:sign-in"), "{got}");
     let joined = format!("{READER}, {READER}");
     let odd: [&[&[u8]]; 7] = [
         &[b""],
@@ -460,8 +528,9 @@ async fn an_odd_handle_or_two_are_refused() {
 #[tokio::test]
 async fn two_windows_are_none() {
     let r = rig(true).await;
-    let two = format!("x-industry-viewer: {WINDOW}\r\nx-industry-viewer: another\r\n");
-    for lines in [two.as_str(), ""] {
+    let person = format!("x-industry-person: {READER}\r\n");
+    let two = format!("{person}x-industry-viewer: {WINDOW}\r\nx-industry-viewer: another\r\n");
+    for lines in [&two, &person] {
         let got = written(&r, "/v1/f/acme-web/events", lines.as_bytes()).await;
         assert!(got.starts_with("HTTP/1.0 400 "), "{lines}: {got}");
     }

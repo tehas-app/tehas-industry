@@ -1,5 +1,6 @@
 //! The gate's live lines, a stream for the whole industry or one factory, for
-//! the person of the call.
+//! the person of the call. That of a factory with a public repository is for
+//! anybody, as its page is. Nothing of its chat is in it.
 
 use std::sync::Arc;
 

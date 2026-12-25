@@ -2812,7 +2812,8 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    makes it, the members of the organization that owns it; for a public App,
    every GitHub account. GitHub does not say it for an App that a personal
    account owns: there, count on every GitHub account. So write nothing private
-   there. What is not a page of one repository stays behind the sign-in. The
+   in the chat of a public repository. What is not a page of one repository
+   stays behind the sign-in. The
    landing page, its usage, the chat's list and the menu show a person the
    factories they may read. The pages of a factory whose repository the workshop does not
    know, one that `[workshop] factories` does not name, answer the people on

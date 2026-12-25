@@ -179,6 +179,7 @@ pub(super) async fn h_reads(
         Ok(person) => person,
         Err(refused) => return *refused,
     };
+    // A yes for nobody is of the factory's public pages, never of its chat.
     let reads = match s.app.reads(person.as_ref(), &f, None).await {
         Reads::Yes => ReadsWord::Yes,
         Reads::No => ReadsWord::No,

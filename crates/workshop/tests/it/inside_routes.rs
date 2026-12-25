@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use interface_pages::routes::{Handler, Route, Site, core_routes};
@@ -208,6 +210,40 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
+        name: "the way to a public repository's chat",
+        why: "the program leads to the chat's site, where the chat asks for a \
+              sign-in",
+        undo: |asked, ours, theirs| {
+            let to = format!("https://{CHAT}/chat/{FACTORY}");
+            public_chat(asked, Handler::ChatRedirect)
+                && ours.body.contains("/auth/signin")
+                && theirs.status == 303
+                && theirs.headers.contains(&("location".to_owned(), to))
+                && same(ours, theirs)
+        },
+    },
+    Known {
+        name: "the page of a public repository's chat",
+        why: "the program's page is a frame with nothing of the chat in it, \
+              and each call it makes asks for a sign-in",
+        undo: |asked, ours, theirs| {
+            public_chat(asked, Handler::ChatPage)
+                && (ours.status, theirs.status) == (303, 200)
+                && same(ours, theirs)
+        },
+    },
+    Known {
+        name: "the stream of a public repository's chat",
+        why: "the program looks at the name of the window before it asks \
+              industry who may read, and this test names none",
+        undo: |asked, ours, theirs| {
+            public_chat(asked, Handler::Events)
+                && (ours.status, theirs.status) == (401, 400)
+                && theirs.body.contains("viewer is missing")
+                && same(ours, theirs)
+        },
+    },
+    Known {
         name: "the program's run",
         why: "the program makes one call of a press that a browser sends \
               twice, and knows by its run whether it still has the first",
@@ -328,6 +364,24 @@ const KNOWN: &[Known] = &[
         },
     },
 ];
+
+/// Whether nobody signed in asks for `handler` of the chat of a public
+/// repository.
+fn public_chat(asked: Asked<'_>, handler: Handler) -> bool {
+    asked.who == Who::Visitor && asked.of == FACTORY && asked.handler == handler
+}
+
+/// What the program answers of its own to nobody signed in at the chat of a
+/// public repository: the three of [`KNOWN`] on it, with their status. They go
+/// with those.
+fn own_answers() -> BTreeSet<String> {
+    [
+        format!("program: {LANDING}/chat/{FACTORY}: 303"),
+        format!("program: {CHAT}/chat/{FACTORY}: 200"),
+        format!("program: {CHAT}/api/{FACTORY}/events: 400"),
+    ]
+    .into()
+}
 
 /// A cookie without what the two write otherwise.
 fn plain_cookie(cookie: &str) -> String {
@@ -530,7 +584,140 @@ async fn every_route_is_answered_the_same_by_both() {
     assert!(asked > 200, "only {asked} were asked");
 }
 
-/// The one route that the test above leaves out.
+/// Nobody signed in has the chat of a public repository from either of the two:
+/// each address of it answers as that of a private one does, but for
+/// [`own_answers`]. What a public repository shows to anybody, both show.
+#[tokio::test]
+async fn the_chat_of_a_public_repository_wants_a_sign_in_of_both() {
+    use Handler::{ChatPage, ChatRedirect, Events, Lines, Queue, TicketEvents, TicketJson, Waits};
+    let rigs = [Both::of(Who::Visitor).await, Both::of(Who::Nobody).await];
+    let (mut wrong, mut shut, mut open) = (BTreeSet::new(), 0, 0);
+    for site in Site::ALL {
+        for route in core_routes(site) {
+            if !route.follows_repository() {
+                continue;
+            }
+            let chat = matches!(
+                route.handler,
+                ChatPage | ChatRedirect | Lines | Events | Queue | Waits
+            );
+            let persons = chat || matches!(route.handler, TicketJson | TicketEvents);
+            *if persons { &mut shut } else { &mut open } += 1;
+            let at = host(site, FACTORY);
+            let (method, path) = request_of(&route, FACTORY);
+            let with = [("x-viewer", "w0123456789abcdef01234567")];
+            for (n, of) in ["workshop", "program"].into_iter().enumerate() {
+                let mut two = Vec::new();
+                for both in &rigs {
+                    two.push(ask(both.addrs()[n], (method, &at, &path), &with).await);
+                }
+                if persons != (two[0] == two[1]) {
+                    wrong.insert(format!("{of}: {at}{path}: {}", two[0].status));
+                }
+            }
+        }
+    }
+    for both in rigs {
+        both.program.stop().await;
+    }
+    assert_eq!(wrong, own_answers());
+    assert_eq!((shut, open), (12, 10));
+}
+
+/// The chat's site and the way there tell nobody signed in which names are
+/// factories: each address answers the same, by its status, its headers and its
+/// body, of a public factory and of a private one, of one without a chat and of
+/// a name that is none. Both programs do, but for [`own_answers`].
+#[tokio::test]
+async fn the_chat_tells_nobody_which_names_are_factories() {
+    use Handler::{ChatPage, ChatRedirect, Events, Lines, Queue, Waits};
+    let rigs = [Both::of(Who::Visitor).await, Both::of(Who::Nobody).await];
+    let (mut wrong, mut asked) = (BTreeSet::new(), 0);
+    for site in Site::ALL {
+        for route in core_routes(site) {
+            let chat = matches!(
+                route.handler,
+                ChatPage | ChatRedirect | Lines | Events | Queue | Waits
+            );
+            if !chat || !route.follows_repository() {
+                continue;
+            }
+            asked += 1;
+            let at = host(site, FACTORY);
+            let with = [("x-viewer", "w0123456789abcdef01234567")];
+            for (n, of) in ["workshop", "program"].into_iter().enumerate() {
+                let mut first = None;
+                for (both, f) in [
+                    (&rigs[1], FACTORY),
+                    (&rigs[1], OFF),
+                    (&rigs[1], NONE),
+                    (&rigs[0], FACTORY),
+                ] {
+                    let (method, path) = request_of(&route, f);
+                    let mut got = ask(both.addrs()[n], (method, &at, &path), &with).await;
+                    // The name is the visitor's own word, also in the way back
+                    // that the browser keeps of a hand-off.
+                    let back = URL_SAFE_NO_PAD.encode(&path);
+                    let own = |text: &str| text.replace(&back, "<back>").replace(f, "<name>");
+                    got.body = own(&got.body);
+                    got.headers.iter_mut().for_each(|(_, v)| *v = own(v));
+                    let first = first.get_or_insert_with(|| format!("{got:?}"));
+                    if *first != format!("{got:?}") {
+                        wrong.insert(format!("{of}: {at}{path}: {}", got.status));
+                    }
+                }
+            }
+        }
+    }
+    for both in rigs {
+        both.program.stop().await;
+    }
+    assert_eq!(wrong, own_answers());
+    assert_eq!(asked, 6);
+}
+
+/// No line of a chat goes to nobody signed in, by either of the two, also where
+/// the repository is public. Each call of the chat's page is refused, and what
+/// its address and the way there answer has none of it.
+#[tokio::test]
+async fn no_line_of_a_public_repository_s_chat_goes_to_nobody() {
+    const WORD: &str = "persimmon";
+    let both = Both::of(Who::Visitor).await;
+    both.r.w.app.note(FACTORY, WORD);
+    let window = "w0123456789abcdef01234567";
+    let page = format!("/chat/{FACTORY}");
+    let calls = [
+        "lines",
+        "queue",
+        "waits",
+        "events?viewer=",
+        "events?tail=9&viewer=",
+    ];
+    let calls = calls.map(|call| match call.ends_with('=') {
+        true => format!("/api/{FACTORY}/{call}{window}"),
+        false => format!("/api/{FACTORY}/{call}"),
+    });
+    for (n, addr) in both.addrs().into_iter().enumerate() {
+        // Somebody signed in reads it.
+        let kept = session_on(addr, CHAT, &both.landing[n], "/").await;
+        let with = [("cookie", kept.as_str()), ("x-viewer", window)];
+        let read = ask(addr, ("GET", CHAT, &calls[0]), &with).await;
+        assert!(read.body.contains(WORD), "{addr}: {read:?}");
+        let with = [("x-viewer", window)];
+        for host in [LANDING, CHAT] {
+            let got = ask(addr, ("GET", host, &page), &with).await;
+            assert!(!format!("{got:?}").contains(WORD), "{host}{page}: {got:?}");
+        }
+        for call in &calls {
+            let got = ask(addr, ("GET", CHAT, call), &with).await;
+            assert_eq!(got.status, 401, "{call}: {got:?}");
+            assert!(!got.body.contains(WORD), "{call}: {got:?}");
+        }
+    }
+    both.program.stop().await;
+}
+
+/// The one route that the test of every route leaves out.
 #[tokio::test]
 async fn a_sign_out_is_answered_the_same_by_both() {
     for who in [Who::Operator, Who::Nobody] {

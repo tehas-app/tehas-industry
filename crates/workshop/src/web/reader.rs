@@ -385,30 +385,8 @@ impl App {
         if person.is_none() && method != Method::GET {
             return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
         }
-        let Known {
-            repos, factories, ..
-        } = lock(&self.board.known).clone();
-        if !repos.contains_key(f) {
-            if view.is_some() {
-                // The arm itself answers a view of a factory without a chat,
-                // which has none, and of a name that is no factory's.
-                return None;
-            }
-            if !factories.contains(f) {
-                // There is no factory of that name.
-                return Some(nothing(path));
-            }
-            // A factory without a chat: its labellers alone.
-            return match person {
-                Some(p) if self.shows_labeller(f, &p.login) => None,
-                Some(_) if method != Method::GET => Some(nothing(path)),
-                Some(_) => Some(error(StatusCode::FORBIDDEN, NOT_A_LABELLER)),
-                None => Some(
-                    self.gate_tail(auth, &site, path, &headers, from.0)
-                        .unwrap_or_else(not_found),
-                ),
-            };
-        }
+        // Who somebody is comes before the name, so that the answer without a
+        // sign-in does not say whether there is a factory of that name.
         let Some(person) = person else {
             // Nobody is signed in: public stays public, the chat aside, and
             // only the kept word of a public repository opens a page, as it
@@ -423,6 +401,28 @@ impl App {
             let refused = self.gate_tail(auth, &site, path, &headers, from.0);
             return Some(refused.unwrap_or_else(not_found));
         };
+        let Known {
+            repos, factories, ..
+        } = lock(&self.board.known).clone();
+        if !repos.contains_key(f) {
+            if view.is_some() {
+                // The arm itself answers a view of a factory without a chat,
+                // which has none, and of a name that is no factory's.
+                return None;
+            }
+            if !factories.contains(f) {
+                // There is no factory of that name.
+                return Some(nothing(path));
+            }
+            // A factory without a chat: its labellers alone.
+            if self.shows_labeller(f, &person.login) {
+                return None;
+            }
+            return Some(match method {
+                Method::GET => error(StatusCode::FORBIDDEN, NOT_A_LABELLER),
+                _ => nothing(path),
+            });
+        }
         let read = match parts.last() {
             // A page whose stream is refused asks for it again by itself.
             Some(&("events" | "live")) if method == Method::GET => {
@@ -588,7 +588,10 @@ impl App {
     /// sends something of a factory.
     ///
     /// Nobody signed in hears `Yes` of a public repository and `No` of
-    /// everything else, a name that is no factory among it. A person hears
+    /// everything else, a name that is no factory among it. That `Yes` is of the
+    /// pages that follow the repository. Its chat is none of them
+    /// ([`needs_a_sign_in`]): whoever answers a chat asks for a person first, as
+    /// `Inside::reader` does. A person hears
     /// `No` only where the code host says so, or the annex is not on for `f`,
     /// and `NoFactory` of a name that is none; what cannot be found out in
     /// [`READS_WAIT`] is `Unsure`, and so is everything while the workshop has
@@ -1092,25 +1095,29 @@ pub(super) mod tests {
             let page = axum::body::to_bytes(axum::body::Body::new(page), usize::MAX).await;
             String::from_utf8_lossy(&page.unwrap()).contains("marmalade")
         };
-        let page = |cookie: Option<String>| {
+        let asked = |host: &str, path: &str, cookie: Option<String>| {
             let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, "industry.tehas".parse().unwrap());
+            headers.insert(header::HOST, host.parse().unwrap());
             if let Some(c) = cookie {
                 headers.insert(header::COOKIE, c.parse().unwrap());
             }
             app.page_gate(
                 headers,
-                "/factory/acme-web".to_owned(),
+                path.to_owned(),
                 String::new(),
                 Method::GET,
                 caller::CameFrom::default(),
             )
         };
+        let page = |cookie| asked("industry.tehas", "/factory/acme-web", cookie);
+        let chat = |cookie| asked("chat.tehas", "/api/acme-web/lines", cookie);
         let kims = format!("{}={id}", auth::COOKIE);
         app.read_public_words(&app.tickets.get().unwrap().sites)
             .await;
         assert_eq!(app.reads(None, "acme-web", None).await, Reads::Yes);
-        assert!(page(None).await.is_none(), "public answers anyone");
+        assert!(page(None).await.is_none(), "a public page answers anyone");
+        let refused = chat(None).await.map(|r| r.status());
+        assert_eq!(refused, Some(StatusCode::UNAUTHORIZED), "a chat is no page");
         assert!(landing().await, "public shows to anyone");
         let _ = world.clone().private();
         app.public_words.age(ticket_acts::KEEP - 10);
@@ -1581,6 +1588,60 @@ pub(super) mod tests {
                 let (status, body) = answer(&app, host, &path, "192.0.2.7:9", &with).await;
                 assert_eq!(status, StatusCode::OK, "{host}{path}: {body}");
                 assert_eq!(held(&body), seen, "{host}{path}: {body}");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The read gate asks who somebody is before it looks for the factory:
+    /// nobody signed in has the sign-in's answer for a private repository, for
+    /// a factory without a chat and for a name that is none, on every site and
+    /// for a view, though no gate stands before this one here.
+    #[tokio::test]
+    async fn the_read_gate_asks_who_it_is_before_it_looks_for_the_factory() {
+        let d = testing::TestDir::new("workshop-gate-order");
+        let (app, _) = door(&d).await;
+        let mut known = lock(&app.board.known).clone();
+        known.factories.insert("acme-none".to_owned());
+        app.set_known(known);
+        let mut wrong = Vec::new();
+        for (host, shape, query) in [
+            (LANDING, "/factory/{f}", ""),
+            (LANDING, "/factory/{f}/releases.json", ""),
+            (LANDING, "/factory/{f}/live", ""),
+            (LANDING, "/f/{f}/t/9", ""),
+            (LANDING, "/chat/{f}", ""),
+            (LANDING, "/v/obeya/board", "factory={f}"),
+            (CHAT, "/chat/{f}", ""),
+            (CHAT, "/{f}/ticket/9", ""),
+            (CHAT, "/api/{f}/lines", ""),
+            (CHAT, "/api/{f}/events", ""),
+            (CHAT, "/api/{f}/queue", ""),
+            (CHAT, "/api/{f}/waits", ""),
+        ] {
+            let mut said = Vec::new();
+            for f in ["acme-api", "acme-none", "nowhere"] {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::HOST, host.parse().unwrap());
+                let [path, query] = [shape, query].map(|t| t.replace("{f}", f));
+                let from = caller::CameFrom::default();
+                let got = app.page_gate(headers, path, query, Method::GET, from).await;
+                said.push(match got {
+                    None => "let by".to_owned(),
+                    Some(r) => {
+                        let status = r.status();
+                        let body = r.into_body().collect().await.unwrap().to_bytes();
+                        let body = String::from_utf8_lossy(&body);
+                        format!("{status} {}", body.replace(f, "{f}"))
+                    }
+                });
+            }
+            let shut = said[0].starts_with("401")
+                || said[0].starts_with("303")
+                || said[0].contains("/auth/signin");
+            if !shut || said.iter().any(|other| *other != said[0]) {
+                let said = said.iter().map(|s| s.chars().take(60).collect::<String>());
+                wrong.push(format!("{host}{shape}: {:?}", said.collect::<Vec<_>>()));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));

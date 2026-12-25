@@ -194,24 +194,24 @@ impl App {
 
     /// `answer` to a call of the program, an event stream of factory `f`, for
     /// as long as its caller may read it: `person` while `lives` says that the
-    /// handle of the call names them, or anybody where it is None.
+    /// handle of the call names them. Nobody has one: a chat and a ticket's
+    /// data are a person's.
     pub(crate) fn held_for(
         self: Arc<Self>,
         answer: Response<Out>,
-        person: Option<auth::Person>,
+        person: auth::Person,
         lives: impl Fn() -> bool + Send + Sync + 'static,
         f: &str,
     ) -> Response<Out> {
         if answer.status() != StatusCode::OK {
             return answer;
         }
-        let person = person.map(|p| (p, Session::Handle(Box::new(lives))));
         let watch = Arc::new(Watch {
             app: Arc::clone(&self),
-            person,
+            person: Some((person, Session::Handle(Box::new(lives)))),
             page: Some(FactoryPage {
                 factory: f.to_owned(),
-                signed_in: false,
+                signed_in: true,
             }),
         });
         let (parts, body) = answer.into_parts();
@@ -1334,7 +1334,7 @@ mod tests {
         async fn open(r: &Rig) -> OfProgram {
             let auth = r.app.auth.get().unwrap();
             let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            let person = auth.person(Some(cookie), now());
+            let person = auth.person(Some(cookie), now()).unwrap();
             let lives = Arc::new(AtomicBool::new(true));
             let (says, rx) = mpsc::channel(1);
             let answer = Response::new(Out::new(Sse(rx, None)));
@@ -1445,27 +1445,5 @@ mod tests {
                 assert!(all.is_empty(), "{what}, {waiting} waiting: {all:?}");
             }
         }
-    }
-
-    /// A stream of the program that nobody signed in opened goes by the word
-    /// that the repository is public.
-    #[tokio::test(start_paused = true)]
-    async fn a_stream_of_nobody_goes_by_the_public_word() {
-        let r = rig(9).await;
-        let open = || {
-            let (says, rx) = mpsc::channel(1);
-            let answer = Response::new(Out::new(Sse(rx, None)));
-            let held = Arc::clone(&r.app).held_for(answer, None, || false, WEB);
-            (says, held.into_body())
-        };
-        let (_says, mut private) = open();
-        assert!(ends(&mut private, 1).await, "it is not public");
-        let open_to_all: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
-        let sites = [(WEB.to_owned(), open_to_all)].into();
-        r.app.read_public_words(&sites).await;
-        let (_says, mut public) = open();
-        assert!(!ends(&mut public, 16).await, "it ended before");
-        r.app.public_words.age(ticket_acts::KEEP);
-        assert!(ends(&mut public, 16).await, "it went on");
     }
 }
