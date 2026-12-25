@@ -23,7 +23,9 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{
+    AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue,
+};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -135,10 +137,21 @@ impl Relay {
 
     async fn handle(&self, req: Request<Incoming>) -> Response<Out> {
         let (mut parts, body) = req.into_parts();
+        // The client leaves out the path of a CONNECT that has one.
+        if matches!(parts.method, Method::CONNECT | Method::TRACE) {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "the gateway takes no TRACE and no CONNECT",
+            );
+        }
+        // `*` is no path behind the gateway's address.
+        let path = parts.uri.path_and_query().map_or("", |p| p.as_str());
+        if !path.starts_with('/') {
+            return refuse(StatusCode::BAD_REQUEST, "not a path the gateway can take");
+        }
         if let Err(why) = passes(&parts.method, parts.uri.path()) {
             return refuse(StatusCode::NOT_FOUND, why);
         }
-        let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let target = format!("{}{path}", self.gateway);
         let Ok(uri) = target.parse::<Uri>() else {
             return refuse(StatusCode::BAD_REQUEST, "not a path the gateway can take");
@@ -202,7 +215,18 @@ fn passes(method: &Method, path: &str) -> Result<(), &'static str> {
     }
 }
 
+/// Takes out what is for one connection alone: the names in [`settings::HOP`]
+/// and those that `Connection` gives.
 fn drop_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
     for name in settings::HOP {
         headers.remove(HeaderName::from_static(name));
     }

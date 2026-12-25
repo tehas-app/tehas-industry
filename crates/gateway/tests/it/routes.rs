@@ -72,10 +72,12 @@ const ALL: &[&str] = &[
     "gateway.models.fanout.json",
     "gateway.models.passthrough.json",
     "gateway.models.refused-url.json",
+    "gateway.refuse.method.json",
     "gateway.refuse.no-key.json",
     "gateway.refuse.no-pool.json",
     "gateway.refuse.not-v1.json",
     "gateway.refuse.other-key.json",
+    "gateway.refuse.path.json",
     "gateway.refuse.v1-alone.json",
 ];
 
@@ -468,6 +470,14 @@ async fn the_refusals_answer_as_they_do() {
             CHAT,
         )
         .await,
+    );
+    check(
+        "gateway.refuse.method.json",
+        &ask(&gw, "TRACE", "/main/v1/models", Some(KEY), &[], "").await,
+    );
+    check(
+        "gateway.refuse.path.json",
+        &ask(&gw, "GET", "/main/v1//models", Some(KEY), &[], "").await,
     );
     // HEAD is refused where it is refused today, before a model server
     // is asked: no arm takes the verb, and the refusals do not look at
