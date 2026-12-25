@@ -273,13 +273,7 @@ fn a_line_for_another_factory_starts_no_pi() {
 /// variable of its environment, and no flag.
 #[test]
 fn an_agent_that_sees_other_users_processes_starts_nothing() {
-    use std::os::unix::fs::MetadataExt as _;
-    let first = std::fs::metadata("/proc/1").expect("this law needs a visible /proc/1");
-    assert_ne!(
-        first.uid(),
-        nix::unistd::geteuid().as_raw(),
-        "and another user's"
-    );
+    let first = first_process();
     let cannot_tell = [Errno::EACCES, Errno::EIO].map(|e| vec![("openat", e as i32)]);
     let answers = std::iter::once(Vec::new()).chain(cannot_tell);
     for answers in answers {
@@ -322,7 +316,7 @@ fn an_agent_that_sees_other_users_processes_starts_nothing() {
         assert!(said(&mut stream).is_empty(), "more than one line");
         let status = waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
         let why = errors(&mut child);
-        assert_eq!(status.code(), Some(77), "{why}");
+        assert_eq!(status.code(), Some(77), "{first}: {why}");
         let left = std::fs::read_dir(&g.home).unwrap().count();
         assert_eq!(left, 0, "the home was touched, or pi was started: {why}");
         assert!(g.scratch.join("acme-web/left").exists(), "{why}");
@@ -353,6 +347,7 @@ fn an_agent_that_sees_other_users_processes_starts_nothing() {
 /// started by none.
 #[test]
 fn the_look_is_asked_of_the_agent_on_its_socket() {
+    let first = first_process();
     let g = ground("look");
     std::fs::write(&g.pi, MARKING_PI).unwrap();
     let at = g.home.with_file_name("agent.sock");
@@ -392,10 +387,10 @@ fn the_look_is_asked_of_the_agent_on_its_socket() {
             // Its own ends of the stream go with it.
             drop(program);
             let status = waited(&mut agent, Duration::from_secs(30)).expect("the agent ended");
-            assert_eq!(status.code(), Some(agent_ends));
+            assert_eq!(status.code(), Some(agent_ends), "{first}");
             asked.join().unwrap()
         });
-        assert_eq!(code, Some(ends), "{out}{why}");
+        assert_eq!(code, Some(ends), "{first}: {out}{why}");
         assert_eq!(
             out.contains("sudo industry workshop create"),
             ends == 77,
@@ -412,6 +407,15 @@ fn the_look_is_asked_of_the_agent_on_its_socket() {
             .status;
         assert_eq!(status.code(), Some(64), "{args:?}");
     }
+}
+
+/// Whose the first process of this machine is, and who runs the test, for a law
+/// that needs the first to be there.
+fn first_process() -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    let first = std::fs::metadata("/proc/1").expect("this law needs a visible /proc/1");
+    let me = nix::unistd::geteuid();
+    format!("/proc/1 is of user {}, the test of user {me}", first.uid())
 }
 
 /// All that the agent wrote for the journal.

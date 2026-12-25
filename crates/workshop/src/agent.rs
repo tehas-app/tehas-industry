@@ -290,7 +290,8 @@ const HIDDEN: &str = "hidden";
 
 /// Ok when the processes of other users are hidden from this one. The path is
 /// this function's own, so that nothing the unit or its environment says turns
-/// the look elsewhere. A first process of this user's own is no other's.
+/// the look elsewhere. Whose the first process is proves nothing about the rest:
+/// where it is there at all, the processes of others would be too.
 fn others_hidden() -> Result<(), String> {
     // Opened with flags that nothing else here uses, by which a law answers this
     // question alone. What is hidden is not there at the open or at the look.
@@ -299,15 +300,13 @@ fn others_hidden() -> Result<(), String> {
         .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
         .open("/proc/1")
         .and_then(|first| first.metadata());
-    hidden(first.map(|m| m.uid()), nix::unistd::geteuid().as_raw())
+    hidden(first.map(|m| m.uid()))
 }
 
-/// The same by the owner of the first process, or why it was not read, for the
-/// user `me`.
-fn hidden(first: std::io::Result<u32>, me: u32) -> Result<(), String> {
+/// The same by the owner of the first process, or why it was not read.
+fn hidden(first: std::io::Result<u32>) -> Result<(), String> {
     let found = match first {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Ok(owner) if owner == me => return Ok(()),
         Ok(owner) => format!("/proc/1 is there, of user {owner}"),
         Err(e) => format!("/proc/1: {e}"),
     };
@@ -533,24 +532,23 @@ async fn closed(stream: OwnedFd) {
 mod tests {
     use super::*;
 
-    /// The look goes by the owner of the first process: another user's is seen,
-    /// this user's own is not another's, one that is not there is hidden, and
-    /// whatever else keeps it from being read hides nothing.
+    /// The look goes by the first process: where it is not there others are
+    /// hidden. Where it is, of this user itself too, they are not, and whatever
+    /// else keeps it from being read hides nothing.
     #[test]
     fn the_first_process_tells_whether_others_are_hidden() {
         use nix::errno::Errno;
         let failed = |e: Errno| Err(std::io::Error::from_raw_os_error(e as i32));
-        assert_eq!(hidden(failed(Errno::ENOENT), 3001), Ok(()));
-        assert_eq!(hidden(Ok(3001), 3001), Ok(()));
+        assert_eq!(hidden(failed(Errno::ENOENT)), Ok(()));
         for first in [
             Ok(0),
-            Ok(3002),
+            Ok(nix::unistd::geteuid().as_raw()),
             failed(Errno::EACCES),
             failed(Errno::EIO),
             failed(Errno::EMFILE),
             failed(Errno::ENOTDIR),
         ] {
-            let why = hidden(first, 3001).unwrap_err();
+            let why = hidden(first).unwrap_err();
             assert!(why.contains("sudo industry workshop create"), "{why}");
             assert!(why.contains("systemd 247"), "{why}");
         }

@@ -56,7 +56,7 @@ pub fn workshop_answered(home: &Path, answers: &[(&str, i32)]) -> Command {
 }
 
 /// The same with this machine's `/proc` as it is, where the first process is
-/// there and root's: what the agent looks at has no other place to be given.
+/// there, whose ever it is: what the agent looks at has no other place to be given.
 pub fn workshop_seeing(home: &Path, answers: &[(&str, i32)]) -> Command {
     let mut c = Command::new("setpriv");
     c.args(["--no-new-privs", "python3", "-I", "-c", CALLS_ANSWERED]);
