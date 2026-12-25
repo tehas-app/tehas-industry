@@ -867,6 +867,26 @@ pub(super) mod tests {
         assert!(is_doubt(&refused));
     }
 
+    /// Calls at once of one person wait for one question of the code host, and
+    /// another person's call waits for a question about them.
+    #[tokio::test]
+    async fn a_question_under_way_is_one_for_each_person() {
+        let d = testing::TestDir::new("reader-each");
+        let site = OnceLock::new();
+        let (app, person) = one_factory(&d, |world| {
+            let counts = site.get_or_init(|| Faulty::new(FakeSite::new(world)));
+            counts.clone()
+        });
+        // The site knows the first person alone.
+        let other = auth::Person::new("person-2".into(), "made-up-too".into());
+        let reads = |person| app.reads(Some(person), "acme-web", None);
+        let (one, same, another) = tokio::join!(reads(&person), reads(&person), reads(&other));
+        assert_eq!([one, same], [Reads::Yes, Reads::Yes]);
+        assert_eq!(another, Reads::SignedOut);
+        let asked = site.get().unwrap().calls(Op::CodeHost(CodeHostOp::Facts));
+        assert_eq!(asked, 1, "of the two calls of one person");
+    }
+
     /// An annex that is not on for the factory is a no, and nobody is asked.
     /// One that is on is no answer yet.
     #[tokio::test]

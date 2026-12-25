@@ -90,7 +90,8 @@ async fn a_code_is_good_at_the_door_of_its_annex() {
         let with = [own.1[0], own.1[1], session];
         let who = format!("/annex/{}/who", own.0);
         let got = keyed(&w, ("GET", LANDING, &who), &with, "").await;
-        assert_eq!(&got.body[..], br#"{"login":"person-1"}"#, "{origin}");
+        let whose = br#"{"account":"person-1","code_host":"github.com","login":"person-1"}"#;
+        assert_eq!(&got.body[..], whose, "{origin}");
     }
 }
 

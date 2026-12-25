@@ -1750,7 +1750,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"login\":\"snap-person\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\",\"allowed\":false}"
+  "body": "{\"account\":\"1\",\"code_host\":\"github.com\",\"login\":\"snap-person\",\"can_read\":true,\"can_file\":true,\"visibility\":\"private\",\"allowed\":false}"
  },
  {
   "name": "obeya no session",

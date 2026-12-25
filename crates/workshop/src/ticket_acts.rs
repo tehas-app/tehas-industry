@@ -735,11 +735,29 @@ fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
     v[name].as_str()
 }
 
-/// `GET /annex/obeya/who`: the person's login, and with `factory` what
-/// they may do there.
+/// The account of `person` as `who` gives it: its id at the code host, as text,
+/// and which code host that is, by the host of its web pages. The host is the
+/// shipped adapter's, which no setting changes. None where one of them is not
+/// known: nobody's account is empty or 0.
+fn account_of(person: &Person) -> Option<(&str, &'static str)> {
+    let (id, host) = (person.account(), port_site::entry::web_host());
+    let known = !id.is_empty() && id != "0" && !host.is_empty();
+    known.then_some((id, host))
+}
+
+/// `GET /annex/<name>/who`: the person's login and account, and with `factory`
+/// what they may do there. A person whose account is not known is told to sign
+/// in, with `factory` or without.
 pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
+    let Some((account, code_host)) = account_of(person) else {
+        return fail(401, "sign in first");
+    };
     let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
-        return ok(json!({ "login": person.login }));
+        return ok(json!({
+            "account": account,
+            "code_host": code_host,
+            "login": person.login,
+        }));
     };
     if let Err(r) = repo_of(env, factory) {
         return r;
@@ -754,6 +772,8 @@ pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
         wire::Visibility::Public
     };
     let mut out = json!({
+        "account": account,
+        "code_host": code_host,
         "login": person.login,
         "can_read": s.can_read,
         "can_file": s.can_file,

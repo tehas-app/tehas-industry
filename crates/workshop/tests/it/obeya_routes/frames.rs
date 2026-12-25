@@ -100,7 +100,13 @@ async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
     let session = r.framed(&handle).await;
     let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
     let who = r.send("GET", "/annex/obeya/who", &headers, None).await;
-    assert_eq!(who, (200, json!({"login": "jules"})));
+    assert_eq!(
+        who,
+        (
+            200,
+            json!({"account": "1", "code_host": "github.com", "login": "jules"})
+        )
+    );
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 200);
     let out = r
@@ -129,6 +135,90 @@ async fn a_room_of_the_program_s_person_goes_on() {
     r.app.people().end(&handle);
     r.app.board().paused(FACTORY, "a test".into());
     r.is_over(&mut room).await;
+}
+
+/// `who` gives the account and its code host at each answer, the same
+/// whichever way the person signed in, with a factory and without one, to the
+/// byte.
+#[tokio::test]
+async fn who_gives_one_account_whichever_way_the_person_signed_in() {
+    let r = rig().await;
+    let handle = r.handle("jules", "1", true);
+    let sessions = [r.session().await, r.framed(&handle).await];
+    let whose = r#""account":"1","code_host":"github.com""#;
+    for query in ["", "?factory=acme-web"] {
+        let path = format!("/annex/obeya/who{query}");
+        let mut first = None;
+        for session in [&sessions, &sessions].into_iter().flatten() {
+            let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
+            let answer = r.request("GET", &path, &headers, None).await;
+            assert_eq!(answer.status(), 200, "{path}");
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(body.contains(whose), "{body}");
+            assert_eq!(first.get_or_insert_with(|| body.clone()), &body, "{path}");
+        }
+    }
+}
+
+/// `who` gives the account and the login of the session's sign-in.
+#[tokio::test]
+async fn who_gives_the_account_of_each_sign_in() {
+    let r = rig().await;
+    let one = r.framed(&r.handle("jules", "7", true)).await;
+    let two = r.framed(&r.handle("jules-2", "8", true)).await;
+    for query in ["", "?factory=acme-web"] {
+        let path = format!("/annex/obeya/who{query}");
+        for (session, account, login) in [(&one, "7", "jules"), (&two, "8", "jules-2")] {
+            let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
+            let (status, body) = r.send("GET", &path, &headers, None).await;
+            assert_eq!(status, 200, "{path}: {body}");
+            let whose = ["account", "code_host", "login"].map(|k| body[k].as_str().unwrap());
+            assert_eq!(whose, [account, "github.com", login], "{path}");
+        }
+    }
+}
+
+/// The account is the session's, whatever the query of `who` names.
+#[tokio::test]
+async fn the_query_of_who_names_no_account() {
+    let r = rig().await;
+    let session = r.framed(&r.handle("jules", "7", true)).await;
+    let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
+    for query in ["?", "?factory=acme-web&"] {
+        let path = format!("/annex/obeya/who{query}");
+        let first = r.send("GET", &path, &headers, None).await;
+        assert_eq!((first.0, &first.1["account"]), (200, &json!("7")), "{path}");
+        for more in [
+            "account=8",
+            "code_host=x.example",
+            "account=8&code_host=x.example",
+        ] {
+            let path = format!("{path}{more}");
+            assert_eq!(r.send("GET", &path, &headers, None).await, first, "{path}");
+        }
+    }
+}
+
+/// A person whose account is not known is no `who` without one: the annex
+/// hears, as of a session that ended, that they sign in first.
+#[tokio::test]
+async fn who_answers_nobody_without_an_account() {
+    let r = rig().await;
+    for account in ["", "0"] {
+        let handle = r.handle("jules", account, true);
+        let session = r.framed(&handle).await;
+        let headers = [DOOR[0], DOOR[1], ("x-industry-session", session.as_str())];
+        for query in ["", "?factory=acme-web", "?factory=acme-api"] {
+            let path = format!("/annex/obeya/who{query}");
+            let (status, body) = r.send("GET", &path, &headers, None).await;
+            assert_eq!(status, 401, "{account:?} {path}: {body}");
+            assert_eq!(body["title"], "sign in first");
+            let kind = body["type"].as_str().unwrap();
+            assert!(kind.ends_with(":sign-in"), "{kind}");
+            assert!(body.get("login").is_none(), "{body}");
+        }
+    }
 }
 
 /// A sign-out ends the rooms of its own sign-in, and those of the person's
