@@ -3,6 +3,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::{Asked, Host, Script, Tehas, code_hosts, gateway};
 use industry_host::Never;
@@ -126,6 +127,82 @@ fn init_twice_changes_nothing() {
     );
     assert!(calls.len() <= first);
     drop(calls);
+}
+
+/// An `init` on a host with names waits for the run that has the workshop's
+/// container, says for which, and has it itself while it writes the names.
+#[test]
+fn init_writes_the_names_in_its_turn() {
+    use service_containers::workshop::{Stop, alone};
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    let mut create = Some(alone(&l, "workshop create").unwrap());
+    let mut said = Vec::new();
+    let done = run(&h, &l, None, Some(a), &mut Never, &mut |line: &str| {
+        if line.starts_with("waiting for the run at work on the workshop's container") {
+            assert!(
+                line.contains("industry workshop create, process "),
+                "{line}"
+            );
+            assert!(
+                !l.root.join("etc/caddy/Caddyfile").exists(),
+                "written before"
+            );
+            create = None;
+        }
+        let has_it = match alone(&l, "secrets unset") {
+            Err(Stop::Failed(why)) => why.contains(": industry init, process "),
+            _ => false,
+        };
+        said.push((line.to_owned(), has_it));
+    });
+    assert_eq!(done.unwrap(), Outcome::Done);
+    assert!(create.is_none(), "it did not wait: {said:#?}");
+    let caddys = said.iter().filter(|(line, _)| line.contains("Caddy"));
+    assert!(caddys.clone().count() > 0, "{said:#?}");
+    assert!(caddys.clone().all(|(_, has_it)| *has_it), "{said:#?}");
+    assert!(alone(&l, "secrets unset").is_ok(), "it keeps it");
+}
+
+/// An `init` that never gets its turn gives up after 30 minutes and not before,
+/// says that it did not start the units and what to type, and started none.
+#[test]
+fn init_waits_30_minutes_for_its_turn() {
+    let (_r, l, h) = ready();
+    let mut a = answers();
+    a.names = Some("tehas".to_owned());
+    let _create = service_containers::workshop::alone(&l, "workshop create").unwrap();
+    let init = || run(&h, &l, None, Some(a), &mut Never, &mut quiet());
+    let (done, waited) = files::paused(init);
+    let Err(Stop::Failed(why)) = done else {
+        panic!("{done:?}");
+    };
+    assert_eq!(waited, Duration::from_secs(30 * 60), "{why}");
+    assert!(
+        why.starts_with("waited 30 minutes: another run is at work"),
+        "{why}"
+    );
+    let ends = "This init did not start the host's units: sudo industry init, run again, does";
+    assert!(why.ends_with(ends), "{why}");
+    assert_eq!(h.count("systemctl enable"), 0, "{:#?}", h.calls.borrow());
+    assert!(!l.root.join("etc/caddy/Caddyfile").exists());
+}
+
+/// What an upgrade runs while it holds its locks asks for none of them: the
+/// units of the release it puts in place, and the check.
+#[test]
+fn what_an_upgrade_runs_asks_for_no_lock_of_its() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let run = l.names_lock();
+    std::fs::create_dir_all(run.parent().unwrap()).unwrap();
+    let take = |name: &str| files::Lock::new().take(&run.with_file_name(name)).unwrap();
+    let _held = ["industry-upgrade.lock", "industry-upgrade-folder.lock"].map(take);
+    let _container = service_containers::workshop::alone(&l, "upgrade").unwrap();
+    units_only(&h, &l, None, &mut quiet()).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    doctor(&h, &l, &s, &mut quiet()).unwrap();
 }
 
 /// A second factory in the settings, as a merge brings it: init makes its

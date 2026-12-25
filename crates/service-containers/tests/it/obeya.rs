@@ -13,10 +13,8 @@ use provision::{Op, Service, Times};
 use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
-use service_containers::workshop::{ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
-use service_containers::{
-    AnnexPair, annex_clear_view, annex_create, annex_names_problems, annex_releases,
-};
+use service_containers::workshop::{self, ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
+use service_containers::{AnnexPair, annex_clear_view, annex_names_problems, annex_releases};
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
@@ -302,6 +300,23 @@ fn clone_pins(f: &Fake, w: &World, tag: &str) {
 fn clone_pulled(f: &Fake, w: &World) {
     let text = std::fs::read_to_string(w.repo.join("industry.toml")).unwrap();
     f.answer(&[clone_read().as_str()], 0, &text);
+}
+
+/// [`service_containers::annex_create`] as `annex apply` calls it: under the
+/// lock of the workshop's container, with the keys of the folder `secrets`.
+fn annex_create(
+    f: &Fake,
+    l: &provision::layout::Layout,
+    loaded: &provision::layout::Loaded,
+    secrets: &Path,
+    pair: AnnexPair<'_>,
+    spec: &settings::view::annex::Spec,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let alone = workshop::alone(l, "annex apply")?;
+    let read = || provision::create::tokens(secrets, loaded.checkout(), settings::MILLWRIGHT);
+    let keys = workshop::Keys::under(&alone, &read);
+    service_containers::annex_create(f, l, loaded, keys, pair, spec, say)
 }
 
 /// Run the apply, the workshop's settings clone [`clone_pulled`].
@@ -3371,4 +3386,35 @@ fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
         !moved.join("vouched.json").exists(),
         "the run was refused at the settings and the new tag's set still stands"
     );
+}
+
+/// The apply takes the lock of the proxy's names while it has the workshop's
+/// container, and never the other way round.
+#[test]
+fn an_apply_takes_the_names_after_the_container() {
+    let w = world();
+    let answers = provision::layout::Answers {
+        settings_url: "https://git.example.org/acme/settings".to_owned(),
+        settings_dir: None,
+        names: Some("tehas".to_owned()),
+    };
+    provision::layout::save(&w.l, &answers).unwrap();
+    std::fs::create_dir_all(w.l.names_lock().parent().unwrap()).unwrap();
+    let mut names = Some(files::Lock::new().take(&w.l.names_lock()).unwrap());
+    let f = fake();
+    fresh(&f);
+    clone_pulled(&f, &w);
+    let pair = AnnexPair {
+        industry_version: INDUSTRY_VERSION,
+        served_apis: SERVED,
+        plugin_list: &[],
+    };
+    annex_create(&f, &w.l, &w.loaded(), &w.secrets, pair, SPEC, &mut |line| {
+        if line.contains("waiting for it") {
+            assert!(workshop::alone(&w.l, "secrets unset").is_err(), "{line}");
+            names = None;
+        }
+    })
+    .unwrap();
+    assert!(names.is_none(), "it never asked for the names");
 }

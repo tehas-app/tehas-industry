@@ -6,7 +6,7 @@
 //! before them and a failed upgrade check puts the old release back.
 
 use service_containers::workshop::{
-    NobodyAnswers, SERVED_BY, annexes_unheard, nobody_answers, sockets_not_open,
+    NobodyAnswers, SERVED_BY, annexes_led_past, annexes_unheard, nobody_answers, sockets_not_open,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -866,26 +866,42 @@ fn check<R: HostRunner>(
         failed.extend(workshop_fence(r, l, s));
     }
     adapter_hosts(r, l, s, &mut failed, say);
-    if let Some(chat) = &s.workshop {
+    let amiss = s.workshop.as_ref().and_then(|chat| {
         if service_containers::workshop::people_wait(r) {
-            say(
+            Some(
                 "people's requests wait: an industry workshop create has not started the \
                  workshop at their address yet. If none runs now, run it again: sudo industry \
-                 workshop create",
-            );
-        } else if let Some(why) = nobody_answers(r, SERVED_BY, chat.listen.port()) {
-            say(&in_words(r, why));
-        } else if annexes_unheard(r, l) {
-            say(&format!(
-                "nobody hears the annexes and the senders: Caddy sends them to port \
-                 {ANNEXES_PORT} of the workshop's container, and the workshop does not have it \
-                 yet. If no industry workshop create runs now, run it again: sudo industry \
                  workshop create"
-            ));
+                    .to_owned(),
+            )
+        } else if let Some(why) = nobody_answers(r, SERVED_BY, chat.listen.port()) {
+            Some(in_words(r, why))
+        } else if annexes_led_past(r, l) {
+            Some(format!(
+                "the annexes and the senders get no answer: Caddy's names do not send them to \
+                 port {ANNEXES_PORT} of the workshop's container, where the workshop waits for \
+                 them. If no industry workshop create runs now, this writes the names: sudo \
+                 industry workshop create"
+            ))
+        } else {
+            annexes_unheard(r, l).then(|| {
+                format!(
+                    "nobody hears the annexes and the senders: Caddy sends them to port \
+                     {ANNEXES_PORT} of the workshop's container, and the workshop does not have \
+                     it yet. Until it has, everyone shares the sign-ins of one address, and \
+                     where the answer names and [workshop] url have different suffixes the \
+                     pages under names read 404. If no industry workshop create runs now, run \
+                     it again: sudo industry workshop create"
+                )
+            })
         }
-    }
+    });
+    amiss.iter().for_each(|line| say(line));
     if failed.is_empty() {
-        say("the check passed");
+        say(match amiss {
+            None => "the check passed",
+            Some(_) => "the check passed, but for what it says of the workshop above",
+        });
         Ok(())
     } else {
         Err(failed)

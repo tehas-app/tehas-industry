@@ -14,6 +14,9 @@ ExecStart=/usr/local/bin/industry-workshop relay --listen @RELAY_LISTEN@ --gatew
 Restart=always
 RestartSec=30
 NoNewPrivileges=yes
+# It asks nothing of the system bus, and names of the resolver only where the
+# gateway's URL has one.
+InaccessiblePaths=-/run/dbus@RELAY_HIDES@
 
 [Install]
 WantedBy=multi-user.target

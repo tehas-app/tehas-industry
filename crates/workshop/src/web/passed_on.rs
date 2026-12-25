@@ -45,8 +45,8 @@ fn is_a_stream(method: &Method, rest: &str) -> bool {
 pub(crate) enum Asks<'a> {
     /// The annex of this name, for its event stream or for any other call.
     Annex { name: &'a str, stream: bool },
-    /// A sender.
-    Sender,
+    /// The sender of this name.
+    Sender { name: &'a str },
 }
 
 impl App {
@@ -70,7 +70,7 @@ impl App {
 
     /// Who asks `req` with a good key, by the same site, list and keys as
     /// [`App::keyed`]'s answer. None for anything else.
-    pub(crate) fn asks<'a>(&self, req: &'a AxumRequest) -> Option<Asks<'a>> {
+    pub(crate) fn asks<'a>(&'a self, req: &'a AxumRequest) -> Option<Asks<'a>> {
         let host = req.headers().get(header::HOST)?.to_str().ok()?;
         let path = req.uri().path();
         if !asked_with_a_key(
@@ -85,7 +85,7 @@ impl App {
                 name,
                 stream: is_a_stream(req.method(), rest),
             }),
-            None => self.sender_of(req).map(|_| Asks::Sender),
+            None => self.sender_of(req).map(|s| Asks::Sender { name: &s.name }),
         }
     }
 

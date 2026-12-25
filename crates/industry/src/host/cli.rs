@@ -32,6 +32,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry github check [--factory F]
        industry settings check --repo DIR [--secrets DIR]
        industry settings finish-pull --checkout DIR
+       industry workshop lock
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
@@ -99,6 +100,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   one that comes in, by content, bring the checkout forward
                   and name those files. Any other change stops it with 1,
                   and nothing is touched. It fetches nothing
+  workshop lock   the file that a workshop create of this release locks while it
+                  has the workshop's container. industry upgrade asks it of
+                  the release it puts in place
   version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
@@ -181,7 +185,14 @@ fn root() -> Result<(), ExitCode> {
 }
 
 /// `workshop create` on a host init set up: run as root, without `--repo`.
+/// `workshop lock` prints the file of the lock that a run of it takes, by which
+/// an upgrade knows that this release takes one.
 fn workshop(rest: &[String]) -> Option<ExitCode> {
+    if rest == ["lock"] {
+        let at = service_containers::workshop::lock_file(&Layout::system());
+        println!("{}", at.display());
+        return code(0);
+    }
     as_root(rest, elevate_workshop)
 }
 
@@ -594,8 +605,8 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
         "unset" => {
             let names: Vec<&str> = unset_names.iter().map(String::as_str).collect();
             let done = match line {
-                Some(n) => creds::unset_line(&r, &l, factory.as_deref(), n, &mut say),
-                None => creds::unset(&r, &l, factory.as_deref(), &names, &mut say),
+                Some(n) => creds::unset_line(&r, &l, None, factory.as_deref(), n, &mut say),
+                None => creds::unset(&r, &l, None, factory.as_deref(), &names, &mut say),
             };
             match done {
                 Ok(()) => code(0),

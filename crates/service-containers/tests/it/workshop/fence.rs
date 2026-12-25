@@ -783,6 +783,48 @@ fn what_starts_behind_the_fence_asks_it_first() {
     }
 }
 
+/// The relay opens no socket of the system bus, and none of the resolver
+/// where the gateway's URL has an address. One by name is asked of it.
+#[test]
+fn the_relay_opens_the_resolver_for_a_name_alone() {
+    let hidden = |gateway: &str| {
+        let origin = "https://github.com";
+        let units = service_containers::workshop::workshop_units(
+            "/settings",
+            gateway,
+            origin,
+            "192.0.2.1".parse().unwrap(),
+        );
+        let relay = units
+            .into_iter()
+            .find(|(n, _)| n == "industry-workshop-relay.service");
+        let text = relay.unwrap().1;
+        let said = text.lines().filter(|l| l.starts_with("InaccessiblePaths="));
+        said.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for gateway in [
+        "http://192.0.2.1:8480",
+        "http://192.0.2.1",
+        "https://192.0.2.1:8480/gateway",
+        "http://[2001:db8::1]:8480",
+        "http://[2001:db8::1]",
+    ] {
+        let both = ["InaccessiblePaths=-/run/dbus -/run/systemd/resolve"];
+        assert_eq!(hidden(gateway), both, "{gateway}");
+    }
+    for gateway in [
+        "http://gateway.example.org:8480",
+        "https://gateway.example.org",
+        "http://192.0.2.1.example.org:8480/x",
+    ] {
+        assert_eq!(
+            hidden(gateway),
+            ["InaccessiblePaths=-/run/dbus"],
+            "{gateway}"
+        );
+    }
+}
+
 /// The image of a container writes a drop-in for every service that sets
 /// these back. Each unit that says one says it again in a drop-in whose name
 /// sorts after the image's.

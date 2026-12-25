@@ -7,13 +7,25 @@ use std::net::Ipv4Addr;
 use crate::common::Fake;
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
-use service_containers::names::{
-    Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with, write,
-};
+use service_containers::names::{Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with};
 use service_containers::workshop::{SERVED_BY, ServedBy, Stop};
 use settings::Settings;
 use settings::bridge::{CALLER_HEADER, CALLER_WORD, PREFIX, bridge, obeya_address};
 use settings::view::{ObeyaNames, Sites};
+
+/// The names written by a run that has the workshop's container to itself: who
+/// waits for whom there is no matter of these tests.
+pub(crate) fn write(
+    f: &Fake,
+    l: &Layout,
+    domain: &str,
+    loaded: &Loaded,
+    say: &mut impl FnMut(&str),
+) -> Result<bool, Stop> {
+    let own = testing::TestDir::new("industry-names-alone");
+    let held = service_containers::workshop::alone(&Layout::under(&own), "init").unwrap();
+    service_containers::names::write(f, l, &held, domain, loaded, say)
+}
 
 /// The settings of the example with a workshop, and each of `annexes`, a name
 /// and its slot, run by industry.
@@ -779,6 +791,10 @@ fn annexes_and_senders_go_to_their_own_port_where_the_program_has_the_peoples() 
     let senders =
         "    @senders path_regexp ^/api/[^/]+/messages(/[^/]+)?$\n    handle @senders {\n";
     assert_eq!(c.matches(senders).count(), 1, "{c}");
+    // What is under the annexes' address in any other case of letters, or is no
+    // annex's, goes to nobody, and is asked for before the people's.
+    let nobody = "    @no_door path_regexp (?i)^/annex(/|$)\n    handle @no_door {\n";
+    assert_eq!(c.matches(nobody).count(), 1, "{c}");
     // The program and the port know neither header of the workshop's, so both
     // are taken off on each way there, whoever wrote them, and neither is sent.
     for way in whole.split("reverse_proxy ").skip(1) {

@@ -351,7 +351,16 @@ fn create(
         dir: &w.skills,
         installed: &installed,
     };
-    workshop::create(f, &w.l, s, &w.repo, &w.secrets, skills, say)
+    let alone = workshop::alone(&w.l, "workshop create")?;
+    let read = || provision::create::tokens(&w.secrets, &w.repo, settings::MILLWRIGHT);
+    let host = workshop::FromHost {
+        l: &w.l,
+        loaded: s,
+        repo: &w.repo,
+        keys: workshop::Keys::under(&alone, &read),
+        skills,
+    };
+    workshop::create(f, &host, say)
 }
 
 pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
@@ -5806,9 +5815,10 @@ fn an_unset_leaves_no_file_with_a_secret_that_a_create_wrote() {
             .map(|(at, _)| at.as_str().to_owned())
             .collect()
     };
+    let alone = workshop::alone(&w.l, "secrets unset").unwrap();
     for (name, value) in &s {
         assert!(!holding(value).is_empty(), "{name} was not written");
-        workshop::forget_copies(&f, &[*name], &mut |_| {}).unwrap();
+        workshop::forget_copies(&f, &alone, &[*name], &mut |_| {}).unwrap();
         assert_eq!(holding(value), Vec::<String>::new(), "{name}");
     }
 }
@@ -5992,7 +6002,9 @@ fn a_create_after_an_unset_writes_everything_again() {
     let file = format!("{}/{key}", workshop::KEYS);
     let text = stands(&f, &file).expect("the create wrote it");
 
-    workshop::forget_copies(&f, &[key], &mut |_| {}).unwrap();
+    let alone = workshop::alone(&w.l, "secrets unset").unwrap();
+    workshop::forget_copies(&f, &alone, &[key], &mut |_| {}).unwrap();
+    drop(alone);
     assert_eq!(stands(&f, &file), None);
     assert_eq!(stands(&f, APPLIED).as_deref(), Some("unset\n"));
 

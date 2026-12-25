@@ -70,35 +70,28 @@ fn the_2_0_obeya_verb_is_an_unknown_command_and_runs_nothing() {
     }
 }
 
-/// `industry annex apply obeya` and `industry annex apply` take the
-/// annex's view copy out of the workshop's container first, before the
-/// settings load, so a run refused after that clear leaves no copy of a
-/// release it did not vouch for served; when that clear itself fails the
-/// run stops and says so, and the workshop serves the old copy only while
-/// its set names the tag the settings pin (#2528). With no `incus` to ask
-/// here, the clear cannot tell whether the container is there, so the run
-/// stops with 1 and its reason, failing closed, and the settings are not
-/// read. That the
-/// settings are read next, with 78, the program's own tests show on a host
-/// with no machine. Neither is a usage.
+/// `industry annex apply obeya` and `industry annex apply` are commands and no
+/// usage. A user who may not take the lock of the workshop's container, which
+/// is root's, is told so with 1, before anything is asked of a machine or read.
 #[test]
-fn annex_apply_with_obeya_or_no_name_clears_the_view_copy_first() {
+fn annex_apply_with_obeya_or_no_name_takes_the_container_first() {
     let w = World::new();
+    if runs_as_root() {
+        eprintln!("NOT RUN: the lock of this host's container can be taken here");
+        return;
+    }
     for words in [&["annex", "apply", "obeya"][..], &["annex", "apply"][..]] {
         let out = w.run(words);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{words:?}: {err}");
-        assert!(
-            err.starts_with(
-                "industry: obeya: stopped: cannot tell whether the workshop's container is \
-                 there, so Obeya's view copy may still be in it: "
-            ),
-            "{words:?}: {err}"
-        );
+        let lock = "industry: stopped: /run/industry-workshop.lock: ";
+        assert!(err.starts_with(lock), "{words:?}: {err}");
         assert_eq!(err.lines().count(), 1, "{words:?}: {err}");
-        assert!(!err.contains("industry.toml"), "{words:?}: {err}");
-        assert!(!err.contains("usage"), "{words:?}: {err}");
     }
+}
+
+fn runs_as_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.contains("\nUid:\t0\t"))
 }
 
 /// A name the code has no entry for is the settings' to know (#3223), so it

@@ -10,7 +10,10 @@
 //! [`Lock`], never a change to what [`lock_as`] does.
 
 mod atomic;
+mod clock;
 mod lock;
 
 pub use atomic::{TRIES, write_atomic, write_atomic_counted, write_atomic_owned};
-pub use lock::{Held, Lock, Locked, lock_as};
+#[cfg(any(test, feature = "fakes"))]
+pub use clock::paused;
+pub use lock::{Held, Lock, Locked, holder, lock_as};

@@ -35,6 +35,7 @@
 //! opens no socket of the workshop's projects (DS2 3.6). What pi needs that
 //! holds a secret, the factory's MCP key, it is given a copy of its own.
 
+mod alone;
 mod program;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -46,14 +47,16 @@ use sha2::{Digest, Sha256};
 use crate::fence::{self, Fenced};
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
+pub use alone::{Alone, Keys, TURN, WAITS, alone, in_turn, lock_file};
 use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use port_site::entry::git_files;
+pub(crate) use program::served_now;
 pub use program::{
     AILS_SH, ANSWERS_SH, LAST_ENTRY_SH, LET_GO_SH, LIMIT_STANDS_SH, NobodyAnswers, PROGRAM,
-    PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH, annexes_unheard,
-    annexes_unreached, nobody_answers, people_wait, program_down_command, program_down_sh,
-    program_is_out_sh, program_out, program_units, program_waits_sh, quoted, sockets_not_open,
-    switch_down_sh, workshop_is_down,
+    PROGRAM_USER, SERVED_BY, SET_LIMIT_SH, ServedBy, USERS_APART_SH, annexes_led_past,
+    annexes_unheard, annexes_unreached, nobody_answers, people_wait, program_down_command,
+    program_down_sh, program_is_out_sh, program_out, program_units, program_waits_sh, quoted,
+    sockets_not_open, switch_down_sh, workshop_is_down,
 };
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, SHELL, USER as HOST_USER};
@@ -2301,43 +2304,35 @@ fn read_or_empty(p: &Path) -> Result<String, Stop> {
     }
 }
 
-/// Make the workshop's container or bring it up to date. `loaded` holds the
-/// settings, loaded as root loads them ([`provision::layout::load_settings`]), whose
-/// files the container starts with are read from the tree they were read
-/// from, root's copy; `repo` is the settings checkout, as the gate names it,
-/// `secrets` industry's secrets (the shared layer with millwright's over
-/// it), `skills` the skills to install.
+/// Make the workshop's container or bring it up to date.
 pub fn create<R: Runner>(
     r: &R,
-    l: &Layout,
-    loaded: &provision::layout::Loaded,
-    repo: &Path,
-    secrets: &Path,
-    skills: Skills<'_>,
+    host: &FromHost<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let host = FromHost {
-        l,
-        loaded,
-        repo,
-        secrets,
-        skills,
-    };
-    create_served_by(SERVED_BY, r, &host, say)
+    create_served_by(SERVED_BY, r, host, say)
 }
 
-/// What the host gives [`create`]: its layout, the settings as read and
-/// their checkout, the folder of industry's secrets, and the skills.
+/// What the host gives [`create`], all of it read under the container's lock,
+/// which `keys` stands for.
 pub struct FromHost<'a> {
     pub l: &'a Layout,
+    /// The settings, loaded as root loads them
+    /// ([`provision::layout::load_settings`]): the files the container starts
+    /// with are read from the tree they were read from, root's copy.
     pub loaded: &'a provision::layout::Loaded,
+    /// The settings checkout, as the gate names it.
     pub repo: &'a Path,
-    pub secrets: &'a Path,
+    /// The shared layer with millwright's over it.
+    pub keys: Keys<'a>,
     pub skills: Skills<'a>,
 }
 
-/// [`create`], where `served_by` has the people's address. Where the run took
-/// the program away and ends with the workshop stopped, its error says that.
+/// [`create`], where `served_by` has the people's address. One run at a time:
+/// two at once would each go by what it found, and one that gives the people's
+/// address to the program and one that takes it away would mix. Where the run
+/// took the program away and ends with the workshop stopped, its error says
+/// that.
 pub fn create_served_by<R: Runner>(
     served_by: ServedBy,
     r: &R,
@@ -2371,7 +2366,7 @@ fn create_all<R: Runner>(
         l,
         loaded,
         repo,
-        secrets,
+        keys,
         skills,
     } = *host;
     let Skills {
@@ -2401,7 +2396,7 @@ fn create_all<R: Runner>(
         )));
     }
     let settings::Backend::Incus { image, .. } = &s.backend;
-    let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
+    let tokens = keys.read()?;
     let secret_files = workshop_secrets(&tokens, chat, s.obeya_on())?;
     gate_user(r)?;
     let tools = toolchain_of(toolchain::VENDORED)?;
@@ -2527,6 +2522,11 @@ fn create_all<R: Runner>(
     c.user_missing = on && !program::users_there(r);
     // A container that this run makes has nothing of the program.
     let may_have_it = !on && program::is_there(r)?;
+    // A run before this one may have ended between Caddy and the workshop.
+    let turned = on && program::annexes_unheard(r, l);
+    if turned {
+        say(program::TURNS);
+    }
     let [made, packages, rest] = container_steps(&c).map_err(Stop::Failed)?;
     run_steps(r, &made, say).map_err(Stop::Failed)?;
     run_steps(r, &packages, say).map_err(|e| {
@@ -2549,7 +2549,14 @@ fn create_all<R: Runner>(
     // Caddy sends the word from here on, and the workshop asks for it only
     // once these files are there and it starts again. The container runs by
     // now, so the word it holds can be read.
-    let word = names_served_by(served_by, r, l, loaded, true, say)?;
+    // A workshop that this run hands its sockets answers people until then,
+    // and the names wait for that: with them it gives everyone one address,
+    // and nobody hears the annexes. Whatever Caddy's file says by now.
+    let turns = names_of_init(l).filter(|_| on && !program::is_handed(r));
+    let word = match &turns {
+        Some(domain) => Some(crate::names::word_for(r, l, domain, loaded, say)?),
+        None => names_served_by(served_by, r, l, loaded, true, say)?,
+    };
     let lacks_word = word.as_ref().is_some_and(|w| w.lacks);
     c.puts.extend(word.map(|w| Put {
         path: format!("{SECRETS}/{}", settings::bridge::CALLER_WORD),
@@ -2621,8 +2628,8 @@ fn create_all<R: Runner>(
         c.puts.push(hosts);
         applied = None;
     }
-    if lacks_word {
-        // Its file is gone, whatever the record says.
+    if lacks_word || turns.is_some() {
+        // A file is gone, whatever the record says.
         applied = None;
     }
     if checkout.moved {
@@ -2655,6 +2662,18 @@ fn create_all<R: Runner>(
     let mut hosts = adapter.gone;
     hosts.extend(adapter.starts);
     let steps = workshop_steps(&c, &found, hosts).map_err(Stop::Failed)?;
+    let steps = match turns {
+        Some(_) => {
+            let (before, after) = program::at_the_stop(steps);
+            run_steps(r, &before, say).map_err(Stop::Failed)?;
+            if !turned && !workshop_is_down(r) {
+                say(program::TURNS);
+            }
+            names_served_by(served_by, r, l, loaded, true, say)?;
+            after
+        }
+        None => steps,
+    };
     cleared.stopped |= on;
     run_steps(r, &steps, say).map_err(|why| Stop::Failed(program::with_last_words(r, why)))?;
     // After the restart: until then a workshop of 2.1 may run, which reads
@@ -2676,16 +2695,18 @@ fn loopback(at: SocketAddr) -> SocketAddr {
 /// add or move is served. Caddy restarts where the record of its last start
 /// ([`Layout::caddy_started`]) is not of these files and this word. Only on a
 /// host init set up with names: elsewhere there is no Caddy of industry's to
-/// change. Returns the word the workshop is to know Caddy by,
-/// which a run that `gives` it hands over after this.
+/// change.
 pub(crate) fn names_again<R: Runner>(
     r: &R,
     l: &Layout,
+    held: &Alone,
     loaded: &provision::layout::Loaded,
-    gives: bool,
     say: &mut impl FnMut(&str),
-) -> Result<Option<crate::names::CallerWord>, Stop> {
-    names_served_by(SERVED_BY, r, l, loaded, gives, say)
+) -> Result<(), Stop> {
+    match names_of_init(l) {
+        Some(domain) => crate::names::write(r, l, held, &domain, loaded, say).map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// The suffix of the names `init` was told to give this host.
@@ -2693,7 +2714,9 @@ fn names_of_init(l: &Layout) -> Option<String> {
     provision::layout::load(l).ok().flatten()?.names
 }
 
-/// [`names_again`], where `by` has the people's address.
+/// [`names_again`] for the run that gives `by` the people's address. Returns
+/// the word the workshop is to know Caddy by, which a run that `gives` it hands
+/// over after this.
 fn names_served_by<R: Runner>(
     by: ServedBy,
     r: &R,
@@ -2747,6 +2770,15 @@ const WORKSHOP: [(&str, &str); 9] = [
     ),
 ];
 
+/// Whether `url` has an address and no name, so that nobody asks the resolver
+/// for it.
+fn at_an_address(url: &str) -> bool {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or_default();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    host.parse::<SocketAddr>().is_ok() || bare.parse::<IpAddr>().is_ok()
+}
+
 /// The units inside the workshop's container, from `deploy/workshop/`, as (file
 /// name, contents). `settings` is the directory with `industry.toml` in the
 /// container's clone, the clone itself or a directory in it. `gateway` is
@@ -2759,6 +2791,11 @@ pub fn workshop_units(
     origin: &str,
     bridge: IpAddr,
 ) -> Vec<(String, String)> {
+    let hides = if at_an_address(gateway) {
+        " -/run/systemd/resolve"
+    } else {
+        ""
+    };
     let fill = |text: &str| {
         text.replace("@SETTINGS@", settings)
             .replace("@CLONE@", CLONE)
@@ -2767,6 +2804,7 @@ pub fn workshop_units(
             .replace("@RELAY_USER@", RELAY_USER)
             .replace("@RELAY_LISTEN@", RELAY_LISTEN)
             .replace("@RELAY_KEY@", RELAY_KEY)
+            .replace("@RELAY_HIDES@", hides)
             .replace("@GATEWAY@", gateway)
             .replace("@GIT_HELPER@", GIT_HELPER)
             .replace("@ORIGIN@", origin)

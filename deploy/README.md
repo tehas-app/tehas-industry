@@ -554,13 +554,22 @@ secrets beside these files.
 - When both layers set the name, the copy goes too, and the command says
   which layer still sets it: the next `workshop create` gives the workshop
   that value.
-- `secrets set` of a new value does not change the container. The workshop
-  keeps the old value, in its files and in memory, until `sudo industry
-  workshop create` has run. After a leak, run it at once.
-- Do not run `secrets unset` while a `workshop create`, or an `industry
-  upgrade`, which runs one, is going on: that run read the secrets when it
-  started, and may write the old value again after the unset
-  (tehas-app/tehas-industry#3287).
+- `secrets set` of a new value does not change the container, and says so.
+  The workshop keeps the old value, in its files and in memory, until `sudo
+  industry workshop create` has run. A create, an upgrade or an `annex apply`
+  that is at work may have read the old value already: run `workshop create`
+  after it has ended. After a leak, do it at once.
+- An unset of a name in `industry.env` or `millwright.env` has the workshop's
+  container to itself. While a `workshop create`, an `industry upgrade` or an
+  `annex apply` is at work it ends with 1, names that run and its process, and
+  changes nothing: the key stands in the secrets and is good at the gateway
+  until the unset has gone through. Run it again when that run has ended. A
+  `workshop create` or an `annex apply` that starts after an unset never writes
+  what it took: it reads the secrets once it has the container
+  (tehas-app/tehas-industry#3287). A run that was killed may have left one write
+  on its way, so the unset looks at the files a second time; a write that lands
+  even after that stays until the next `workshop create`. A gateway
+  key that is unset is no longer good at the gateway from then on.
 - Only the workshop's container is cleared. Obeya's container holds
   `INDUSTRY_ANNEX_OBEYA_KEY` and `INDUSTRY_GATEWAY_KEY_MILLWRIGHT` until
   `sudo industry annex apply obeya` writes new ones
@@ -1933,6 +1942,54 @@ pull of the settings that succeeds (`industry-pull.timer`, every five
 minutes). While the pulls fail they stay good: see
 `journalctl -u industry-pull`.
 
+`workshop create`, `annex apply`, `industry upgrade` and `secrets unset` of a
+secret the workshop may have change its container one at a time. One that meets
+another ends with 1, before it changes anything, and names the command and the
+process that is at work. Run it again when the first has ended. An `annex
+apply` has the container for all of its run, a long download too, since it
+writes the keys it read at its start. The lock is
+`/run/industry-workshop.lock`, free again when the run ends in any way: there
+is nothing to delete.
+
+`industry init` takes the same lock while it writes Caddy's names, on a host
+that has names, so that they go by who answers people when the run at work has
+ended. It waits for that run, 30 minutes at most, and says for which one. After
+that it ends with 1, and has not started the host's units yet: run it again when
+that run has ended. `init --units-only` writes no names and waits for nobody.
+
+One `industry upgrade` runs at a time. A second one, to whatever version, ends
+with 1 before it changes anything, and names the process of the first. The
+locks are `/run/industry-upgrade.lock` and `/run/industry-upgrade-folder.lock`,
+free again when the first has ended in any way, and there is nothing to delete
+here either. Where the new release's program finishes the upgrade, a second one
+is refused until that program has ended too. The program of 2.2 and of the
+first alphas of 2.3 knows no such lock: when the upgrade that started it is
+killed, it goes on and nothing refuses a second one, so start none until `pgrep
+-af 'upgrade --continue'` prints nothing. A 2.2 release takes neither, so start
+no upgrade with the program of 2.2 while another is at work.
+
+The `workshop create` that an upgrade starts takes the lock itself, right after
+the upgrade lets go of it. When another run gets in between, that create waits
+for it, says for which one, and goes on with the secrets as they are then. It
+waits 30 minutes at most, as long as one step of a run may take. After that the
+upgrade ends with an error: the host has the new release and the container may
+not, and `sudo industry workshop create` brings it up to date.
+
+A 2.2 release takes no such lock. On a way back to one, the upgrade keeps the
+lock until that release's `workshop create` has ended. An upgrade that is
+killed or runs out of its time before that lets go of the lock, and the
+`workshop create` it started may go on without one and write a key that is
+unset meanwhile. Run `sudo systemctl stop industry-upgrade-workshop.service`
+first, and only then a `secrets unset` or anything else named here. During an
+upgrade from 2.2 run no `workshop create`, `annex apply` or `secrets unset` of
+2.2 beside it, and after a way back to 2.2 none beside another. A command that
+industry prints for you to run by hand in the container takes no lock either:
+run it while none of these is at work.
+
+`workshop create`, `annex apply`, `secrets unset` of such a secret, `industry
+upgrade`, and `industry init` on a host with names end with 1 when `/run` on the
+host is full, since the locks are files there.
+
 2.1 does not use the adapter hosts of 2.2 (`industry-adapter@<row>.service`,
 on the host and in the workshop's container), and knows nothing of them. On
 the way back to 2.1 the program of 2.2 that runs the upgrade stops and
@@ -2254,6 +2311,25 @@ again, or sign in again once the command has ended. Where the answer `names`
 and `[workshop] url` have different suffixes, the pages opened under `names`
 read 404 for those minutes. Nobody is locked out for good, and there is nothing
 to set or to undo.
+
+### Where the Interface's program answers people
+
+No release does this yet. In the run that hands the people's address to the
+program, Caddy's names change right before the workshop stops. That run is the
+first `workshop create` of a release that does it, or the next one when that
+was cut before the workshop had its sockets. Until then `industry init` and
+`annex apply` leave the names as they are. From Caddy's start until the
+workshop has stopped, everyone shares the sign-ins of one address, and where
+the answer `names` and `[workshop] url` have different suffixes the pages under
+`names` read 404. The annexes and the senders get no answer from Caddy's start
+until the workshop runs again. A run that ends in between leaves it so until
+the next one: `sudo industry doctor` says it.
+
+On the way back to an older release, `industry upgrade` takes the program out
+of the container and lets go of the people's address before that release's own
+`workshop create` begins, as an older release does not know how to take over an
+address that is held. People are refused from then on until that `workshop
+create` ends. Within one release they wait in place of being refused.
 
 ### Skills from other repositories
 

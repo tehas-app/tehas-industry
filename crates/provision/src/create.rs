@@ -4451,33 +4451,50 @@ pub fn refused_in(secrets: &Path, repo: &Path, file: &str) -> Vec<String> {
 /// The factory's tokens: `<secrets>/industry.env`, which every factory
 /// gets, with `<secrets>/<project>.env` over it. At least one must be there.
 pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {
-    let shared = tokens_file(secrets, repo, SHARED)?;
-    let own = tokens_file(secrets, repo, &format!("{name}.env"))?;
+    let read = |file: &str| match tokens_file(secrets, repo, file)? {
+        Some(p) => std::fs::read_to_string(&p)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", p.display())),
+        None => Ok(None),
+    };
+    let own = read(&format!("{name}.env"))?;
+    tokens_of(secrets, read(SHARED)?.as_deref(), own.as_deref(), name)
+}
+
+/// [`tokens`] of the two layers' texts, None where one is not there. `secrets`
+/// is where they stand, for the words of a refusal.
+pub fn tokens_of(
+    secrets: &Path,
+    shared: Option<&str>,
+    own: Option<&str>,
+    name: &str,
+) -> Result<String, String> {
+    let at = |file: &str| secrets.join(file).display().to_string();
     // A factory's own app is its own: its key in the shared layer would be
     // every factory's.
-    if let Some(p) = &shared
-        && std::fs::read_to_string(p)
-            .is_ok_and(|t| value_of(&t, settings::FACTORY_APP_KEY).is_some())
-    {
+    if shared.is_some_and(|t| value_of(t, settings::FACTORY_APP_KEY).is_some()) {
         return Err(format!(
             "{}: {} is a factory's own key; set it with sudo industry secrets set {} --factory <factory> and unset it here",
-            p.display(),
+            at(SHARED),
             settings::FACTORY_APP_KEY,
             settings::FACTORY_APP_KEY
         ));
     }
     if shared.is_none() && own.is_none() {
         return Err(format!(
-            "no tokens: put them in {}/{SHARED}, or {}/{name}.env for this factory alone",
-            secrets.display(),
-            secrets.display()
+            "no tokens: put them in {}, or {} for this factory alone",
+            at(SHARED),
+            at(&format!("{name}.env"))
         ));
     }
-    let read = |p: Option<PathBuf>| match p {
-        Some(p) => read_tokens(&p),
-        None => Ok(String::new()),
+    let checked = |file: &str, text: Option<&str>| {
+        let text = text.unwrap_or_default();
+        settings::envfile::checked(&at(file), text).map(|_| text.to_owned())
     };
-    Ok(merge_tokens(&read(shared)?, &read(own)?))
+    Ok(merge_tokens(
+        &checked(SHARED, shared)?,
+        &checked(&format!("{name}.env"), own)?,
+    ))
 }
 
 /// Refuse a factory on industry's models whose pool has no model server:

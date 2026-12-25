@@ -16,6 +16,7 @@ use provision::create::{Runner, Step, run_steps};
 use provision::layout::Answers;
 use provision::layout::Layout;
 use service_containers::names;
+use service_containers::workshop::{TURN, in_turn};
 
 /// The loop's unit, which reads the App's key and ID from the shared layer.
 const LOOP: &str = "industry-loop.service";
@@ -302,10 +303,24 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        names::write(r, l, domain, &loaded, say).map_err(|e| match e {
-            service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
-            service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
-        })?;
+        // A `workshop create` at work may be handing the people's address over,
+        // and the names go by who has it. This waits for its end, as the rest of
+        // the host is to be set up all the same.
+        in_turn(l, "init", TURN, say)
+            .map_err(|e| match e {
+                service_containers::workshop::Stop::Failed(why) => {
+                    service_containers::workshop::Stop::Failed(format!(
+                        "{why}. This init did not start the host's units: sudo industry init, \
+                         run again, does"
+                    ))
+                }
+                settings => settings,
+            })
+            .and_then(|held| names::write(r, l, &held, domain, &loaded, say))
+            .map_err(|e| match e {
+                service_containers::workshop::Stop::Settings(e) => Stop::Settings(e),
+                service_containers::workshop::Stop::Failed(e) => Stop::Failed(e),
+            })?;
     } else if !s.developers.is_empty() {
         say(
             "the settings name developers, but with no answer `names` the gateway has no name on the tailnet for them",

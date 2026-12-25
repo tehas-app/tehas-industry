@@ -24,6 +24,7 @@ mod bootstrap;
 mod check;
 mod front;
 mod machine;
+mod one_upgrade;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
 /// set from the same list (`host::cli::factory_ops`).

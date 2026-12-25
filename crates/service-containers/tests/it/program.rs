@@ -42,22 +42,33 @@ fn run_off(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
 }
 
 pub(crate) fn run_served_by(by: ServedBy, f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    let mut said = Vec::new();
+    run_saying(by, f, w, &mut |l| said.push(l.to_owned())).map(|()| said)
+}
+
+/// [`run_served_by`], each of its lines given to `say` as it is said.
+pub(crate) fn run_saying(
+    by: ServedBy,
+    f: &Fake,
+    w: &World,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
     let s = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
     let installed = w.installed.borrow();
     let skills = workshop::Skills {
         dir: &w.skills,
         installed: &installed,
     };
-    let mut said = Vec::new();
+    let alone = workshop::alone(&w.l, "workshop create")?;
+    let read = || provision::create::tokens(&w.secrets, &w.repo, settings::MILLWRIGHT);
     let host = FromHost {
         l: &w.l,
         loaded: &s,
         repo: &w.repo,
-        secrets: &w.secrets,
+        keys: workshop::Keys::under(&alone, &read),
         skills,
     };
-    let say = &mut |l: &str| said.push(l.to_owned());
-    workshop::create_served_by(by, f, &host, say).map(|()| said)
+    workshop::create_served_by(by, f, &host, say)
 }
 
 /// The units for the address of the world's settings.
@@ -1125,6 +1136,7 @@ fn the_programs_unit_has_these_lines_and_no_other() {
             "InaccessiblePaths=-/etc/industry -/var/lib/industry -/var/lib/industry-workshop \
              -/var/lib/industry-workshop-keys -/var/lib/industry-workshop-agent \
              -/var/lib/industry-workshop-relay",
+            "InaccessiblePaths=-/run/systemd/resolve -/run/dbus",
             "PrivateTmp=yes",
             "PrivateDevices=yes",
             "NoNewPrivileges=yes",

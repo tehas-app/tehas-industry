@@ -221,6 +221,7 @@ fn names_of(annexes: &[Annex]) -> Vec<&'static str> {
 pub fn apply<R: Runner>(
     r: &R,
     l: &Layout,
+    held: &crate::workshop::Alone,
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
@@ -238,7 +239,7 @@ pub fn apply<R: Runner>(
     }
     let answers = provision::layout::load(l).map_err(Stop::Settings)?;
     if answers.is_some_and(|a| a.names.is_some()) {
-        return crate::workshop::names_again(r, l, loaded, false, say).map(|_| ());
+        return crate::workshop::names_again(r, l, held, loaded, say);
     }
     let _alone = names::settled(l, None, loaded, say)?;
     stop(r, l, &annexes, say)

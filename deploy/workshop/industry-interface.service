@@ -26,6 +26,9 @@ LimitNOFILE=4096
 ProtectSystem=strict
 ProtectHome=yes
 InaccessiblePaths=-/etc/industry -/var/lib/industry -@STATE@ -@KEYS@ -@AGENT_ROOT@ -@RELAY_HOME@
+# No network does not shut these: the resolver, which asks names of the outside,
+# and the system bus answer on sockets in the file system.
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes

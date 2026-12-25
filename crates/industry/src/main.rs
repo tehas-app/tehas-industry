@@ -952,7 +952,11 @@ async fn main() -> ExitCode {
             repo,
             secrets,
             skills,
-        } => workshop_create(&repo, &secrets, &skills),
+        } => {
+            let waits = std::env::var_os(service_containers::workshop::WAITS).is_some();
+            let runner = provision::create::System;
+            workshop_create(&runner, &repo, &secrets, &skills, waits)
+        }
         Args::AnnexApply {
             name,
             repo,
@@ -1634,8 +1638,50 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
+/// The lock of the workshop's container for the run `command`, or how that run
+/// ends without it. One that `waits` waits for its turn.
+fn the_container(
+    l: &provision::layout::Layout,
+    command: &str,
+    waits: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<service_containers::workshop::Alone, ExitCode> {
+    use service_containers::workshop::{Stop, TURN, alone, in_turn};
+    let held = match waits {
+        true => in_turn(l, command, TURN, say),
+        false => alone(l, command),
+    };
+    held.map_err(|stop| {
+        let (Stop::Settings(why) | Stop::Failed(why)) = stop;
+        say(&format!("stopped: {why}"));
+        ExitCode::from(EX_FAILED)
+    })
+}
+
+/// The folder of the credentials that a service manager gave this unit.
+fn credentials_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(l) = tests::host() {
+        return Some(l.root.join("credentials"));
+    }
+    std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
+}
+
 /// `workshop create`: 78 for a setting or secret, before anything is touched.
-fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
+/// The settings and the secrets are read once the container is this run's.
+fn workshop_create<R: provision::create::Runner>(
+    runner: &R,
+    repo: &Path,
+    secrets: &Path,
+    skills: &Path,
+    waits: bool,
+) -> ExitCode {
+    let l = host();
+    let mut say = |line: &str| log(&format!("workshop: {line}"));
+    let alone = match the_container(&l, "workshop create", waits, &mut say) {
+        Ok(alone) => alone,
+        Err(code) => return code,
+    };
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -1648,18 +1694,23 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
-    let l = host();
-    let runner = provision::create::System;
-    let mut say = |line: &str| log(&format!("workshop: {line}"));
     // The host's record of the skills repositories is the host's to read.
     let installed = industry_host::installed(skills);
     let skills = service_containers::workshop::Skills {
         dir: skills,
         installed: &installed,
     };
-    match service_containers::workshop::create(
-        &runner, &l, &loaded, &repo, secrets, skills, &mut say,
-    ) {
+    let credentials = credentials_folder();
+    let read =
+        || industry_host::creds::keys_now(runner, &l, &repo, secrets, credentials.as_deref());
+    let given = service_containers::workshop::FromHost {
+        l: &l,
+        loaded: &loaded,
+        repo: &repo,
+        keys: service_containers::workshop::Keys::under(&alone, &read),
+        skills,
+    };
+    match service_containers::workshop::create(runner, &given, &mut say) {
         Ok(()) => {
             say("workshop's container is up to date");
             ExitCode::SUCCESS
@@ -1763,14 +1814,26 @@ fn annex_apply<R: provision::create::Runner>(
     repo: &Path,
     secrets: &Path,
 ) -> ExitCode {
+    let refused = |refused: Vec<String>| {
+        refused.iter().for_each(|p| log(p));
+        ExitCode::from(EX_CONFIG)
+    };
+    // A name that cannot be applied is told so whoever is at work, and what is
+    // done goes by the settings of when the container is this run's.
+    if let Err(why) = annexes_of(names, repo) {
+        return refused(why);
+    }
+    let l = host();
+    // It writes in the workshop's container and in the annexes' own, and keeps
+    // what it read for as long as a download takes.
+    let alone = match the_container(&l, "annex apply", false, &mut |line| log(line)) {
+        Ok(alone) => alone,
+        Err(code) => return code,
+    };
     let specs = match annexes_of(names, repo) {
         Ok(specs) => specs,
-        Err(refused) => {
-            refused.iter().for_each(|p| log(p));
-            return ExitCode::from(EX_CONFIG);
-        }
+        Err(why) => return refused(why),
     };
-    let l = host();
     // The plugin list is guarded against the kept sets before they go:
     // an entry naming a plugin an annex embeds has no entry of its own
     // (#2527 A3). This is the first look only: the walk below takes these
@@ -1806,7 +1869,8 @@ fn annex_apply<R: provision::create::Runner>(
     // as one that is applied below may have the old slot of one. A load that
     // refuses is said by the recipe's own load.
     if let Ok(loaded) = provision::layout::load_settings(&l, repo)
-        && let Err(e) = service_containers::annex_gone(runner, &l, &loaded, &mut |line| log(line))
+        && let Err(e) =
+            service_containers::annex_gone(runner, &l, &alone, &loaded, &mut |line| log(line))
     {
         use service_containers::workshop::Stop;
         let (Stop::Settings(why) | Stop::Failed(why)) = &e;
@@ -1817,7 +1881,7 @@ fn annex_apply<R: provision::create::Runner>(
         });
     }
     for spec in specs {
-        let code = annex_apply_one(runner, &spec, repo, secrets);
+        let code = annex_apply_one(runner, &alone, &spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -1846,6 +1910,7 @@ fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String
 /// vouches for, before that set is written (#2527 A3, the trust guard).
 fn annex_apply_one<R: provision::create::Runner>(
     runner: &R,
+    alone: &service_containers::workshop::Alone,
     spec: &settings::view::annex::Spec,
     repo: &Path,
     secrets: &Path,
@@ -1864,11 +1929,21 @@ fn annex_apply_one<R: provision::create::Runner>(
     let l = host();
     let name = spec.name;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
+    let credentials = credentials_folder();
+    let read = || {
+        industry_host::creds::keys_now(
+            runner,
+            &l,
+            loaded.checkout(),
+            secrets,
+            credentials.as_deref(),
+        )
+    };
     match service_containers::annex_create(
         runner,
         &l,
         &loaded,
-        secrets,
+        service_containers::workshop::Keys::under(alone, &read),
         service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
@@ -3079,7 +3154,25 @@ mod tests {
         );
     }
 
+    /// What happens once, at the so many-th time from then on that a command asks
+    /// for the host.
+    type Later = (usize, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static LATER: RefCell<Option<Later>> = const { RefCell::new(None) };
+    }
+
     pub(super) fn host() -> Option<provision::layout::Layout> {
+        let now = LATER.with(|later| {
+            let mut later = later.borrow_mut();
+            if let Some((left, _)) = later.as_mut() {
+                *left -= 1;
+            }
+            later.take_if(|(left, _)| *left == 0)
+        });
+        if let Some((_, does)) = now {
+            does();
+        }
         HOST.with(|h| h.borrow().clone())
     }
 
@@ -3288,6 +3381,35 @@ mod tests {
         );
     }
 
+    /// The annex's view copy goes out of the workshop's container before the
+    /// settings load, so a run refused after that leaves no copy of a release it
+    /// did not vouch for served. Where the container does not say whether it is
+    /// there the run stops with 1 and its reason, and loads nothing (#2528).
+    #[test]
+    fn annex_apply_clears_the_view_copy_first() {
+        let name = settings::view::annex::NAME;
+        for names in [&[name][..], &[]] {
+            let root = testing::TestDir::new("industry-clear-first");
+            let l = provision::layout::Layout::under(&root);
+            HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+            SAID.with(|s| s.borrow_mut().clear());
+            let host = NoMachines::default();
+            let said = provision::Said::new("no answer");
+            let fault = provision::Fault::Refused(provision::Refusal::Invalid, said);
+            host.0
+                .fail(provision::Op::State, provision::Times::Always, fault);
+            let code = annex_apply(&host, names, &l.settings(), &root);
+            HOST.with(|h| *h.borrow_mut() = None);
+            let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+            let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+            assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+            assert_eq!(said.len(), 1, "{said:#?}");
+            let why = "obeya: stopped: cannot tell whether the workshop's container is there, \
+                       so Obeya's view copy may still be in it: ";
+            assert!(said[0].starts_with(why), "{said:#?}");
+        }
+    }
+
     /// The shape of the pre-clear loop: it goes over every annex of the
     /// run and refuses the run only after the walk, so an annex whose
     /// clear refuses leaves the sets of the annexes after it gone all the
@@ -3329,7 +3451,326 @@ mod tests {
 
     #[test]
     fn workshop_create_loads_the_settings_as_root() {
-        refused(|repo, other| workshop_create(repo, other, other));
+        refused(|repo, other| workshop_create(&NoMachines::default(), repo, other, other, false));
+    }
+
+    /// What is done beside a run, once, when that run reads its keys.
+    type Beside = Box<dyn FnOnce(&Keystore)>;
+
+    /// A host that keeps industry's secrets, layer by layer, and whose
+    /// `systemd-creds` reads and writes them there.
+    #[derive(Default)]
+    struct Keystore {
+        machines: provision::FakeMachines,
+        layers: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+        beside: RefCell<Option<Beside>>,
+        reads: std::cell::Cell<usize>,
+    }
+
+    impl Keystore {
+        fn named(at: &str) -> String {
+            at.rsplit('/').next().unwrap().to_owned()
+        }
+    }
+
+    impl provision::create::Runner for Keystore {
+        fn machines(&self) -> impl provision::Machines + '_ {
+            &self.machines
+        }
+
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            &self.machines
+        }
+
+        fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            let said = |status: i32, text: &str| provision::Output {
+                status: Some(status),
+                stdout: text.as_bytes().to_vec(),
+                stderr: String::new(),
+                stderr_bytes: 0,
+            };
+            let layer = |at: &str| {
+                let layers = self.layers.lock().unwrap();
+                layers.get(&Keystore::named(at)).cloned()
+            };
+            match (program, args) {
+                ("test", [_, at]) => Ok(said(i32::from(layer(at).is_none()), "")),
+                ("systemd-creds", [verb, at, _]) if verb == "decrypt" => {
+                    if let Some(beside) = self.beside.take() {
+                        beside(self);
+                    }
+                    self.reads.set(self.reads.get() + 1);
+                    Ok(said(0, &layer(at).unwrap()))
+                }
+                _ => Ok(said(0, "")),
+            }
+        }
+
+        fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+            self.ask(program, args)
+        }
+
+        fn input(
+            &self,
+            program: &str,
+            args: &[String],
+            stdin: &[u8],
+        ) -> std::io::Result<provision::Output> {
+            assert_eq!((program, args[0].as_str()), ("systemd-creds", "encrypt"));
+            let text = String::from_utf8(stdin.to_vec()).unwrap();
+            let layer = Keystore::named(&args[3]);
+            self.layers.lock().unwrap().insert(layer, text);
+            self.ask("", &[])
+        }
+    }
+
+    /// The two commands that give industry's keys to a container: the secret
+    /// taken back in these tests, and a run by its host's own secrets, or in its
+    /// turn, whose unit was given its credentials before. How it ends, and what
+    /// it says.
+    fn keyed_runs() -> [(&'static str, &'static str); 2] {
+        [
+            ("workshop create", "INDUSTRY_MCP_KEY_ACME_WEB"),
+            ("annex apply", settings::view::annex::ANNEX_OBEYA_KEY),
+        ]
+    }
+
+    /// Runs `command` as `main` does, with the keys of its unit and those of
+    /// the host as `layers` were at its start.
+    fn keyed_run(
+        command: &str,
+        host: &Keystore,
+        layers: &std::collections::BTreeMap<String, String>,
+        waits: bool,
+        l: &provision::layout::Layout,
+    ) -> (ExitCode, Vec<String>) {
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let unit = credentials_folder().unwrap();
+        std::fs::create_dir_all(&unit).unwrap();
+        for (layer, text) in layers {
+            let at = unit.join(layer);
+            let _ = std::fs::remove_file(&at);
+            std::fs::write(&at, text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(&at, mode).unwrap();
+        }
+        let repo = l.settings();
+        let code = match command {
+            "workshop create" => workshop_create(host, &repo, &unit, &l.skills(), waits),
+            _ => annex_apply(host, &[settings::view::annex::NAME], &repo, &unit),
+        };
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// A host that `init` set up, with the settings of an annex and every key
+    /// they ask for, in the shared layer but for `own`, which is in millwright's.
+    fn keyed_host(root: &Path, own: &str) -> (provision::layout::Layout, Keystore) {
+        let l = provision::layout::Layout::under(root);
+        annex_settings(&l.settings(), &[]);
+        let key = l.settings().join("obeya-minisign.pub");
+        std::fs::write(key, industry_host::PUBLIC_KEY).unwrap();
+        let answers = provision::layout::Answers {
+            settings_url: "https://git.example.org/acme/settings".to_owned(),
+            settings_dir: None,
+            names: None,
+        };
+        provision::layout::save(&l, &answers).unwrap();
+        let key = "k".repeat(40);
+        let names = [
+            settings::ADAPTER_APP_KEY,
+            settings::ADAPTER_CLIENT_ID,
+            "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+            "INDUSTRY_MCP_KEY_ACME_WEB",
+            settings::view::annex::ANNEX_OBEYA_KEY,
+        ];
+        let text = |of: &dyn Fn(&str) -> bool| -> String {
+            let these = names.iter().filter(|n| of(n));
+            these.map(|n| format!("{n}={key}\n")).collect()
+        };
+        let host = Keystore::default();
+        host.layers.lock().unwrap().extend([
+            ("industry.env".to_owned(), text(&|n| n != own)),
+            ("millwright.env".to_owned(), text(&|n| n == own)),
+        ]);
+        (l, host)
+    }
+
+    fn is_missing(said: &[String], name: &str) -> bool {
+        let missing = format!("{name} is not in industry's secrets");
+        said.iter().any(|l| l.contains(&missing))
+    }
+
+    /// A key taken back after the unit of a run got its credentials, and before
+    /// that run has the container: the run goes by what the host's secrets hold
+    /// then, in whichever of the two layers the key was. So does one that waits
+    /// for its turn meanwhile.
+    #[test]
+    fn a_run_goes_by_the_keys_of_when_it_has_the_container() {
+        for (command, name) in keyed_runs() {
+            for own in ["", name] {
+                let root = testing::TestDir::new("industry-keys-now");
+                let (l, host) = keyed_host(&root, own);
+                let given = host.layers.lock().unwrap().clone();
+                let (_, said) = keyed_run(command, &host, &given, false, &l);
+                assert!(!is_missing(&said, name), "{command}: {said:#?}");
+
+                let factory = (!own.is_empty()).then_some("millwright");
+                let quiet = &mut |_: &str| {};
+                industry_host::creds::unset(&host, &l, None, factory, &[name], quiet).unwrap();
+                let (code, said) = keyed_run(command, &host, &given, false, &l);
+                let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+                assert_eq!(format!("{code:?}"), refused, "{command}: {said:#?}");
+                assert!(is_missing(&said, name), "{command} {own}: {said:#?}");
+            }
+        }
+
+        // The same while the run waits. So are the settings of then.
+        let name = "INDUSTRY_MCP_KEY_ACME_WEB";
+        let root = testing::TestDir::new("industry-keys-turn");
+        let (l, host) = keyed_host(&root, "");
+        let given = host.layers.lock().unwrap().clone();
+        let first = service_containers::workshop::alone(&l, "secrets unset").unwrap();
+        let layers = std::sync::Arc::clone(&host.layers);
+        let toml = l
+            .settings()
+            .join(Path::new("industry").with_extension("toml"));
+        let unset = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut layers = layers.lock().unwrap();
+            let shared = layers.get_mut("industry.env").unwrap();
+            *shared = shared.replace(name, "INDUSTRY_OTHER");
+            drop(first);
+        });
+        let (_, said) = keyed_run("workshop create", &host, &given, true, &l);
+        unset.join().unwrap();
+        assert!(said[0].contains("waiting for the run at work"), "{said:#?}");
+        assert!(is_missing(&said, name), "{said:#?}");
+
+        let first = service_containers::workshop::alone(&l, "annex apply").unwrap();
+        let merge = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, format!("{text}\n[merged_meanwhile]\n")).unwrap();
+            drop(first);
+        });
+        let (code, said) = keyed_run("workshop create", &host, &given, true, &l);
+        merge.join().unwrap();
+        let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+        assert_eq!(format!("{code:?}"), refused, "{said:#?}");
+        let named = said.iter().any(|l| l.contains("merged_meanwhile"));
+        assert!(named, "{said:#?}");
+    }
+
+    /// `annex apply` goes by the annexes of when it has the container: one that
+    /// came into the settings right before is one of them, and refused here as
+    /// this release does not run it, with nothing asked of any container.
+    #[test]
+    fn annex_apply_goes_by_the_annexes_of_when_it_has_the_container() {
+        let root = testing::TestDir::new("industry-annexes-now");
+        let l = provision::layout::Layout::under(&root);
+        annex_settings(&l.settings(), &[]);
+        let toml = l
+            .settings()
+            .join(Path::new("industry").with_extension("toml"));
+        // The annexes are asked for with the host, and then the host is again.
+        let merge = move || {
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, format!("{text}{SAMPLE}")).unwrap();
+        };
+        LATER.with(|at| *at.borrow_mut() = Some((2, Box::new(merge))));
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let host = NoMachines::default();
+        let code = annex_apply(&host, &[], &l.settings(), &root);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert!(LATER.with(|at| at.borrow().is_none()), "{said:#?}");
+        let refused = format!("{:?}", ExitCode::from(EX_CONFIG));
+        assert_eq!(format!("{code:?}"), refused, "{said:#?}");
+        assert_eq!(host.0.calls().len(), 0, "{said:#?}");
+        let sample = "[annex.sample] is registered";
+        assert!(said.iter().any(|l| l.contains(sample)), "{said:#?}");
+    }
+
+    /// Nobody takes a key back from the time a run reads it to that run's end:
+    /// the unset is refused, names the run, leaves the secrets as they are, and
+    /// says that the key is good until it has gone through. A second run is
+    /// refused too.
+    #[test]
+    fn nothing_changes_the_container_while_a_run_has_it() {
+        for (command, name) in keyed_runs() {
+            for factory in [None, Some("millwright")] {
+                let root = testing::TestDir::new("industry-keys-held");
+                let (l, host) = keyed_host(&root, factory.map_or("", |_| name));
+                let given = host.layers.lock().unwrap().clone();
+                let here = l.clone();
+                host.beside.replace(Some(Box::new(move |host| {
+                    let before = host.layers.lock().unwrap().clone();
+                    let quiet = &mut |_: &str| {};
+                    let names = &[name];
+                    let done =
+                        industry_host::creds::unset(host, &here, None, factory, names, quiet);
+                    let why = done.unwrap_err();
+                    let holder = format!("industry {command}, process {}.", std::process::id());
+                    assert!(why.contains(&holder), "{why}");
+                    assert!(why.contains("is good at the gateway"), "{why}");
+                    assert!(!why.contains("no copy"), "{why}");
+                    let line =
+                        industry_host::creds::unset_line(host, &here, None, factory, 1, quiet);
+                    assert!(line.unwrap_err().contains(&holder));
+                    assert_eq!(*host.layers.lock().unwrap(), before);
+                    // Its own layer is no concern of the workshop's.
+                    let own = Some("acme-web");
+                    let done = industry_host::creds::unset(host, &here, None, own, names, quiet);
+                    assert_eq!(
+                        done.unwrap_err(),
+                        format!("{name} is not set in acme-web.env")
+                    );
+                })));
+                let (_, said) = keyed_run(command, &host, &given, false, &l);
+                assert!(host.beside.borrow().is_none(), "it read no key: {said:#?}");
+                let after = service_containers::workshop::alone(&l, "secrets unset");
+                assert!(after.is_ok(), "{command} keeps it after its end");
+            }
+            // The run that comes second.
+            let root = testing::TestDir::new("industry-keys-second");
+            let (l, host) = keyed_host(&root, "");
+            let given = host.layers.lock().unwrap().clone();
+            let first = service_containers::workshop::alone(&l, "upgrade").unwrap();
+            let (code, said) = keyed_run(command, &host, &given, false, &l);
+            drop(first);
+            let failed = format!("{:?}", ExitCode::from(EX_FAILED));
+            assert_eq!(format!("{code:?}"), failed, "{said:#?}");
+            assert!(said[0].contains("industry upgrade, process "), "{said:#?}");
+            assert_eq!(said.len(), 1, "{said:#?}");
+            assert_eq!((host.machines.calls().len(), host.reads.get()), (0, 0));
+        }
+    }
+
+    /// Where no `init` set the host up, or the secrets are in a folder of a
+    /// person's, that folder is read, and nothing of the host's.
+    #[test]
+    fn a_folder_of_secrets_is_read_as_it_is() {
+        let name = "INDUSTRY_MCP_KEY_ACME_WEB";
+        let root = testing::TestDir::new("industry-keys-folder");
+        let (l, host) = keyed_host(&root, "");
+        let folder = root.join("mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("industry.env"), format!("{name}=mine\n")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(folder.join("industry.env"), mode).unwrap();
+        let read = |credentials: Option<&Path>| {
+            let repo = l.settings();
+            industry_host::creds::keys_now(&host, &l, &repo, &folder, credentials).unwrap()
+        };
+        for credentials in [None, Some(root.join("credentials"))] {
+            assert!(read(credentials.as_deref()).contains("=mine"));
+        }
+        assert!(!read(Some(&folder)).contains("=mine"), "the unit's own");
+        std::fs::remove_file(l.answers()).unwrap();
+        assert!(read(Some(&folder)).contains("=mine"), "no init here");
     }
 
     #[test]

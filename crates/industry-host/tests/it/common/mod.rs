@@ -136,7 +136,12 @@ pub struct Host(
     RefCell<Option<Tehas>>,
     /// What stood at each ask for the `tehas` command, in order.
     RefCell<Vec<Asked>>,
+    /// What a program does while the host waits for it, by a part of its line.
+    RefCell<Vec<(String, Does)>>,
 );
+
+/// What a stand-in program does.
+type Does = Box<dyn FnOnce()>;
 
 /// A tehas release as a law makes it: the pin of the adapter files, and
 /// the release whose tarball holds the command.
@@ -196,6 +201,7 @@ impl Default for Host {
             std::cell::OnceCell::new(),
             RefCell::default(),
             RefCell::default(),
+            RefCell::default(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -221,6 +227,11 @@ impl Host {
     /// it is recorded, and answers as the real runner does at the bound.
     pub fn times_out(&self, starts: &str) {
         self.4.borrow_mut().push(starts.to_owned());
+    }
+
+    /// The next bounded run whose line has `part` in it does `does`.
+    pub fn does(&self, part: &str, does: impl FnOnce() + 'static) {
+        self.9.borrow_mut().push((part.to_owned(), Box::new(does)));
     }
 
     /// The run names the Incus project `name`, as `--project` does.
@@ -312,6 +323,11 @@ impl Runner for Host {
         let line = format!("{program} {}", args.join(" "));
         self.bounds.borrow_mut().push((line.clone(), bound));
         let reply = self.call_env(program, args, env);
+        let at = self.9.borrow().iter().position(|(p, _)| line.contains(p));
+        if let Some(at) = at {
+            let (_, does) = self.9.borrow_mut().remove(at);
+            does();
+        }
         if self.4.borrow().iter().any(|s| line.starts_with(s.as_str())) {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,

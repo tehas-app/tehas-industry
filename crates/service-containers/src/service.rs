@@ -500,6 +500,7 @@ pub(crate) fn bring_up<R: Runner>(
     r: &Recipe,
     run: &R,
     l: &Layout,
+    held: &crate::workshop::Alone,
     loaded: &Loaded,
     image: &str,
     address: Ipv4Addr,
@@ -537,7 +538,7 @@ pub(crate) fn bring_up<R: Runner>(
         let done = machine::put_in(r.service, &done).map_err(Stop::Failed)?;
         run_steps(run, &[done], say).map_err(Stop::Failed)?;
     }
-    crate::workshop::names_again(run, l, loaded, false, say).map(|_| ())
+    crate::workshop::names_again(run, l, held, loaded, say)
 }
 
 /// Where root in the workshop's container asks the workshop with an annex's

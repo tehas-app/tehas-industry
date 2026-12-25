@@ -3,11 +3,14 @@
 //!
 //! One on which no call with a good key has come is a new one. There are few
 //! places for those, and when all are taken the oldest is closed to let the
-//! next in. With its first good key a connection becomes that annex's or the
-//! senders', counts in their share, and has its place until it ends: while a
-//! body or an answer goes on, and while it rests. It carries one call at a
-//! time, so these are the open calls too. A call with another's good key makes
-//! it theirs.
+//! next in. With its first good key a connection becomes that annex's or that
+//! sender's and counts in its share. It carries one call at a time. A call with
+//! another's good key makes it theirs.
+//!
+//! It has its place until it ends: while a body or an answer goes on, and while
+//! it rests. The port closes a sender's after its answer ([`super::door`]), so
+//! a sender's places are its open calls: it has few, and none may go to
+//! connections that rest.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -32,6 +35,8 @@ pub(super) struct Most {
     pub(super) streams: usize,
     /// Of all the annexes together.
     pub(super) annexes: usize,
+    /// Of one sender.
+    pub(super) one_sender: usize,
     /// Of all the senders together.
     pub(super) senders: usize,
 }
@@ -63,13 +68,13 @@ struct Open {
 /// Whose a connection is, by its last call with a good key.
 enum Of {
     Annex { name: String, stream: bool },
-    Senders,
+    Sender { name: String },
 }
 
 /// Why a call has no place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Full {
-    /// All that are the annex's, all annexes' or the senders' are taken.
+    /// All that are its own, all annexes' or all senders' are taken.
     Share,
     /// All that the annex's event streams may take are taken.
     Streams,
@@ -123,7 +128,11 @@ impl Connection {
         let (mut annexes, mut own, mut streams, mut senders) = (0, 0, 0, 0);
         for of in open.known.iter().filter(|(age, _)| **age != self.age) {
             match (of.1, who) {
-                (Of::Senders, _) => senders += 1,
+                (Of::Sender { name }, Asks::Sender { name: asks }) if name == asks => {
+                    senders += 1;
+                    own += 1;
+                }
+                (Of::Sender { .. }, _) => senders += 1,
                 (Of::Annex { name, stream }, Asks::Annex { name: asks, .. }) if name == asks => {
                     annexes += 1;
                     own += 1;
@@ -139,12 +148,16 @@ impl Connection {
             Asks::Annex { stream: true, .. } if streams >= most.streams => {
                 return Err(Full::Streams);
             }
-            Asks::Sender if senders >= most.senders => return Err(Full::Share),
+            Asks::Sender { .. } if senders >= most.senders || own >= most.one_sender => {
+                return Err(Full::Share);
+            }
             Asks::Annex { name, stream } => Of::Annex {
                 name: name.to_owned(),
                 stream,
             },
-            Asks::Sender => Of::Senders,
+            Asks::Sender { name } => Of::Sender {
+                name: name.to_owned(),
+            },
         };
         open.known.insert(self.age, of);
         if open.new.remove(&self.age).is_some() {
@@ -188,7 +201,8 @@ mod tests {
         one_annex: 2,
         streams: 1,
         annexes: 3,
-        senders: 1,
+        one_sender: 1,
+        senders: 2,
     };
 
     /// One that comes in, and is not waited for for ever.
@@ -200,6 +214,10 @@ mod tests {
     fn annex(name: &str) -> Asks<'_> {
         let stream = false;
         Asks::Annex { name, stream }
+    }
+
+    fn from_sender(name: &str) -> Asks<'_> {
+        Asks::Sender { name }
     }
 
     fn events(name: &str) -> Asks<'_> {
@@ -234,7 +252,7 @@ mod tests {
         // its place is free as well.
         let (fourth, ()) = tokio::join!(enter(&all), async {
             assert!(is_told(&second).await, "the oldest now");
-            assert!(second.is_of(Asks::Sender).is_ok());
+            assert!(second.is_of(from_sender("one")).is_ok());
         });
         assert!(!second.is_new());
         assert!(!is_told(&third).await && !is_told(&fourth).await);
@@ -255,7 +273,7 @@ mod tests {
         one.close.notify_one();
         let key = async {
             tokio::time::sleep(LAST_LOOK / 2).await;
-            assert!(one.is_of(Asks::Sender).is_ok());
+            assert!(one.is_of(from_sender("one")).is_ok());
             one.close.notify_one();
         };
         let closes = tokio::time::timeout(Duration::from_secs(99), one.is_to_close());
@@ -270,7 +288,7 @@ mod tests {
         for _ in 0..9 {
             drop(enter(&all).await);
             let one = enter(&all).await;
-            assert!(one.is_of(Asks::Sender).is_ok());
+            assert!(one.is_of(from_sender("one")).is_ok());
         }
         let open = lock(&all.open);
         assert!(open.new.is_empty() && open.known.is_empty());
@@ -293,13 +311,20 @@ mod tests {
         );
         let other = of(annex("two")).await.expect("another annex");
         assert!(of(annex("two")).await.is_none(), "a fourth annex's");
-        let sender = of(Asks::Sender).await.expect("no annex has taken it");
-        assert!(of(Asks::Sender).await.is_none(), "a second sender's");
-        assert!(sender.is_of(Asks::Sender).is_ok());
+        let sender = of(from_sender("one")).await.expect("no annex has taken it");
+        assert!(of(from_sender("one")).await.is_none(), "a second sender's");
+        assert!(sender.is_of(from_sender("one")).is_ok());
+
+        let second = of(from_sender("two")).await.expect("another sender");
+        assert!(of(from_sender("three")).await.is_none(), "all senders'");
+        drop(second);
 
         // One whose call is refused stays whose it was.
         assert!(!sender.is_of(annex("two")).is_ok());
-        assert!(of(Asks::Sender).await.is_none(), "it is the sender's still");
+        assert!(
+            of(from_sender("one")).await.is_none(),
+            "it is the sender's still"
+        );
 
         // A call of another makes it theirs, and frees the place it had.
         assert!(two.is_of(annex("two")).is_ok());
@@ -307,7 +332,7 @@ mod tests {
         drop(other);
         assert!(of(annex("one")).await.is_some());
         drop(sender);
-        assert!(of(Asks::Sender).await.is_some());
+        assert!(of(from_sender("one")).await.is_some());
     }
 
     /// An annex's streams take no more than their part of its share, and its
@@ -335,10 +360,10 @@ mod tests {
     async fn one_that_is_refused_stays_in_the_count() {
         let all = Connections::new(MOST);
         let sender = enter(&all).await;
-        assert_eq!(sender.is_of(Asks::Sender), Ok(()));
+        assert_eq!(sender.is_of(from_sender("one")), Ok(()));
         let (first, second) = (enter(&all).await, enter(&all).await);
         for one in [&first, &second] {
-            assert_eq!(one.is_of(Asks::Sender), Err(Full::Share));
+            assert_eq!(one.is_of(from_sender("one")), Err(Full::Share));
             assert!(one.is_new());
         }
         let third = tokio::time::timeout(Duration::from_secs(1), all.enter()).await;

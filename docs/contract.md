@@ -700,6 +700,9 @@ whatever uses it.
   they ask are public, the port is not.
 - `industry settings finish-pull`, which only `industry-pull.service` runs,
   when its `git pull` fails. The release writes that unit too.
+- `industry workshop lock`, which only `industry upgrade` runs, of the release
+  it puts in place: the file its `workshop create` locks. That `create` is told
+  to wait for its turn by `INDUSTRY_WORKSHOP_CREATE_WAITS=1`.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
@@ -4800,14 +4803,15 @@ functions, with the same refusals and the same words in the chat as before.
 
 A third, `annex`, is port 811 of the workshop's container. It answers a caller
 from the bridge's address, the one of `[gateway] listen`, and root in the
-container, and has the routes of the annexes under `/annex/` on the landing
-site and the senders' `/api/<factory>/messages` on the chat's site, with the
-same keys and the same answers as before. Every answer to a call it has read
-names the versions in `x-industry-apis`. An annex may have 512 connections open
-there, of which 384 may be event streams, all the annexes 1024 and the senders
-16; a call over that is answered 503. Where the workshop may open fewer than
-4096 files the annexes' numbers are smaller, and its log says them. A body of
-which nothing comes for 30 seconds ends its call.
+container, and nobody else, and has the routes of the annexes under `/annex/`
+on the landing site and the senders' `/api/<factory>/messages` on the chat's
+site, with the same keys and the same answers as before. Every answer to a call
+it has read names the versions in `x-industry-apis`. An annex may have 512
+connections open there, of which 384 may be event streams, and all the annexes
+1024. A sender may have 8 calls open, and all the senders 16: its connection is
+closed after each answer. A call over that is answered 503. Where the workshop
+may open fewer than 4096 files the annexes' numbers are smaller, and its log
+says them. A body of which nothing comes for 30 seconds ends its call.
 
 Handed none of the three the workshop behaves as before, and so it does with
 `mill` alone, on which it then answers too. Handed all three, it leaves the
@@ -4833,6 +4837,12 @@ address the socket is there, and the command asks on it alone.
 | `industry-interface`, the Interface's program, is in the release and on the host; nothing starts it | host | None yet |
 | `[workshop] listen` is answered by the Interface's program where the workshop was handed all three sockets; a workshop that can no longer answer one of them ends (1) | behaviour | None in this release, which hands over none of them; the setting's name and values stay as they are, but for the port below |
 | `[workshop] listen` with port 811 is refused (78): the port is kept for the annexes and the senders | setting, a value refused | Operators |
+| `industry workshop create`, `industry annex apply`, `industry upgrade` and `industry secrets unset` of a name in `industry.env` or `millwright.env` change the workshop's container one at a time. One that meets another exits 1 before it changes anything: `another run is at work on the workshop's container: industry <command>, process <pid>`. The lock is `/run/industry-workshop.lock`, free when the first ends in any way. The `workshop create` that an upgrade starts waits for its turn, 30 minutes at most, and says for which run; past that the upgrade exits 1 with the command to run | behaviour, exit status, log line | Operators, and scripts that start any of them |
+| `industry init` on a host with names takes `/run/industry-workshop.lock` while it writes Caddy's names. It waits for the run that has it, 30 minutes at most, and says for which one; past that it exits 1, before it starts the units. `init --units-only` does not take it | behaviour, exit status, log line | Operators, and scripts that run `init` |
+| One `industry upgrade` runs at a time on a host. A second one exits 1 before it changes anything: `another upgrade is at work on this host: industry upgrade, process <pid>`, or `industry upgrade --continue, process <pid>` where the new release's program finishes the first. The locks are `/run/industry-upgrade.lock` and `/run/industry-upgrade-folder.lock`, free when the first ends in any way; `industry upgrade --continue` takes the second alone | behaviour, exit status, log line | Operators, and scripts that start an upgrade |
+| The check of `industry doctor`, `industry init` and `industry upgrade` says when the workshop waits for the annexes and the senders on port 811 of its container and Caddy's names do not send them there, with the command that writes the names | log line | Operators, and monitors that read the check's lines |
+| `industry workshop create` and `industry annex apply` read the secrets of `industry.env` and `millwright.env` once they have the container, and not when they are started | behaviour | Operators |
+| `industry upgrade` waits for its bring-up of the workshop's container 2 h 30 min, and systemd ends that unit 90 s before | behaviour, log line | Operators |
 | A workshop that was handed `mill` takes no request at its own address for the millwright's: with no `X-Viewer`, `/api/<factory>/queue` asks for a sign-in; where nobody signs in, a move of it answers 400 and a read is answered as before | behaviour | None known: the command was the one caller |
 
 No `factory-api` item changes.

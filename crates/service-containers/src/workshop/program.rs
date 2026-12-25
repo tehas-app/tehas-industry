@@ -264,6 +264,24 @@ pub const LET_GO_SH: &str = "set -eu; cd -- \"$1\"; s=industry-interface.socket;
      if [ ! -e \"$s\" ] || grep -qxF -- \"ListenStream=$2\" \"$s\"; then exit 0; fi; \
      systemctl stop \"$s\"; systemctl stop industry-interface.service";
 
+/// The first step of a run at which nobody answers people for a while.
+const STOP_TO_HAND_OVER: &str = "stop the workshop to hand it its sockets";
+
+/// `steps` in two: those with the workshop as it was, and those from
+/// [`STOP_TO_HAND_OVER`] on.
+pub(super) fn at_the_stop(mut steps: Vec<Step>) -> (Vec<Step>, Vec<Step>) {
+    let at = steps.iter().position(|step| step.what == STOP_TO_HAND_OVER);
+    let after = steps.split_off(at.unwrap_or(steps.len()));
+    (steps, after)
+}
+
+/// What a run says before it writes the names by which the program gets the
+/// address of a workshop that still answers people.
+pub(super) const TURNS: &str = "Caddy changes before the workshop does: until the workshop has \
+    started again, annexes and senders get no answer, everyone shares the sign-ins of one address, \
+    and where the answer names and [workshop] url have different suffixes the pages under names \
+    read 404";
+
 /// A socket does not start while the service it is for runs, so the workshop
 /// stops, and the program with it, before the restart that hands each its own.
 /// Then the people's address is held at `listen`, by the unit of `last` that
@@ -282,7 +300,7 @@ pub(super) fn before_the_restart(listen: SocketAddr, last: &[&Put]) -> Built<Vec
             &["rm", "-f", "--", &format!("{RUN_UNITS}/{WAITS_FILE}")],
         )?,
         exec(
-            "stop the workshop to hand it its sockets",
+            STOP_TO_HAND_OVER,
             &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
         )?,
         exec(
@@ -699,19 +717,71 @@ pub(super) fn clear<R: Runner>(
         .map_err(Stop::Failed)
 }
 
+/// Whether the workshop's container says that the workshop is handed its
+/// sockets, so that the program has the people's address.
+pub(super) fn is_handed<R: Runner>(r: &R) -> bool {
+    root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
+        r.machines()
+            .exec(&Target::Service(ON), &ask)
+            .is_ok_and(|out| out.ended.ok())
+    })
+}
+
+/// Who has the people's address on this host now, where `by` has it once
+/// `workshop create` went through: the names are written for that one. Where
+/// the container cannot say it, Caddy's file does.
+pub(crate) fn served_now<R: Runner>(
+    by: ServedBy,
+    r: &R,
+    l: &provision::layout::Layout,
+) -> ServedBy {
+    if by == ServedBy::Workshop {
+        return by;
+    }
+    let at = format!("{UNITS}/{HANDS_OVER}");
+    let gone = super::has_container(r).is_ok_and(|there| !there);
+    let handed = !gone
+        && match machine::read(r, ON, &at) {
+            Ok(file) => file.is_some(),
+            Err(_) => leads_to_the_port(l),
+        };
+    match handed {
+        true => ServedBy::Program,
+        false => ServedBy::Workshop,
+    }
+}
+
+/// Whether Caddy's file sends the annexes and the senders to [`ANNEXES_PORT`].
+fn leads_to_the_port(l: &provision::layout::Layout) -> bool {
+    let to_the_port = [
+        format!("name {}.incus", super::CONTAINER),
+        format!("port {ANNEXES_PORT}"),
+    ];
+    std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).is_ok_and(|names| {
+        let lines: Vec<&str> = names.lines().map(str::trim).collect();
+        lines.windows(2).any(|two| two == to_the_port)
+    })
+}
+
 /// Whether Caddy sends the annexes and the senders to [`ANNEXES_PORT`] while the
 /// workshop is not handed it, so that nobody hears them there: `workshop create`
 /// writes Caddy's names first, and ended before the workshop's start. False where
 /// the container cannot be asked.
 pub fn annexes_unheard<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
-    let to_the_port = format!("port {ANNEXES_PORT}\n");
-    std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile"))
-        .is_ok_and(|names| names.contains(&to_the_port))
+    leads_to_the_port(l)
         && root(&["test", "-e", &format!("{UNITS}/{HANDS_OVER}")]).is_ok_and(|ask| {
             r.machines()
                 .exec(&Target::Service(ON), &ask)
                 .is_ok_and(|out| !out.ended.ok())
         })
+}
+
+/// Whether the workshop has its sockets while Caddy's names on this host do not
+/// send the annexes and the senders to [`ANNEXES_PORT`]: they ask at the people's
+/// address, where the program answers none of them. False on a host with no names,
+/// and where the container cannot be asked.
+pub fn annexes_led_past<R: Runner>(r: &R, l: &provision::layout::Layout) -> bool {
+    super::names_of_init(l).is_some() && !leads_to_the_port(l) && is_handed(r)
 }
 
 /// Whether the workshop's container says that the workshop does not run.

@@ -6,7 +6,9 @@ use crate::common::Fake;
 use provision::create::Runner;
 use provision::layout::{Answers, Layout};
 use provision::{Call, MachineName, MachineState, Machines, Nic, Note, Presence, Service, Target};
-use service_containers::names::{Annex, write};
+use service_containers::names::Annex;
+
+use crate::annex_names::write;
 use settings::bridge::bridge;
 
 /// A host that runs `sample` and `other`, each with its mark and at its
@@ -168,7 +170,14 @@ fn an_apply_stops_what_the_settings_no_longer_run() {
         };
         provision::layout::save(&h.l, &answers).unwrap();
         let apply = || {
-            service_containers::annex_gone(&h.f, &h.l, &loaded(&h.l, &h.d), &mut |_| ()).unwrap();
+            service_containers::annex_gone(
+                &h.f,
+                &h.l,
+                &held(&h.l),
+                &loaded(&h.l, &h.d),
+                &mut |_| (),
+            )
+            .unwrap();
         };
         apply();
         let t = Target::Service(h.sample);
@@ -191,7 +200,7 @@ fn a_host_is_asked_only_for_an_annex_that_is_not_to_run() {
     std::fs::remove_dir_all(never.l.annex_containers()).unwrap();
     let calls = never.f.port().calls().len();
     for h in [&all_run, &never] {
-        service_containers::annex_gone(&h.f, &h.l, &loaded(&h.l, &h.d), &mut |line| {
+        service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded(&h.l, &h.d), &mut |line| {
             panic!("{line}");
         })
         .unwrap();
@@ -280,7 +289,7 @@ fn a_container_at_another_slot_s_address_stops_first() {
         let before = caddyfile(&h.l);
         let mut said = Vec::new();
         let from = h.f.ran().len();
-        service_containers::annex_gone(&h.f, &h.l, &loaded(&h.l, &h.d), &mut |line| {
+        service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded(&h.l, &h.d), &mut |line| {
             if line.contains("not at the address") {
                 assert_eq!(caddyfile(&h.l), before);
             }
@@ -445,5 +454,10 @@ fn an_annex_that_runs_elsewhere_needs_no_bridge() {
     std::fs::remove_dir_all(h.l.annex_containers()).unwrap();
     let mut loaded = loaded(&h.l, &h.d);
     loaded.settings.gateway = None;
-    service_containers::annex_gone(&h.f, &h.l, &loaded, &mut |_| ()).unwrap();
+    service_containers::annex_gone(&h.f, &h.l, &held(&h.l), &loaded, &mut |_| ()).unwrap();
+}
+
+/// The lock of the workshop's container, as an annex's apply has it.
+fn held(l: &provision::layout::Layout) -> service_containers::workshop::Alone {
+    service_containers::workshop::alone(l, "annex apply").unwrap()
 }

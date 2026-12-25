@@ -7951,7 +7951,9 @@ async fn a_debug_report_whose_answer_is_lost_is_said_to_be_maybe_filed() {
 
 /// The log says that a filing failed and why, and nothing of the report,
 /// which may hold what the person wrote and their chat. The test above is
-/// run in a process of its own, whose standard error is that log whole.
+/// run in a process of its own, whose standard error is that log whole. How
+/// many files the host lets it open is no part of this: with few the workshop
+/// says so in a line at its start.
 #[test]
 fn a_debug_report_that_fails_leaves_none_of_its_text_in_the_log() {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -7968,10 +7970,12 @@ fn a_debug_report_that_fails_leaves_none_of_its_text_in_the_log() {
         let why = workshop_sync::open_work::outcome_clause(o, Speaker::Operator);
         format!("industry-workshop: filing in tehas-app/tehas-annex-obeya: {why}\n")
     };
-    let lost = maybe_lost();
+    let log = String::from_utf8(out.stderr).unwrap();
+    let of_files = " descriptors, so at most ";
+    let of_reports = log.split_inclusive('\n').filter(|l| !l.contains(of_files));
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        lost.iter().map(line).collect::<String>()
+        of_reports.collect::<String>(),
+        maybe_lost().iter().map(line).collect::<String>()
     );
 }
 

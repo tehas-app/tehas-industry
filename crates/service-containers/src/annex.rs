@@ -1281,8 +1281,9 @@ fn ask_served<R: Runner>(
 /// Make an annex's container or bring it up to date. `loaded` holds the
 /// settings, loaded as root loads them ([`provision::layout::load_settings`]), and
 /// the release key is read from the tree they were read from, root's copy;
-/// `secrets` is industry's secrets (the shared layer with
-/// millwright's over it). No factory is touched: what the annex puts in each
+/// `keys` is industry's secrets (the shared layer with
+/// millwright's over it), and the lock of the workshop's container, which
+/// this changes too. No factory is touched: what the annex puts in each
 /// dashboard reaches it through the host bridge, which the workshop answers.
 /// `pair` carries industry's version and the table of the APIs it serves
 /// ([`Pair`]), and `spec` is the annex's entry of the registry: every name,
@@ -1293,7 +1294,7 @@ pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
     loaded: &Loaded,
-    secrets: &Path,
+    keys: crate::workshop::Keys<'_>,
     pair: Pair<'_>,
     spec: &Spec,
     say: &mut impl FnMut(&str),
@@ -1321,8 +1322,7 @@ pub fn create<R: Runner>(
             }
             let (rel, release_key) = release_key(s, spec, loaded.dir())?;
             let tag = rel.tag.clone();
-            let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
-                .map_err(Stop::Settings)?;
+            let tokens = keys.read()?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
             // Whose machine it is comes before anything is fetched or written.
             let taken = match whose::not_its_own(r, spec).map_err(Stop::Failed)? {
@@ -1359,6 +1359,7 @@ pub fn create<R: Runner>(
                 &rec,
                 r,
                 l,
+                keys.alone(),
                 loaded,
                 &plant.image,
                 plant.address,

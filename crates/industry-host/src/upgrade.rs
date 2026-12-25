@@ -13,13 +13,16 @@ use std::time::Duration;
 use super::HostRunner;
 use super::check;
 use super::creds::{self, elevate_workshop};
+use super::one_upgrade::Only;
 use super::release;
 use super::settings_phase;
 use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{MachineState, Target};
-use service_containers::workshop::{program_down_command, program_out, workshop_is_down};
+use service_containers::workshop::{
+    Alone, Stop, program_down_command, program_out, workshop_is_down,
+};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
@@ -307,6 +310,7 @@ fn apply_rewrite<R: Runner>(
     l: &Layout,
     dir: &Path,
     p: &Pending,
+    alone: Option<&Alone>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     p.rewrite
@@ -330,7 +334,7 @@ fn apply_rewrite<R: Runner>(
             say(why);
         }
         let only: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
-        if let Err(e) = creds::unset(r, l, factory.as_deref(), &only, say) {
+        if let Err(e) = creds::unset(r, l, alone, factory.as_deref(), &only, say) {
             let left: Vec<String> = p.unset[i..]
                 .iter()
                 .map(|(f, _)| creds::layer(f.as_deref()))
@@ -521,6 +525,7 @@ pub fn run<R: HostRunner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let a = provision::layout::load(l)?.ok_or("init has not run on this host")?;
+    let mut only = Only::new(l)?;
     let dir = settings_phase::settings_dir(l, &a);
     let pending = plan_rewrite(r, l, &dir)?;
     let tokens = creds::read(r, l, &creds::layer(None))?;
@@ -770,6 +775,7 @@ pub fn run<R: HostRunner>(
         Err(_) => {
             drop(pending);
             old_secret_names(r, l, &tag, say)?;
+            only.hands_over();
             return hand_over(r, l, &new, &tag, current, say);
         }
     };
@@ -795,7 +801,7 @@ pub const CONTINUE: &str = "--continue";
 /// How long the new release's program may take to finish an upgrade: the
 /// skills repositories, the swap and the units, each at most a run's
 /// bound, then the workshop's bring-up at its own.
-const HAND_OVER_BOUND: Duration = Duration::from_secs(4 * 60 * 60);
+const HAND_OVER_BOUND: Duration = Duration::from_secs(2 * 60 * 60 + BRING_UP_BOUND.as_secs());
 
 /// The rest of the upgrade run by `tag`'s own program, unpacked in `new`.
 /// Nothing was changed on the host before this: a refusal of the new
@@ -1257,6 +1263,7 @@ pub fn carry_on<R: HostRunner>(
     version(from).map_err(|e| format!("upgrade {CONTINUE}: {e}; nothing was changed"))?;
     let current = from.strip_prefix('v').unwrap_or(from);
     let a = provision::layout::load(l)?.ok_or("init has not run on this host")?;
+    let _only = Only::handed(l)?;
     let dir = settings_phase::settings_dir(l, &a);
     let pending = plan_rewrite(r, l, &dir)?;
     let loaded = settings_phase::load(l, &pending.copy.0).map_err(|e| {
@@ -1430,6 +1437,15 @@ fn finish<R: HostRunner>(
             }),
         skills: had(&l.skills()).is_dir(),
     };
+    // No run of `workshop create` stands across the swap: one of this release
+    // would else go on in the container beside the next one's.
+    let mut alone = match s.workshop {
+        Some(_) => {
+            let held = service_containers::workshop::alone(l, "upgrade");
+            Some(held.map_err(|(Stop::Settings(e) | Stop::Failed(e))| e)?)
+        }
+        None => None,
+    };
     // The release to come needs it, and here nothing is replaced yet.
     if !older && s.workshop.is_some() {
         service_containers::nftables_first(r, say)
@@ -1438,7 +1454,7 @@ fn finish<R: HostRunner>(
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
-    apply_rewrite(r, l, dir, pending, say)?;
+    apply_rewrite(r, l, dir, pending, alone.as_ref(), say)?;
     // What stands at the installer place decides its keeping in the swap.
     // The placing above may have stood that very folder in this very run
     // (the old pin's tag equal to the tag being installed), so `stood` is
@@ -1577,7 +1593,7 @@ fn finish<R: HostRunner>(
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            let brought = workshop(r, l, s, dir, older, say).map_err(|e| {
+            let brought = workshop(r, l, s, dir, older, &mut alone, say).map_err(|e| {
                 // Taking the program away stops the workshop, here or in the
                 // release's own create, and only that create starts it again.
                 let down = if workshop_is_down(r) {
@@ -1600,10 +1616,23 @@ fn finish<R: HostRunner>(
                 // the release's own create has taken the container.
                 Ok(Brought::Taken) if leaves => {
                     let mut left = Vec::new();
+                    let held = match alone {
+                        Some(held) => Ok(held),
+                        None => service_containers::workshop::in_turn(
+                            l,
+                            "upgrade",
+                            service_containers::workshop::TURN,
+                            say,
+                        ),
+                    };
                     match service_containers::workshop::adapter_hosts_down(r, &why) {
                         Ok(down) => {
                             for (unit, step) in down {
-                                if let Err(e) = run_steps(r, &[step], say) {
+                                let done = match &held {
+                                    Ok(_) => run_steps(r, &[step], say),
+                                    Err(Stop::Settings(e) | Stop::Failed(e)) => Err(e.clone()),
+                                };
+                                if let Err(e) = done {
                                     left.push((e, in_container(r, &unit)));
                                 }
                             }
@@ -1994,6 +2023,10 @@ fn leaves_the_adapter_hosts(current: &str, tag: &str) -> Result<bool, String> {
         && version(tag)?.version < ADAPTER_HOSTS_SINCE)
 }
 
+/// When a command for a person's own hands may run: it takes no lock.
+const BY_HAND: &str = "while no industry workshop create, upgrade, annex apply or secrets unset \
+     runs";
+
 /// The words for the adapter hosts that did not stop on the way back: why
 /// each did not, and the command that stops it.
 fn hosts_left(tag: &str, current: &str, left: &[(String, String)]) -> String {
@@ -2004,6 +2037,7 @@ fn hosts_left(tag: &str, current: &str, left: &[(String, String)]) -> String {
     for (why, stop) in left {
         words.push_str(&format!("\n  {why}\n  stop it with {stop}"));
     }
+    words.push_str(&format!("\nrun each {BY_HAND}"));
     words
 }
 
@@ -2023,7 +2057,7 @@ fn still_run<R: Runner>(r: &R, l: &Layout, current: &str, tag: &str, why: &str) 
         format!(
             "\nthe adapter hosts of v{current} in the container still run, \
              and {tag} does not use them: once the container has taken {tag}, \
-             stop them with {}",
+             and {BY_HAND}, stop them with {}",
             units.join("; ")
         )
     })
@@ -2075,13 +2109,17 @@ pub(crate) fn in_container_as<R: Runner>(r: &R, command: &str) -> String {
 /// in the container until `workshop create` puts them there. That step is
 /// safe to repeat and restarts the workshop only when what it installs changed.
 /// A container that is not there is left to a person's `workshop create`: an
-/// upgrade makes nothing new.
+/// upgrade makes nothing new. `alone` is this run's hold of the container. It is
+/// let go when that step begins, which waits for its turn and takes it for
+/// itself, where the release does so ([`takes_turns`]); else this run holds it
+/// until that step has ended.
 fn workshop<R: Runner>(
     r: &R,
     l: &Layout,
     current: &settings::Settings,
     dir: &Path,
     older: bool,
+    alone: &mut Option<Alone>,
     say: &mut impl FnMut(&str),
 ) -> Result<Brought, String> {
     if current.workshop.is_none() {
@@ -2108,7 +2146,7 @@ fn workshop<R: Runner>(
             .and_then(|steps| run_steps(r, &steps, say))
             .map_err(|e| {
                 let run = in_container_as(r, &program_down_command());
-                format!("{e}\nfirst see that the container runs, then run {run}")
+                format!("{e}\nfirst see that the container runs, then, {BY_HAND}, run {run}")
             })?;
     }
     let layer = l
@@ -2121,16 +2159,23 @@ fn workshop<R: Runner>(
     // cgroup, which the end of the wait does not reach. systemd ends it a
     // little before the host stops waiting, as a machine ends a run
     // (`guest_limit`).
-    let limit = provision::guest_limit(CONTAINER_BUILD_BOUND)
+    let limit = provision::guest_limit(BRING_UP_BOUND)
         .ok_or("the bring-up's bound leaves no limit for its unit")?;
     let mut args = vec![
         format!("--unit={BRING_UP_UNIT}"),
         "-p".to_owned(),
         format!("RuntimeMaxSec={}", limit.as_secs()),
     ];
+    if takes_turns(r, l) {
+        args.push(format!(
+            "--setenv={}=1",
+            service_containers::workshop::WAITS
+        ));
+        drop(alone.take());
+    }
     args.extend(elevate_workshop(l, dir, layer));
     say(what);
-    match r.run_env_within("systemd-run", &args, &[], CONTAINER_BUILD_BOUND) {
+    match r.run_env_within("systemd-run", &args, &[], BRING_UP_BOUND) {
         Ok(out) if out.ok() => Ok(Brought::Taken),
         // systemd counts an end by a termination signal as clean and
         // reports it as success: the supervisor of the elevated line
@@ -2158,6 +2203,19 @@ fn workshop<R: Runner>(
         }
         Err(e) => Err(format!("{what}: {e}")),
     }
+}
+
+/// Whether the `workshop create` of the release now in place takes the lock of
+/// the container that this program takes, asked of that release itself: `industry
+/// workshop lock` prints its file. One that does not know the command takes none.
+/// So does one that gives no such answer, as far as this knows: held for nothing,
+/// the lock has that `create` refused, and let go for nothing, a secret that is
+/// unset meanwhile could be written again.
+fn takes_turns<R: Runner>(r: &R, l: &Layout) -> bool {
+    let industry = path(&l.bin().join("industry"));
+    let lock = path(&service_containers::workshop::lock_file(l));
+    r.ask(&industry, &strs(&["workshop", "lock"]))
+        .is_ok_and(|o| o.ok() && String::from_utf8_lossy(&o.stdout).trim() == lock)
 }
 
 /// What became of the workshop's container on an upgrade that did not fail
@@ -2188,6 +2246,11 @@ const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
 /// that has lost its tools and runs both apt steps and an install or two
 /// whole.
 const CONTAINER_BUILD_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// That, and the time `workshop create` may wait for its turn before.
+const BRING_UP_BOUND: Duration = Duration::from_secs(
+    CONTAINER_BUILD_BOUND.as_secs() + service_containers::workshop::TURN.as_secs(),
+);
 
 /// The units from the program in place, restarted, then the check. With
 /// `enabled`, a unit the host runs that is not enabled yet, such as one the
