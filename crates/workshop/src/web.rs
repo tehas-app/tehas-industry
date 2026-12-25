@@ -139,6 +139,10 @@ const SESSION_HEADER: &str = "x-industry-session";
 /// the number of that person's account, which a page has where industry knows
 /// it. No annex sends or is sent it.
 const ACCOUNT_HEADER: &str = "x-industry-account";
+/// The header, `true`, by which a page tells the 409 that says that somebody else
+/// is signed in now from every other. [`App::check_named`] alone says it, and no
+/// answer of an annex or a factory is passed on with it.
+const OTHER_PERSON_HEADER: &str = "x-industry-other-person";
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -4749,7 +4753,8 @@ impl App {
     /// annex, whose person is in its session and not in a cookie. Nothing
     /// else reads the headers or sends them on: who somebody is, the session
     /// says alone. Under the relay the answer is said as the relay's
-    /// `refused`, or the view would take it for the annex's own.
+    /// `refused`, or the view would take it for the annex's own. The page knows
+    /// the answer by [`OTHER_PERSON_HEADER`].
     fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
         let path = req.uri().path();
         if path.starts_with("/auth/") || path.starts_with("/annex/") {
@@ -4769,26 +4774,33 @@ impl App {
         // One that the sign-in does not know is not known to be theirs.
         let other_account =
             account.is_some_and(|named| named.as_bytes() != person.account().as_bytes());
-        let why = if other_login {
-            format!(
+        if !other_login && !other_account {
+            return None;
+        }
+        let reads = matches!(*req.method(), Method::GET | Method::HEAD);
+        let why = match (other_login, reads) {
+            (true, true) => format!(
+                "You are signed in as {login} now, and this page was drawn for \
+                 somebody else. Load the page again to go on as {login}."
+            ),
+            (true, false) => format!(
                 "You are signed in as {login} now, so nothing was posted. \
                  Load the page again to go on as {login}."
-            )
-        } else if other_account {
-            "You are signed in to another account now, so nothing was posted. \
-             Load the page again to go on."
-                .to_owned()
-        } else {
-            return None;
+            ),
+            (false, true) => "You are signed in to another account now, and this page was \
+                              drawn for a different one. Load the page again to go on."
+                .to_owned(),
+            (false, false) => "You are signed in to another account now, so nothing was \
+                               posted. Load the page again to go on."
+                .to_owned(),
         };
-        if relay_route(path) {
-            return Some(relay::said(
-                relay::Said::Refused,
-                StatusCode::CONFLICT,
-                &why,
-            ));
-        }
-        Some(error(StatusCode::CONFLICT, &why))
+        let mut r = match relay_route(path) {
+            true => relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why),
+            false => error(StatusCode::CONFLICT, &why),
+        };
+        let yes = HeaderValue::from_static("true");
+        r.headers_mut().insert(OTHER_PERSON_HEADER, yes);
+        Some(r)
     }
 
     /// The landing site's origin, which names each factory's own site,

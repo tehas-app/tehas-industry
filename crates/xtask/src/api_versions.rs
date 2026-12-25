@@ -562,9 +562,16 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     // A page's press names its person to industry alone: the check that
     // reads the headers leaves an annex's calls alone, and the relay does not
     // send them on (#3129).
-    let account = xtask::surface::Code::load(root, &[SHELL])?.str_const(SHELL, "ACCOUNT_HEADER")?;
-    let page_headers = [settings::view::annex::LOGIN_HEADER, account.as_str()]
-        .map(|name| format!("header {name}"));
+    // The word by which a page knows the refusal is said to the page alone.
+    let shell = xtask::surface::Code::load(root, &[SHELL])?;
+    let account = shell.str_const(SHELL, "ACCOUNT_HEADER")?;
+    let other = shell.str_const(SHELL, "OTHER_PERSON_HEADER")?;
+    let page_headers = [
+        settings::view::annex::LOGIN_HEADER,
+        account.as_str(),
+        other.as_str(),
+    ]
+    .map(|name| format!("header {name}"));
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
@@ -1681,17 +1688,18 @@ mod tests {
         );
     }
 
-    /// The headers a page's press names its person in are industry's own: they
-    /// are on the surface, and no annex's record has them.
+    /// The headers a page's press names its person in, and the one of the
+    /// refusal, are industry's own: they are on the surface, and no annex's
+    /// record has them.
     #[test]
     fn no_annexs_record_holds_the_header_of_a_pages_press() {
         let surface = xtask::surface::generate(&root())
             .unwrap_or_else(|e| panic!("{e}"))
             .names;
-        let account = xtask::surface::Code::load(&root(), &[SHELL])
-            .and_then(|code| code.str_const(SHELL, "ACCOUNT_HEADER"))
-            .unwrap();
-        for header in [annex::LOGIN_HEADER, account.as_str()] {
+        let shell = xtask::surface::Code::load(&root(), &[SHELL]).unwrap();
+        let [account, other] = ["ACCOUNT_HEADER", "OTHER_PERSON_HEADER"]
+            .map(|name| shell.str_const(SHELL, name).unwrap());
+        for header in [annex::LOGIN_HEADER, account.as_str(), other.as_str()] {
             let line = format!("header {header}");
             assert!(surface.contains(&line), "the surface has no `{line}`");
             for (api, made) in &real().made {

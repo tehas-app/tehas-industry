@@ -554,14 +554,34 @@ async fn a_sign_out_is_answered_the_same_by_both() {
 /// opens nothing, on every site; for the page's own person, for a page that names
 /// nobody and with no session the names change nothing. Nothing else there says
 /// 409, which would load the page again and again.
+///
+/// The workshop says it by a header too, on each of these answers and on no
+/// other: by the name that the pages of the pin look for, where they do.
 #[tokio::test]
 async fn a_page_of_somebody_else_reads_nothing_from_both() {
+    const OTHER_PERSON: &str = "x-industry-other-person";
     let both = Both::of(Who::Operator).await;
+    let script = ask(
+        both.addrs()[0],
+        ("GET", LANDING, "/page-press.wire.js"),
+        &[],
+    )
+    .await;
+    assert_eq!(script.status, 200);
+    let looked_for = script
+        .body
+        .split_once("const OTHER_PERSON_HEADER = \"")
+        .and_then(|(_, rest)| rest.split_once('"'));
+    let header = looked_for.map_or(OTHER_PERSON, |(name, _)| name);
+    let word = |got: &Got| {
+        let said = got.headers.iter().find(|(name, _)| name == header);
+        said.map(|(_, value)| value.clone())
+    };
     let mut asked = 0;
     for site in Site::ALL {
         let at = host(site, FACTORY);
         let cookies = both.cookies(site).await;
-        let mut paths = vec!["/favicon.svg".to_owned()];
+        let mut paths = vec!["/favicon.svg".to_owned(), "/page-press.wire.js".to_owned()];
         for route in core_routes(site) {
             let (method, path) = request_of(&route, FACTORY);
             // Whether the server lives is said to everybody, and an annex's
@@ -591,6 +611,7 @@ async fn a_page_of_somebody_else_reads_nothing_from_both() {
                     with.extend(account.map(|a| ("x-industry-account", a)));
                     let nobodys = ask(addr, ("GET", &at, path), &with).await;
                     assert_ne!(nobodys.status, 409, "{at}{path}: {nobodys:?}");
+                    assert_eq!(word(&nobodys), None, "{at}{path}: {nobodys:?}");
                     with.push(("cookie", cookie));
                     let got = ask(addr, ("GET", &at, path), &with).await;
                     let what = format!("{at}{path} {login:?} {account:?}: {got:?}");
@@ -600,6 +621,9 @@ async fn a_page_of_somebody_else_reads_nothing_from_both() {
                         continue;
                     }
                     assert_eq!(got.status == 409, other, "{what}");
+                    if addr == both.addrs()[0] {
+                        assert_eq!(word(&got), other.then(|| "true".to_owned()), "{what}");
+                    }
                     asked += 1;
                 }
             }

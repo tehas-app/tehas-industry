@@ -202,8 +202,26 @@ async fn a_read_or_a_stream_for_another_account_is_not_answered() {
             with.extend(account.map(|number| (ACCOUNT_HEADER, number)));
             let nothing = Full::new(Bytes::new());
             let got = crate::inside_public::send(stream, ("GET", host, path), &with, nothing);
-            let status = got.await.status().as_u16();
-            assert_eq!(status, want, "{host}{path} {login} {account:?}");
+            let got = got.await;
+            let what = format!("{host}{path} {login} {account:?}");
+            assert_eq!(got.status().as_u16(), want, "{what}");
+            if want != 409 {
+                continue;
+            }
+            // A read hears nothing of a post.
+            let said = got.into_body().collect().await.unwrap().to_bytes();
+            let said: Value = serde_json::from_slice(&said).unwrap();
+            let title = match login {
+                "jules" => {
+                    "You are signed in to another account now, and this page was drawn \
+                     for a different one. Load the page again to go on."
+                }
+                _ => {
+                    "You are signed in as jules now, and this page was drawn for somebody \
+                     else. Load the page again to go on as jules."
+                }
+            };
+            assert_eq!(said["title"], title, "{what}");
         }
     }
 }

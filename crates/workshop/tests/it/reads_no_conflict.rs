@@ -1,5 +1,10 @@
 //! A page takes a 409 at a read as the word that somebody else is signed in, and
 //! loads anew. So that is all that a read says 409 for.
+//!
+//! This law goes by the names of the functions, so that a new 409 is looked at. It
+//! does not see a read that calls a press's function. What the reads answer is
+//! held by `inside_routes.rs`, which asks every route as the right person, and by
+//! `inside_reads.rs`, where the code host answers with a conflict.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

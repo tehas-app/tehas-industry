@@ -880,10 +880,14 @@ mod tests {
     /// whatever the annex says beside it.
     #[tokio::test]
     async fn an_annexs_own_409_is_never_the_relays_refusal() {
-        let word_of_its_own = format!("{RELAY_HEADER}: refused\r\n");
-        let r = rig(json_answer(409, "{}", &word_of_its_own)).await;
-        let a = read(&r, "/relay/obeya/a").await;
-        assert_eq!((a.status(), word(&a)), (StatusCode::CONFLICT, None));
+        let other = crate::web::OTHER_PERSON_HEADER;
+        let words_of_its_own = format!("{RELAY_HEADER}: refused\r\n{other}: true\r\n");
+        for status in [200, 409] {
+            let r = rig(json_answer(status, "{}", &words_of_its_own)).await;
+            let a = read(&r, "/relay/obeya/a").await;
+            assert_eq!((a.status().as_u16(), word(&a)), (status, None));
+            assert_eq!(a.headers().get(other), None);
+        }
     }
 
     #[tokio::test]
@@ -905,6 +909,7 @@ mod tests {
             .await;
             assert_eq!(a.status(), StatusCode::CONFLICT);
             assert_eq!(word(&a), Some("reload"));
+            assert_eq!(a.headers().get(crate::web::OTHER_PERSON_HEADER), None);
         }
     }
 
@@ -1544,6 +1549,7 @@ mod tests {
             (a.status(), word(&a)),
             (StatusCode::CONFLICT, Some("refused"))
         );
+        assert_eq!(a.headers()[crate::web::OTHER_PERSON_HEADER], "true");
         // So is a view's read on a page of somebody else's.
         let named = settings::view::annex::LOGIN_HEADER;
         let a = call(&r, Method::GET, "/relay/plant-b/a").header(named, "robin");
@@ -1857,5 +1863,34 @@ mod tests {
             let line = format!("export const {name} = \"{value}\";");
             assert!(served(assets::PAGE_PRESS_WIRE_JS).contains(&line), "{line}");
         }
+        // Each header of industry's that a script looks for on an answer is one that
+        // an answer here has. So the pages of a later pin that go by another one
+        // turn this red.
+        let said = [RELAY_HEADER, crate::web::OTHER_PERSON_HEADER];
+        let scripts = assets::FILES.iter().filter(|a| a.path.ends_with(".js"));
+        let scripts: Vec<_> = scripts.map(|a| served(a.path)).collect();
+        let mut looked_for = 0;
+        for script in &scripts {
+            for (_, rest) in script
+                .match_indices("headers.get(")
+                .map(|(at, m)| script.split_at(at + m.len()))
+            {
+                let name = rest.split(')').next().unwrap();
+                let set = format!("const {name} = \"");
+                let value = match name.strip_prefix('"') {
+                    Some(value) => value.trim_end_matches('"'),
+                    None => {
+                        let of = scripts.iter().find_map(|s| s.split_once(&set));
+                        of.unwrap_or_else(|| panic!("{name} is no constant")).1
+                    }
+                };
+                let value = value.split('"').next().unwrap();
+                if value.starts_with("x-industry-") {
+                    assert!(said.contains(&value), "no answer here says {value}");
+                    looked_for += 1;
+                }
+            }
+        }
+        assert!(looked_for > 0);
     }
 }
