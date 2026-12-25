@@ -68,8 +68,12 @@ pub(super) async fn h_live(
         }
     }
     let name = f.clone();
-    let to = To::caller(person.as_ref());
+    let to = s.app.to_caller(person.as_ref(), &f).await;
+    // It ends too when they are somebody here no more, or are from now on.
     Arc::clone(&s.app).live_lines(f, to, move |app| {
-        again().is_some_and(|person| app.readable_now(person.as_ref()).has(&name))
+        again().is_some_and(|person| {
+            let may = app.readable_now(person.as_ref());
+            may.has(&name) && to == To::now(person.as_ref(), &may, &name)
+        })
     })
 }

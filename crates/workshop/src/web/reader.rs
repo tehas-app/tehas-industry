@@ -640,7 +640,7 @@ impl App {
     }
 
     /// [`App::reads`] by the code host's word on the person alone.
-    async fn own_right(
+    pub(super) async fn own_right(
         self: &Arc<Self>,
         person: Option<&auth::Person>,
         f: &str,
@@ -1155,7 +1155,7 @@ pub(super) mod tests {
                 seq: 1,
                 at: now(),
                 factory: "acme-web".to_owned(),
-                issue: 7,
+                issue: 7117,
                 verb: "file".to_owned(),
                 detail: "marmalade".to_owned(),
             }],
@@ -1166,7 +1166,7 @@ pub(super) mod tests {
             let seen = app.seen_here(Some(&kim)).await.unwrap();
             let page = landing(&seen, None).into_body();
             let page = axum::body::to_bytes(axum::body::Body::new(page), usize::MAX).await;
-            String::from_utf8_lossy(&page.unwrap()).contains("marmalade")
+            String::from_utf8_lossy(&page.unwrap()).contains("7117")
         };
         let asked = |host: &str, path: &str, cookie: Option<String>| {
             let mut headers = HeaderMap::new();

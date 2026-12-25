@@ -99,8 +99,16 @@ async fn rig_where(door: Option<std::net::SocketAddr>, both: bool) -> Rig {
     });
     // With no site for the second, nobody can say who reads it.
     let public = [(FACTORY, REPO), (OFF, "acme/acme-api")];
-    crate::ports_fake::all_public(&w.app, &public[..if both { 2 } else { 1 }], &[]).await;
+    let public = &public[..if both { 2 } else { 1 }];
+    crate::ports_fake::all_public(&w.app, public, &[&its_reader()]).await;
     Rig { dir, w }
+}
+
+/// Who the bar is drawn for.
+fn its_reader() -> Person {
+    static READER: std::sync::LazyLock<Person> =
+        std::sync::LazyLock::new(|| Person::new("person-1".into(), "made-up".into()));
+    READER.clone()
 }
 
 fn sign_in(app: &App) -> Arc<Auth> {
@@ -134,8 +142,7 @@ impl Rig {
 
     /// The bar of the landing page, for somebody signed in by `auth`.
     async fn bar(&self, auth: &Auth) -> String {
-        let person = Person::new("person-1".into(), "made-up".into());
-        let id = auth.session_for(person, net::now()).unwrap();
+        let id = auth.session_for(its_reader(), net::now()).unwrap();
         let head = format!(
             "GET / HTTP/1.1\r\nhost: industry.tehas\r\n\
              cookie: industry_session={id}\r\nconnection: close\r\n\r\n"

@@ -2745,7 +2745,7 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     let Some(name) = landing_shape(req.uri().path(), P_MILESTONES_JSON) else {
         return not_found();
     };
-    app.milestones_json(name, app.to(app.person(&req).as_ref()))
+    app.milestones_json(name, app.to(app.person(&req).as_ref(), name).await)
 }
 
 /// A factory's releases page, which follows its repository: public for a
@@ -4228,12 +4228,20 @@ impl App {
         }
     }
 
-    /// Whether an answer of the workshop's own pages to `person` is for somebody.
-    fn to(&self, person: Option<&auth::Person>) -> To {
+    /// Whether an answer of the workshop's own pages to `person`, about the factory
+    /// `f`, is for somebody.
+    async fn to(self: &Arc<Self>, person: Option<&auth::Person>, f: &str) -> To {
         match self.open_to_all() {
             true => To::Somebody,
-            false => To::caller(person),
+            false => self.to_caller(person, f).await,
         }
+    }
+
+    /// The same for the person of a call, who may read `f`: by their own right they
+    /// are somebody, and else they have what anybody has.
+    pub(crate) async fn to_caller(self: &Arc<Self>, person: Option<&auth::Person>, f: &str) -> To {
+        let may = person.is_some() && self.own_right(person, f, None).await == Reads::Yes;
+        if may { To::Somebody } else { To::Nobody }
     }
 
     /// `then`, on the panel of every factory as it stands, drawn from what
@@ -4540,7 +4548,7 @@ impl App {
                     self.press_milestone(&name, req).await
                 }
                 ["factory", name, "usage.json"] if get => {
-                    self.factory_usage(name, self.to(self.person(&req).as_ref()))
+                    self.factory_usage(name, self.to(self.person(&req).as_ref(), name).await)
                 }
                 // The relay of the annexes' framed views: a read, a
                 // stream, or a write that names its method (spec 7.4).
@@ -6603,7 +6611,7 @@ impl App {
             &shell_policy(&shell),
             pages::factory(
                 name,
-                &self.factory_view(name, To::of(who), usage::section),
+                &self.factory_view(name, To::by_right(who, name), usage::section),
                 self.milestone_setup(name).is_some(),
                 Some(&shell),
             ),
@@ -6750,11 +6758,20 @@ impl App {
     /// while, so a proxy does not close a quiet stream.
     fn live_stream<B>(self: Arc<Self>, name: String, req: &Request<B>) -> Response<Out> {
         let person = self.person(req);
-        let to = self.to(person.as_ref());
         self.in_place(person.as_ref(), || {
-            Arc::clone(&self).each_second(move |app, came| match came {
-                true => Tick::of(app.factory_view(&name, to, usage::live_parts).map(second)),
-                false => Tick::Quiet,
+            let person = person.clone();
+            Arc::clone(&self).each_second(move |app, came| {
+                if !came {
+                    return Tick::Quiet;
+                }
+                let to = match app.open_to_all() {
+                    true => To::Somebody,
+                    false => {
+                        let may = app.readable_now(person.as_ref());
+                        To::now(person.as_ref(), &may, &name)
+                    }
+                };
+                Tick::of(app.factory_view(&name, to, usage::live_parts).map(second))
             })
         })
     }

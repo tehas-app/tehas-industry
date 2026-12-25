@@ -322,7 +322,7 @@ impl Seen {
             apis: Default::default(),
         };
         let view = match self.to() {
-            To::Somebody => view,
+            To::Somebody => nobody::status_in_part(view, |f| self.may().as_anybody(f)),
             To::Nobody => nobody::status(view),
         };
         Some(Status {
@@ -471,7 +471,7 @@ impl Seen {
                     verb: self.text(verb),
                     detail: self.text(detail),
                 };
-                match self.to() {
+                match To::by_right(&self.who, &act.factory) {
                     To::Somebody => act,
                     To::Nobody => nobody::act(act),
                 }
@@ -603,7 +603,12 @@ impl Seen {
         let others = nobody::added(others.map(|r| r.nobodys(pools.contains(r.pool()))));
         let out: Vec<R> = mine.into_iter().cloned().chain(others).collect();
         match self.to() {
-            To::Somebody => out,
+            To::Somebody => {
+                let (anybodys, own): (Vec<R>, Vec<R>) = out
+                    .into_iter()
+                    .partition(|r| self.may().as_anybody(r.factory()));
+                own.into_iter().chain(nobody::rows(&anybodys)).collect()
+            }
             To::Nobody => nobody::rows(&out),
         }
     }

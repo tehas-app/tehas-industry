@@ -30,7 +30,7 @@ use workshop_sync::milestones::{
 use crate::ui::spent::{self, Answer, LiveLine, Seconds};
 
 use super::auth;
-use super::readable::Reader;
+use super::readable::{Readable, Reader};
 use super::seen::Row;
 
 /// The person of the sum of people's local work: no name can be written so.
@@ -45,13 +45,25 @@ pub(crate) enum To {
 }
 
 impl To {
-    /// The person of a call, where there is one.
-    pub(crate) fn caller(person: Option<&auth::Person>) -> To {
-        person.map_or(To::Nobody, |_| To::Somebody)
+    /// What is of no one factory. Who has each of theirs as anybody does has this so too.
+    pub(super) fn of(who: &Reader) -> To {
+        match who.may.whole() || (who.login.is_some() && !who.may.all_as_anybody()) {
+            true => To::Somebody,
+            false => To::Nobody,
+        }
     }
 
-    pub(super) fn of(who: &Reader) -> To {
-        match who.login.is_some() || who.may.whole() {
+    /// The same for the person of a call, who may read those of `may`.
+    pub(crate) fn now(person: Option<&auth::Person>, may: &Readable, f: &str) -> To {
+        match person.is_some() && !may.as_anybody(f) {
+            true => To::Somebody,
+            false => To::Nobody,
+        }
+    }
+
+    /// What is of the factory `f`: a person is somebody there by their own right alone.
+    pub(super) fn by_right(who: &Reader, f: &str) -> To {
+        match who.may.whole() || (who.login.is_some() && !who.may.as_anybody(f)) {
             true => To::Somebody,
             false => To::Nobody,
         }
@@ -106,6 +118,24 @@ pub(super) fn status(v: wire::View) -> wire::View {
         apis: Default::default(),
         annexes: v.annexes.into_iter().map(annex).collect(),
     }
+}
+
+/// The same status for somebody, with what is of the factories that they have as anybody
+/// does, by `anybodys`, as anybody has it.
+pub(super) fn status_in_part(mut v: wire::View, anybodys: impl Fn(&str) -> bool) -> wire::View {
+    fn each<T>(all: &mut Vec<T>, is: impl Fn(&T) -> bool, short: fn(T) -> T) {
+        let old = std::mem::take(all).into_iter();
+        all.extend(old.map(|one| if is(&one) { short(one) } else { one }));
+    }
+    for pool in &mut v.pools {
+        each(&mut pool.factories, |f| anybodys(&f.name), factory);
+    }
+    let of = |f: &Option<String>| f.as_deref().is_some_and(&anybodys);
+    each(&mut v.liveness, |p| of(&p.factory), part);
+    each(&mut v.lines, |l| anybodys(&l.factory), line);
+    let some = |a: &wire::Annex| a.factories.iter().any(|f| anybodys(f));
+    each(&mut v.annexes, some, annex);
+    v
 }
 
 fn pool(p: wire::Pool) -> wire::Pool {

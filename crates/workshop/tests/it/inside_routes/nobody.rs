@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use http_body_util::Empty;
 use serde_json::{Value, json};
+use tehas_ports::{Outcome, Passing, Sent};
 use tokio::net::UnixStream;
 use workshop_sync::Act;
 
@@ -431,4 +432,36 @@ async fn nobody_is_told_of_a_person_where_the_repository_is_public() {
 #[tokio::test]
 async fn nobody_is_told_of_a_person_where_the_repository_is_private() {
     the_words_reach_who_is_signed_in_alone(false).await;
+}
+
+/// Whom the code host does not say of that they may read a public repository has it as
+/// anybody does: no page, no call and no stream tells them a person or a sentence,
+/// at the first try as at those after it. Before, as its reader, they find each word.
+#[tokio::test]
+async fn whom_the_code_host_refuses_is_told_of_no_person() {
+    let away = Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::Maybe,
+    };
+    for outcome in [Outcome::Forbidden, away] {
+        let both = Both::of(Who::Guest).await;
+        let planted = fill(&both, true);
+        let as_a_reader = all_of(&both, true).await;
+        let theirs = found(&as_a_reader).into_keys().collect();
+        assert_eq!(planted, theirs);
+        both.program.stop().await;
+
+        let both = Both::of(Who::Guest).await;
+        both.r.persons.facts_fail(Some(outcome.clone()));
+        fill(&both, true);
+        for turn in 0..2 {
+            let all = all_of(&both, true).await;
+            assert_eq!(found(&all), BTreeMap::new(), "{outcome:?}, turn {turn}");
+            let shown = |said: &&Said| said.follows && said.at.contains("/factory/");
+            for said in all.iter().filter(shown) {
+                assert_eq!(said.status, 200, "{outcome:?}, turn {turn}: {}", said.at);
+            }
+        }
+        both.program.stop().await;
+    }
 }
