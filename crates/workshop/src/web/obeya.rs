@@ -154,6 +154,48 @@ fn tickets_said(n: usize) -> String {
 }
 
 impl App {
+    /// Refused unless Obeya is on for `f` and the person may read its
+    /// repository.
+    async fn obeya_open(&self, f: &str, person: &auth::Person) -> Result<(), Box<Response<Out>>> {
+        let Some(o) = self.obeya.get() else {
+            return Err(refuse(StatusCode::UNAUTHORIZED, KEY_REFUSED));
+        };
+        if !o.serves(f) || !self.board.tabs.contains_key(f) {
+            return Err(refuse(StatusCode::NOT_FOUND, o.not_on()));
+        }
+        self.obeya_reader(person, f).await
+    }
+
+    /// `req`, a press on `/annex/obeya/f/<rest>` of `person`, with its body
+    /// whole. What lets a press in is asked before its body is read, and the
+    /// caller asks it all again after ([`App::obeya_factory`]), so that no
+    /// press goes on by an answer older than its body.
+    pub(super) async fn obeya_whole<B>(
+        &self,
+        rest: &str,
+        person: &auth::Person,
+        req: Request<B>,
+    ) -> Result<Request<Full<Bytes>>, Box<Response<Out>>>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let (f, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        self.obeya_open(f, person).await?;
+        if ["queue", "releases/apply", "releases/move"].contains(&tail) {
+            self.may_move(f, person)?;
+        }
+        let (max, time) = match tail {
+            "report" => (debug_output::REPORT_REQUEST_MAX, BODY_TIME),
+            _ => (BODY_MAX, PRESS_TIME),
+        };
+        let (parts, body) = req.into_parts();
+        let mut sent = Request::new(body);
+        *sent.headers_mut() = parts.headers.clone();
+        let body = read_body_within(sent, max, time).await?;
+        Ok(Request::from_parts(parts, Full::new(body)))
+    }
+
     /// `/annex/obeya/f/<factory>/<rest>`, once the key and the session are known.
     pub(super) async fn obeya_factory<B>(
         self: Arc<Self>,
@@ -172,13 +214,7 @@ impl App {
             return not_found();
         };
         let f = *f;
-        let Some(o) = self.obeya.get() else {
-            return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
-        };
-        if !o.serves(f) || !self.board.tabs.contains_key(f) {
-            return error(StatusCode::NOT_FOUND, o.not_on());
-        }
-        if let Err(r) = self.obeya_reader(&person, f).await {
+        if let Err(r) = self.obeya_open(f, &person).await {
             return *r;
         }
         let r = match (method, tail) {
@@ -273,7 +309,8 @@ impl App {
     /// checks this too; here it is checked again, so a route never answers
     /// for a repository the person cannot see. What GitHub cannot tell
     /// refuses as well, and a sign-in it no longer takes ends the login's
-    /// sessions, as `/annex/obeya/who` does.
+    /// sessions, except one that opened after GitHub was asked, as
+    /// `/annex/obeya/who` does.
     async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
@@ -287,6 +324,7 @@ impl App {
             access: o,
             now: now(),
         };
+        let person = &person.looked_up();
         match ticket_acts::triage(&env, person, f).await {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
@@ -849,6 +887,7 @@ impl App {
         } else {
             Press::Patch { version: None }
         };
+        let person = &person.looked_up();
         let key = self.hold_person(person);
         let (app, setup) = (Arc::clone(&self), setup.clone());
         let (name, login) = (f.to_owned(), person.login.clone());
@@ -889,7 +928,7 @@ impl App {
             }
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
-            Err(Refused::Begun { why, signed_out } | Refused::Unasked { why, signed_out }) => {
+            Err(Refused::Begun { why, signed_out }) => {
                 self.release_failed(f, person, &why, signed_out)
             }
         }
@@ -923,6 +962,7 @@ impl App {
         let (Some(setup), Some(gh)) = (self.milestone_setup(f), gh) else {
             return error(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES);
         };
+        let person = &person.looked_up();
         let key = self.hold_person(person);
         let (app, setup, name) = (Arc::clone(&self), setup.clone(), f.to_owned());
         let done = to_its_end(async move {
@@ -945,7 +985,7 @@ impl App {
             Err(Refused::Conflict(why) | Refused::Closed(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => self.release_failed(f, person, &why, false),
             Err(Refused::SignedOut(why)) => self.release_failed(f, person, &why, true),
-            Err(Refused::Begun { why, signed_out } | Refused::Unasked { why, signed_out }) => {
+            Err(Refused::Begun { why, signed_out }) => {
                 self.release_failed(f, person, &why, signed_out)
             }
         }
@@ -992,6 +1032,7 @@ impl App {
                 failed = Some(format!("The release of #{} is not open.", w.issue));
                 break;
             };
+            let person = &person.looked_up();
             let placed =
                 workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
             if let Err(r) = placed {
@@ -1004,8 +1045,7 @@ impl App {
                     Refused::Conflict(why)
                     | Refused::Closed(why)
                     | Refused::Failed(why)
-                    | Refused::Begun { why, .. }
-                    | Refused::Unasked { why, .. } => why,
+                    | Refused::Begun { why, .. } => why,
                 };
                 eprintln!("industry-workshop: {f}: #{}: {why}", w.issue);
                 failed = Some(format!("#{} could not be moved: {why}", w.issue));
@@ -1880,6 +1920,7 @@ impl App {
             access: o,
             now: now(),
         };
+        let person = &person.looked_up();
         let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
             if r.signed_out {
@@ -1976,7 +2017,8 @@ impl App {
     }
 
     /// A write to the tracker as the person that came to `o`: a sign-in it
-    /// no longer takes ends that login's sessions and asks them to sign in
+    /// no longer takes ends that login's sessions, except one that opened
+    /// after it was asked, and asks them to sign in
     /// again; anything else is `lost`, said in our words in the log.
     fn refused_write(
         &self,
@@ -2032,6 +2074,7 @@ impl App {
         let (Some(p), Some(c)) = (ticket_chat::key(parent), ticket_chat::key(child)) else {
             return Err(refuse(StatusCode::BAD_GATEWAY, &lost));
         };
+        let person = &person.looked_up();
         self.write_as(f, person, move |w| w.add_part(&p, &c))
             .await
             .map_err(|o| self.refused_write(auth, person, &o, &lost))
@@ -2117,6 +2160,7 @@ impl App {
         let (sites, milestone, title) = to;
         let key = self.hold_person(person);
         for n in numbers {
+            let person = &person.looked_up();
             match workshop_sync::milestones::place(sites, key.clone(), *n, milestone).await {
                 Ok(()) => {}
                 Err(Refused::SignedOut(why)) => {
@@ -2128,8 +2172,7 @@ impl App {
                     Refused::Conflict(why)
                     | Refused::Closed(why)
                     | Refused::Failed(why)
-                    | Refused::Begun { why, .. }
-                    | Refused::Unasked { why, .. },
+                    | Refused::Begun { why, .. },
                 ) => {
                     eprintln!("industry-workshop: {f}: #{n}: {why}");
                     let mark = match marked {
@@ -2235,6 +2278,7 @@ impl App {
                 "title": t,
                 "body": b,
             });
+            let person = &person.looked_up();
             let mut r = ticket_acts::file(&env, &one, person).await;
             if r.status != 200 {
                 if !filed.is_empty() {

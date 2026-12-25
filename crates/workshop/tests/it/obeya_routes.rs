@@ -49,6 +49,7 @@ use crate::samples;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
 mod frames;
+mod held;
 mod logbook;
 pub(crate) mod moves;
 mod named;
@@ -80,6 +81,8 @@ type Once = Box<dyn FnOnce() + Send>;
 struct Tracker {
     world: World,
     refuse: Arc<Mutex<Option<Outcome>>>,
+    /// Runs once as a press's handle is refused.
+    as_refused: Arc<Mutex<Option<Once>>>,
     /// While it is set, a person's handle marks nothing, as the adapter
     /// host refuses a person a mark.
     no_person_mark: Arc<AtomicBool>,
@@ -124,6 +127,7 @@ impl Tracker {
             world.clone().ticket(n, |t| t.title(&format!("Filed {n}")));
         }
         let refuse: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let as_refused: Arc<Mutex<Option<Once>>> = Arc::default();
         let no_person_mark: Arc<AtomicBool> = Arc::default();
         let app_mark_fail: Arc<Mutex<Option<Outcome>>> = Arc::default();
         let as_written: Arc<Mutex<Option<Once>>> = Arc::default();
@@ -134,12 +138,17 @@ impl Tracker {
         // `app_mark_fail` holds one the App's handle answers `mark` with
         // it. What `as_written` holds runs as a person's handle is made.
         let r = Arc::clone(&refuse);
+        let told = Arc::clone(&as_refused);
         let m = Arc::clone(&no_person_mark);
         let a = Arc::clone(&app_mark_fail);
         let once = Arc::clone(&as_written);
         let hooks = crate::ports_forward::Hooks {
             ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
                 if let Some(o) = r.lock().unwrap().clone() {
+                    let once = told.lock().unwrap().take();
+                    if let Some(f) = once {
+                        f();
+                    }
                     return Err(o);
                 }
                 if matches!(by, Actor::Person(_)) {
@@ -171,6 +180,7 @@ impl Tracker {
         Tracker {
             world,
             refuse,
+            as_refused,
             no_person_mark,
             app_mark_fail,
             as_written,
@@ -377,6 +387,12 @@ struct Bumps {
             std::sync::mpsc::Receiver<()>,
         )>,
     >,
+    /// While it holds one, a bump makes its branch and is answered with it
+    /// at the commit.
+    refuse_commit: Mutex<Option<Outcome>>,
+    /// While it holds one, the next read of the tags or of a change, which
+    /// the factory's app makes, is answered with it.
+    refuse_read: Mutex<Option<Outcome>>,
 }
 
 /// The number the first bump of a test is given.
@@ -508,6 +524,9 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
         filter: &tehas_ports::ChangeFilter,
         bound: tehas_ports::Bound,
     ) -> Got<tehas_ports::Whole<tehas_ports::ChangeDigest>> {
+        if let Some(o) = self.bumps.refuse_read.lock().unwrap().take() {
+            return Err(o);
+        }
         let mut asked = filter.clone();
         asked.numbers = filter
             .numbers
@@ -562,6 +581,9 @@ impl<T: ?Sized + CodeHost> CodeHost for Host<T> {
         self.inner.checks(at, name)
     }
     fn tags(&mut self, bound: tehas_ports::Bound) -> Got<tehas_ports::Whole<tehas_ports::Tag>> {
+        if let Some(o) = self.bumps.refuse_read.lock().unwrap().take() {
+            return Err(o);
+        }
         self.inner.tags(bound)
     }
     fn recent_tags(
@@ -678,6 +700,12 @@ impl<T: ?Sized + CodeHostWrites> CodeHostWrites for Host<T> {
             return Err(stopped);
         }
         self.bumps.held();
+        if let Some(o) = self.bumps.refuse_commit.lock().unwrap().clone() {
+            let mut stopped = tehas_ports::Applied::default();
+            stopped.done.push(tehas_ports::ProposalPart::Branch);
+            stopped.stopped = Some((tehas_ports::ProposalPart::Commit, o));
+            return Err(stopped);
+        }
         let mut done = self.inner.propose(p, files)?;
         let n = self.bumps.github(done.change.id.get());
         done.change.id = tehas_ports::ChangeNo::new(n).unwrap();
@@ -7242,6 +7270,7 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         .world
         .clone()
         .ticket(460, |t| t.title("Late").target("3"));
+    assert!(moves::a_pass_is_wanted(&r).await, "for the bump prepared");
     let (status, body) = r
         .obeya(
             &session,
@@ -7257,6 +7286,7 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
     );
     samples::check("release.gained.json", answer(status, body));
     assert!(r.merges().is_empty(), "nothing merges");
+    assert!(moves::a_pass_is_wanted(&r).await, "for the bump closed");
     let closed: Vec<(AccountKind, u64)> = r
         .tracker
         .world
@@ -8871,7 +8901,6 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
         assert_eq!(status, 401, "{what}: the sessions ended");
     }
 }
-
 /// Longer than any press of a test takes.
 const LONG: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -9103,4 +9132,206 @@ async fn a_cut_press_finished_on_the_ticket_page_and_cut_off_posts_one_note() {
     let host = "chat.example.org";
     let path = format!("/api/{FACTORY}/ticket/432/act");
     finished_once(host, &path, &[("origin", &format!("http://{host}"))]).await;
+}
+
+/// The code host refusing the factory's app on a release press is no word on
+/// the person's sign-in: 502 with Obeya's sentence, and the same session's
+/// next press is done, once.
+#[tokio::test]
+async fn a_release_press_whose_app_is_refused_leaves_the_person_signed_in() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    for step in ["releases/prepare", "releases/release"] {
+        let press = || r.obeya(&session, "POST", step, Some(json!({"kind": "minor"})));
+        let wrote = r.tracker.world.wrote().len();
+        *r.bumps.refuse_read.lock().unwrap() = Some(Outcome::SignedOut);
+        let (status, body) = press().await;
+        assert!(
+            r.bumps.refuse_read.lock().unwrap().is_none(),
+            "{step} reads"
+        );
+        let says = "The tracker did not take the press.";
+        assert_eq!((status, &body["title"]), (502, &json!(says)), "{step}");
+        assert_eq!(r.tracker.world.wrote().len(), wrote, "{step}");
+        let (status, body) = press().await;
+        assert_eq!(status, 200, "{step}: {body}");
+        let wrote = r.tracker.world.wrote().len();
+        assert_eq!(press().await.0, 409, "{step}: once");
+        assert_eq!(r.tracker.world.wrote().len(), wrote, "{step}: once");
+    }
+}
+
+/// A bump that stops half made says so. It ends the sign-in where the code
+/// host no longer takes it, and never for another reason.
+#[tokio::test]
+async fn a_bump_that_stops_half_made_ends_a_refused_sign_in_alone() {
+    for (o, answers, then) in [
+        (Outcome::SignedOut, 401, 401),
+        (Outcome::Forbidden, 502, 200),
+    ] {
+        let r = rig_of(true, true).await;
+        release_github(&r);
+        let session = r.session().await;
+        *r.bumps.refuse_commit.lock().unwrap() = Some(o.clone());
+        let minor = Some(json!({"kind": "minor"}));
+        let press = r.obeya(&session, "POST", "releases/prepare", minor);
+        let (status, body) = press.await;
+        assert_eq!(status, answers, "{o:?}: {body}");
+        let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, then, "{o:?}: {body}");
+    }
+}
+
+/// The app may not read a person's standing, or is refused: every route of a
+/// factory says that it is not found out. The same session is answered as soon
+/// as the app is.
+#[tokio::test]
+async fn no_route_takes_the_apps_refusal_for_the_persons() {
+    for o in [Outcome::SignedOut, Outcome::Forbidden] {
+        let r = rig().await;
+        let session = r.session().await;
+        r.tracker.person.standing_fails(Some(o.clone()));
+        for (method, rest) in FACTORY_ROUTES {
+            let body = (method == "POST").then(|| json!({}));
+            let (status, body) = r.obeya(&session, method, rest, body).await;
+            let title = body["title"].as_str().unwrap_or_default();
+            assert_eq!(status, 502, "{o:?} {method} {rest}: {body}");
+            assert!(title.contains("read the repository"), "{rest}: {title}");
+        }
+        r.tracker.person.standing_fails(None);
+        let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, 200, "{o:?}: {body}");
+    }
+}
+
+/// Each write counts from its own question, not from when the call looked the
+/// person up: a sign-in that opened between the two was there, and the refusal
+/// ends it with the older ones. One that opened once it was asked stays.
+#[tokio::test]
+async fn a_refused_write_counts_from_its_own_question() {
+    let idea = || json!({"draft": "s1", "kind": "idea", "title": "T", "body": "B"});
+    let part = || {
+        json!({"draft": "s1", "kind": "idea", "title": "Export", "body": "As CSV.",
+            "epic": 405, "subs": []})
+    };
+    let minor = || json!({"kind": "minor"});
+    for (what, rest, body) in [
+        (
+            "a move",
+            "releases/move",
+            json!({"pin": {"issue": 432}, "to": "next", "at": 0}),
+        ),
+        (
+            "a comment",
+            "ticket/432/comment",
+            json!({"text": "It fails on save."}),
+        ),
+        (
+            "a withdrawal",
+            "ticket/432/withdraw",
+            json!({"reason": "filed twice"}),
+        ),
+        ("a point", "ticket/432/text", json!({"append": "A point."})),
+        ("a filing", "file", idea()),
+        ("a part", "file", part()),
+        ("a filing's release", "file", idea()),
+        ("prepare", "releases/prepare", minor()),
+        ("release", "releases/release", minor()),
+        ("the report", "report", filing("E", "out")),
+    ] {
+        let released = rest.starts_with("releases/p") || rest == "releases/release";
+        let r = match released {
+            true => {
+                let r = rig_of(true, true).await;
+                release_github(&r);
+                r
+            }
+            false => rig().await,
+        };
+        let session = r.session().await;
+        if what == "release" {
+            let prepared = r.obeya(&session, "POST", "releases/prepare", Some(minor()));
+            assert_eq!(prepared.await.0, 200);
+        }
+        let opens = {
+            let auth = Arc::clone(&r.auth);
+            move || {
+                let person = Person::new("jules".into(), "gho_later".into());
+                let id = auth.session_for(person, now()).unwrap();
+                format!("industry_session={id}")
+            }
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let newer = || -> Once {
+            let (tell, opens) = (tell.clone(), opens.clone());
+            Box::new(move || tell.send(opens()).unwrap())
+        };
+        let refused = Some(Outcome::SignedOut);
+        match what {
+            "prepare" => *r.bumps.refuse_propose.lock().unwrap() = refused,
+            "release" => *r.bumps.refuse_merge.lock().unwrap() = refused,
+            "the report" => *r.report.shaped.state.fail_file.lock().unwrap() = refused,
+            // The first ticket is filed, and every later write is refused.
+            "a part" | "a filing's release" => {
+                let refuse = Arc::clone(&r.tracker.refuse);
+                *r.tracker.as_written.lock().unwrap() =
+                    Some(Box::new(move || *refuse.lock().unwrap() = refused));
+            }
+            _ => *r.tracker.refuse.lock().unwrap() = refused,
+        }
+        *r.tracker.as_refused.lock().unwrap() = Some(newer());
+        let meanwhile = || {
+            r.app.rights_run_out();
+            // After the look up that follows the body, and before the write.
+            r.tracker.person.when_asked(newer());
+        };
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let stream = TcpStream::connect(r.addr).await.unwrap();
+        let headers = [
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", OBEYA_KEY),
+            ("x-industry-session", session.as_str()),
+        ];
+        let body = body.to_string();
+        let (status, said) =
+            crate::support::post_late(stream, (LANDING, &path), &headers, &body, meanwhile).await;
+        assert_eq!(status, 401, "{what}: {said}");
+        let lives = |cookie: &str| r.auth.person(Some(cookie), now()).is_some();
+        assert!(!lives(&r.cookie), "{what}: its own");
+        assert!(!lives(&told.recv().unwrap()), "{what}: the one between");
+        if let Ok(newer) = told.try_recv() {
+            assert!(lives(&newer), "{what}: the newer");
+        } else {
+            assert!(released || what == "the report", "{what}: none is newer");
+        }
+    }
+}
+
+/// The same for the question whether a person may file a report, which is
+/// asked of the report's own repository after the door's.
+#[tokio::test]
+async fn a_refused_look_at_the_reports_repository_counts_from_its_question() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.app.rights_run_out();
+    let (tell, told) = std::sync::mpsc::channel();
+    let opens = || -> Once {
+        let (auth, tell) = (Arc::clone(&r.auth), tell.clone());
+        Box::new(move || {
+            let person = Person::new("jules".into(), "gho_later".into());
+            tell.send(auth.session_for(person, now()).unwrap()).unwrap();
+        })
+    };
+    r.tracker.person.when_asked(opens());
+    r.report.person.when_asked(opens());
+    r.report.person.facts_fail(Some(Outcome::SignedOut));
+    let (status, body) = r.obeya(&session, "GET", "report", None).await;
+    assert_eq!(status, 401, "{body}");
+    let lives = || {
+        let cookie = format!("industry_session={}", told.recv().unwrap());
+        r.auth.person(Some(&cookie), now()).is_some()
+    };
+    assert!(!lives(), "the one between");
+    assert!(lives(), "the newer");
 }

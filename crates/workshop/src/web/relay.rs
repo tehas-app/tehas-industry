@@ -339,10 +339,12 @@ impl App {
         let cookie = req
             .headers()
             .get(header::COOKIE)
-            .and_then(|c| c.to_str().ok());
-        let Some(person) = auth.person(cookie, now()) else {
+            .and_then(|c| c.to_str().ok())
+            .map(str::to_owned);
+        let signed_in = || auth.person(cookie.as_deref(), now());
+        if signed_in().is_none() {
             return refused(StatusCode::UNAUTHORIZED, "sign in first");
-        };
+        }
         let Some((plant, pinned)) = self.relay_access(annex) else {
             return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
         };
@@ -404,6 +406,11 @@ impl App {
             } else {
                 Some(body)
             }
+        };
+        // Asked again now that the body is whole: whoever signed out while it
+        // came calls nothing, and no session is made for them.
+        let Some(person) = signed_in() else {
+            return refused(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let Some(session) = self.relay_session(auth, plant.seat, &person) else {
             return said(
@@ -1460,6 +1467,54 @@ mod tests {
         tokio::select! {
             _ = &mut slow => panic!("a silent annex answered"),
             a = quick => assert_eq!(a.expect("Obeya waited").status(), StatusCode::OK),
+        }
+    }
+
+    /// A body whose one part comes when it is sent.
+    struct Late(Option<tokio::sync::oneshot::Receiver<Bytes>>);
+
+    impl hyper::body::Body for Late {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Infallible>>> {
+            let Some(rx) = &mut self.0 else {
+                return std::task::Poll::Ready(None);
+            };
+            std::pin::Pin::new(rx).poll(cx).map(|part| {
+                self.0 = None;
+                part.ok().map(|p| Ok(hyper::body::Frame::data(p)))
+            })
+        }
+    }
+
+    /// A call whose body is whole only once the person has signed out goes to
+    /// no annex, and makes no session there.
+    #[tokio::test]
+    async fn a_call_is_asked_again_when_its_body_is_whole() {
+        for signed_out in [false, true] {
+            let r = rig(json_answer(200, "{}", "")).await;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let body = Out::new(Late(Some(rx)));
+            let req =
+                call(&r, Method::POST, "/relay/obeya/f/1/queue").header(METHOD_HEADER, "POST");
+            let asked = Arc::clone(&r.app).ask_door(req.body(body).unwrap());
+            let asked = tokio::spawn(asked);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if signed_out {
+                r.auth.sign_out(Some(&r.cookie));
+            }
+            tx.send(Bytes::from_static(b"{}")).unwrap();
+            let a = asked.await.unwrap();
+            let (status, calls) = if signed_out { (401, 0) } else { (200, 1) };
+            assert_eq!(a.status(), status);
+            assert_eq!(heads(&r.heard).len(), calls);
+            if signed_out {
+                assert_eq!(word(&a), Some("refused"));
+            }
         }
     }
 

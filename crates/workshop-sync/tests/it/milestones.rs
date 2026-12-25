@@ -2452,6 +2452,153 @@ async fn a_release_is_of_the_version_that_was_shown() {
     assert_eq!(pending.version, "0.10.0");
 }
 
+/// The person's sign-in refused at the first question of a release press, who
+/// they are, is theirs, and nothing is written.
+#[tokio::test]
+async fn a_release_press_of_a_person_who_is_signed_out_says_so() {
+    let d = dir("signed-out-first");
+    let s = store(&d);
+    let r = Repo::of(World::new(), |w| {
+        Arc::new(
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Identity(IdentityOp::Me), Fault::SignedOut)
+                .by(tehas_ports::Actor::Person(key(ALICE))),
+        )
+    });
+    let bump = project_on(&r);
+    pending_bump(&r, &s, bump);
+    let (at, wrote) = (setup(true), r.wrote());
+    let first = pressed(&r, &at, &s, &Press::Patch { version: None }, 1000).await;
+    let second = released(&r, &at, &s, Kind::Minor).await;
+    for got in [first.map(|_| ()), second.map(|_| ())] {
+        let theirs = matches!(got, Err(Refused::SignedOut(_)));
+        assert!(theirs, "{got:?}");
+    }
+    assert_eq!(r.wrote(), wrote);
+}
+
+/// The code host refusing the factory's app on one call of a press is no word
+/// on the person's sign-in: the press failed, in a sentence that names whose
+/// it was, and it wrote nothing. Pressed again once the app is taken, it is
+/// done, and a third press does nothing over.
+#[tokio::test]
+async fn a_press_whose_app_call_is_refused_is_not_done_and_signs_nobody_out() {
+    use tehas_ports::fake::{BoardOp, CodeHostOp, TicketsOp};
+    let tags = Op::CodeHost(CodeHostOp::Tags);
+    let targets = Op::Tickets(TicketsOp::Targets);
+    let held = Op::Board(BoardOp::TargetWork);
+    let minor = Press::Release { version: None };
+    let patch = Press::Patch { version: None };
+    let pull = Press::Pull {
+        epic: 40,
+        into: Target::Next,
+    };
+    // `None` is the second step, the release of the prepared bump; `gained`
+    // is one whose release holds an open ticket since.
+    let mut wrong = Vec::new();
+    for (what, op, step, gained) in [
+        ("the tags", tags, Some(&pull), false),
+        ("the milestones", targets, Some(&pull), false),
+        (
+            "the epics",
+            Op::Board(BoardOp::OpenWork),
+            Some(&pull),
+            false,
+        ),
+        ("a patch's tickets", held, Some(&patch), false),
+        ("a minor's tickets", held, Some(&minor), false),
+        (
+            "the default branch",
+            Op::CodeHost(CodeHostOp::Facts),
+            Some(&minor),
+            false,
+        ),
+        (
+            "a release file",
+            Op::CodeHost(CodeHostOp::File),
+            Some(&minor),
+            false,
+        ),
+        ("the bump", Op::CodeHost(CodeHostOp::Changes), None, false),
+        ("the bump's milestones", targets, None, true),
+        ("the bump's tickets", held, None, true),
+        (
+            "the bump's close",
+            Op::CodeHost(CodeHostOp::CloseChange),
+            None,
+            true,
+        ),
+    ] {
+        let d = dir("app-refused");
+        let s = store(&d);
+        let r = Repo::of(World::new(), |w| {
+            Arc::new(
+                Faulty::new(FakeSite::new(w))
+                    .on(op, Fault::SignedOut)
+                    .by(tehas_ports::Actor::Ours(tehas_ports::Scope::Full))
+                    .times(1),
+            )
+        });
+        let mut bump = 0;
+        if step.is_none() {
+            bump = project_on(&r);
+            pending_bump(&r, &s, bump);
+        } else {
+            fill(&r);
+        }
+        if gained {
+            s.update_releases("acme-web", |k| {
+                k.pending.as_mut().unwrap().auto = true;
+                Ok(())
+            })
+            .unwrap();
+            r.ticket(60, "feat: late", Some(2), None);
+        }
+        let at = if gained { rolling() } else { setup(true) };
+        let go = async || match step {
+            Some(p) => pressed(&r, &at, &s, p, 1000).await.map(|_| ()),
+            None => released(&r, &at, &s, Kind::Minor).await.map(|_| ()),
+        };
+        let (wrote, kept) = (r.wrote(), s.releases("acme-web").unwrap().pending);
+        let got = go().await;
+        let says = "GitHub no longer takes the adapter's app's token";
+        match &got {
+            Err(Refused::Failed(said)) if said.contains(says) => {
+                if what == "the bump's close" {
+                    assert_eq!(
+                        said,
+                        &format!(
+                            "0.10 gained a ticket since the bump was prepared, so it is not \
+                             released. The close of pull request #{bump}: {says}"
+                        )
+                    );
+                }
+            }
+            _ => wrong.push(format!("{what}: {got:?}")),
+        }
+        assert_eq!(r.wrote(), wrote, "{what}: nothing is written");
+        assert_eq!(s.releases("acme-web").unwrap().pending, kept, "{what}");
+        let done = go().await;
+        assert_eq!(
+            matches!(done, Err(Refused::Closed(_))),
+            gained,
+            "{what}: {done:?}"
+        );
+        assert_eq!(done.is_ok(), !gained, "{what}: {done:?}");
+        let after = r.wrote();
+        assert!(after.len() > wrote.len(), "{what}: the next press writes");
+        if step != Some(&pull) {
+            let third = go().await;
+            assert!(
+                matches!(third, Err(Refused::Conflict(_))),
+                "{what}: {third:?}"
+            );
+            assert_eq!(r.wrote(), after, "{what}: nothing twice");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// [`project`] on `r`'s World, with an open bump of 0.10.0 opened by the
 /// factory: its pull request's number.
 fn project_on(r: &Repo) -> u64 {
@@ -2591,7 +2738,7 @@ async fn a_merge_that_may_have_landed_is_settled_by_the_next_read() {
     })
     .unwrap();
     let got = released(&r, &setup(true), &s, Kind::Minor).await;
-    assert!(matches!(got, Err(Refused::Failed(_))), "{got:?}");
+    assert!(matches!(got, Err(Refused::Begun { .. })), "{got:?}");
     keep(&r.sites(), &setup(true), &s, 1100).await.unwrap();
     let merges = r
         .wrote()
@@ -3174,15 +3321,25 @@ async fn a_release_press_asks_first_whether_the_person_may_write() {
     with_a_reader(&r);
     let _another = s.pressing("acme-web").unwrap();
     let (sites, at) = (r.sites(), setup(true));
-    for what in [
-        &Press::Patch { version: None },
-        &Press::Release { version: None },
-    ] {
+    for what in [&PATCH, &RELEASE] {
         may_not(press(&sites, &at, &s, CAROL, key(CAROL), what, 900).await);
     }
     for kind in [Kind::Minor, Kind::Patch] {
         may_not(release_bump(&sites, &at, &s, key(CAROL), kind).await);
     }
+    assert_eq!(r.wrote(), []);
+}
+
+/// A person the repository has no word of may not write to it.
+#[tokio::test]
+async fn a_release_press_is_refused_to_a_person_the_repository_does_not_know() {
+    let d = dir("unknown-person");
+    let s = store(&d);
+    let r = finished();
+    r.world.clone().person(key("dave").as_str(), "dave");
+    let (sites, at) = (r.sites(), setup(true));
+    may_not(press(&sites, &at, &s, "dave", key("dave"), &PATCH, 900).await);
+    may_not(release_bump(&sites, &at, &s, key("dave"), Kind::Minor).await);
     assert_eq!(r.wrote(), []);
 }
 
@@ -3205,9 +3362,7 @@ async fn a_standing_that_does_not_read_leaves_the_press_to_the_person_s_own_writ
     let s = store(&d);
     let r = finished_with(Fault::Malformed);
     let at = setup(true);
-    pressed(&r, &at, &s, &Press::Release { version: None }, 900)
-        .await
-        .unwrap();
+    pressed(&r, &at, &s, &RELEASE, 900).await.unwrap();
     released(&r, &at, &s, Kind::Minor).await.unwrap();
     assert!(r.wrote().iter().any(|w| matches!(w, Wrote::Merged { .. })));
     let wrote = r.world.wrote();
@@ -3228,6 +3383,23 @@ async fn a_standing_that_does_not_read_leaves_the_press_to_the_person_s_own_writ
     assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
 }
 
+/// A person whose account the code host tells no number of is nobody whose
+/// standing can be asked for: they may not, though they write otherwise.
+#[tokio::test]
+async fn a_release_press_of_an_account_without_a_number_is_refused() {
+    let d = dir("standing-no-number");
+    let s = store(&d);
+    let r = finished();
+    keep(&r.sites(), &rolling(), &s, 1000).await.unwrap();
+    r.tells_no_number();
+    let (wrote, prepared) = (r.wrote(), s.releases("acme-web").unwrap().pending);
+    assert!(prepared.is_some());
+    may_not(released(&r, &rolling(), &s, Kind::Minor).await);
+    may_not(pressed(&r, &rolling(), &s, &PATCH, 1100).await);
+    assert_eq!(r.wrote(), wrote);
+    assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
+}
+
 /// Where the code host does not say whether the person may write, the press
 /// is refused as failed, and nothing is done. That the factory's own sign-in
 /// is refused is no word on the person's.
@@ -3242,27 +3414,9 @@ async fn a_release_press_does_nothing_while_the_standing_is_not_known() {
         let (wrote, prepared) = (r.wrote(), s.releases("acme-web").unwrap().pending);
         assert!(prepared.is_some());
         let got = released(&r, &rolling(), &s, Kind::Minor).await;
-        assert!(
-            matches!(
-                got,
-                Err(Refused::Unasked {
-                    signed_out: false,
-                    ..
-                })
-            ),
-            "{got:?}"
-        );
-        let got = pressed(&r, &rolling(), &s, &Press::Patch { version: None }, 1100).await;
-        assert!(
-            matches!(
-                got,
-                Err(Refused::Unasked {
-                    signed_out: false,
-                    ..
-                })
-            ),
-            "{got:?}"
-        );
+        assert!(matches!(got, Err(Refused::Failed(_))), "{got:?}");
+        let got = pressed(&r, &rolling(), &s, &PATCH, 1100).await;
+        assert!(matches!(got, Err(Refused::Failed(_))), "{got:?}");
         assert_eq!(r.wrote(), wrote);
         assert_eq!(s.releases("acme-web").unwrap().pending, prepared);
     }

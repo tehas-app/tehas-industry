@@ -162,7 +162,7 @@ impl People {
             return Err(NoHandle::Full);
         }
         let sign_in = SignIn {
-            person: person.held_by_handle(),
+            person: person.held_by_handle().opened(),
             made: now.steady,
         };
         held.sign_ins.insert(Hashed::of(&handle), sign_in);
@@ -179,7 +179,7 @@ impl People {
             held.end(|h, _| *h == hashed);
             return None;
         }
-        Some(sign_in.person.clone())
+        Some(sign_in.person.looked_up())
     }
 
     /// The person whose [`Person::key`] is `key`, for the lender.
@@ -187,7 +187,7 @@ impl People {
         let held = self.held();
         let mut sign_ins = held.sign_ins.values();
         let sign_in = sign_ins.find(|s| s.person.key() == key)?;
-        (!sign_in.is_over(now)).then(|| sign_in.person.clone())
+        (!sign_in.is_over(now)).then(|| sign_in.person.looked_up())
     }
 
     /// Ends `handle`. One that names nobody is as good as ended.
@@ -196,11 +196,13 @@ impl People {
         self.held().end(|h, _| *h == hashed);
     }
 
-    /// The code host refused the token of the sign-in whose [`Person::key`] is
-    /// `key`: every sign-in of its person ends, in whichever browser it was
-    /// made. One already past its time says nothing of the others, and ends
+    /// The code host refused the token of `asked`, as a call looked them up
+    /// before it asked: every sign-in of that person up to the question ends,
+    /// in whichever browser it was made. One made since has a newer token, and
+    /// stays. One already past its time says nothing of the others, and ends
     /// alone. Whether there was one.
-    pub fn end_by_key(&self, key: &str, now: Moment) -> bool {
+    pub fn end_refused(&self, asked: &Person, now: Moment) -> bool {
+        let key = asked.key();
         let mut held = self.held();
         let mut sign_ins = held.sign_ins.values();
         let Some(refused) = sign_ins.find(|s| s.person.key() == key) else {
@@ -210,7 +212,7 @@ impl People {
             held.end(|_, s| s.person.key() == key);
         } else {
             let account = refused.person.account().to_owned();
-            held.end(|_, s| s.person.account() == account);
+            held.end(|_, s| s.person.account() == account && s.person.was_there_for(asked));
         }
         true
     }
@@ -361,9 +363,9 @@ mod tests {
         let one = people.open(person("1", FAR), now).unwrap();
         let two = people.open(person("1", FAR), now).unwrap();
         let other = people.open(person("2", FAR), now).unwrap();
-        let key = people.person(one.expose(), now).unwrap().key().to_owned();
-        assert!(people.end_by_key(&key, now));
-        assert!(!people.end_by_key(&key, now), "it is over already");
+        let asked = people.person(one.expose(), now).unwrap();
+        assert!(people.end_refused(&asked, now));
+        assert!(!people.end_refused(&asked, now), "it is over already");
         for ended in [&one, &two] {
             assert!(people.person(ended.expose(), now).is_none());
         }
@@ -383,8 +385,8 @@ mod tests {
         let renamed = open("person-2", "1");
         let other = open("person-1", "2");
         let lives = |handle: &Secret| people.person(handle.expose(), now);
-        let key = lives(&refused).unwrap().key().to_owned();
-        assert!(people.end_by_key(&key, now));
+        let asked = lives(&refused).unwrap();
+        assert!(people.end_refused(&asked, now));
         assert!(lives(&refused).is_none() && lives(&renamed).is_none());
         assert!(lives(&other).is_some());
     }
@@ -394,13 +396,12 @@ mod tests {
     fn a_token_past_its_end_ends_its_own_sign_in_alone() {
         let (people, start) = (People::default(), start());
         let short = person("1", START + 3600);
-        let key = short.key().to_owned();
         let one = people.open(short, start).unwrap();
-        people.person(one.expose(), start).unwrap();
+        let asked = people.person(one.expose(), start).unwrap();
         let two = people.open(person("1", FAR), start).unwrap();
         people.person(two.expose(), start).unwrap();
         let then = at(start, 3600);
-        assert!(people.end_by_key(&key, then));
+        assert!(people.end_refused(&asked, then));
         assert_eq!(people.count(), 1);
         assert!(people.person(two.expose(), then).is_some());
     }

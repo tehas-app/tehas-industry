@@ -745,26 +745,26 @@ pub enum Target {
 pub enum Refused {
     /// The press does not fit the state: 409.
     Conflict(String),
+    /// Refused as a conflict is, and the prepared bump was closed: 409.
+    Closed(String),
     /// GitHub or the store failed: 502.
     Failed(String),
-    /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut`):
-    /// their sessions end, 401. What was said is for the log.
+    /// GitHub no longer takes the person's sign-in (`Outcome::SignedOut` of a
+    /// call made as them): their sessions end, 401. What was said is for the
+    /// log. The App's own refusal is a `Failed`.
     SignedOut(String),
     /// The press may be done in part, or whole: 502. `signed_out` when the
     /// person's sign-in ended on the way, which ends their sessions too.
     Begun { why: String, signed_out: bool },
-    /// Refused as a conflict is, and the prepared bump was closed: 409.
-    Closed(String),
-    /// Whether the person may write to the repository could not be found out,
-    /// and nothing was done: 502. `signed_out` when their sign-in ended, which
-    /// ends their sessions: 401.
-    Unasked { why: String, signed_out: bool },
 }
 
-/// Whether a press that came to `done` may leave something for the next pass
-/// to see: one that was refused leaves nothing.
+/// Whether a press that came to `done` leaves something for the next pass to
+/// see: one that was refused leaves nothing.
 pub fn wants_a_pass<T>(done: &Result<T, Refused>) -> bool {
-    !matches!(done, Err(Refused::Conflict(_) | Refused::Unasked { .. }))
+    matches!(
+        done,
+        Ok(_) | Err(Refused::Closed(_) | Refused::Begun { .. })
+    )
 }
 
 /// What a write of a press failed on, `before` when an earlier one of the
@@ -774,15 +774,7 @@ fn stopped(f: Failed, before: bool) -> Refused {
         return failed(f);
     }
     Refused::Begun {
-        signed_out: f.outcome == Some(tehas_ports::Outcome::SignedOut),
-        why: f.said,
-    }
-}
-
-/// The question whether the person may write failed on `f`.
-fn unasked(f: Failed) -> Refused {
-    Refused::Unasked {
-        signed_out: f.outcome == Some(tehas_ports::Outcome::SignedOut),
+        signed_out: f.signed_out,
         why: f.said,
     }
 }
@@ -791,9 +783,7 @@ fn unasked(f: Failed) -> Refused {
 fn failed(e: impl Into<Fault>) -> Refused {
     match e.into() {
         Fault::Store(e) => Refused::Failed(e),
-        Fault::Port(f) if f.outcome == Some(tehas_ports::Outcome::SignedOut) => {
-            Refused::SignedOut(f.said)
-        }
+        Fault::Port(f) if f.signed_out => Refused::SignedOut(f.said),
         Fault::Port(f) => Refused::Failed(f.said),
     }
 }
@@ -1302,10 +1292,7 @@ async fn roll_forward(
                 why,
             }),
             Err(
-                Refused::Failed(e)
-                | Refused::SignedOut(e)
-                | Refused::Begun { why: e, .. }
-                | Refused::Unasked { why: e, .. },
+                Refused::Failed(e) | Refused::SignedOut(e) | Refused::Begun { why: e, .. },
             ) => checked.push(Checked {
                 kind: w.kind,
                 version: w.version.to_string(),
@@ -1643,7 +1630,7 @@ pub async fn press(
     now: i64,
 ) -> Result<Pressed, Refused> {
     let gh = &Reach::press(sites);
-    if matches!(what, Press::Patch { .. } | Press::Release { .. }) {
+    if what.releases() {
         writer(gh, &person).await?;
     }
     let as_person = By::Person(person);
@@ -2161,7 +2148,7 @@ pub const MAY_NOT_WRITE: &str = "Your account cannot merge in this repository.";
 /// not read: the press then writes as the person alone, and nothing as the
 /// factory.
 async fn writer(gh: &Reach, key: &PersonKey) -> Result<bool, Refused> {
-    match gh.may_write(key).await.map_err(unasked)? {
+    match gh.may_write(key).await.map_err(failed)? {
         Some(false) => Err(conflict(MAY_NOT_WRITE)),
         may => Ok(may.is_some()),
     }
@@ -2170,6 +2157,16 @@ async fn writer(gh: &Reach, key: &PersonKey) -> Result<bool, Refused> {
 /// The sentence a Release press refused for a ticket that came into the
 /// release after its bump was prepared, the bump closed or not.
 pub fn gained_said(version: &str, n: usize, closed: bool) -> String {
+    let then = match closed {
+        true => "The bump is closed.",
+        false => "Ask someone who may write to the repository to release it.",
+    };
+    format!("{}. {then}", gained_start(version, n))
+}
+
+/// That `n` tickets came into the release of `version` since its bump was
+/// prepared.
+fn gained_start(version: &str, n: usize) -> String {
     let short =
         Version::parse(version).map_or_else(|| version.to_owned(), |v| short(v.milestone()));
     let what = if n == 1 {
@@ -2177,11 +2174,7 @@ pub fn gained_said(version: &str, n: usize, closed: bool) -> String {
     } else {
         format!("{n} tickets")
     };
-    let then = match closed {
-        true => "The bump is closed.",
-        false => "Ask someone who may write to the repository to release it.",
-    };
-    format!("{short} gained {what} since the bump was prepared. {then}")
+    format!("{short} gained {what} since the bump was prepared")
 }
 
 /// What a release press merged.
@@ -2197,8 +2190,8 @@ pub struct Released {
 /// them, read again from GitHub first, its checks among it, so a bump whose
 /// checks have not passed, or whose head moved since it was prepared, is
 /// refused. So is a pull request that is not the bump industry opened
-/// ([`our_bump`]), before anything is written: the pass after the press
-/// drops that release and tells the chat. After a merge the pass tags the
+/// ([`our_bump`]), before anything is written: the next pass drops that
+/// release and tells the chat. After a merge the pass tags the
 /// merge commit as it does for one made on GitHub, and records who pressed
 /// and who merged.
 pub async fn release_bump(
@@ -2238,7 +2231,16 @@ pub async fn release_bump(
             if !may_write {
                 return Err(conflict(gained_said(&p.version, more.len(), false)));
             }
-            gh.close(p.pull).await.map_err(failed)?;
+            // The close is the App's: one that failed is no release either.
+            gh.close(p.pull).await.map_err(|f| {
+                let said = format!(
+                    "{}, so it is not released. The close of pull request #{}: {}",
+                    gained_start(&p.version, more.len()),
+                    p.pull,
+                    f.clause()
+                );
+                stopped(Failed { said, ..f }, false)
+            })?;
             store
                 .update_releases(&setup.factory, |r| {
                     if r.pending.as_ref() == Some(&p) {
@@ -2246,7 +2248,10 @@ pub async fn release_bump(
                     }
                     Ok(())
                 })
-                .map_err(failed)?;
+                .map_err(|why| Refused::Begun {
+                    why,
+                    signed_out: false,
+                })?;
             return Err(Refused::Closed(gained_said(&p.version, more.len(), true)));
         }
     }
@@ -2257,7 +2262,7 @@ pub async fn release_bump(
     match gh
         .merge(&By::Person(person), p.pull, &pull.head)
         .await
-        .map_err(failed)?
+        .map_err(|f| stopped(f, false))?
     {
         Merge::Done => Ok(Released {
             version: p.version,

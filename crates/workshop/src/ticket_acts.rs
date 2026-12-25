@@ -269,23 +269,14 @@ pub struct Kept {
     adding: tokio::sync::Mutex<()>,
 }
 
-#[cfg(test)]
 impl Kept {
-    /// What GitHub said of each person and each repository, `secs` older.
+    /// What the code host said of each person and of each repository, `secs`
+    /// older.
     pub(crate) fn age(&self, secs: i64) {
-        for (at, _) in self.who.lock().unwrap().values_mut() {
-            *at -= secs;
-        }
-        for (at, _) in self.public.lock().unwrap().values_mut() {
-            *at -= secs;
-        }
-    }
-}
-
-impl Kept {
-    /// Drops what GitHub said of every person, as [`KEEP`] does with time.
-    pub(crate) fn forget_who(&self) {
-        self.who.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut who = self.who.lock().unwrap_or_else(|e| e.into_inner());
+        who.values_mut().for_each(|(at, _)| *at -= secs);
+        let mut public = self.public.lock().unwrap_or_else(|e| e.into_inner());
+        public.values_mut().for_each(|(at, _)| *at -= secs);
     }
 }
 
@@ -448,9 +439,10 @@ fn refused(o: &Outcome, what: &str) -> Reply {
 /// What an outcome of a call `what` made as the App means to the person: the
 /// App's sign-in is not theirs, so no such outcome ends their sessions, and
 /// one GitHub no longer takes leaves the question open, as an outage does.
+/// What the App may not do is no answer about the person either.
 fn app_refused(o: &Outcome, what: &str) -> Reply {
     match o {
-        Outcome::SignedOut => fail(
+        Outcome::SignedOut | Outcome::Forbidden => fail(
             502,
             &format!(
                 "{} was asked to {what}: {}",

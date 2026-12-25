@@ -13,7 +13,7 @@ use http_body_util::{BodyExt, Full};
 use interface_inside::{Call, Inside, PersonHandle, PressError};
 use serde_json::{Value, json};
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Gate, Op, TicketsOp, World};
-use tehas_ports::{AccountKind, PersonKey, Site, Standing};
+use tehas_ports::{AccountKind, Outcome, PersonKey, PortName, Site, Standing};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use workshop::Moment;
@@ -26,7 +26,8 @@ use workshop_sync::{AnswerFault, Answering, Floor, Known};
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::send;
 use crate::ports_fake::PersonSite;
-use crate::support::{FACTORY, LANDING, REPO, item};
+use crate::route_snapshots::{hand_off, take_hand_off};
+use crate::support::{FACTORY, LANDING, REPO, item, post_late};
 use crate::web::{managed, milestones_world, report};
 
 const CHAT: &str = "chat.example.org";
@@ -47,6 +48,8 @@ struct Rig {
     world: World,
     /// The sign-in of each person: its handle, and its cookie on the web.
     people: BTreeMap<&'static str, (String, String)>,
+    /// Who is signed in on the web.
+    auth: Arc<Auth>,
     /// What the code host knows [`PERSON`]'s sign-in by handle by.
     key: String,
 }
@@ -122,21 +125,39 @@ async fn rig_of(
     releases: bool,
     on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
 ) -> Rig {
-    let w = Workshop::bare_of(own_uid(), &[FACTORY]).await;
-    let mut view = queue::View::default();
-    for issue in [9, 10] {
-        view.loose
-            .insert(issue, item(issue, queue::State::CanStart));
+    rig_with(who, releases, &[FACTORY], on).await
+}
+
+/// The same with these factories. What `on` makes is the site of [`FACTORY`];
+/// any other has the world's own.
+async fn rig_with(
+    who: &'static str,
+    releases: bool,
+    factories: &[&str],
+    on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
+) -> Rig {
+    let w = Workshop::bare_of(own_uid(), factories).await;
+    for f in factories {
+        let mut view = queue::View::default();
+        for issue in [9, 10] {
+            view.loose
+                .insert(issue, item(issue, queue::State::CanStart));
+        }
+        w.app.synced(f, view, vec![9, 10]).await.unwrap();
     }
-    w.app.synced(FACTORY, view, vec![9, 10]).await.unwrap();
     w.app.set_known(Known {
-        factories: BTreeSet::from([FACTORY.to_owned()]),
-        repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
+        factories: factories.iter().map(|f| (*f).to_owned()).collect(),
+        repos: factories
+            .iter()
+            .map(|f| ((*f).to_owned(), REPO.to_owned()))
+            .collect(),
         endpoints: Vec::new(),
     });
-    let auth = Arc::new(Auth::new(Sites {
+    let auth = Auth::new(Sites {
         origin: format!("http://{LANDING}"),
-    }));
+    });
+    let auth = auth.with_factories([FACTORY.to_owned()]);
+    let auth = Arc::new(auth.with_host_sites(true));
     w.app.sign_in_with(Arc::clone(&auth));
     let person = |login: &str| Person::new(login.to_owned(), "made-up".into());
     let first = person(who);
@@ -167,29 +188,34 @@ async fn rig_of(
         vec![managed(releases)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
     );
-    w.app.keep_tickets(
-        vec![Setup {
-            factory: FACTORY.into(),
-            repo: REPO.into(),
-            tickets: settings::Tickets::Managed,
-            markers: [who.to_owned()].into(),
-            machine: Default::default(),
-        }],
-        BTreeMap::from([(FACTORY.to_owned(), site.unwrap())]),
-    );
+    let setup = |f: &&str| Setup {
+        factory: (*f).into(),
+        repo: REPO.into(),
+        tickets: settings::Tickets::Managed,
+        markers: [who.to_owned()].into(),
+        machine: Default::default(),
+    };
+    let own: Arc<dyn Site> = Arc::new(FakeSite::new(&world));
+    let mut sites: BTreeMap<_, _> = factories
+        .iter()
+        .map(|f| ((*f).to_owned(), Arc::clone(&own)))
+        .collect();
+    sites.insert(FACTORY.to_owned(), site.unwrap());
+    w.app
+        .keep_tickets(factories.iter().map(setup).collect(), sites);
     let mut held = w.store.waits(FACTORY).unwrap();
     held.record(workshop_sessions::waits_of(report(), net::now()));
     w.store.set_waits(FACTORY, &held).unwrap();
-    let r = Rig {
+    // By no press: one would ask of the person before the test does.
+    let tab = &w.app.board().tabs[FACTORY];
+    tab.presence.lock().unwrap().take(WINDOW, net::now());
+    Rig {
         w,
         world,
         people,
+        auth,
         key,
-    };
-    let mut first = press(24);
-    first.window = Some(WINDOW);
-    assert_eq!(r.on_the_web(who, &first).await.0, 200);
-    r
+    }
 }
 
 type Answer = (u16, Value);
@@ -213,8 +239,18 @@ impl Rig {
 
     /// `body` for `path` below the factory's, with these headers alone.
     async fn sent(&self, path: &str, headers: &[(&str, &str)], body: String) -> Answer {
+        self.sent_to(FACTORY, path, headers, body).await
+    }
+
+    async fn sent_to(
+        &self,
+        factory: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Answer {
         let stream = UnixStream::connect(&self.w.socket).await.unwrap();
-        let path = format!("/v1/f/{FACTORY}/{path}");
+        let path = format!("/v1/f/{factory}/{path}");
         let body = Full::new(Bytes::from(body));
         let call = send(stream, ("POST", "ui.sock", &path), headers, body);
         answer(tokio::time::timeout(SOON, call).await.unwrap()).await
@@ -536,21 +572,562 @@ async fn a_press_is_for_who_may_make_it() {
     assert_eq!(r.all(), before);
 }
 
-/// A press on the milestones needs the right to read the repository, though
-/// its answer shows nothing of it.
-#[tokio::test]
-async fn a_press_on_the_milestones_is_for_who_may_read_the_repository() {
+/// The presses whose answer tells of the repository, good ones and such as
+/// are refused with words of the ticket or the milestones.
+fn telling() -> [Press; 7] {
+    let act = |n: u64, body| {
+        let mut p = press(20).with(body);
+        p.path = match n {
+            9 => "ticket/9/act",
+            _ => "ticket/999/act",
+        };
+        p.web.1 = format!("/api/{FACTORY}/{}", p.path);
+        p
+    };
+    [
+        act(9, json!({"kind": "hold", "reason": "Wait."})),
+        act(9, json!({"kind": "retry"})),
+        act(9, json!({"kind": "close", "reason": "duplicate", "of": 10})),
+        act(9, json!({"kind": "reply", "text": "Yes.", "question": 3})),
+        act(999, json!({"kind": "hold", "reason": "Wait."})),
+        press(18),
+        press(18).with(json!({"action": "pull", "epic": 9, "into": "next"})),
+    ]
+}
+
+/// [`rig_on`] with the site that says who may read the repository.
+async fn rig_of_readers() -> (Rig, PersonSite) {
     let mut persons = None;
     let r = rig_on(false, |site| {
         let site = PersonSite::new(Arc::new(site));
         persons.insert(site).site()
     })
     .await;
-    persons.unwrap().hide(true);
+    (r, persons.unwrap())
+}
+
+/// Every call of the code host but the question who the person is and what
+/// they may do.
+fn read_of(persons: &PersonSite) -> u32 {
+    let rows = persons.site().meter();
+    let rows = rows.iter().filter(|r| {
+        r.caller != port_site::callers::WORKSHOP_PERSON && r.port != PortName::Identity
+    });
+    rows.map(|r| r.calls).sum()
+}
+
+/// What a workshop knows that knows the repository of no factory.
+fn no_repository() -> Known {
+    Known {
+        factories: BTreeSet::from([FACTORY.to_owned()]),
+        repos: BTreeMap::new(),
+        endpoints: Vec::new(),
+    }
+}
+
+impl Rig {
+    /// `p` by the way `web` says.
+    async fn by(&self, web: bool, p: &Press) -> Answer {
+        match web {
+            true => self.on_the_web(PERSON, p).await,
+            false => self.pressed(PERSON, p).await,
+        }
+    }
+
+    /// The host of each site and [`PERSON`]'s cookie there.
+    async fn sites(&self) -> BTreeMap<&'static str, (String, String)> {
+        let host_site = format!("{FACTORY}{}.example.org", settings::HOST_LABEL);
+        let (addr, cookie) = (self.w.addr, &self.people[PERSON].1);
+        let (nonce, code) = hand_off(addr, cookie, &host_site, "/ticket/9").await;
+        let host_cookie = take_hand_off(addr, &host_site, &nonce, &code).await;
+        BTreeMap::from([
+            ("landing", (LANDING.to_owned(), cookie.clone())),
+            ("chat", (CHAT.to_owned(), cookie.clone())),
+            ("host", (host_site, host_cookie)),
+        ])
+    }
+
+    /// Whether a press has asked for a new read of the milestones since this
+    /// was asked last.
+    async fn woken(&self) -> bool {
+        let wanted = self.w.app.milestones_wanted(FACTORY).unwrap();
+        let soon = Duration::from_millis(50);
+        tokio::time::timeout(soon, wanted.notified()).await.is_ok()
+    }
+}
+
+/// Who may not read the repository is told that, whatever is there, and
+/// nothing is read, kept or woken for them.
+#[tokio::test]
+async fn a_press_asks_who_may_read_before_anything_else() {
+    for web in [true, false] {
+        let (r, persons) = rig_of_readers().await;
+        persons.hide(true);
+        let (before, read) = (r.all(), read_of(&persons));
+        for p in telling() {
+            let (status, v) = r.by(web, &p).await;
+            let wanted = (403, "not-a-reader");
+            assert_eq!((status, kind(&v)), wanted, "{web} {p:?}: {v}");
+        }
+        assert_eq!(read_of(&persons), read, "{web}");
+        assert!(!r.woken().await, "{web}");
+        assert_eq!(r.all(), before, "{web}");
+    }
+}
+
+/// What the socket answers that is no read and no press on a factory: a
+/// frame's code, and what goes to the people's address as it came.
+const NO_PRESS: [&str; 2] = ["/v1/people/frame", "/v1/public/{*rest}"];
+
+/// Every way to a press, of both lists as they are in the program, is closed
+/// to who may not read the repository. A press added to either is walked here
+/// with the rest, and one that is not on the people's list is not taken at all.
+#[tokio::test]
+async fn every_press_is_for_who_may_read_the_repository() {
+    let (r, persons) = rig_of_readers().await;
+    persons.hide(true);
     let before = r.all();
-    let (status, v) = r.pressed(PERSON, &press(18)).await;
-    assert_eq!(status, 403, "{v}");
-    assert_eq!(v["title"], workshop_sync::obeya::NOT_A_READER);
+    let filled = |shape: &str| {
+        let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
+        assert!(!path.contains('{'), "this test fills no such path: {shape}");
+        path
+    };
+    let sites = r.sites().await;
+    let read = read_of(&persons);
+    let mut walked = 0;
+    for (site, shape) in workshop::web::App::presses() {
+        let (host, cookie) = &sites[site];
+        let (path, origin) = (filled(shape), format!("http://{host}"));
+        let headers = [
+            ("cookie", &**cookie),
+            ("origin", &origin),
+            ("x-viewer", WINDOW),
+        ];
+        let stream = TcpStream::connect(r.w.addr).await.unwrap();
+        let body = Full::new(Bytes::from_static(b"{}"));
+        let got = answer(send(stream, ("POST", host, &path), &headers, body).await).await;
+        assert_eq!(
+            (got.0, kind(&got.1)),
+            (403, "not-a-reader"),
+            "{site} {shape}"
+        );
+        walked += 1;
+    }
+    let one = [
+        ("x-industry-person", r.handle(PERSON)),
+        ("x-industry-viewer", WINDOW),
+    ];
+    let lines = crate::inside_calls::routes().into_iter();
+    for (method, shape) in lines {
+        let exempt = NO_PRESS.contains(&&*shape);
+        if method == "GET" || exempt {
+            continue;
+        }
+        let path = filled(&shape);
+        let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+        let body = Full::new(Bytes::from_static(b"{}"));
+        let got = answer(send(stream, (&*method, "ui.sock", &path), &one, body).await).await;
+        assert_eq!(
+            (got.0, kind(&got.1)),
+            (403, "not-a-reader"),
+            "{method} {shape}"
+        );
+        walked += 1;
+    }
+    assert!(walked >= 14, "only {walked} were walked");
+    assert_eq!(read_of(&persons), read);
+    assert!(!r.woken().await);
+    assert_eq!(r.all(), before);
+}
+
+/// What ends before a press is here whole.
+#[derive(Clone, Copy, Debug)]
+enum Gone {
+    /// The right to read the repository.
+    Right,
+    /// The sign-in.
+    SignIn,
+}
+
+/// The body of a press of each kind that would be done, by its path.
+fn good(shape: &str) -> String {
+    let hold = json!({"kind": "hold", "reason": "Wait."});
+    let p = match shape.rsplit('/').next().unwrap() {
+        "milestones" => press(18),
+        "act" => press(20).with(hold),
+        "say" => press(21),
+        "waits" => press(22),
+        "queue" => press(23),
+        "control" => press(24),
+        other => panic!("this test knows no press {other}"),
+    };
+    format!("{} ", p.text())
+}
+
+/// A press at the people's address whose right, or whose sign-in, is gone when
+/// its body is whole does nothing and is told so.
+#[tokio::test]
+async fn a_press_is_asked_again_when_its_body_is_whole() {
+    let mut wrong = Vec::new();
+    for gone in [Gone::Right, Gone::SignIn] {
+        for (site, shape) in workshop::web::App::presses() {
+            let (r, persons) = rig_of_readers().await;
+            let (host, cookie) = r.sites().await.remove(site).unwrap();
+            let (before, body) = (r.all(), good(shape));
+            // The window that has control, and for control another.
+            let window = if shape.ends_with("/control") {
+                OTHER
+            } else {
+                WINDOW
+            };
+            let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nhost: {host}\r\norigin: http://{host}\r\n\
+                 cookie: {cookie}\r\nx-viewer: {window}\r\nconnection: close\r\n\
+                 content-length: {}\r\n\r\n",
+                body.len()
+            );
+            let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
+            stream.write_all(head.as_bytes()).await.unwrap();
+            // The door has let it by.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let status = match gone {
+                Gone::Right => {
+                    persons.hide(true);
+                    r.w.app.rights_run_out();
+                    403
+                }
+                Gone::SignIn => {
+                    r.auth.end_login(PERSON);
+                    401
+                }
+            };
+            stream.write_all(body.as_bytes()).await.unwrap();
+            let mut got = String::new();
+            let end = stream.read_to_string(&mut got);
+            tokio::time::timeout(SOON, end).await.unwrap().unwrap();
+            if !got.starts_with(&format!("HTTP/1.1 {status} ")) || r.all() != before {
+                let line = got.lines().next().unwrap_or_default();
+                wrong.push(format!("{gone:?}, {site} {shape}: {line}"));
+            }
+            if r.woken().await {
+                wrong.push(format!("{gone:?}, {site} {shape}: the pass was woken"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The answer's status and whether the press did something, where its body
+/// comes in eight pieces, one each second.
+async fn slowly(site: &'static str, shape: &'static str) -> (String, bool) {
+    let r = rig().await;
+    let (host, cookie) = r.sites().await.remove(site).unwrap();
+    let (before, body) = (r.all(), good(shape));
+    let window = if shape.ends_with("/control") {
+        OTHER
+    } else {
+        WINDOW
+    };
+    let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {host}\r\norigin: http://{host}\r\n\
+         cookie: {cookie}\r\nx-viewer: {window}\r\nconnection: close\r\n\
+         content-length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    for piece in body.as_bytes().chunks(body.len().div_ceil(8)) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        stream.write_all(piece).await.unwrap();
+    }
+    let mut got = String::new();
+    let end = stream.read_to_string(&mut got);
+    tokio::time::timeout(SOON, end).await.unwrap().unwrap();
+    let line = got.lines().next().unwrap_or_default().to_owned();
+    (line, r.all() != before)
+}
+
+/// A press whose body comes slowly, and is whole in its time, is made.
+#[tokio::test]
+async fn a_press_whose_body_comes_slowly_is_made() {
+    let presses: Vec<_> = workshop::web::App::presses().collect();
+    let mut coming = Vec::new();
+    for (site, shape) in presses {
+        coming.push((site, shape, tokio::spawn(slowly(site, shape))));
+    }
+    let mut wrong = Vec::new();
+    for (site, shape, press) in coming {
+        let (line, done) = press.await.unwrap();
+        if !line.starts_with("HTTP/1.1 200 ") || !done {
+            wrong.push(format!("{site} {shape}: {line}, done: {done}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The host of `site`, as [`workshop::web::App::presses`] names it.
+fn host_of(site: &str) -> String {
+    match site {
+        "landing" => LANDING.to_owned(),
+        "chat" => CHAT.to_owned(),
+        _ => format!("{FACTORY}{}.example.org", settings::HOST_LABEL),
+    }
+}
+
+impl Rig {
+    /// A press of `who` at the people's address, of whose body `sent` bytes
+    /// come and then no more: its stream.
+    async fn unfinished(
+        &self,
+        (site, shape): (&str, &str),
+        who: &str,
+        headers: &str,
+        sent: usize,
+    ) -> TcpStream {
+        let host = host_of(site);
+        let cookie = match site {
+            "host" => self.sites().await.remove(site).unwrap().1,
+            _ => self.people[who].1.clone(),
+        };
+        let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n{headers}\
+             transfer-encoding: chunked\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(self.w.addr).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        if sent > 0 {
+            let piece = format!("{sent:x}\r\n{}\r\n", " ".repeat(sent));
+            stream.write_all(piece.as_bytes()).await.unwrap();
+        }
+        stream
+    }
+}
+
+/// What comes on `stream` before a body that stays away is given up.
+async fn told(mut stream: TcpStream) -> String {
+    let mut got = vec![0; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut got)).await;
+    match read {
+        Ok(Ok(n)) => String::from_utf8_lossy(&got[..n]).into_owned(),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "nothing".to_owned(),
+    }
+}
+
+/// What a press is refused for by who sends it, or from where, it is refused
+/// for at once: nobody waits for a body that is not read.
+#[tokio::test]
+async fn a_press_that_may_not_be_made_waits_for_no_body() {
+    let r = rig().await;
+    let before = r.all();
+    let window = format!("x-viewer: {WINDOW}\r\n");
+    let elsewhere = "origin: http://elsewhere.example.org\r\n";
+    let mut wrong = Vec::new();
+    for press in workshop::web::App::presses() {
+        let from_a_window = press.0 == "chat" && !press.1.ends_with("/act");
+        let asks = match from_a_window {
+            true => [
+                (READER, &*window, "403", workshop::web::NOT_AN_OPERATOR),
+                (PERSON, "", "400", "X-Viewer is missing"),
+            ],
+            false => [
+                (PERSON, elsewhere, "403", "press from the site itself"),
+                (PERSON, "", "403", "press from the site itself"),
+            ],
+        };
+        for (who, headers, status, why) in asks {
+            if headers.is_empty() && press.1.ends_with("/queue") {
+                // From this machine that is millwright's own.
+                continue;
+            }
+            let got = told(r.unfinished(press, who, headers, 0).await).await;
+            let status = format!("HTTP/1.1 {status} ");
+            if !got.starts_with(&status) || !got.contains(why) {
+                let line = got.lines().next().unwrap_or_default();
+                wrong.push(format!("{press:?} of {who}, {headers:?}: {line}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(r.all(), before);
+}
+
+/// The body of a press is read as far as such a press may be long and no
+/// further.
+#[tokio::test]
+async fn a_press_that_is_too_long_is_refused_before_its_end() {
+    let r = rig().await;
+    let before = r.all();
+    let mut wrong = Vec::new();
+    for press in workshop::web::App::presses() {
+        let host = host_of(press.0);
+        let headers = format!("origin: http://{host}\r\nx-viewer: {WINDOW}\r\n");
+        let max = match press.1.ends_with("/act") {
+            true => workshop::web::LOG_MAX * 12 + workshop::web::BODY_MAX,
+            false => workshop::web::BODY_MAX,
+        };
+        let got = told(r.unfinished(press, PERSON, &headers, max + 1).await).await;
+        if !got.starts_with("HTTP/1.1 413 ") {
+            let line = got.lines().next().unwrap_or_default();
+            wrong.push(format!("{press:?}: {line}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(r.all(), before);
+}
+
+/// The same for a call of the program's.
+#[tokio::test]
+async fn a_call_is_asked_again_when_its_body_is_whole() {
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    for p in presses().into_iter().chain([hold]) {
+        let (r, persons) = rig_of_readers().await;
+        let before = r.all();
+        let (mut stream, body) = r.begun(&p).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        persons.hide(true);
+        r.w.app.rights_run_out();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        let end = stream.read_to_string(&mut got);
+        tokio::time::timeout(SOON, end).await.unwrap().unwrap();
+        assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
+        assert!(!r.woken().await, "{}", p.n);
+        assert_eq!(r.all(), before, "{}", p.n);
+    }
+}
+
+/// An operator of the factory whom the repository is hidden from, or of whom it
+/// cannot be found out, presses nothing in its chat. The code host is asked
+/// once for all the presses of one whose right is known.
+#[tokio::test]
+async fn an_operator_who_may_not_read_the_repository_presses_nothing() {
+    let chat = [21, 22, 23, 24].map(press);
+    for web in [true, false] {
+        let (r, persons) = rig_of_readers().await;
+        let mut asked = Vec::new();
+        for p in &chat {
+            let (status, v) = r.by(web, p).await;
+            assert_eq!(status, 200, "{web} {}: {v}", p.n);
+            asked.push(persons.facts_asked());
+        }
+        assert_eq!(asked[0], asked[3], "{web}: {asked:?}");
+
+        for (outcome, status) in [
+            (tehas_ports::Outcome::NotFound, 403),
+            (Fault::Timeout.outcome(), if web { 502 } else { 503 }),
+        ] {
+            let (r, persons) = rig_of_readers().await;
+            persons.facts_fail(Some(outcome));
+            let before = r.all();
+            for p in &chat {
+                let (got, v) = r.by(web, p).await;
+                assert_eq!(got, status, "{web} {}: {v}", p.n);
+                assert_eq!(kind(&v) == "not-a-reader", status == 403, "{v}");
+            }
+            assert_eq!(r.all(), before, "{web}");
+        }
+    }
+}
+
+/// So is one whose right cannot be found out: nothing is done.
+#[tokio::test]
+async fn a_press_in_doubt_does_nothing() {
+    for (web, status) in [(true, 502), (false, 503)] {
+        let (r, persons) = rig_of_readers().await;
+        persons.facts_fail(Some(Fault::Timeout.outcome()));
+        let (before, read) = (r.all(), read_of(&persons));
+        for p in telling() {
+            let (got, v) = r.by(web, &p).await;
+            assert_eq!(got, status, "{web} {p:?}: {v}");
+            let says = v["title"].as_str().unwrap();
+            assert!(says.contains("read the repository"), "{v}");
+        }
+        assert_eq!(read_of(&persons), read, "{web}");
+        assert!(!r.woken().await, "{web}");
+        assert_eq!(r.all(), before, "{web}");
+    }
+}
+
+/// A press on a factory whose repository the workshop does not know is one on
+/// a factory that is not there.
+#[tokio::test]
+async fn a_press_on_a_factory_of_no_known_repository_finds_nothing() {
+    for web in [true, false] {
+        let r = rig().await;
+        r.w.app.set_known(no_repository());
+        let before = r.all();
+        for p in telling() {
+            let (status, v) = r.by(web, &p).await;
+            assert_eq!(status, 404, "{web} {p:?}: {v}");
+        }
+        assert!(!r.woken().await, "{web}");
+        assert_eq!(r.all(), before, "{web}");
+    }
+}
+
+/// And so is its page.
+#[tokio::test]
+async fn a_page_of_a_factory_of_no_known_repository_is_its_labellers_alone() {
+    let r = rig().await;
+    r.w.app.set_known(no_repository());
+    let headers = [("cookie", &*r.people[PERSON].1)];
+    for path in ["", "/usage.json", "/live", "/milestones", "/releases.json"] {
+        for (f, want) in [(FACTORY, 403), ("other", 404)] {
+            let stream = TcpStream::connect(r.w.addr).await.unwrap();
+            let path = format!("/factory/{f}{path}");
+            let body = Full::new(Bytes::new());
+            let got = send(stream, ("GET", LANDING, &path), &headers, body).await;
+            assert_eq!(got.status().as_u16(), want, "{path}");
+            let body = got.into_body().collect().await.unwrap().to_bytes();
+            let body = String::from_utf8_lossy(&body);
+            let labellers = body.contains(workshop::web::NOT_A_LABELLER);
+            assert_eq!(labellers, want == 403, "{path}: {body}");
+        }
+    }
+}
+
+/// The refusal does not wait for the body, by either way.
+#[tokio::test]
+async fn a_press_is_refused_before_its_body() {
+    let (r, persons) = rig_of_readers().await;
+    persons.hide(true);
+    let soon = Duration::from_secs(5);
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    for p in [hold, press(18)] {
+        let (mut stream, _) = r.begun(&p).await;
+        let mut got = String::new();
+        let end = tokio::time::timeout(soon, stream.read_to_string(&mut got)).await;
+        end.expect("the socket waits").unwrap();
+        assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
+
+        let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
+        let head = format!(
+            "POST {} HTTP/1.1\r\nhost: {}\r\norigin: http://{}\r\ncookie: {}\r\n\
+             connection: close\r\ncontent-length: 40\r\n\r\n",
+            p.web.1, p.web.0, p.web.0, r.people[PERSON].1
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut got = String::new();
+        let end = tokio::time::timeout(soon, stream.read_to_string(&mut got)).await;
+        end.expect("the web waits").unwrap();
+        assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
+    }
+}
+
+/// A ticket has one press, `act`: a post to it by another word is nothing.
+#[tokio::test]
+async fn a_ticket_has_no_other_press() {
+    let r = rig().await;
+    let before = r.all();
+    for (host, n) in [(LANDING, 9), (CHAT, 9), (CHAT, 999)] {
+        let mut p = press(20).with(json!({"text": WORD}));
+        p.web = (host, format!("/api/{FACTORY}/ticket/{n}/say"));
+        assert_eq!(r.on_the_web(PERSON, &p).await.0, 404, "{host}");
+    }
     assert_eq!(r.all(), before);
 }
 
@@ -881,7 +1458,7 @@ async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
             let [_, (got, v)] = b
                 .meanwhile(first, (PERSON, top(), true), || {
                     persons.facts_fail(Some(fault.clone()));
-                    b.r.w.app.forget_who_may();
+                    b.r.w.app.rights_run_out();
                 })
                 .await;
             // Where the same press was made, it is not said that it was not.
@@ -1370,4 +1947,146 @@ async fn a_release_names_the_version_the_page_showed() {
     let release = json!({"action": "release", "version": "0.10.0"});
     let (status, v) = r.pressed(PERSON, &press(18).with(release)).await;
     assert_eq!(status, 200, "{v}");
+}
+
+/// The code host refuses the app of one factory, or does not let it read a
+/// person's standing, and the person's own sign-in is good: what they may do
+/// there is not found out, and no press is done. They stay signed in, on the
+/// web and by their handle, press at another factory, and at this one again
+/// once its app is answered.
+#[tokio::test]
+async fn a_factory_whose_app_is_refused_signs_nobody_out() {
+    const SECOND: &str = "acme-api";
+    for o in [Outcome::SignedOut, Outcome::Forbidden] {
+        let mut persons = None;
+        let r = rig_with(PERSON, false, &[FACTORY, SECOND], |site| {
+            let site = PersonSite::new(Arc::new(site));
+            persons.insert(site).site()
+        })
+        .await;
+        let persons = persons.unwrap();
+        persons.standing_fails(Some(o.clone()));
+        let before = r.all();
+        for p in presses() {
+            for web in [true, false] {
+                let (status, v) = r.by(web, &p).await;
+                let title = v["title"].as_str().unwrap_or_default();
+                assert_eq!(
+                    status,
+                    if web { 502 } else { 503 },
+                    "{o:?} {web} {p:?}: {v}"
+                );
+                assert!(!title.contains("ign in"), "{o:?} {web} {p:?}: {title}");
+            }
+        }
+        assert_eq!(r.all(), before, "{o:?}");
+        let cookie = &r.people[PERSON].1;
+        assert!(r.auth.person(Some(cookie), net::now()).is_some(), "{o:?}");
+        let mut there = press(20);
+        there.web.1 = there.web.1.replace(FACTORY, SECOND);
+        let (status, v) = r.on_the_web(PERSON, &there).await;
+        assert_eq!(status, 200, "{o:?}: {v}");
+        let who = [("x-industry-person", r.handle(PERSON))];
+        let there = press(20).with(json!({"kind": "log", "text": "Another.", "key": "log-2"}));
+        let (status, v) = r.sent_to(SECOND, there.path, &who, there.text()).await;
+        assert_eq!(status, 200, "{o:?}: {v}");
+        persons.standing_fails(None);
+        for web in [true, false] {
+            let (status, v) = r.by(web, &press(24)).await;
+            assert_eq!(status, 200, "{o:?} {web}: {v}");
+        }
+    }
+}
+
+/// A close reads its ticket, and the one it duplicates, as the factory's app.
+/// When the code host refuses the app at either, the sentence is of the
+/// factory's sign-in and asks nobody to sign in again; the next press is read,
+/// and says that there is no such ticket.
+#[tokio::test]
+async fn a_close_whose_app_is_refused_names_the_factorys_sign_in() {
+    let its_own = Op::Board(BoardOp::WorkItem);
+    let the_other = Op::Tickets(TicketsOp::WhatIs);
+    let close = json!({"kind": "close", "reason": "duplicate", "of": 10});
+    for read in [its_own, the_other] {
+        for web in [true, false] {
+            let r = rig_on(false, |site| {
+                let site = Faulty::new(site).on(read, Fault::SignedOut);
+                Arc::new(site.times(1))
+            })
+            .await;
+            let close = press(20).with(close.clone());
+            let (status, v) = r.by(web, &close).await;
+            assert!([502, 503].contains(&status), "{read:?} {web}: {v}");
+            let title = v["title"].as_str().unwrap_or_default();
+            let says = "does not take the factory's own sign-in. Look again in a minute.";
+            assert!(title.ends_with(says), "{read:?} {web}: {title}");
+            let (status, v) = r.by(web, &close).await;
+            assert_eq!(status, 409, "{read:?} {web}: {v}");
+            assert_eq!(v["title"], "There is no ticket #10 here.");
+        }
+    }
+}
+
+/// A press asks for the person before its body and again after it. When the
+/// code host refuses the second question, it is the one that counts: a sign-in
+/// that opened while the body came was there and ends, and one that opened once
+/// it was asked stays.
+#[tokio::test]
+async fn a_refusal_after_a_late_body_counts_from_the_question_after_it() {
+    for web in [true, false] {
+        for p in presses().into_iter().filter(|p| p.n != 24) {
+            let (r, persons) = rig_of_readers().await;
+            let own = r.people[PERSON].clone();
+            let opens = {
+                let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
+                move || {
+                    let person = Person::new(PERSON.to_owned(), "made-up".into());
+                    match web {
+                        true => {
+                            let id = auth.session_for(person, net::now()).unwrap();
+                            format!("industry_session={id}")
+                        }
+                        false => {
+                            let handle = people.open(person, Moment::now()).unwrap();
+                            handle.expose().to_owned()
+                        }
+                    }
+                }
+            };
+            let older = opens();
+            let (tell, told) = std::sync::mpsc::channel();
+            let meanwhile = || {
+                r.w.app.rights_run_out();
+                tell.send(opens()).unwrap();
+                let (tell, opens, persons_too) = (tell.clone(), opens.clone(), persons.clone());
+                persons.when_asked(move || {
+                    persons_too.facts_fail(Some(Outcome::SignedOut));
+                    tell.send(opens()).unwrap();
+                });
+            };
+            let body = p.text();
+            let (status, said) = if web {
+                let origin = format!("http://{}", p.web.0);
+                let mut headers = vec![("cookie", &*own.1), ("origin", &origin)];
+                headers.extend(p.window.map(|w| ("x-viewer", w)));
+                let stream = TcpStream::connect(r.w.addr).await.unwrap();
+                post_late(stream, (p.web.0, &p.web.1), &headers, &body, meanwhile).await
+            } else {
+                let mut headers = vec![("x-industry-person", &*own.0)];
+                headers.extend(p.window.map(|w| ("x-industry-viewer", w)));
+                let path = format!("/v1/f/{FACTORY}/{}", p.path);
+                let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+                post_late(stream, ("ui.sock", &path), &headers, &body, meanwhile).await
+            };
+            assert_eq!(status, 401, "{web} {p:?}: {said}");
+            let lives = |s: &str| match web {
+                true => r.auth.person(Some(s), net::now()).is_some(),
+                false => r.w.app.people().person(s, Moment::now()).is_some(),
+            };
+            let own = if web { own.1 } else { own.0 };
+            let (between, newer) = (told.recv().unwrap(), told.recv().unwrap());
+            let all = [&own, &older, &between, &newer].map(|s| lives(s));
+            assert_eq!(all, [false, false, false, true], "{web} {p:?}");
+        }
+    }
 }

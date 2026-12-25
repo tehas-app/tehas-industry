@@ -333,6 +333,43 @@ fn a_sign_out_ends_the_persons_frames_at_every_annex() {
     }
 }
 
+/// A refused token ends the person's sessions and frames up to the question it
+/// was refused at. What was made since stays.
+#[test]
+fn a_refused_token_ends_what_was_there_when_it_was_asked() {
+    let a = auth();
+    let person = |login: &str| Person::new(login.into(), "gho_made_up".into());
+    let open = |login: &str| {
+        let id = a.open_session(person(login), 1_000).unwrap();
+        format!("{COOKIE}={id}")
+    };
+    let lives = |cookie: &str| a.person(Some(cookie), 1_001);
+    let framed = |cookie: &str| {
+        let who = lives(cookie).unwrap();
+        let code = a.frame_code(Seat::Obeya, &who, &challenge(VERIFIER), 1_000);
+        a.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, 1_000)
+            .unwrap()
+    };
+    let shows = |id: &str| a.frame_alive(Seat::Obeya, id, 1_001);
+
+    let (asks, beside, other) = (open("jules"), open("Jules"), open("ada"));
+    let frame = framed(&beside);
+    let asked = lives(&asks).unwrap();
+    let newer = open("jules");
+    let new_frame = framed(&newer);
+    a.end_refused(&asked);
+    assert!(lives(&asks).is_none() && lives(&beside).is_none() && !shows(&frame));
+    assert!(lives(&newer).is_some() && shows(&new_frame) && lives(&other).is_some());
+
+    // Of a person nobody looked up it is not known when the question began.
+    let unknown = person("ada");
+    let id = a.open_session(unknown.clone(), 1_000).unwrap();
+    let after = open("ada");
+    a.end_refused(&unknown);
+    let its = format!("{COOKIE}={id}");
+    assert!([&other, &its, &after].iter().all(|s| lives(s).is_none()));
+}
+
 /// Obeya's seat is the one of its name, however it is written.
 #[test]
 fn obeyas_seat_is_the_one_of_its_name() {
@@ -960,35 +997,6 @@ fn a_key_of_no_session_lends_nothing() {
     a.open_session(signed_in("jules", "gho_first", i64::MAX), 1_000)
         .unwrap();
     assert!(a.person_by_key("no-such-key", 1_001).is_none());
-}
-
-#[test]
-fn a_sign_in_ends_with_its_sessions_and_frames_alone() {
-    // Two sessions, a frame and a frame code of one sign-in share its token; the next
-    // sign-in of the login has its own.
-    let a = Auth::new(sites());
-    let old = signed_in("jules", "gho_first", i64::MAX);
-    let new = signed_in("jules", "gho_second", i64::MAX);
-    let open = |p: &Person| {
-        let id = a.open_session(p.clone(), 1_000).unwrap();
-        format!("{COOKIE}={id}")
-    };
-    let (one, two, next) = (open(&old), open(&old), open(&new));
-    let framed = |p: &Person| {
-        let take = |code: String| a.frame_take(Seat::Obeya, &code, VERIFIER, 1_000).unwrap();
-        let code = || a.frame_code(Seat::Obeya, p, &challenge(VERIFIER), 1_000);
-        (take(code().unwrap()), code().unwrap())
-    };
-    let (gone, kept) = (framed(&old), framed(&new));
-    a.end_sign_in(&old);
-    assert!(a.person(Some(&one), 1_001).is_none());
-    assert!(a.person(Some(&two), 1_001).is_none());
-    assert!(a.person(Some(&next), 1_001).is_some());
-    for ((frame, code), stays) in [(gone, false), (kept, true)] {
-        assert_eq!(a.frame_alive(Seat::Obeya, &frame, 1_001), stays);
-        let taken = a.frame_take(Seat::Obeya, &code, VERIFIER, 1_001);
-        assert_eq!(taken.is_some(), stays);
-    }
 }
 
 #[test]

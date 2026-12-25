@@ -197,6 +197,18 @@ pub fn says(o: &Outcome) -> String {
     says_as(port_site::entry::label(), o)
 }
 
+/// [`says`] of a read made as the App: whose sign-in is refused is the
+/// factory's, never the person's.
+pub fn app_says(o: &Outcome) -> String {
+    let adapter = port_site::entry::label();
+    match o {
+        Outcome::SignedOut => {
+            format!("{adapter} does not take the factory's own sign-in. Look again in a minute.")
+        }
+        o => says_as(adapter, o),
+    }
+}
+
 /// [`says`], with the adapter's name given.
 fn says_as(adapter: &str, o: &Outcome) -> String {
     match o {
@@ -221,7 +233,15 @@ fn says_as(adapter: &str, o: &Outcome) -> String {
 mod tests {
     use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
-    use super::says_as;
+    use super::{app_says, says_as};
+
+    /// A read of the App that is refused tells nobody to sign in again.
+    #[test]
+    fn a_refusal_of_the_app_is_said_as_the_factorys() {
+        let said = app_says(&Outcome::SignedOut);
+        assert!(said.contains("the factory's own sign-in"), "{said}");
+        assert!(!said.contains("Sign in"), "{said}");
+    }
 
     /// Every refusal names the adapter by the label given, and a ticket
     /// that changed meanwhile names nobody.

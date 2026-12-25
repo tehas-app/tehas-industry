@@ -136,7 +136,8 @@ mod tests {
         let ends: [End; 2] = [
             |people, handle, _| people.end(handle),
             |people, _, key| {
-                people.end_by_key(key, Moment::now());
+                let asked = people.person_by_key(key, Moment::now()).unwrap();
+                people.end_refused(&asked, Moment::now());
             },
         ];
         for end in ends {

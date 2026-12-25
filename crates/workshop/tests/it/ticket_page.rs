@@ -4176,10 +4176,9 @@ async fn a_press_on_a_public_factory_is_refused_while_its_page_is() {
     assert!(s.fake.writes().is_empty());
 }
 
-// --- the door of a press (`App::press_asker`) --------------------------------
+// --- the door of a press (`App::page_gate`) ----------------------------------
 
-/// The presses the door stands before, by the site they are made on: the
-/// host, its origin, the page's own GET and the press.
+/// The presses the door stands before, by the site they are made on: the host, its origin, the page's own GET and the press.
 fn doors(n: u64) -> Vec<(&'static str, &'static str, String, String)> {
     let mut all: Vec<_> = homes(n)
         .into_iter()

@@ -2038,7 +2038,10 @@ async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -
             let method = req.method().clone();
             match app.page_gate(headers, path, method).await {
                 Some(r) => r,
-                None => next.run(req).await,
+                None => match app.whole(req).await {
+                    Ok(req) => next.run(req).await,
+                    Err(refused) => *refused,
+                },
             }
         }
     }
@@ -2557,6 +2560,20 @@ impl App {
         let _ = self.drawn_at.set(at);
     }
 
+    /// Every press on a factory at the people's address, by its site and its
+    /// path, for the test that walks them.
+    #[doc(hidden)]
+    pub fn presses() -> impl Iterator<Item = (&'static str, &'static str)> {
+        reader::presses()
+    }
+
+    /// Makes what is kept of who may read older by [`ticket_acts::KEEP`], for
+    /// a test that cannot wait that long.
+    #[doc(hidden)]
+    pub fn rights_run_out(&self) {
+        self.obeya_kept.age(ticket_acts::KEEP);
+    }
+
     /// The moment a page's ages are counted from.
     pub(crate) fn drawing_at(&self) -> i64 {
         self.drawn_at.get().copied().unwrap_or_else(now)
@@ -2594,12 +2611,6 @@ impl App {
     /// shorten it.
     pub fn presses_wait(&self, millis: u64) {
         self.press_wait.store(millis, Ordering::Relaxed);
-    }
-
-    /// Forgets what the code host said each person may do, as five minutes
-    /// do. For tests, which do not wait that long.
-    pub fn forget_who_may(&self) {
-        self.obeya_kept.forget_who();
     }
 
     /// The factories' own reads for the ticket pages' progress line: their
@@ -2928,14 +2939,14 @@ impl App {
         }
     }
 
-    /// The code host takes `person`'s token no more. The handles of that person
+    /// The code host takes `person`'s token no more, as they were looked up
+    /// before it was asked. The sign-ins of that person up to the question
     /// end, and a refusal of one that has ended already leaves nothing to do.
-    /// Else the sessions of the web end.
     fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
         if person.by_handle() {
-            self.people.end_by_key(person.key(), Moment::now());
+            self.people.end_refused(person, Moment::now());
         } else {
-            auth.end_login(&person.login);
+            auth.end_refused(person);
         }
     }
 
@@ -3388,6 +3399,19 @@ impl App {
         // the `AsItself` arm above.
         if let Some(rest) = rest.strip_prefix("f/").filter(|_| obeya) {
             let rest = rest.to_owned();
+            if method != Method::POST {
+                return Arc::clone(&self)
+                    .obeya_factory(method, &rest, req, person, session)
+                    .await;
+            }
+            let req = match self.obeya_whole(&rest, &person, req).await {
+                Ok(req) => req,
+                Err(refused) => return as_problem(*refused),
+            };
+            // Whoever signed out while the body came presses nothing.
+            let Some(person) = self.frame_person(auth, door.seat, &session) else {
+                return error(StatusCode::UNAUTHORIZED, "sign in first");
+            };
             return Arc::clone(&self)
                 .obeya_factory(method, &rest, req, person, session)
                 .await;
@@ -3408,6 +3432,7 @@ impl App {
                     access: door.access,
                     now: now(),
                 };
+                let person = person.looked_up();
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
                     self.refused_by_provider(auth, &person);
@@ -3555,7 +3580,13 @@ impl App {
         if path == "/auth" || (path.starts_with("/auth/") && path.len() > "/auth/".len()) {
             return None;
         }
-        self.gate_tail(auth, &site, path, req.headers())
+        let refused = self.gate_tail(auth, &site, path, req.headers())?;
+        // A press is made by a page's script, which reads a status.
+        let press = *method == Method::POST && reader::press_at(&site, path).is_some();
+        Some(match press {
+            true => error(StatusCode::UNAUTHORIZED, "sign in first"),
+            false => refused,
+        })
     }
 
     /// The gate's tail: whether the person reaching `path` on `site` has a
@@ -4434,13 +4465,9 @@ impl App {
     /// or a host site, itself. The session cookie
     /// is SameSite=Lax, so a form on a sibling site would carry it: only the
     /// Origin header tells the two apart.
-    fn check_origin<B>(&self, req: &Request<B>) -> Result<(), Box<Response<Out>>> {
-        let from = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|o| o.to_str().ok());
-        let host = req
-            .headers()
+    fn check_origin(&self, headers: &HeaderMap) -> Result<(), Box<Response<Out>>> {
+        let from = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
+        let host = headers
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
@@ -4603,7 +4630,7 @@ impl App {
         let started = t.read.start();
         let got = ticket_port::work_item(&site, n)
             .await
-            .map_err(|o| ticket_port::says(&o))?;
+            .map_err(|o| ticket_port::app_says(&o))?;
         t.read.keep(started, at, key, got.clone());
         Ok(got)
     }
@@ -4632,7 +4659,7 @@ impl App {
                     eprintln!(
                         "industry-workshop: {} #{n}: a read behind the page: {}",
                         key.0,
-                        ticket_port::says(&o)
+                        ticket_port::app_says(&o)
                     );
                     false
                 }
@@ -4985,6 +5012,7 @@ impl App {
             now: now(),
         };
         let asked = asked.to_string();
+        let person = &person.looked_up();
         let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
@@ -5015,14 +5043,17 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let a = match self.press_asker(f, &req).await {
-            Ok(person) => Asker { person },
-            Err(r) => return *r,
-        };
         let number = match self.ticket_of(f, n) {
             Ok((_, _, number)) => number,
             Err(r) => return *r,
         };
+        let a = match self.asker(f, &req) {
+            Ok(a) => a,
+            Err(r) => return *r,
+        };
+        if let Err(r) = self.check_origin(req.headers()) {
+            return *r;
+        }
         let body = match read_body_up_to(req, logbook::ACT_BODY_MAX).await {
             Ok(b) => b,
             Err(r) => return *r,
@@ -5085,13 +5116,8 @@ impl App {
                 None => return *untouched(StatusCode::SERVICE_UNAVAILABLE, NOT_MADE),
             }
         };
-        // The body and the turn may have taken long to come.
-        let still = match call {
-            // Asked before the answer that is kept, too: that shows the ticket.
-            Some(_) => self.may_still_press(f, &press.what, &a, &turn).await,
-            None => self.reads_page(f, &a.person).await,
-        };
-        if let Err(r) = still {
+        // Asked before the answer that is kept, too: that shows the ticket.
+        if let Err(r) = self.may_still_press(f, &press.what, &a, &turn).await {
             return *r;
         }
         // A press is found here by those that waited for it alone: the lock
@@ -5497,7 +5523,7 @@ impl App {
                     .map_err(|e| untouched(StatusCode::BAD_GATEWAY, &e))?;
                 ticket_port::is_ticket(&site, *m)
                     .await
-                    .map_err(|o| untouched(StatusCode::BAD_GATEWAY, &ticket_port::says(&o)))?
+                    .map_err(|o| untouched(StatusCode::BAD_GATEWAY, &ticket_port::app_says(&o)))?
             }
             _ => true,
         };
@@ -5555,7 +5581,8 @@ impl App {
     /// press posted.
     ///
     /// A token GitHub no longer takes (`Outcome::SignedOut`) ends the
-    /// person's sessions everywhere, as Obeya's writes do; the site
+    /// person's sessions everywhere, except a sign-in that opened after the
+    /// code host was asked, as Obeya's writes do; the site
     /// drops it, so a press that finds it after that sends nothing. A press
     /// cut after its note is in the logbook and not whole on the ticket: it
     /// is kept in the chats as written, waits as nothing, and is said as
@@ -5683,6 +5710,7 @@ impl App {
             put_back();
             untouched(StatusCode::BAD_GATEWAY, &e)
         })?;
+        let person = &person.looked_up();
         let key = self.hold_person(person);
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
@@ -5855,8 +5883,11 @@ impl App {
             .ok_or_else(|| Box::new(not_found()))?;
         {
             let _moves = tab.moves.lock().await;
-            let after = self.on_top(f, n)?;
-            if let Err(e) = self.store.set_order(f, &after) {
+            let kept = match self.on_top(f, n) {
+                Ok(after) => self.store.set_order(f, &after),
+                Err(r) => Err(format!("the order can no longer be made: {}", r.status())),
+            };
+            if let Err(e) = kept {
                 eprintln!("industry-workshop: {f}: #{n}: to the top: {e}");
                 return Err(refuse(StatusCode::CONFLICT, NOT_ON_TOP));
             }
@@ -6096,24 +6127,31 @@ impl App {
         let Some(m) = self.milestones.get() else {
             return not_found();
         };
-        let person = match self.press_asker(name, &req).await {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
-        let Some(auth) = self.auth.get() else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
         let Some(setup) = m.setups.get(name) else {
             return not_found();
         };
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        let Some((auth, person)) = self
+            .auth
+            .get()
+            .and_then(|a| Some((a, a.person(cookie, now())?)))
+        else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let from = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|o| o.to_str().ok());
+        if !auth::same_origin(from, &auth.sites.site(false)) {
+            return error(StatusCode::FORBIDDEN, "press from the site itself");
+        }
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        // The body may have taken long to come.
-        if let Err(r) = self.reads_page(name, &person).await {
-            return *r;
-        }
         self.press_milestone_as(name, (m, setup), (auth, &person), &body)
             .await
     }
@@ -6140,6 +6178,7 @@ impl App {
                 &format!("{} is not set up here", port_site::entry::label()),
             );
         };
+        let person = &person.looked_up();
         let key = self.hold_person(person);
         let (sites, setup, store) = (sites.clone(), setup.clone(), Arc::clone(&self.store));
         let (login, wake) = (person.login.clone(), m.wake.get(name).cloned());
@@ -6158,18 +6197,12 @@ impl App {
             Err(Refused::Conflict(why) | Refused::Closed(why)) => error(StatusCode::CONFLICT, &why),
             // A token GitHub no longer takes ends the person's sessions,
             // Obeya's with them, as the ticket page's presses do.
-            Err(
-                Refused::SignedOut(why)
-                | Refused::Unasked {
-                    why,
-                    signed_out: true,
-                },
-            ) => {
+            Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 self.refused_by_provider(auth, person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
-            Err(Refused::Failed(why) | Refused::Unasked { why, .. }) => {
+            Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 *untouched(StatusCode::BAD_GATEWAY, &why)
             }
@@ -6502,15 +6535,15 @@ impl App {
     }
 
     /// The window asking, from its `X-Viewer` header.
-    fn viewer<B>(req: &Request<B>) -> Result<String, Box<Response<Out>>> {
-        viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
+    fn viewer(headers: &HeaderMap) -> Result<String, Box<Response<Out>>> {
+        viewer_of(headers.get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
     /// Who moves the queue at the people's address: by [`mover_of`], or a
     /// window alone once millwright has a socket of its own.
     fn mover<B>(&self, req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
         if self.millwright_apart.get().is_some() {
-            return Self::viewer(req).map(Who::Viewer);
+            return Self::viewer(req.headers()).map(Who::Viewer);
         }
         mover_of(req.headers().get("x-viewer"), peer.ip())
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
@@ -6574,7 +6607,7 @@ impl App {
             Ok(l) => l,
             Err(r) => return *r,
         };
-        let viewer = match Self::viewer(&req) {
+        let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
         };
@@ -6846,7 +6879,7 @@ impl App {
         if let Err(r) = self.operator(f, &req) {
             return *r;
         }
-        let viewer = match Self::viewer(&req) {
+        let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
         };
@@ -6965,7 +6998,7 @@ impl App {
         if let Err(r) = self.operator(f, req) {
             return *r;
         }
-        let viewer = match Self::viewer(req) {
+        let viewer = match Self::viewer(req.headers()) {
             Ok(v) => v,
             Err(r) => return *r,
         };
@@ -7119,6 +7152,19 @@ where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    read_body_within(req, max, BODY_TIME).await
+}
+
+/// `req`'s body of at most `max` bytes, which has `time` to be here.
+async fn read_body_within<B>(
+    req: Request<B>,
+    max: usize,
+    time: Duration,
+) -> Result<Bytes, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG);
     let declared = req
         .headers()
@@ -7128,15 +7174,52 @@ where
     if declared.is_some_and(|n| n > max) {
         return Err(too_big());
     }
-    match Limited::new(req.into_body(), max).collect().await {
-        Ok(b) => Ok(b.to_bytes()),
-        Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(too_big()),
-        Err(_) => Err(refuse(
-            StatusCode::BAD_REQUEST,
-            "the request could not be read",
-        )),
+    let mut body = std::pin::pin!(Limited::new(req.into_body(), max));
+    let mut read = Vec::new();
+    let end = tokio::time::Instant::now() + time;
+    loop {
+        let next = end.min(tokio::time::Instant::now() + BODY_REST);
+        match tokio::time::timeout_at(next, body.frame()).await {
+            Ok(None) => return Ok(read.into()),
+            Ok(Some(Ok(frame))) => {
+                if let Ok(bytes) = frame.into_data() {
+                    read.extend_from_slice(&bytes);
+                }
+            }
+            Ok(Some(Err(e))) if e.is::<http_body_util::LengthLimitError>() => {
+                return Err(too_big());
+            }
+            Ok(Some(Err(_))) => {
+                return Err(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "the request could not be read",
+                ));
+            }
+            Err(_) => {
+                // Not 408: a browser sends such a press again by itself, and
+                // the person waits for each. The connection closes with it,
+                // so what still comes of the body is never read as a request.
+                let mut late = refuse(
+                    StatusCode::BAD_REQUEST,
+                    "This did not arrive whole in time, and nothing was done with it. \
+                     Send it again.",
+                );
+                let close = HeaderValue::from_static("close");
+                late.headers_mut().insert(header::CONNECTION, close);
+                return Err(late);
+            }
+        }
     }
 }
+
+/// How long a request's body may rest between two pieces.
+const BODY_REST: Duration = Duration::from_secs(30);
+/// How long a request's body may take in all.
+const BODY_TIME: Duration = Duration::from_secs(600);
+
+/// How long the body of a press may take in all: a page, an annex and the
+/// Interface's program have it whole before they send it.
+pub(crate) const PRESS_TIME: Duration = Duration::from_secs(10);
 
 /// One window's stream of a factory: its lines as they come, the queue
 /// when it changes, and who is here and at the controls.

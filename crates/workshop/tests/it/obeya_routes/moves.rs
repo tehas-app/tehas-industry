@@ -70,6 +70,26 @@ async fn auto_release_is_applied_by_people_the_factory_takes_work_from() {
     is_not_theirs(3).await;
 }
 
+/// A move of theirs that does not read is refused with what it lacks.
+#[tokio::test]
+async fn a_move_that_does_not_read_says_what_it_lacks() {
+    let r = rig().await;
+    let session = r.session().await;
+    let before = left(&r);
+    for (rest, says) in [
+        ("queue", "the body is not a queue move"),
+        (
+            "releases/move",
+            "The press needs a ticket and a release to move it to.",
+        ),
+        ("releases/apply", "The press names no plan."),
+    ] {
+        let (status, said) = r.obeya(&session, "POST", rest, Some(json!({}))).await;
+        assert_eq!((status, &said["title"]), (400, &json!(says)), "{rest}");
+    }
+    assert_eq!(left(&r), before);
+}
+
 /// The same moves of somebody the factory takes work from are made.
 #[tokio::test]
 async fn each_move_is_made_for_a_person_the_factory_takes_work_from() {
@@ -165,20 +185,25 @@ async fn to_the_top_moves_the_ticket_once_its_note_is_written() {
 }
 
 /// Where the note is written and the order cannot be kept, the person is told
-/// both: what is on the ticket, and that its place is as it was.
+/// both: what is on the ticket, and that its place is as it was. The next
+/// press is one of its own, with a note of its own.
 #[tokio::test]
 async fn to_the_top_says_when_the_order_was_not_kept_after_the_note() {
     let r = rig().await;
     let session = r.session().await;
     let (before, _, _) = left(&r);
     no_order_is_kept(&r.dir.path().join("chat.db"));
-    let (status, said) = top(&r, &session).await;
-    assert_eq!(status, 409, "{said}");
-    let why = "Your note is on the ticket, but the order of the work is as it was: it could not \
-               be saved. Pressing again adds a second note.";
-    assert_eq!(said["title"], why);
-    assert_eq!(left(&r).0, before);
-    assert_eq!(r.tracker.writes().len(), 1);
+    let why = json!(
+        "Your note is on the ticket, but the order of the work is as it was: it could not be \
+         saved. Pressing again adds a second note."
+    );
+    for notes in [1, 2] {
+        let (status, said) = top(&r, &session).await;
+        assert_eq!((status, &said["title"]), (409, &why));
+        assert_eq!(said["type"], "urn:tehas:industry:conflict");
+        assert_eq!(left(&r).0, before);
+        assert_eq!(r.tracker.writes().len(), notes);
+    }
 }
 
 /// From now on the store at `path` keeps no work order.
@@ -189,8 +214,100 @@ pub(crate) fn no_order_is_kept(path: &std::path::Path) {
     db.execute_batch(full).unwrap();
 }
 
+/// A refused move is told in a problem's words, with what the door says of
+/// itself: never as a sign-in that ended, nor as a repository not theirs.
+#[tokio::test]
+async fn a_refused_move_is_a_problem_of_its_own() {
+    let r = rig().await;
+    r.tracker.writer("teammate");
+    let session = r.signed_in("teammate", TOKEN).await;
+    let headers = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", &*session),
+    ];
+    for rest in ["queue", "releases/move", "releases/apply"] {
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let resp = r.request("POST", &path, &headers, Some(json!({}))).await;
+        assert_eq!(resp.status(), 403, "{rest}");
+        assert_eq!(resp.headers()["content-type"], "application/problem+json");
+        assert!(resp.headers().contains_key("x-industry-apis"), "{rest}");
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let said: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(said["type"], "urn:tehas:industry:forbidden", "{rest}");
+        assert_eq!(said["title"], NOT_YOURS, "{rest}");
+    }
+}
+
+/// A press to finish is of the same people: who is none of them by now writes
+/// nothing and leaves the order. The person's own next press moves the ticket.
+#[tokio::test]
+async fn to_the_top_is_finished_by_the_people_the_factory_takes_work_from() {
+    let r = rig().await;
+    r.tracker.writer("teammate");
+    let session = r.session().await;
+    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::site_shaped::Loss::Posted);
+    assert_eq!(top(&r, &session).await.0, 502);
+    let cut = r.store.cut(FACTORY, 432, "jules").unwrap().unwrap();
+    r.store.set_cut(FACTORY, 432, "teammate", &cut).unwrap();
+    let theirs = r.signed_in("teammate", TOKEN).await;
+    let before = left(&r);
+    let (status, said) = top(&r, &theirs).await;
+    let why = json!(workshop_sync::ticket_chat::NOT_ALLOWED);
+    assert_eq!((status, &said["title"]), (409, &why));
+    assert_eq!(left(&r), before);
+    let (status, said) = top(&r, &session).await;
+    assert_eq!(status, 200, "{said}");
+    let first = r.store.order(FACTORY).unwrap().priority;
+    assert_eq!(first, [Pin::Issue(432)]);
+}
+
+/// While the order has not been read, "To the top" writes no note, on the page
+/// as from Obeya.
+#[tokio::test]
+async fn to_the_top_writes_no_note_while_the_order_is_not_read() {
+    let r = rig_of(false, false).await;
+    let session = r.session().await;
+    let before = left(&r);
+    let (status, said) = top(&r, &session).await;
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(left(&r), before);
+    let press = Some(json!({"kind": "top"}));
+    let origin = format!("http://{LANDING}");
+    let headers = [("cookie", &*r.cookie), ("origin", &*origin)];
+    let path = format!("/api/{FACTORY}/ticket/432/act");
+    let (status, said) = r.send("POST", &path, &headers, press).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(said.to_string().contains("has not been read"), "{said}");
+    assert_eq!(left(&r), before);
+}
+
+/// Every press that Obeya brings, as the list of the public routes has them, is
+/// for who may read the factory's repository: that is asked before the rest,
+/// and nothing is done.
+#[tokio::test]
+async fn every_press_from_obeya_is_for_who_may_read_the_repository() {
+    let list = include_str!("../../../../../api/surface-2.3.txt");
+    let route = "route POST /annex/obeya/f/<factory>/";
+    let presses: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix(route)).collect();
+    for moves in ["queue", "releases/move", "releases/apply"] {
+        assert!(presses.contains(&moves), "{moves}: {presses:?}");
+    }
+    let r = rig_of(true, true).await;
+    let session = r.session().await;
+    r.tracker.person.hide(true);
+    let before = left(&r);
+    for press in presses {
+        let press = press.replace("<n>", "431");
+        let (status, said) = r.obeya(&session, "POST", &press, Some(json!({}))).await;
+        let why = json!(workshop_sync::obeya::NOT_A_READER);
+        assert_eq!((status, &said["title"]), (403, &why), "{press}");
+        assert_eq!(left(&r), before, "{press}");
+    }
+}
+
 /// Whether `r`'s milestones pass was asked for since the last look.
-async fn a_pass_is_wanted(r: &Rig) -> bool {
+pub(super) async fn a_pass_is_wanted(r: &Rig) -> bool {
     let wanted = r.app.milestones_wanted(FACTORY).unwrap();
     tokio::time::timeout(Duration::ZERO, wanted.notified())
         .await

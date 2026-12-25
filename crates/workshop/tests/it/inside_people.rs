@@ -175,6 +175,38 @@ async fn a_refused_question_ends_the_sign_in() {
     assert!(people.person(handle.expose(), now).is_none());
 }
 
+/// A refusal is of the token the question was asked with. It ends the sign-ins
+/// of that person up to the question, and one made while it was under way stays.
+#[tokio::test]
+async fn a_sign_in_newer_than_a_refused_question_stays() {
+    let r = rig(false).await;
+    let (people, now) = (r.w.app.people(), Moment::now());
+    let sign_in = || {
+        let ends = now.wall + 3600;
+        let person = Person::signed_in("person-3".into(), "9".into(), "made-up".into(), ends);
+        people.open(person, now).unwrap()
+    };
+    let lives = |handle: &redact::Secret| people.person(handle.expose(), now).is_some();
+    let (asks, beside) = (sign_in(), sign_in());
+    let asked = people.person(asks.expose(), now).unwrap();
+    // It opened after the call looked the person up, and before the question.
+    let between = sign_in();
+    r.w.people.lock().unwrap().insert("asked".into(), asked);
+    let wait = r.persons.hold();
+    let meanwhile = async {
+        while r.persons.facts_asked() == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let newer = sign_in();
+        drop(wait);
+        newer
+    };
+    let (said, newer) = tokio::join!(reads(&r, FACTORY, ["asked"]), meanwhile);
+    assert_eq!(said, [Reads::SignedOut]);
+    assert!(!lives(&asks) && !lives(&beside) && !lives(&between));
+    assert!(lives(&newer));
+}
+
 /// Two factories asked about at once are two questions, each with its own
 /// answer, for a person and for nobody signed in.
 #[tokio::test]

@@ -1,5 +1,5 @@
-//! Laws of a press whose body comes late: the right to read is asked again
-//! after it, with what was kept of it over.
+//! Laws of a press whose body comes late, at the door: the right to read is
+//! asked again after it ([`App::whole`]), with what was kept of it over.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};

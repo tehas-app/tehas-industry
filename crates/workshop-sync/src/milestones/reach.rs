@@ -81,22 +81,27 @@ const FILE_MAX: u64 = 1 << 20;
 const ONE_CHANGE: u32 = 1;
 
 /// A failed read or write of the milestones' GitHub: what to say, in our
-/// words, and the port's outcome when one gave it, so a press can tell a
-/// person whose sign-in GitHub no longer takes.
+/// words, the port's outcome when one gave it, and whose sign-in it was, so
+/// a press can tell a person whose sign-in GitHub no longer takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Failed {
     pub(super) said: String,
     pub(super) outcome: Option<Outcome>,
     /// A part of the write was made before the one that failed.
     pub(super) begun: bool,
+    /// GitHub no longer takes the sign-in of the person the call was made as.
+    /// The App's own refusal is never one.
+    pub(super) signed_out: bool,
 }
 
 impl Failed {
+    /// What a call as the App failed on.
     fn of(what: &str, o: Outcome) -> Failed {
         Failed {
             said: outcome_says(what, &o),
             outcome: Some(o),
             begun: false,
+            signed_out: false,
         }
     }
 
@@ -105,6 +110,7 @@ impl Failed {
             said: said.into(),
             outcome: None,
             begun: false,
+            signed_out: false,
         }
     }
 }
@@ -158,6 +164,7 @@ impl By {
                 ),
                 outcome: Some(o),
                 begun: false,
+                signed_out: true,
             },
             _ => Failed::of(what, o),
         }
@@ -635,6 +642,7 @@ impl Reach {
                 said: format!("the tag {tag} is already on another commit"),
                 outcome: Some(Outcome::Conflict(Lost::Elsewhere)),
                 begun: false,
+                signed_out: false,
             }),
             Err(o) => Err(Failed::of(&what, o)),
         }
@@ -717,6 +725,7 @@ fn short(by: &By, branch: &str, applied: Applied<ProposalPart>) -> Failed {
         said: why,
         outcome: Some(o),
         begun,
+        signed_out: false,
     }
 }
 

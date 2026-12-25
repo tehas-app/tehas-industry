@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -101,7 +101,17 @@ pub struct Person {
     key: String,
     /// Whether the Interface's program holds the sign-in, by a handle.
     by_handle: bool,
+    /// Which sign-in of this run it is, counted from the first; 0 before it is
+    /// opened.
+    nth: u64,
+    /// The last sign-in there was when this was looked up; every one there is,
+    /// where it was not.
+    seen: u64,
 }
+
+/// How many sign-ins were opened in this run. Sessions are in memory only, so
+/// both begin anew with the process.
+static SIGN_INS: AtomicU64 = AtomicU64::new(0);
 
 impl Person {
     /// A person with a token, for a test and for the hand-offs of one
@@ -124,7 +134,33 @@ impl Person {
             // and the process stops when that one cannot answer.
             key: random_id().expect("the system hands out random words"),
             by_handle: false,
+            nth: 0,
+            seen: u64::MAX,
         }
+    }
+
+    /// The same person, whose sign-in opens now.
+    #[must_use]
+    pub fn opened(self) -> Person {
+        let nth = SIGN_INS.fetch_add(1, Ordering::SeqCst) + 1;
+        Person { nth, ..self }
+    }
+
+    /// The same person, looked up now: who asks the code host with their token
+    /// does this right before, so that [`Auth::end_refused`] knows when the
+    /// question began. The order is a count, never the clock.
+    #[must_use]
+    pub fn looked_up(&self) -> Person {
+        Person {
+            seen: SIGN_INS.load(Ordering::SeqCst),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the refusal of `asked`'s token may end this sign-in of the same
+    /// person: not another one that opened after the question began.
+    pub fn was_there_for(&self, asked: &Person) -> bool {
+        self.key == asked.key || self.nth <= asked.seen
     }
 
     /// The same person, for a sign-in that a handle names.
@@ -471,7 +507,7 @@ impl Auth {
             return None;
         }
         kept.last = now;
-        Some(kept.person.clone())
+        Some(kept.person.looked_up())
     }
 
     /// The person of the session or frame made with `key`, the session's
@@ -482,12 +518,12 @@ impl Auth {
         let found = lock(&self.sessions)
             .values()
             .find(|k| k.person.key() == key)
-            .map(|k| k.person.clone())
+            .map(|k| k.person.looked_up())
             .or_else(|| {
                 lock(&self.frames)
                     .values()
                     .find(|f| f.person.key() == key)
-                    .map(|f| f.person.clone())
+                    .map(|f| f.person.looked_up())
             })?;
         if found.ended(now) {
             self.end_login(&found.login);
@@ -660,6 +696,11 @@ impl Auth {
     /// A new session for `person`, of `family` or a family of its own.
     fn open(&self, person: Person, family: Option<String>, now: i64) -> Result<String, String> {
         let id = self.ids.next_id()?;
+        // A session of a family is of the sign-in it was handed from.
+        let person = match family {
+            Some(_) => person,
+            None => person.opened(),
+        };
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, k| now - k.last <= IDLE);
         sessions.insert(
@@ -736,31 +777,36 @@ impl Auth {
         };
         sessions.retain(|_, k| k.family != family);
         drop(sessions);
-        self.end_frames(&login);
+        let its = |p: &Person| p.login.eq_ignore_ascii_case(&login);
+        lock(&self.frame_codes).retain(|_, c| !its(&c.person));
+        lock(&self.frames).retain(|_, f| !its(&f.person));
     }
 
-    /// Ends every session of `login`, and its frames: GitHub no longer
-    /// takes its token, or the kept end of the token has come, so the next
-    /// press has to go through the sign-in again.
+    /// Ends every session of `login`, and its frames: the kept end of the
+    /// token has come, so the next press has to go through the sign-in again.
     pub fn end_login(&self, login: &str) {
-        lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
-        self.end_frames(login);
+        self.end_where(|p| p.login.eq_ignore_ascii_case(login));
     }
 
-    /// Ends every session and frame made of the sign-in of `person`, by its
-    /// key: GitHub no longer takes the token they share. Another sign-in of
-    /// the same login has a token of its own, and stays.
-    pub fn end_sign_in(&self, person: &Person) {
-        let other = |p: &Person| p.key() != person.key();
-        lock(&self.sessions).retain(|_, k| other(&k.person));
-        lock(&self.frame_codes).retain(|_, c| other(&c.person));
-        lock(&self.frames).retain(|_, f| other(&f.person));
+    /// GitHub no longer takes the token of `asked`, as a call looked them up
+    /// before it asked: ends the sessions of that login up to the question,
+    /// with their frames. One made since has a newer token and stays.
+    pub fn end_refused(&self, asked: &Person) {
+        let its = |p: &Person| p.key() == asked.key();
+        let lasts = lock(&self.sessions).values().any(|k| its(&k.person))
+            || lock(&self.frames).values().any(|f| its(&f.person));
+        if lasts {
+            self.end_where(|p| {
+                p.login.eq_ignore_ascii_case(&asked.login) && p.was_there_for(asked)
+            });
+        }
     }
 
-    /// Ends `login`'s frame sessions and the frame codes made for it.
-    fn end_frames(&self, login: &str) {
-        lock(&self.frame_codes).retain(|_, c| !c.person.login.eq_ignore_ascii_case(login));
-        lock(&self.frames).retain(|_, f| !f.person.login.eq_ignore_ascii_case(login));
+    /// Ends the sessions of whom `its` names, and their frames.
+    fn end_where(&self, its: impl Fn(&Person) -> bool) {
+        lock(&self.sessions).retain(|_, k| !its(&k.person));
+        lock(&self.frame_codes).retain(|_, c| !its(&c.person));
+        lock(&self.frames).retain(|_, f| !its(&f.person));
     }
 
     /// A one-use code for `seat`'s frame, for `person`, bound to the
@@ -845,7 +891,7 @@ impl Auth {
             return None;
         }
         f.last = now;
-        Some(f.person.clone())
+        Some(f.person.looked_up())
     }
 
     /// Whether a frame session is live, without starting its clock again:

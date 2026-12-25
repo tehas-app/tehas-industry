@@ -610,6 +610,7 @@ pub struct PersonSite {
     standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
+    asked: Arc<Mutex<Option<After>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     /// Whether the facts wait, and how often they were asked.
     held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
@@ -625,13 +626,21 @@ impl PersonSite {
         let standing_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
+        let asked: Arc<Mutex<Option<After>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
         let held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)> = Arc::default();
         {
             let facts = Arc::clone(&facts);
             let held = Arc::clone(&held);
+            let asked = Arc::clone(&asked);
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
+                if matches!(by, Actor::Person(_)) {
+                    let once = asked.lock().unwrap().take();
+                    if let Some(f) = once {
+                        f();
+                    }
+                }
                 let mut now = held.0.lock().unwrap();
                 now.1 += 1;
                 drop(held.1.wait_while(now, |(waits, _)| *waits).unwrap());
@@ -689,6 +698,7 @@ impl PersonSite {
             standing_fails,
             facts,
             after,
+            asked,
             logins,
             held,
         }
@@ -709,6 +719,12 @@ impl PersonSite {
     /// Runs `f` once, right after the next read of a ticket.
     pub fn after_read(&self, f: impl FnOnce() + Send + 'static) {
         *self.after.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Runs `f` once, when a person next asks for the repository, before the
+    /// answer.
+    pub fn when_asked(&self, f: impl FnOnce() + Send + 'static) {
+        *self.asked.lock().unwrap() = Some(Box::new(f));
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.

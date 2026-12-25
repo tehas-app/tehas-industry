@@ -1326,6 +1326,98 @@ async fn signed_server() -> (Server, Arc<Auth>, String, Person) {
     (s, auth, format!("industry_session={id}"), jules)
 }
 
+/// The site of a private repository that `person` may read.
+fn read_by(person: &Person) -> Arc<dyn tehas_ports::Site> {
+    let world = tehas_ports::fake::World::new()
+        .with_account(
+            &person.login,
+            tehas_ports::AccountKind::Person,
+            tehas_ports::Standing::Read,
+        )
+        .person(person.key(), &person.login)
+        .private();
+    Arc::new(tehas_ports::fake::FakeSite::new(&world))
+}
+
+/// Makes `site` the one that says who may read the factory's repository. The
+/// factory has no ticket pages.
+fn reads_of(s: &Server, site: Arc<dyn tehas_ports::Site>) {
+    s.app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), "acme/acme-web".to_string())]),
+        endpoints: Vec::new(),
+    });
+    s.app
+        .keep_tickets(Vec::new(), BTreeMap::from([(FACTORY.to_owned(), site)]));
+}
+
+/// Nobody who is not signed in learns by a page or a press which factories
+/// there are: a name the workshop knows, whose repository is private, and one
+/// it does not know are answered alike.
+#[tokio::test]
+async fn signed_out_a_name_that_is_known_is_answered_as_one_that_is_not() {
+    let (s, _, _, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
+    let pages = [
+        (LANDING, "/factory/{f}"),
+        (LANDING, "/factory/{f}/milestones"),
+        (LANDING, "/factory/{f}/milestones.json"),
+        (LANDING, "/factory/{f}/releases"),
+        (LANDING, "/factory/{f}/releases.json"),
+        (LANDING, "/factory/{f}/usage.json"),
+        (LANDING, "/factory/{f}/live"),
+        (LANDING, "/f/{f}/t/9"),
+        (LANDING, "/chat/{f}"),
+        (LANDING, "/api/{f}/ticket/9"),
+        (CHAT, "/{f}/ticket/9"),
+        (CHAT, "/chat/{f}"),
+        (CHAT, "/api/{f}/ticket/9"),
+        (CHAT, "/api/{f}/lines"),
+        (CHAT, "/api/{f}/events"),
+        (CHAT, "/api/{f}/queue"),
+        (CHAT, "/api/{f}/waits"),
+    ];
+    let presses = workshop::web::App::presses().filter_map(|(site, shape)| match site {
+        "landing" => Some((LANDING, shape)),
+        "chat" => Some((CHAT, shape)),
+        // A host site names its factory by its own address.
+        _ => None,
+    });
+    let asks = pages.map(|(host, shape)| ("GET", host, shape));
+    let asks = asks.into_iter().chain(presses.map(|(h, p)| ("POST", h, p)));
+    let mut wrong = Vec::new();
+    for (method, host, shape) in asks {
+        let mut answers = Vec::new();
+        for name in [FACTORY, "nowhere"] {
+            let path = shape.replace("{f}", name).replace("{n}", "9");
+            let (status, body) = unsigned(&s, method, host, &path).await;
+            answers.push((status, body.replace(name, "{f}")));
+        }
+        if answers[0] != answers[1] || (method == "POST" && answers[0].0 != 401) {
+            let says = [answers[0].0, answers[1].0];
+            wrong.push(format!("{method} {host} {shape}: {says:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What nobody in particular is answered, from the site itself.
+async fn unsigned(s: &Server, method: &str, host: &str, path: &str) -> (u16, String) {
+    let stream = TcpStream::connect(s.addr).await.unwrap();
+    let io = TokioIo::new(stream);
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder().method(method).uri(path);
+    let req = req.header("host", host).header("x-viewer", "window-1");
+    let req = req.header("origin", format!("http://{host}"));
+    let req = req.body(Full::new(Bytes::from_static(b"{}"))).unwrap();
+    let resp = tx.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    // A page that sends to the sign-in says it in its head alone.
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
 /// A workshop that was never told its gateway and client id signs no one
 /// in: the landing site answers its sign-in with 503, in our words, and
 /// sends no one to GitHub (I-P15b).
@@ -1656,7 +1748,8 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
 /// view answers the signed-in person alone.
 #[tokio::test]
 async fn signed_out_no_page_names_a_factory() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     s.app.milestones_read(FACTORY, Ok(pressed_view()));
@@ -1671,9 +1764,9 @@ async fn signed_out_no_page_names_a_factory() {
     }
     let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
     assert!(page.contains(&named), "signed in: {page}");
-    // Releases of a factory the workshop holds no repository for: the
-    // sign-in's gate answers the signed-out visitor, page and JSON both,
-    // and tells no name; the frame answers the signed-in person.
+    // Releases of a private repository: the sign-in's gate answers the
+    // signed-out visitor, page and JSON both, and tells no name; the frame
+    // answers the signed-in person.
     let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", "").await;
     assert_eq!(status, 200, "{page}");
     assert!(page.contains("/auth/signin?back="), "{page}");
@@ -1783,7 +1876,7 @@ async fn a_milestones_press_is_written_as_the_person_on_the_ports() {
     let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
     });
-    in_public(&s, &jules);
+    reads_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1824,7 +1917,7 @@ async fn a_release_pressed_by_a_person_who_may_not_write_asks_for_no_pass() {
     let (world, sites) = milestones_world(&jules, |w| {
         Arc::new(tehas_ports::fake::FakeSite::new(w)) as _
     });
-    in_public(&s, &jules);
+    reads_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(true)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1839,10 +1932,13 @@ async fn a_release_pressed_by_a_person_who_may_not_write_asks_for_no_pass() {
     assert_eq!(status, 200, "{body}");
     assert!(wanted().await);
     let wrote = world.wrote().len();
-    world
-        .clone()
-        .with_account(&jules.login, AccountKind::Person, Standing::Read);
-    for action in ["patch", "release"] {
+    for (standing, action) in [
+        (Standing::Read, "patch"),
+        (Standing::Triage, "patch"),
+        (Standing::Triage, "release"),
+    ] {
+        let known = world.clone();
+        known.with_account(&jules.login, AccountKind::Person, standing);
         let (status, body) = milestones_press(&s, &cookie, json!({"action": action})).await;
         assert_eq!(status, 409, "{action}: {body}");
         let why = "Your account cannot merge in this repository.";
@@ -1864,7 +1960,7 @@ async fn a_signed_out_milestones_press_ends_the_session() {
                 .on(Op::Tickets(TicketsOp::SetTarget), Fault::SignedOut),
         ) as _
     });
-    in_public(&s, &jules);
+    reads_of(&s, sites.person.clone().unwrap());
     s.app.keep_milestones(
         vec![managed(false)],
         BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -1882,6 +1978,35 @@ async fn a_signed_out_milestones_press_ends_the_session() {
     let (_, body) = milestones_press(&s, &cookie, press).await;
     assert!(!body.contains("\"ok\""), "{body}");
     assert!(world.wrote().is_empty());
+}
+
+/// The code host refusing the factory's app on a Milestones press is no word
+/// on jules's sign-in: 502 with a sentence, nothing written, and the same
+/// session's next press is taken.
+#[tokio::test]
+async fn a_milestones_press_whose_app_is_refused_leaves_the_person_signed_in() {
+    use tehas_ports::fake::{CodeHostOp, Fault, Faulty, Op};
+    let (s, _auth, cookie, jules) = signed_server().await;
+    let (world, sites) = milestones_world(&jules, |w| {
+        Arc::new(
+            Faulty::new(tehas_ports::fake::FakeSite::new(w))
+                .on(Op::CodeHost(CodeHostOp::Tags), Fault::SignedOut)
+                .times(1),
+        ) as _
+    });
+    reads_of(&s, sites.person.clone().unwrap());
+    s.app.keep_milestones(
+        vec![managed(false)],
+        BTreeMap::from([(FACTORY.to_owned(), sites)]),
+    );
+    let press = json!({"action": "pull", "epic": 40, "into": "next"});
+    let (status, body) = milestones_press(&s, &cookie, press.clone()).await;
+    assert_eq!(status, 502, "{body}");
+    let says = "no longer takes the adapter's app's token";
+    assert!(body.contains(says), "{body}");
+    assert!(world.wrote().is_empty());
+    let (status, body) = milestones_press(&s, &cookie, press).await;
+    assert_eq!(status, 200, "{body}");
 }
 
 /// A Milestones press that fails once it has begun, or whose write may have
@@ -1908,7 +2033,7 @@ async fn a_milestones_press_that_began_is_no_refusal() {
                     .after(after),
             ) as _
         });
-        in_public(&s, &jules);
+        reads_of(&s, sites.person.clone().unwrap());
         s.app.keep_milestones(
             vec![managed(false)],
             BTreeMap::from([(FACTORY.to_owned(), sites)]),
@@ -2275,7 +2400,8 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 
 #[tokio::test]
 async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
     let (status, _, page) = raw(
@@ -2818,7 +2944,8 @@ async fn the_landing_site_serves_the_shells_pages() {
 /// of the shell's. The bar names the person and offers no Sign in.
 #[tokio::test]
 async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    reads_of(&s, read_by(&jules));
     let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
     assert_eq!(
         (status, location.as_str()),
@@ -2848,12 +2975,9 @@ async fn the_chat_site_a_redirect_names_keeps_the_settings_port() {
         origin: "http://industry.example.org:8490".into(),
     }));
     s.app.sign_in_with(Arc::clone(&auth));
-    let id = auth
-        .session_for(
-            Person::new("jules".into(), "gho_secret".into()),
-            seconds_now(),
-        )
-        .unwrap();
+    let jules = Person::new("jules".into(), "gho_secret".into());
+    reads_of(&s, read_by(&jules));
+    let id = auth.session_for(jules, seconds_now()).unwrap();
     let cookie = format!("industry_session={id}");
     let (status, location, body) =
         shell_get(&s, "industry.example.org:8490", "/chat/acme-web", &cookie).await;
@@ -2888,7 +3012,8 @@ async fn the_chat_site_answers_its_tab_addresses() {
 async fn the_web_server_serves_within_its_limits() {
     use net::{HEAD_TIME, IDLE_TIME};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (s, _, cookie, _) = signed_server().await;
+    let (s, _, cookie, jules) = signed_server().await;
+    in_public(&s, &jules);
     let soon = Duration::from_secs(3);
     let mut stream = TcpStream::connect(s.addr).await.unwrap();
     let ask = format!(

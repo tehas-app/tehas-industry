@@ -788,7 +788,9 @@ const RELAY: &str = "crates/workshop/src/web/relay.rs";
 /// matching. The body gate's token is absent on purpose: the doors that
 /// read their bodies past this file's view answer at the interface, in
 /// `AT_INTERFACE`.
-const SHARED: [(&str, &str, &str); 5] = [
+const SHARED: [(&str, &str, &str); 6] = [
+    // What each of Obeya's factory doors asks first.
+    ("self.obeya_open", OBEYA, "obeya_open"),
     // The person acts, which Obeya's family reaches by calling them.
     ("ticket_acts::walk", ACTS, "walk"),
     ("ticket_acts::who", ACTS, "who"),
@@ -1091,8 +1093,8 @@ const NAMED: [(&str, u16, &str, &str, &str); 180] = [
      "obeya_release -> release_failed; a press GitHub failed is error(StatusCode::BAD_GATEWAY in release_failed"),
     ("POST /annex/obeya/f/<factory>/releases/release", 503, OBEYA, "obeya_release",
      "obeya_release answers SERVICE_UNAVAILABLE itself with no milestone setup or sites"),
-    ("POST /annex/obeya/f/<factory>/report", 400, WEB, "read_body_up_to",
-     "obeya_report (web/debug_output.rs) reads its body through read_body_up_to, which answers BAD_REQUEST when the request cannot be read"),
+    ("POST /annex/obeya/f/<factory>/report", 400, WEB, "read_body_within",
+     "obeya_whole reads its body through read_body_within, which answers BAD_REQUEST when the request cannot be read"),
     ("POST /annex/obeya/f/<factory>/report", 403, OBEYA, "obeya_reader",
      "obeya_factory -> obeya_reader; not-a-reader is refused FORBIDDEN in the read gate"),
     ("POST /annex/obeya/f/<factory>/report", 409, ACTS, "refused",

@@ -65,7 +65,7 @@ const FACTORY_WAIT: Duration = Duration::from_secs(10);
 /// used again, in seconds.
 const REPORTERS_KEEP: i64 = 10 * 60;
 /// The most a filing's request holds: the output, escaped, and the rest.
-const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
+pub(super) const REPORT_REQUEST_MAX: usize = report::OUTPUT_MAX * 2 + (64 << 10);
 const NO_TICKET: &str = "There is no such ticket here.";
 const UNREAD_TIMELINE: &str = "The ticket's history could not be read.";
 const NOT_FILED: &str = "The issue could not be filed. Try again in a minute.";
@@ -197,6 +197,7 @@ impl App {
         {
             return Ok(*got);
         }
+        let person = &person.looked_up();
         let me = Actor::Person(self.hold_person(person));
         let asked = pass::blocking(&site, callers::WORKSHOP_REPORT, move |h| {
             h.code_host(&me)?.facts()
@@ -279,6 +280,7 @@ impl App {
         let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        let person = &person.looked_up();
         let me = Actor::Person(self.hold_person(person));
         let new = NewTicket {
             title: report::title(&r),
