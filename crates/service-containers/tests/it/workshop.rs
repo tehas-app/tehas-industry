@@ -393,18 +393,8 @@ pub(crate) fn position(lines: &[String], contains: &str) -> usize {
         .unwrap_or_else(|| panic!("no line with {contains:?} in {lines:#?}"))
 }
 
-/// The settings pull's verb as the carry table carries it: the new
-/// spelling, the one this release's steps and units name. The laws of the
-/// pull read the verb from the table they prove, never from a copy of the
-/// words; the row's old verb is what a unit of an older release calls, and
-/// the carry answers it with this new one.
-fn pull_verb() -> &'static str {
-    settings::carry::CARRY
-        .iter()
-        .find(|(kind, _, _)| *kind == "state")
-        .map(|(_, _, new)| *new)
-        .expect("the carry table carries the workshop pull's verb row")
-}
+/// The settings pull's own folder and the word its unit is called with.
+const PULL: &str = "pull-adapter";
 
 /// The words of [`settings::bridge::CALLER_WORD`] in these laws: the file
 /// Caddy reads it from, and the workshop's.
@@ -801,12 +791,8 @@ fn steps_in_order() {
         vendored().rukas_needs_tags(),
         "only a line asks upstream for tags"
     );
-    // The pull's own directory, named by the verb the carry table
-    // carries: the step makes the directory the units name.
-    let pull_dir = format!(
-        "install -d -m 0700 -- /var/lib/industry-workshop/{}",
-        pull_verb()
-    );
+    // The pull's own directory: the step makes the one the units name.
+    let pull_dir = format!("install -d -m 0700 -- /var/lib/industry-workshop/{}", PULL);
     let order = [
         "launch workshop",
         "apt-get install",
@@ -2514,8 +2500,8 @@ fn a_missing_secret_is_78_before_any_step() {
         match got {
             Err(Stop::Settings(e)) => {
                 // A host with neither spelling of an owner-held pair is a
-                // fresh one: the refusal names the new spelling alone, the
-                // one 2.3 keeps reading. The rest name their own variable.
+                // fresh one: the refusal names the new spelling alone.
+                // The rest name their own variable.
                 let named = match missing {
                     "INDUSTRY_GITHUB_APP_KEY" => settings::ADAPTER_APP_KEY,
                     "INDUSTRY_GITHUB_CLIENT_ID" => settings::ADAPTER_CLIENT_ID,
@@ -2788,15 +2774,12 @@ fn the_unit_runs_serve_as_millwright() {
         ),
         "{pull}"
     );
-    // Its own folder, which no session of pi is pointed at. The folder is
-    // named by the verb the carry table carries, the new spelling:
-    // a unit of an older release calls the old verb and the carry answers it
-    // with this one.
+    // Its own folder, which no session of pi is pointed at.
     assert!(
         pull.contains(&format!(
             "\nEnvironment=TEHAS_CREDENTIAL_DIR=/var/lib/industry-workshop/{} \
              GIT_TERMINAL_PROMPT=0\n",
-            pull_verb()
+            PULL
         )),
         "{pull}"
     );
@@ -3799,9 +3782,8 @@ fn the_sign_in_under_the_new_spellings_wins_and_names_the_new_one() {
 }
 
 /// A host with neither spelling of an owner-held pair is a fresh one: the
-/// refusal names the new spellings alone, the ones 2.3 keeps reading. The
-/// old names are said nowhere; they answer only where a host already set
-/// them, and stand until 2.3.
+/// refusal names the new spellings alone. The old names are said nowhere; they
+/// answer only where a host already set them.
 #[test]
 fn a_fresh_host_is_refused_under_the_new_names_alone() {
     let mut s = all_secrets();

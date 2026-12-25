@@ -52,7 +52,7 @@ const USAGE: &str =
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines and transcripts
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
+                     variable: INDUSTRY_ADAPTER_APP_KEY (the app's key),
                      each factory's MCP key, INDUSTRY_WORKSHOP_GATE_KEY, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
@@ -74,13 +74,8 @@ const USAGE: &str =
           --relay    the relay's URL on this machine. Nothing reads it since
                      the assistant left the ticket's page in 2.3; pi has the
                      relay's address from its own models.json
-          --github-api  the code host's API root, for a
-                     stand-in in tests; the adapter's app's reads are not
-                     made yet (I-P26a), so it stands in for nothing until
-                     they are
-          --github-web  github.com's own sign-in root (https://github.com); the
-                     sign-in's link is the vetted entry's, so it stands
-                     in for nothing (I-P15b)
+          --github-api, --github-web  each a URL. They do nothing any more, and
+                     may come out
   agent   one agent session, as the agent's unit starts it on the agent's
           socket: reads one line, then runs pi on the same stream with its
           home, scratch and key in these folders, the skills and extensions
@@ -188,16 +183,14 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                     .map(PathBuf::from)
                     .ok_or_else(|| format!("serve needs {n}"))
             };
-            // The App's reads are cut (I-P26a): the flag stays so a start
-            // that names its stand-in still starts.
+            // The flag does nothing: it is taken so that a start that names it
+            // still starts, and is held to its form.
             if let Some(api) = flags.get("--github-api")
                 && !(api.starts_with("https://") || api.starts_with("http://"))
             {
                 return Err(format!("--github-api {api:?} is not an http or https URL"));
             }
-            // The sign-in is cut (I-P15a): the flag stays so a start that
-            // names its stand-in still starts, and the URL is read for its
-            // shape alone until the sign-in comes back (I-P15b).
+            // As the flag above.
             if let Some(web) = flags.get("--github-web")
                 && !(web.starts_with("https://") || web.starts_with("http://"))
             {
@@ -1396,7 +1389,7 @@ impl web::CredentialOpener for HomeCredentials {
 fn read_sign_in(dir: &Path) -> SignIn {
     SignIn {
         // Both spellings of the key file, the new one first: the owner's
-        // hand renames these, and the read works either way until 2.3.
+        // hand renames these, and the read works either way.
         app_key: settings::app_secret_file(dir, settings::AppSecret::Key),
         client_id: settings::app_secret_file(dir, settings::AppSecret::ClientId),
     }
@@ -1439,7 +1432,7 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
     };
     // The sign-in secrets under either spelling of their owner-held pairs:
     // the owner's hand renames them, and no file of either spelling belongs
-    // beside the user until 2.3. The secret of the pair is not among them:
+    // beside the user. The secret of the pair is not among them:
     // the workshop asks none and holds none (I-P15b).
     let mut names: Vec<&'static str> = Vec::new();
     for secret in [settings::AppSecret::Key, settings::AppSecret::ClientId] {
@@ -1496,9 +1489,8 @@ fn start_as_root(s: &Serve) -> Result<Option<SignIn>, ExitCode> {
 /// that, and a sign-in file still lying in `--secrets` means the move is
 /// half-done.
 /// Pure: the uid it is handed stands for the process's own.
-/// The notices a start says for the flags that go without a new name: one
-/// line per flag the start named, the carry table's own words. The flags
-/// still act this release; the line says which release stops reading them.
+/// The notices a start says for the flags that do nothing any more: one line
+/// per flag the start named, in the settings crate's words.
 fn gone_flag_notices(flags: &BTreeMap<&str, &str>) -> Vec<String> {
     settings::GONE
         .iter()
@@ -1547,8 +1539,8 @@ async fn stop_signal() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        ServedBy, a_socket_ended, answer_people, answer_sockets, gone_flag_notices, people_of,
-        people_s_listener, root_alone, serve_refusal, until_the_end,
+        ServedBy, USAGE, a_socket_ended, answer_people, answer_sockets, gone_flag_notices,
+        people_of, people_s_listener, root_alone, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
 
@@ -1820,27 +1812,42 @@ mod tests {
         assert!(lender.person(&key).is_some());
     }
 
-    /// A start that names a flag that goes says that flag with the carry
-    /// table's line: the flag, the release that reads it, the one that
-    /// stops, and that it goes without a new name. A start that names
-    /// neither says nothing, and a start that names both says two lines.
+    /// A start that names a flag that does nothing any more says so, one line
+    /// for each such flag. A start that names neither says nothing.
     #[test]
     fn a_start_that_names_the_gone_flags_says_each_once() {
         let mut flags = BTreeMap::new();
         assert!(gone_flag_notices(&flags).is_empty(), "no flag, no line");
         flags.insert("--github-api", "https://api.github.com");
-        let lines = gone_flag_notices(&flags);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        let line = &lines[0];
-        assert!(line.contains("--github-api"), "{line}");
-        assert!(line.contains(settings::carry::DEPRECATED_IN), "{line}");
-        assert!(line.contains(settings::carry::REMOVED_IN), "{line}");
-        assert!(
-            line.contains("without a new one"),
-            "{line}: the flag goes, it is not renamed"
+        assert_eq!(
+            gone_flag_notices(&flags),
+            ["flag `--github-api` does nothing any more, and may come out"]
         );
         flags.insert("--github-web", "https://github.com");
         assert_eq!(gone_flag_notices(&flags).len(), 2, "one line per flag");
+    }
+
+    /// The help a person reads names each secret by its new name alone, and
+    /// says of the two flags that they do nothing, with no word beside that.
+    #[test]
+    fn the_help_names_the_new_key_and_gives_the_gone_flags_no_end() {
+        for (old, _) in settings::APP_SECRET_PAIRS {
+            assert!(!USAGE.contains(old), "the help names {old}");
+        }
+        let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("INDUSTRY_ADAPTER_APP_KEY (the app's key)"));
+        let (before, rest) = words
+            .split_once(" --github-api, --github-web ")
+            .expect("the help names the two flags together");
+        assert!(
+            rest.starts_with(
+                "each a URL. They do nothing any more, and may come out agent one agent session"
+            ),
+            "{rest}"
+        );
+        // Beside it the two stand in the first lines alone.
+        assert_eq!(before.matches("--github-").count(), 2);
+        assert!(!rest.contains("--github-"));
     }
 
     const THREE: [&str; 3] = [

@@ -95,18 +95,25 @@ for them.
   the 2.1 prereleases this add-only rule is superseded by the amendment
   of 2026-12-07 below.
 - **What 2.2 renames.** The rule above is lifted once, for the names that
-  spoke of GitHub and now speak of the adapter. 2.2 reads each old name, with
-  a notice that names the new one, and 2.3 reads it no more:
+  spoke of GitHub and now speak of the adapter. The old names are still read,
+  each with a notice. Rename them now: a later release ends them and says so
+  one release ahead. They are:
   - the table `[github]` in the settings of industry and of a factory, now `[adapter]`
-  - the secrets `INDUSTRY_GITHUB_APP_ID`, `INDUSTRY_GITHUB_APP_KEY`,
-    `INDUSTRY_GITHUB_APP_INSTALLATION`, `INDUSTRY_GITHUB_CLIENT_ID` and
+  - the secrets `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
     `INDUSTRY_GITHUB_CLIENT_SECRET`, now `INDUSTRY_ADAPTER_` with the same ending
-  - the state word `pull-gh` of the settings pull, the folder that its unit
-    names, now `pull-adapter`: it held the pull's gh, and holds the two files
-    of git's credential helper. The folder is industry's own: the next
-    workshop create makes the new one and takes the old one away
-  - the flags `--github-api` and `--github-web` of the workshop, which go
-    without a new name
+
+  Old names that are not read:
+  - the secrets `INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION`,
+    which the upgrade unsets. An upgrade run by 2.0 or later moves an ID that
+    only the secret holds into the settings, as `[adapter] app_id`, and only
+    that table, under its new or its old name, is read. The names 2.2 gave for
+    the two secrets, `INDUSTRY_ADAPTER_APP_ID` and `INDUSTRY_ADAPTER_APP_INSTALLATION`,
+    are read by nothing either
+  - the folder `pull-gh` of the settings pull, whose place `pull-adapter` has
+    taken. The folder is industry's own: the next `workshop create` takes it away
+  - the flags `--github-api` and `--github-web` of the workshop. A start that
+    names one with an http or https URL still starts and says that it does
+    nothing any more, and it may come out
 
   For every other public name the rule holds: within 2.x a name is only added.
 
@@ -1388,8 +1395,9 @@ generator's `NOT_PUBLIC` as building.
   is touched.
   The app ID is still written, as the factory still requires it: as
   `TEHAS_ADAPTER_APP_ID` for a release from v2.2.0-alpha.10, and as
-  `TEHAS_GITHUB_APP_ID` before it, which tehas 2.2 reads until 2.3 with a
-  warning on every call; the copy pushed before `tehas update` takes the
+  `TEHAS_GITHUB_APP_ID` before it, which tehas 2.2 and later still read with a
+  warning on every call, and a later release ends that and says so one release
+  ahead; the copy pushed before `tehas update` takes the
   new name only when the release it runs and the one it moves to both read
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them, nor

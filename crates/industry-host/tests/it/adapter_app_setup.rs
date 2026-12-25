@@ -660,7 +660,7 @@ fn conversion_stores_three_secrets_never_prints_them() {
         Some(SECRET)
     );
     // The ID is no secret: it goes into [adapter] app_id by a pull request.
-    assert_eq!(kept(settings::ADAPTER_APP_ID), None);
+    assert_eq!(kept("INDUSTRY_ADAPTER_APP_ID"), None);
     assert_eq!(r.writes(), 1, "one write");
     let code = |(line, _): &(String, String)| line.contains(CODE);
     assert!(!lock(&r.calls).iter().any(code), "no command has the code");
@@ -1265,7 +1265,7 @@ fn setup_takes_an_existing_app() {
     let (done, all) = setup(&r, &l, &taking(&root), &mut Never);
     assert_eq!(done, Ok(Done::Taken(5452597)));
     assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_KEY), Some(b64(KEY)));
-    assert_eq!(r.kept(LAYER, settings::ADAPTER_APP_ID), None);
+    assert_eq!(r.kept(LAYER, "INDUSTRY_ADAPTER_APP_ID"), None);
     assert!(all.contains("[adapter]\napp_id = 5452597"), "{all}");
     assert_eq!(r.asked("made").len(), 0);
     // A key the site does not take as that app's is not kept.

@@ -128,7 +128,7 @@ const SIGN_IN: [(&str, &str); 2] = [
 /// Each [`SIGN_IN`] name once under each spelling its owner-held pair holds,
 /// the new one first: the owner's hand renames these secrets, so the steps
 /// that take the files out, the check of the names and the start refusal
-/// cover both until 2.3.
+/// cover both.
 fn sign_in_names() -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     for (what, name) in SIGN_IN {
@@ -1946,9 +1946,8 @@ fn workshop_secrets(
     // The app's key is the industry's. Its shape is checked by none here:
     // the check of a key the App signs with goes with the App itself. Both
     // spellings of the owner's name are read, the new one winning: where the
-    // old one speaks it goes on as it stands until 2.3, and a host with
-    // neither is a fresh one, refused under the new name alone, the one 2.3
-    // keeps.
+    // old one speaks it goes on as it stands, and a host with neither is a
+    // fresh one, refused under the new name alone.
     let [new_key, old_key] = settings::AppSecret::Key.names();
     match value_of(tokens, new_key)
         .map(|v| (new_key, v))
@@ -1971,8 +1970,7 @@ fn workshop_secrets(
     // of the pair is the gateway's to hold: the workshop asks none and holds
     // none (I-P15b). Both spellings of the owner-held pair are read, the new
     // one winning: where the old one speaks it goes on with its notice, and a
-    // host with neither is a fresh one, refused under the new name alone, the
-    // one 2.3 keeps.
+    // host with neither is a fresh one, refused under the new name alone.
     let [new, old] = settings::AppSecret::ClientId.names();
     match value_of(tokens, new)
         .map(|v| (new, v))

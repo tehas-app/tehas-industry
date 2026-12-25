@@ -663,48 +663,28 @@ fn each_line_names_what_it_sets_only_as_a_command_of_assignments() {
     assert_eq!(got.iter().map(|(l, _)| *l).collect::<String>(), text);
 }
 
-/// The run says a secret pair's notice once: the first read of the old
-/// spelling says the line, and every read after it says nothing more. The
-/// Installation pair stands free here: none of these checks read its
-/// secret, so this law holds its first read.
-#[test]
-fn a_secret_pair_notice_is_said_once_per_run() {
-    assert!(
-        secret_notice(AppSecret::Installation),
-        "the first read says it"
-    );
-    assert!(
-        !secret_notice(AppSecret::Installation),
-        "a read after it says nothing"
-    );
-}
-
-/// Each App secret pair has its one deprecation notice, in the carry
-/// module's words: it names the variable under its old spelling, the name
-/// it became, the release that reads it and the one that stops. The line
-/// holds no value a read could have met: a sentinel set under the old
-/// spelling answers the read and enters no pair's line.
+/// Each App secret pair has its one deprecation notice: it names the
+/// variable under its old spelling and the name it became, says that the
+/// old one is still read, and names no release that ends it. The line holds
+/// no value a read could have met: a sentinel set under the old spelling
+/// answers the read and enters no pair's line. The run says a line once: the
+/// first read of the old spelling says it, and a read after it says nothing.
+/// No other law of this crate's own tests reads the client secret.
 #[test]
 fn every_secret_pair_notices_with_both_spellings_and_no_value() {
-    let all = [
-        AppSecret::Id,
-        AppSecret::Key,
-        AppSecret::Installation,
-        AppSecret::ClientId,
-        AppSecret::ClientSecret,
-    ];
+    let all = [AppSecret::Key, AppSecret::ClientId, AppSecret::ClientSecret];
     for which in all {
         let [new, old] = which.names();
-        let n = which.notice();
-        assert!(n.starts_with("variable"), "{n}");
-        assert!(
-            n.contains(&format!("`{old}`")),
-            "{n} names the old spelling"
+        assert_eq!(
+            which.notice(),
+            format!(
+                "variable `{old}` is deprecated since 2.2: use `{new}`. The old name is still \
+                 read; a later release ends that and says so one release ahead."
+            )
         );
-        assert!(n.contains(&format!("`{new}`")), "{n} names the new one");
-        assert!(n.contains(carry::DEPRECATED_IN), "{n}");
-        assert!(n.contains(carry::REMOVED_IN), "{n}");
     }
+    assert!(secret_notice(AppSecret::ClientSecret), "the first says it");
+    assert!(!secret_notice(AppSecret::ClientSecret), "the next does not");
     // The line names the variable, never a value it holds.
     let sentinel = "sentinel-value-no-notice-holds-it";
     for which in all {
@@ -727,7 +707,8 @@ fn every_secret_pair_notices_with_both_spellings_and_no_value() {
 /// deploy/README.md, "The app's key from 2.1": a host from 2.1 keeps its key
 /// under the old spelling, which 2.1 alone reads. The guide's words follow
 /// the readers: the section quotes the key's notice as the run says it and
-/// says the move can wait until 2.3; it says where the key's file comes from
+/// says that the old names are still read, and names no release that ends
+/// them; it says where the key's file comes from
 /// when the host never had one (2.1's `github setup` stored the key and gave
 /// no file), a new key made on the app's page; each line that sets the key
 /// takes the value from the file on standard input, never on the command
@@ -740,13 +721,19 @@ fn every_secret_pair_notices_with_both_spellings_and_no_value() {
 /// moves the factory's tag with a drain: the section names `--no-drain`, and
 /// for a factory at its tag the drain, `factory create` and the undrain, the
 /// three commands in that order. Out of the section, no line sets
-/// the old spelling, and the secrets table gives the new one first.
+/// the old spelling. The secrets table has a row for each pair, which gives the
+/// new one first and the old one as still read, and nowhere does the guide
+/// name a release until which something holds.
 #[test]
 fn the_guide_moves_the_app_key_as_the_readers_read_it() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md");
     let readme = std::fs::read_to_string(path).unwrap();
     the_key_guide_holds(&readme).unwrap();
 }
+
+/// What the guide says of the old names, each of which is still read.
+const STILL_READ: &str = "The old names are still read, each with a notice. Rename them now: a \
+                          later release ends them and says so one release ahead.";
 
 /// What [`the_guide_moves_the_app_key_as_the_readers_read_it`] asks of
 /// `readme`, the first broken rule as the error.
@@ -768,7 +755,7 @@ fn the_key_guide_holds(readme: &str) -> Result<(), String> {
     if !section.iter().any(|l| l.trim() == notice) {
         return Err(format!("the section does not quote the notice: {notice}"));
     }
-    for want in ["can wait until 2.3", "Generate a private key", "app's page"] {
+    for want in ["Generate a private key", "app's page"] {
         if !text.contains(want) {
             return Err(format!("the section does not say {want:?}"));
         }
@@ -777,6 +764,12 @@ fn the_key_guide_holds(readme: &str) -> Result<(), String> {
     // this order; an upgrade at that tag pushes nothing, and one with
     // `--no-drain` pushes no key.
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !words.contains(STILL_READ) {
+        return Err(format!("the section does not say {STILL_READ:?}"));
+    }
+    if let Some(end) = until_a_release(readme) {
+        return Err(format!("the guide names a release as an end: {end}"));
+    }
     let push = ["drain", "create", "undrain"].map(|op| {
         let cmd = format!("`sudo industry factory {op} <project>`");
         words
@@ -857,17 +850,55 @@ fn the_key_guide_holds(readme: &str) -> Result<(), String> {
     {
         return Err(format!("a line outside the section sets {old}: {l}"));
     }
-    let row = outside
-        .clone()
-        .find(|l| l.starts_with("| `") && l.contains("the base64 of the `.pem` file"))
-        .ok_or("the secrets table has no row for the key")?;
-    let new_at = row.find(&format!("`{new}`"));
-    let old_at = row.find(&format!("`{old}`"));
-    match (new_at, old_at) {
-        (Some(0..=2), Some(o)) if o > 2 && row.contains("2.3") => Ok(()),
-        _ => Err(format!(
-            "the secrets table gives {new} first and {old} as read until 2.3: {row}"
-        )),
+    for (old, new) in APP_SECRET_PAIRS {
+        let row = format!("| `{new}`, or the older `{old}`, still read | ");
+        if !outside.clone().any(|l| l.starts_with(&row)) {
+            return Err(format!("the secrets table has no row that begins {row}"));
+        }
+    }
+    Ok(())
+}
+
+/// The first place where `text` says that something holds until a release:
+/// "until", then the release's number, with or without a `v`, "the" or the
+/// name of the program before it. A line's end between them hides nothing.
+fn until_a_release(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.iter().enumerate().find_map(|(i, w)| {
+        if !w
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .eq_ignore_ascii_case("until")
+        {
+            return None;
+        }
+        let mut after = words[i + 1..].iter().skip_while(|w| {
+            ["the", "release", "version", "industry", "tehas"]
+                .contains(&w.to_ascii_lowercase().as_str())
+        });
+        let next = after
+            .next()?
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        let (major, minor) = next.trim_start_matches('v').split_once('.')?;
+        let number = !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit());
+        (number && minor.starts_with(|c: char| c.is_ascii_digit())).then(|| format!("until {next}"))
+    })
+}
+
+/// What [`until_a_release`] takes for an end, and what it does not.
+#[test]
+fn an_end_at_a_release_is_seen_in_each_of_its_forms() {
+    for end in [
+        "read until 2.4 |",
+        "read\nuntil\n  2.4, then",
+        "until v3.0.0",
+        "Until tehas 2.4",
+        "until the release 2.4",
+        "until `2.4`",
+    ] {
+        assert!(until_a_release(end).is_some(), "{end}");
+    }
+    for none in ["until you make the move", "until 2 of them", "from 2.4", ""] {
+        assert_eq!(until_a_release(none), None);
     }
 }
 
@@ -908,8 +939,16 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
     let unsaid = section_edit(&readme, &said, "the old name is written");
     let not_stay = section_edit(&readme, "may stay set", "go");
     let notice = readme.replace(&AppSecret::Key.notice(), "a notice");
+    let ends = APP_SECRET_PAIRS.map(|(old, _)| {
+        let row = |says: &str| format!("the older `{old}`, {says} |");
+        [
+            readme.replacen(&row("still read"), &row("read until 2.4"), 1),
+            readme.replacen(&row("still read"), &row("read"), 1),
+        ]
+    });
+    let said_elsewhere = format!("{readme}\nThe old name is read until\n2.4.\n");
     let no_file = readme.replace("Generate a private key", "make a key");
-    let not_optional = readme.replacen("can wait until 2.3", "can wait", 1);
+    let not_optional = section_edit(&readme, "Rename them now", "Rename them");
     let drain = "`sudo industry factory drain <project>`";
     let create = "`sudo industry factory create <project>`";
     let no_create = section_edit(&readme, create, "`sudo industry factory upgrade <project>`");
@@ -918,7 +957,7 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
         .replacen('\u{0}', create, 1);
     let flag = section_edit(&readme, "`--no-drain`", "a flag");
     let table = readme.replacen(
-        &format!("| `{new}`, or the older `{old}`, read until 2.3 |"),
+        &format!("| `{new}`, or the older `{old}`, still read |"),
         &format!("| `{old}` |"),
         1,
     );
@@ -933,6 +972,7 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
         semicolon,
         unset_first,
         set_first,
+        said_elsewhere,
         unsaid,
         not_stay,
         notice,
@@ -944,7 +984,10 @@ fn the_key_guide_law_is_red_on_a_broken_guide() {
         flag,
         table,
         workshop,
-    ] {
+    ]
+    .into_iter()
+    .chain(ends.into_iter().flatten())
+    {
         assert_ne!(broken, readme, "the edit took");
         assert!(the_key_guide_holds(&broken).is_err());
     }

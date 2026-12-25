@@ -315,7 +315,7 @@ fn with_industrys_own_app_its_key_is_asked_not_a_token() {
     let mut p = Script::default();
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
     // A host with neither spelling of the key's pair is a fresh one: the
-    // ask names the new spelling alone, the one 2.3 keeps reading.
+    // ask names the new spelling alone.
     assert_eq!(needs.secrets, ["INDUSTRY_ADAPTER_APP_KEY"]);
 }
 
@@ -412,7 +412,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     // The workshop acts as industry's one app: its key, and the sign-in's
     // client ID and secret, under the app's names, never the workshop's.
     // A host with neither spelling of these pairs is a fresh one: the ask
-    // names the new spellings alone, the ones 2.3 keeps reading.
+    // names the new spellings alone.
     for name in [
         "INDUSTRY_ADAPTER_APP_KEY",
         "INDUSTRY_ADAPTER_CLIENT_ID",
@@ -456,8 +456,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
 }
 
 /// The sign-in client set under the new spellings of its owner-held pairs
-/// needs no asking: either spelling of a pair speaks, and the old name stays
-/// the one an ask would write until 2.3.
+/// needs no asking: either spelling of a pair speaks.
 #[test]
 fn the_sign_in_client_under_the_new_spellings_is_not_asked_again() {
     let (_root, l) = host();
@@ -479,9 +478,8 @@ fn the_sign_in_client_under_the_new_spellings_is_not_asked_again() {
 }
 
 /// The law of the fresh host: with neither spelling of an owner-held pair
-/// set, the question and the refusal name the new one alone, the name 2.3
-/// keeps reading; where the old one stands it goes on as it is, unasked,
-/// until 2.3.
+/// set, the question and the refusal name the new one alone; where the
+/// old one stands it goes on as it is, unasked.
 #[test]
 fn a_fresh_host_is_asked_for_the_new_names_alone() {
     let (_root, l) = host();

@@ -1173,9 +1173,9 @@ client ID and secret:
 
 | Secret | Value |
 | --- | --- |
-| `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, read until 2.3 | the base64 of the `.pem` file github.com gave |
-| `INDUSTRY_ADAPTER_CLIENT_ID`, or the older `INDUSTRY_GITHUB_CLIENT_ID`, read until 2.3 | the app's client ID |
-| `INDUSTRY_ADAPTER_CLIENT_SECRET`, or the older `INDUSTRY_GITHUB_CLIENT_SECRET`, read until 2.3 | a client secret made on the app's page |
+| `INDUSTRY_ADAPTER_APP_KEY`, or the older `INDUSTRY_GITHUB_APP_KEY`, still read | the base64 of the `.pem` file github.com gave |
+| `INDUSTRY_ADAPTER_CLIENT_ID`, or the older `INDUSTRY_GITHUB_CLIENT_ID`, still read | the app's client ID |
+| `INDUSTRY_ADAPTER_CLIENT_SECRET`, or the older `INDUSTRY_GITHUB_CLIENT_SECRET`, still read | a client secret made on the app's page |
 
 Nothing else is configured. Industry looks up the login (`GET /app`), the
 installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
@@ -1349,8 +1349,9 @@ settings refuse one on a line that sets another name too.
 
 The app ID goes in under the name the factory's tag reads:
 `TEHAS_ADAPTER_APP_ID` from tehas v2.2.0-alpha.10, and `TEHAS_GITHUB_APP_ID`
-before it, the only name tehas 2.1 reads. tehas 2.2 still reads the old name
-until 2.3, but warns on every call. The copy an upgrade pushes before
+before it, the only name tehas 2.1 reads. tehas 2.2 and later still read the
+old name, with a warning on every call; a later release ends that and says so
+one release ahead. The copy an upgrade pushes before
 `tehas update` is read by both releases, so it keeps the old name unless both
 read the new one; the install after the update writes the name of the tag it
 moved to. A line of the factory's own copy that sets either name is dropped
@@ -2243,17 +2244,19 @@ upgrade is refused and nothing changes. "Obeya from 2.0" gives the steps.
 ### The app's key from 2.1
 
 Industry 2.1 reads the app's key under `INDUSTRY_GITHUB_APP_KEY` alone.
-2.2 reads it under `INDUSTRY_ADAPTER_APP_KEY`, and still under
-`INDUSTRY_GITHUB_APP_KEY` until 2.3, which reads the new name alone. The
+2.2 and later read it under `INDUSTRY_ADAPTER_APP_KEY`, and under the old
+name too, as they do with the client ID and the client secret of the table in
+"The adapter's app". The old names are still read, each with a notice.
+Rename them now: a later release ends them and says so one release ahead. The
 upgrade renames no secret: a host from 2.1 keeps its key under the old
-name and runs as before, so the move below can wait until 2.3. While the
-key stands under the old name, each run that reads it says this notice
+name and runs as before until you make the move below. While the key
+stands under the old name, each run that reads it says this notice
 once: the gateway in `journalctl -u industry-gateway`, a command such as
 `sudo industry factory create` on the terminal, and the workshop in `sudo
 incus exec workshop -- journalctl -u industry-workshop`:
 
 ```
-variable `INDUSTRY_GITHUB_APP_KEY` is deprecated since 2.2 and is not read from 2.3: use `INDUSTRY_ADAPTER_APP_KEY`
+variable `INDUSTRY_GITHUB_APP_KEY` is deprecated since 2.2: use `INDUSTRY_ADAPTER_APP_KEY`. The old name is still read; a later release ends that and says so one release ahead.
 ```
 
 The move needs the app's key as a `.pem` file, called `app.pem` here. A
@@ -2992,8 +2995,8 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_ADAPTER_APP_KEY
    ```
 
-   A key set under the older `INDUSTRY_GITHUB_APP_KEY` is read too, until
-   2.3 ("The app's key from 2.1").
+   A key set under the older `INDUSTRY_GITHUB_APP_KEY` is still read too
+   ("The app's key from 2.1").
 
    A page of a factory follows that factory's repository: a page of a public
    repository can be read without signing in, and a page of a private one

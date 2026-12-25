@@ -4743,7 +4743,7 @@ pub fn takes_login(release: &str) -> bool {
 }
 
 /// The first tehas release that reads the app it acts as under the 2.2
-/// name, `TEHAS_ADAPTER_APP_ID`. It reads the 2.1 name too until 2.3, with
+/// name, `TEHAS_ADAPTER_APP_ID`. It still reads the 2.1 name too, with
 /// a warning on every call; a 2.1 release reads the 2.1 name alone.
 const ADAPTER_APP_ID_SINCE: &str = "v2.2.0-alpha.10";
 

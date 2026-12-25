@@ -51,7 +51,7 @@ crates/workshop-auth	37	tehas-app/tehas-industry#2937	A signed-in person is a Gi
 crates/workshop-sessions	131	tehas-app/tehas-industry#2937	An ask offers GitHub issue and pull request URLs as buttons, and its tests feed github.com links and gh command lines.
 crates/workshop-sync	544	tehas-app/tehas-industry#2934	workshop-sync still names its forge handle gh and calls through it, reads GitHub's GraphQL field names such as blockedBy, and its fixtures and tests hold github.com answers.
 crates/xtask	61	tehas-app/tehas-industry#2937	The xtask texts say how GitHub's Refused outcome maps to an HTTP status, and a test writes to GitHub Actions' step summary.
-deploy	70	tehas-app/tehas-industry#2936	The deploy guide names the older INDUSTRY_GITHUB keys read until 2.3, GH_TOKEN and github.com, and the service units say when millwright touches GitHub.
+deploy	70	tehas-app/tehas-industry#2936	The deploy guide names the older INDUSTRY_GITHUB keys, which are still read, GH_TOKEN and github.com, and the service units say when millwright touches GitHub.
 docs	424	tehas-app/tehas-industry#2936	The contract, the architecture page and the 2.0 upgrade page name GitHub, the industry github command and the Gh names for their own facts and history.
 docs/gateway-check	1	tehas-app/tehas-industry#2814	The gateway check notes name the ghcr.io registry the LiteLLM image is pulled from.
 example	1	tehas-app/tehas-industry#2937	The example settings name the secret INDUSTRY_GITHUB_APP_KEY the app's key is read from.

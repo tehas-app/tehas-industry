@@ -1727,7 +1727,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let out = s.command(&secrets).output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    // The refusal names the spelling 2.3 keeps reading.
+    // The refusal names the new spelling.
     assert!(err.contains("INDUSTRY_ADAPTER_CLIENT_ID"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");

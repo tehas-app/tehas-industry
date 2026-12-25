@@ -6766,3 +6766,75 @@ fn a_move_within_2_2_that_cannot_tell_the_container_stays_upgraded() {
     )
     .unwrap();
 }
+
+/// A host from 2.1 with the old secret alone, its settings with no app's
+/// table: 2.1 loads such settings with a note, so a host can stand so. The
+/// upgrade writes the ID into the settings before it unsets the secret, so a
+/// run cut at the unset leaves the ID in both places, says how far it came,
+/// and the next run ends it. The ID is read then, also from the table under
+/// its old name, which 2.1's own program writes when it runs the upgrade.
+#[test]
+fn a_cut_at_the_unset_leaves_a_2_1_host_its_app_id() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let toml = l.settings().join("industry.toml");
+    let id = || {
+        let s = settings::load(&l.settings()).unwrap();
+        settings::app_id(&s)
+    };
+    assert!(id().is_err(), "the host starts with no app");
+    let layer = format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets());
+    h.answer("systemd-creds decrypt", 0, &layer);
+    h.answer_containing("settings check", 0, "");
+    h.answer("systemd-creds encrypt", 1, "");
+    let mut said = Vec::new();
+    let e = run(
+        &h,
+        &l,
+        "2.1.9",
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap_err();
+    assert!(h.ran("systemd-creds encrypt"), "cut at the unset: {e}");
+    assert!(
+        e.contains("the rewrite stopped part way: done industry.toml; not done industry.env"),
+        "{e}"
+    );
+    assert!(
+        !said.iter().any(|s| s.contains("removed from")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|s| s.contains("industry.toml: [adapter] app_id = 123456 added")),
+        "{said:#?}"
+    );
+    assert_eq!(
+        id(),
+        Ok(123_456),
+        "the settings hold the ID before the unset"
+    );
+
+    // The next run finds the table and ends the unset. The run clears its
+    // work folder with rm, which the fake host only writes down.
+    std::fs::remove_dir_all(work(&l)).unwrap();
+    work_of_roots(&l);
+    h.answer("systemd-creds encrypt", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter()
+            .any(|s| s == "INDUSTRY_GITHUB_APP_ID removed from industry.env"),
+        "{said:#?}"
+    );
+    assert_eq!(id(), Ok(123_456));
+
+    // The file as 2.1's own program leaves it.
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, as_1_x(&text)).unwrap();
+    assert!(as_1_x(&text).contains("[github]\napp_id = 123456"));
+    assert_eq!(id(), Ok(123_456));
+}
