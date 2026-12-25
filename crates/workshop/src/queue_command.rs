@@ -1,6 +1,6 @@
 //! `industry-workshop queue`: how millwright reads and moves a factory's
-//! queue. It asks the workshop on this machine, by the socket for the
-//! agent's user where there is one ([`workshop::MILL_PATH`]).
+//! queue. It asks the workshop on this machine, by the socket for that
+//! factory's sessions where there is one ([`workshop::mill_path`]).
 //!
 //! Where there is none it asks the people's address, as before the socket.
 //! Only a socket that is not there leads there: one that refuses, or does
@@ -34,7 +34,7 @@ type Failed = (u8, String);
 pub async fn command(factory: &str, m: Option<queue::Move>) -> u8 {
     let listen = std::env::var(LISTEN_ENV).ok();
     match ask(
-        Path::new(workshop::MILL_PATH),
+        &workshop::mill_path(factory),
         listen.as_deref(),
         factory,
         m,
@@ -85,7 +85,7 @@ async fn ask(
                 .map_err(|e| {
                     let hint = match e {
                         Unanswered::Closed(_) => {
-                            format!(" (it answers {} alone)", workshop::AGENT_USER)
+                            format!(" (it answers {} alone)", workshop::mill_socket(factory))
                         }
                         Unanswered::TooLong | Unanswered::Broken(_) => String::new(),
                     };
@@ -113,7 +113,7 @@ async fn ask(
                 .map_err(|e| (1, format!("industry-workshop at {at} {e}")))?
         }
         Err(e) => {
-            let user = workshop::AGENT_USER;
+            let user = workshop::mill_socket(factory);
             let why = format!("{at}, which is for {user} alone, could not be reached: {e}");
             return Err((1, why));
         }
@@ -236,7 +236,7 @@ mod tests {
         app.synced(FACTORY, view, vec![9]).await.unwrap();
         if let Some(uid) = agent {
             let listener = UnixListener::bind(dir.path().join("mill.sock")).unwrap();
-            let name = workshop::MILL_SOCKET.to_owned();
+            let name = workshop::mill_socket(FACTORY);
             let socket = MillSocket {
                 name,
                 listener,
@@ -263,6 +263,15 @@ mod tests {
         m: Option<queue::Move>,
     ) -> Result<String, Failed> {
         super::ask(mill, listen, factory, m, TIMEOUT).await
+    }
+
+    /// Each factory's queue is asked for on that factory's own socket.
+    #[test]
+    fn each_factory_has_a_socket_of_its_own_to_ask_on() {
+        for (factory, id) in [("acme-web", "96de3724"), ("acme-api", "e3ac557f")] {
+            let at = PathBuf::from(format!("/run/industry/mill-{id}.sock"));
+            assert_eq!(workshop::mill_path(factory), at);
+        }
     }
 
     /// A socket in `dir` that reads what each peer asks, says `answer` and
@@ -342,7 +351,7 @@ mod tests {
         let (code, why) = ask(&mill, Some(&listen), FACTORY, None).await.unwrap_err();
         assert_eq!(code, 1);
         assert!(why.contains("with no answer"), "{why}");
-        assert!(why.contains(workshop::AGENT_USER), "{why}");
+        assert!(why.contains(&workshop::mill_socket(FACTORY)), "{why}");
 
         let left = dir.path().join("left.sock");
         drop(UnixListener::bind(&left).unwrap());
@@ -413,7 +422,7 @@ mod tests {
             let (code, why) = ask(&mill, None, FACTORY, None).await.unwrap_err();
             assert_eq!(code, 1);
             assert!(why.contains(says), "{why}");
-            assert_eq!(why.contains(workshop::AGENT_USER), hint, "{why}");
+            assert_eq!(why.contains(&workshop::mill_socket(FACTORY)), hint, "{why}");
         }
     }
 

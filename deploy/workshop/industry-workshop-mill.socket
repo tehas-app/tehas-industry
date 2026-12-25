@@ -1,16 +1,16 @@
-# Made by industry workshop create in the workshop's container, and only by a
-# release whose Interface's program has the people's address. An edit here is lost.
+# Made by industry workshop create in the workshop's container, one for each
+# factory. An edit here is lost.
 # Not enabled at boot: the workshop's drop-in mills.conf pulls it in.
 [Unit]
-Description=industry-workshop: the agent's socket for the queue
+Description=industry-workshop: the queue of @FACTORY@, for its sessions
 PartOf=industry-workshop.service
 
 [Socket]
-ListenStream=/run/industry/mill.sock
-FileDescriptorName=mill
+ListenStream=/run/industry/@MILL@.sock
+FileDescriptorName=@MILL@
 Service=industry-workshop.service
 SocketUser=root
-SocketGroup=@AGENT_USER@
+SocketGroup=@MILL@
 SocketMode=0660
 DirectoryMode=0755
 Accept=no

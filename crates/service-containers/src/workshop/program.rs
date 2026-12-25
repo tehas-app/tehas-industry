@@ -1,15 +1,22 @@
 //! The Interface's program in the workshop's container: its user, its unit,
-//! the socket that holds the people's address for it, and the three
-//! sockets by which the workshop leaves it that address: the program's, the
-//! agent's, and the port of the annexes and the senders
-//! (tehas-app/tehas-interface#116).
+//! the socket that holds the people's address for it, and the sockets by
+//! which the workshop leaves it that address: the program's, those of the
+//! factories' sessions for the queue, and the port of the annexes and the
+//! senders (tehas-app/tehas-interface#116).
 //!
-//! All of it is made only where [`SERVED_BY`] says [`ServedBy::Program`]. Else
-//! `workshop create` makes none of it and takes away what it finds.
+//! The queue's sockets are always made. The rest is made only where
+//! [`SERVED_BY`] says [`ServedBy::Program`]: else `workshop create` makes none
+//! of it and takes away what it finds.
 
 use std::net::SocketAddr;
 
-use super::{AGENT_ROOT, AGENT_USER, APPLIED, KEYS, ON, Put, RELAY_HOME, STATE, Stop, USER, exec};
+use port_site::sites::MILLS_ENV;
+
+use super::mills::Mill;
+use super::{
+    AGENT_ROOT, AGENT_USER, APPLIED, KEYS, ON, Put, RELAY_HOME, STATE, Stop, TEHAS_HOME, UNITS,
+    USER, exec,
+};
 use crate::machine::{self, Built, root, step, unless};
 use provision::create::{Runner, Step, run_steps};
 use provision::{Machines, STEP_BOUND, Target};
@@ -37,15 +44,14 @@ const PROGRAM_UNIT: &str = "industry-interface.service";
 /// The unit that holds the people's address, whether the program runs or not.
 const PEOPLE_UNIT: &str = "industry-interface.socket";
 const WORKSHOP_UNIT: &str = "industry-workshop.service";
-const UNITS: &str = "/etc/systemd/system";
 
 /// The drop-in that hands the workshop the program's socket and the annexes'
 /// port. It is written last and goes first: wherever a run is cut off, a
-/// workshop that starts has all it names, and the queue's socket of
+/// workshop that starts has all it names, and the queue's sockets of
 /// [`MILLS_HAND_OVER`], or answers people itself.
 const HANDS_OVER: &str = "industry-workshop.service.d/interface.conf";
 
-/// The drop-in that hands the workshop the queue's socket.
+/// The drop-in that hands the workshop the queue's sockets.
 const MILLS_HAND_OVER: &str = "industry-workshop.service.d/mills.conf";
 
 /// The files, under [`UNITS`], by which the program has the people's address, in
@@ -79,62 +85,121 @@ const SWITCH: [(&str, &str); 6] = [
     ),
 ];
 
-/// The files of the queue's own socket, in the same order. The workshop is
-/// handed it whoever has the people's address, so only the way back to a
-/// release that does not know them takes them away.
-const MILLS: [(&str, &str); 2] = [
-    (
-        MILLS_HAND_OVER,
-        include_str!("../../../../deploy/workshop/mills.conf"),
-    ),
-    (
-        "industry-workshop-mill.socket",
-        include_str!("../../../../deploy/workshop/industry-workshop-mill.socket"),
-    ),
+/// Eight hex digits in a shell's pattern: a factory's identifier.
+macro_rules! id {
+    () => {
+        "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
+    };
+}
+
+/// The files of the queue's own sockets, in the same order: one for each
+/// factory, by a pattern that is a file's name nowhere. The workshop is handed
+/// them whoever has the people's address, so only the way back to a release
+/// that does not know them takes them away.
+const MILLS: [&str; 2] = [
+    MILLS_HAND_OVER,
+    concat!("industry-workshop-mill-", id!(), ".socket"),
 ];
 
-/// The files of the program's units, as (path under systemd's folder, text),
-/// where people are answered at `listen`.
-pub fn program_units(listen: SocketAddr) -> Vec<(String, String)> {
+/// The files of every factory's sessions, as patterns, for the way back to a
+/// release that knows none of them. The way back goes by them and not by the
+/// settings, so one that was taken out or renamed is not left behind.
+const SESSIONS: [&str; 4] = [
+    concat!("sockets.target.wants/industry-agent-", id!(), ".socket"),
+    concat!("industry-agent-", id!(), ".socket"),
+    concat!("industry-agent-", id!(), "@.service.d/*.conf"),
+    concat!("industry-agent-", id!(), "@.service"),
+];
+
+/// The unit of the socket for the queue of `mill`.
+fn queue_socket(mill: &str) -> String {
+    format!("industry-workshop-{mill}.socket")
+}
+
+/// The files of the queue's sockets for `mills`, in the order of [`MILLS`].
+fn mill_units(mills: &[Mill]) -> Vec<(String, String)> {
+    let units: Vec<String> = mills.iter().map(|m| queue_socket(&m.user())).collect();
+    let names: Vec<&str> = mills.iter().map(|m| m.factory.as_str()).collect();
+    let hands_over = include_str!("../../../../deploy/workshop/mills.conf")
+        .replace("@SOCKETS@", &units.join(" "))
+        .replace("@MILLS_ENV@", MILLS_ENV)
+        .replace("@FACTORIES@", &names.join(" "));
+    let sockets = mills.iter().zip(units).map(|(mill, unit)| {
+        let text = include_str!("../../../../deploy/workshop/industry-workshop-mill.socket")
+            .replace("@FACTORY@", &mill.factory)
+            .replace("@MILL@", &mill.user());
+        (unit, text)
+    });
+    [(MILLS_HAND_OVER.to_owned(), hands_over)]
+        .into_iter()
+        .chain(sockets)
+        .collect()
+}
+
+/// The files of the program's units and of the queue's sockets for `mills`, as
+/// (path under systemd's folder, text), where people are answered at `listen`.
+pub fn program_units(listen: SocketAddr, mills: &[Mill]) -> Vec<(String, String)> {
     let fill = |text: &str| {
         text.replace("@LISTEN@", &listen.to_string())
             .replace("@ANNEXES_PORT@", &ANNEXES_PORT.to_string())
             .replace("@PROGRAM_USER@", PROGRAM_USER)
-            .replace("@AGENT_USER@", AGENT_USER)
             .replace("@STATE@", STATE)
             .replace("@KEYS@", KEYS)
             .replace("@AGENT_ROOT@", AGENT_ROOT)
+            .replace("@MILLS_ROOT@", super::mills::ROOT)
             .replace("@RELAY_HOME@", RELAY_HOME)
     };
-    all_files()
+    let switch = SWITCH.iter();
+    switch
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .chain(mill_units(mills))
         .collect()
 }
 
 /// All the files of this release's that an earlier one does not know: first
-/// those by which the address is handed over.
-fn all_files() -> impl DoubleEndedIterator<Item = &'static (&'static str, &'static str)> {
-    SWITCH.iter().chain(&MILLS)
+/// those by which the address is handed over, last those of the sessions.
+fn all_files() -> Vec<&'static str> {
+    let own = MILLS.into_iter().chain(SESSIONS);
+    switch_files().into_iter().chain(own).collect()
 }
 
-pub(super) fn puts(listen: SocketAddr) -> impl Iterator<Item = Put> {
-    program_units(listen)
-        .into_iter()
-        .rev()
-        .map(|(name, text)| Put {
-            path: format!("{UNITS}/{name}"),
-            owner: "root",
-            mode: "0644",
-            text,
-        })
+/// The files as they are written: those of the queue's sockets, and of the
+/// program where people are answered `at` an address by it.
+pub(super) fn puts(at: Option<SocketAddr>, mills: &[Mill]) -> impl Iterator<Item = Put> {
+    let files = at.map_or_else(|| mill_units(mills), |listen| program_units(listen, mills));
+    files.into_iter().rev().map(|(name, text)| Put {
+        path: format!("{UNITS}/{name}"),
+        owner: "root".to_owned(),
+        mode: "0644",
+        text,
+    })
 }
 
-/// The folders of the drop-ins among [`all_files`], each once.
-fn dropin_folders() -> std::collections::BTreeSet<String> {
-    all_files()
-        .filter_map(|(name, _)| name.split_once('/'))
-        .map(|(folder, _)| format!("{UNITS}/{folder}"))
-        .collect()
+/// The folder of the workshop's drop-ins, whoever has the people's address.
+pub(super) fn dropins() -> Built<Step> {
+    super::dir_of("root", &format!("{UNITS}/{WORKSHOP_UNIT}.d"), "0755")
+}
+
+/// The workshop is handed its sockets by a start: systemd opens none for a
+/// service that runs.
+pub(super) fn stop_to_hand_over() -> Built<Step> {
+    exec(
+        STOP_TO_HAND_OVER,
+        &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
+    )
+}
+
+/// The unit of the queue's socket `$1`, which nobody is to ask on any more.
+const QUEUE_OUT_SH: &str = "set -eu; cd /etc/systemd/system; if [ -e \"$1\" ]; then \
+     systemctl stop \"$1\"; rm -f -- \"$1\"; systemctl --quiet daemon-reload; fi";
+
+/// Takes away the queue's socket for the factory's user `mill`, once the
+/// workshop runs with a drop-in that does not name it.
+pub(super) fn queue_out(mill: &str) -> Built<Step> {
+    exec(
+        &format!("take away the queue's socket of {mill}"),
+        &["sh", "-c", QUEUE_OUT_SH, "queue-out", &queue_socket(mill)],
+    )
 }
 
 /// Stops unless the program's user `$1` is one that nobody signs in as and
@@ -158,7 +223,7 @@ pub const USERS_APART_SH: &str = "set -eu; no() { echo \"$*\" >&2; exit 1; }; \
      also=$(getent passwd | awk -F: -v g=\"$g\" -v u=\"$1\" '$4 == g && $1 != u { print $1 }'); \
      [ -z \"$also\" ] || no \"the group $1 is also the group of $also\"";
 
-/// The program's user, checked, and the folders its drop-ins go into, before
+/// The program's user, checked, and the folder its drop-ins go into, before
 /// any of its files.
 pub(super) fn user_steps() -> Built<Vec<Step>> {
     let mut steps = vec![
@@ -191,9 +256,8 @@ pub(super) fn user_steps() -> Built<Vec<Step>> {
             ],
         )?,
     ];
-    for folder in dropin_folders() {
-        steps.push(super::dir_of("root", &folder, "0755")?);
-    }
+    let folder = format!("{UNITS}/{PROGRAM_UNIT}.d");
+    steps.push(super::dir_of("root", &folder, "0755")?);
     steps.push(low_ports_are_roots()?);
     Ok(steps)
 }
@@ -299,10 +363,7 @@ pub(super) fn before_the_restart(listen: SocketAddr, last: &[&Put]) -> Built<Vec
             "have the program's unit run the program",
             &["rm", "-f", "--", &format!("{RUN_UNITS}/{WAITS_FILE}")],
         )?,
-        exec(
-            STOP_TO_HAND_OVER,
-            &argv_owners::systemd_argv("stop", &[], WORKSHOP_UNIT),
-        )?,
+        stop_to_hand_over()?,
         exec(
             "let go of an address people are no longer answered at",
             &["sh", "-c", LET_GO_SH, "let-go", UNITS, &listen.to_string()],
@@ -414,7 +475,7 @@ fn last_words<R: Runner>(r: &R) -> String {
 /// people's address to the program where it is handed all of them.
 const HANDED: [&str; 3] = [
     "industry-workshop-ui.socket",
-    "industry-workshop-mill.socket",
+    MILLS[1],
     "industry-workshop-annex.socket",
 ];
 
@@ -422,15 +483,20 @@ const HANDED: [&str; 3] = [
 /// answers. Empty where it opened them all.
 pub fn sockets_not_open<R: Runner>(r: &R) -> String {
     let failed = |unit: &&str| {
-        root(&argv_owners::systemd_argv("is-failed", &[], unit)).is_ok_and(|ask| {
-            r.machines()
-                .exec(&Target::Service(ON), &ask)
-                .is_ok_and(|out| out.stdout.trim_ascii() == b"failed")
-        })
+        let ask = &["--state=failed", "--plain", "--no-legend"];
+        let out = root(&argv_owners::systemd_argv("list-units", ask, unit))
+            .ok()
+            .and_then(|ask| r.machines().exec(&Target::Service(ON), &ask).ok());
+        let said = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        let first = |line: &str| line.split_whitespace().next().map(str::to_owned);
+        said.unwrap_or_default()
+            .lines()
+            .filter_map(first)
+            .collect::<Vec<_>>()
     };
     HANDED
         .iter()
-        .filter(|unit| failed(unit))
+        .flat_map(failed)
         .map(|unit| format!("; systemd could not open {unit} (its log: journalctl -u {unit})"))
         .collect()
 }
@@ -513,14 +579,15 @@ fn holds_the_address(name: &str) -> bool {
 }
 
 /// In systemd's folder `$1`, with the program at `$2`, the applied mark at `$3`
-/// and systemd's folder under /run `$4`: forgets the mark, stops the people's
-/// socket, the program, the workshop and all its sockets, takes every file of
-/// [`all_files`] away and has systemd read what is left. This is the way back to
-/// an earlier release. Where none of them is there it does nothing, and the
+/// systemd's folder under /run `$4` and the adapter hosts' folder `$5`: forgets
+/// the mark, stops the people's socket, the program, the workshop and all its
+/// sockets, opens the way to the hosts' sockets for the agent of before, takes
+/// every file of [`all_files`] away and has systemd read what is left. This is
+/// the way back to an earlier release. Where none of them is there it does nothing, and the
 /// workshop runs on. A folder of drop-ins that is a link goes itself, and what
 /// it leads to stays.
 pub fn program_down_sh() -> String {
-    let files: Vec<&str> = all_files().map(|(name, _)| *name).collect();
+    let files = all_files();
     // The socket first: a request that waits there starts the program again.
     let units = [
         PEOPLE_UNIT,
@@ -529,8 +596,18 @@ pub fn program_down_sh() -> String {
         HANDED[0],
         HANDED[1],
         HANDED[2],
+        SESSIONS[1],
     ];
-    take_away_sh(&files, "", &units, &files, &takes_the_waits())
+    // Once no socket starts another, and before the earlier release's fence,
+    // which knows no user of theirs. That release leaves a folder that stands
+    // as it is, and its agent passes through one that is open to all.
+    let also = format!(
+        "systemctl stop 'industry-agent-*@*.service'; \
+         for d in \"$5\"/*/agent; do if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then \
+         chmod 0711 -- \"$d\"; fi; done; {}",
+        takes_the_waits()
+    );
+    take_away_sh(&files, "", &units, &files, &also)
 }
 
 /// [`program_down_sh`] for a `create` of this release that leaves the address
@@ -597,18 +674,21 @@ fn take_away_sh(all: &[&str], before: &str, units: &[&str], files: &[&str], also
          if [ \"$d\" = . ] || [ ! -L \"$d\" ]; then rm -f -- \"$f\"; \
          elif [ -e \"$f\" ] || [ -L \"$f\" ]; then rm -f -- \"$d\"; fi; done; \
          rm -f -- \"$2\"; \
-         for d in industry-interface.service.d industry-workshop.service.d; do \
+         for d in industry-interface.service.d industry-workshop.service.d {}; do \
          if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then \
          rmdir --ignore-fail-on-non-empty -- \"$d\"; fi; done; \
-         systemctl --quiet daemon-reload"
+         systemctl --quiet daemon-reload",
+        concat!("industry-agent-", id!(), "@.service.d")
     )
 }
 
-/// [`program_out`]'s script as a person runs it in the container.
+/// [`program_out`]'s script as a person runs it in the container. The script
+/// has single quotes of its own, so each is closed, escaped and reopened: the
+/// person's shell hands it on as it is.
 pub fn program_down_command() -> String {
     format!(
-        "sh -c '{}' take-down {UNITS} /usr/local/bin/{PROGRAM} {APPLIED} {RUN_UNITS}",
-        program_down_sh()
+        "sh -c '{}' take-down {UNITS} /usr/local/bin/{PROGRAM} {APPLIED} {RUN_UNITS} {TEHAS_HOME}",
+        program_down_sh().replace('\'', r"'\''")
     )
 }
 
@@ -630,7 +710,7 @@ fn taken_away(what: &str, script: &str, name: &str) -> Built<Step> {
         what,
         ON,
         &[
-            "sh", "-c", script, name, UNITS, &program, APPLIED, RUN_UNITS,
+            "sh", "-c", script, name, UNITS, &program, APPLIED, RUN_UNITS, TEHAS_HOME,
         ],
     )
 }
@@ -641,6 +721,40 @@ pub fn program_out() -> Built<Vec<Step>> {
     let mut steps = machine::started_steps(ON, "start the workshop's container")?;
     steps.push(taken_away(TAKES_IT_AWAY, &program_down_sh(), "take-down")?);
     Ok(steps)
+}
+
+/// Says the holds that stand in the memory of each of `factories`, before a
+/// way back to a release that reads the memory of before: it knows none that
+/// was set since. One that does not read is said and stops nothing.
+pub fn say_holds<R: Runner>(
+    r: &R,
+    factories: &[String],
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    run_steps(
+        r,
+        &machine::started_steps(ON, "start the workshop's container")?,
+        say,
+    )?;
+    let mut any = false;
+    for mill in factories.iter().map(|f| Mill::of(f)) {
+        match super::mills::holds(r, &mill) {
+            Ok(holds) => {
+                for hold in holds {
+                    any = true;
+                    say(&format!("{}: a hold stands: {hold}", mill.factory));
+                }
+            }
+            Err(e) => say(&format!("{}: its holds do not read: {e}", mill.factory)),
+        }
+    }
+    if any {
+        say(
+            "the earlier release knows no hold that was set on this one: \
+             set those that are still needed again, in its chat",
+        );
+    }
+    Ok(())
 }
 
 /// In systemd's folder `$1`, with the program at `$2`: whether nothing is there
@@ -657,7 +771,7 @@ pub fn program_is_out_sh() -> String {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Cleared {
     /// The run stopped the workshop, or was about to: something of the program
-    /// was there, or the sockets are handed over.
+    /// was there, or the run writes what the workshop starts with.
     pub stopped: bool,
     /// The people's address is still held, for [`switch_down`] to let go of
     /// right before the workshop starts.

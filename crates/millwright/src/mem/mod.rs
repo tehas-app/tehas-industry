@@ -15,6 +15,7 @@ pub(crate) mod db;
 pub(crate) mod hold;
 pub(crate) mod lesson;
 pub(crate) mod log;
+mod part;
 pub(crate) mod recall;
 pub(crate) mod stats;
 pub(crate) mod strays;
@@ -23,6 +24,7 @@ pub(crate) mod triage;
 
 // What a subject is, which the workshop's ask tool and the tests name through
 // the memory.
+pub use part::{give as give_part, standing as standing_holds, take as take_part};
 pub use subject::{Is, Read, SiteSubjects, Subject, Subjects};
 
 use std::ffi::OsStr;
@@ -715,7 +717,26 @@ fn run_verb(
         Verb::Recall(r) => recall::run(db, settings, &r),
         Verb::Export(min) => recall::export(db, settings, min),
         Verb::Ask(a) => ask::run(db, settings, github, a, err),
-        Verb::Hold(h) => hold::run(db, settings, h),
+        Verb::Hold(h) => {
+            // Every other factory has a memory of its own, which this one
+            // does not reach.
+            let on_all = matches!(
+                &h,
+                hold::Hold::Add {
+                    scope: hold::Scope::All,
+                    ..
+                }
+            );
+            if on_all && part::of_one(db) {
+                let _ = writeln!(
+                    err,
+                    "millwright: this memory is of one factory: the hold is on {} alone. Set it \
+                     in the chat of every other factory too",
+                    settings.factory
+                );
+            }
+            hold::run(db, settings, h)
+        }
         Verb::Triage(t) => triage::run(db, settings, t),
         Verb::Audit(a) => audit::run(db, settings, a),
         Verb::Log(l) => log::run(db, settings, l),

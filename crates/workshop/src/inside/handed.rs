@@ -12,7 +12,7 @@ use std::os::unix::net::UnixListener;
 
 use listenfd::ListenFd;
 use nix::unistd::{User, close, getuid};
-pub use port_site::sites::AGENT_USER;
+use port_site::sites::{MILLS_ENV, mill_id};
 
 use crate::user::user_named;
 
@@ -20,9 +20,18 @@ use crate::user::user_named;
 /// socket's unit.
 pub const PROGRAM_SOCKET: &str = "ui";
 
-/// The name of the descriptor of the agent's way to the queue. Its user is
-/// [`AGENT_USER`].
-pub const MILL_SOCKET: &str = "mill";
+/// The name of the descriptor of the way to `factory`'s queue, and of the user
+/// that may ask there: the one its sessions run as.
+pub fn mill_socket(factory: &str) -> String {
+    format!("mill-{}", mill_id(factory))
+}
+
+/// The names ([`mill_socket`]) of the queue's sockets this workshop is to be
+/// handed, by the factories that its unit names.
+pub fn mill_sockets() -> Vec<String> {
+    let named = std::env::var(MILLS_ENV).unwrap_or_default();
+    named.split_whitespace().map(mill_socket).collect()
+}
 
 /// The name of the descriptor of the port for the annexes and the senders.
 pub const ANNEX_SOCKET: &str = "annex";
@@ -79,6 +88,11 @@ impl HandedSockets {
     /// senders' one way in is their port, so then none may be missing.
     fn served_by(&self, mills: &[(&str, &str)]) -> Result<ServedBy, String> {
         let program = self.program.is_some();
+        if mills.is_empty() && (program || self.annex.is_some()) {
+            return Err(format!(
+                "a socket was handed over without the queue's: {MILLS_ENV} names no factory"
+            ));
+        }
         let mut all = vec![
             (PROGRAM_SOCKET, program),
             (ANNEX_SOCKET, self.annex.is_some()),
@@ -290,6 +304,9 @@ fn asker(socket: &str, user: &str, found: nix::Result<Option<User>>) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name of a queue's socket here.
+    const MILL_SOCKET: &str = "mill";
 
     fn of(pid: &str, fds: &str, named: Option<&str>) -> Result<Vec<String>, String> {
         names(7, |k| match k {
@@ -614,7 +631,10 @@ mod tests {
     fn every_user_is_compared_with_every_other() {
         let dir = testing::TestDir::new("inside-apart");
         let own = getuid().as_raw();
-        let names = [PROGRAM_SOCKET, MILL_SOCKET, SECOND, "mill-third"];
+        // The queue's are those of three factories, by the names they have.
+        let mills = ["acme-web", "acme-api", "acme-app"].map(mill_socket);
+        let [first, second, third] = mills.each_ref().map(String::as_str);
+        let names = [PROGRAM_SOCKET, first, second, third];
         let handed = |uids: [u32; 4], round: usize| {
             let bind = |n: usize| {
                 let at = dir.path().join(format!("{round}-{n}.sock"));

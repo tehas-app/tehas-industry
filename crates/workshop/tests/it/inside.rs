@@ -800,7 +800,8 @@ async fn no_text_of_an_error_reaches_either_page() {
         }
         let (w, cookie) = Workshop::open(State::UsageUnread).await;
         let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
-        let activity = keep_activity(Arc::clone(&w.app), memory.clone());
+        let path = memory.clone();
+        let activity = keep_activity(Arc::clone(&w.app), move |_| path.clone());
         let passes = [tokio::spawn(usage), tokio::spawn(activity)];
         let got = || -> Option<[FailureKind; 2]> {
             let usage = w.app.board().usage.lock().unwrap().failed;
@@ -1162,11 +1163,14 @@ async fn the_same_but_for_the_list(state: State) {
 /// folders that the workshop and the Interface's program go by.
 #[test]
 fn the_program_s_units_name_what_both_programs_go_by() {
-    use service_containers::workshop::{ANNEX_VIEWS, PROGRAM_USER, program_units};
+    use service_containers::workshop::{ANNEX_VIEWS, Mill, PROGRAM_USER, program_units};
 
     assert_eq!(PROGRAM_USER, workshop::PROGRAM_USER);
     let listen = "0.0.0.0:8490".parse().unwrap();
-    let units = program_units(listen);
+    let units = program_units(listen, &[Mill::of(FACTORY)]);
+    let mill = workshop::mill_socket(FACTORY);
+    let mill_path = workshop::mill_path(FACTORY);
+    let mill_path = mill_path.to_str().unwrap();
     let (_, people) = units
         .iter()
         .find(|(n, _)| n == "industry-interface.socket")
@@ -1187,11 +1191,7 @@ fn the_program_s_units_name_what_both_programs_go_by() {
             workshop::PROGRAM_SOCKET,
             workshop::PROGRAM_USER,
         ),
-        (
-            workshop::MILL_PATH,
-            workshop::MILL_SOCKET,
-            workshop::AGENT_USER,
-        ),
+        (mill_path, mill.as_str(), mill.as_str()),
     ] {
         let of_it = |text: &str| {
             [

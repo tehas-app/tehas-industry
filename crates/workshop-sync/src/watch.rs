@@ -915,25 +915,44 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
 }
 
-/// Reads millwright's actions from its memory at `memory` every
-/// `STATUS_EVERY` for the landing page, off the async threads: SQLite
-/// blocks. A failed read keeps the last one: the page says of which kind the
-/// failure is, and the log has its text.
-pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
-    let memory: Arc<Path> = memory.into();
+/// Reads millwright's actions on each factory from the memory that
+/// `memory_of` names for it, every `STATUS_EVERY` for the landing page, off
+/// the async threads: SQLite blocks. Of a memory only the rows of its own
+/// factory count. One that does not read keeps its factory's last ones and
+/// takes nothing from the others: the page says of which kind the failure is,
+/// and the log has its text.
+pub async fn keep_activity(
+    app: Arc<impl Hub>,
+    memory_of: impl Fn(&str) -> PathBuf + Send + 'static,
+) {
+    let mut last: BTreeMap<String, Vec<activity::Act>> = BTreeMap::new();
     loop {
         let factories = app.board().known_factories();
-        let path = Arc::clone(&memory);
+        last.retain(|f, _| factories.contains(f));
         let at = net::now();
-        let read = tokio::task::spawn_blocking(move || activity::read(&path, &factories))
-            .await
-            .unwrap_or_else(|e| Err(ReadError::new(FailureKind::Other, format!("read: {e}"))));
-        match read {
-            Ok(acts) => app.board().set_activity(acts, at),
-            Err(e) => {
-                eprintln!("industry-workshop: millwright activity: {e}");
-                app.board().activity_failed(Failure { kind: e.kind, at });
+        let mut failed = None;
+        for factory in factories {
+            let (path, own) = (memory_of(&factory), BTreeSet::from([factory.clone()]));
+            let read = tokio::task::spawn_blocking(move || activity::read(&path, &own))
+                .await
+                .unwrap_or_else(|e| Err(ReadError::new(FailureKind::Other, format!("read: {e}"))));
+            match read {
+                Ok(acts) => {
+                    last.insert(factory, acts);
+                }
+                Err(e) => {
+                    eprintln!("industry-workshop: millwright activity: {e}");
+                    failed = Some(Failure { kind: e.kind, at });
+                }
             }
+        }
+        // With nothing read, the board keeps what it had and since when.
+        if failed.is_none() || !last.is_empty() {
+            let acts = last.values().flatten().cloned().collect();
+            app.board().set_activity(acts, at);
+        }
+        if let Some(failed) = failed {
+            app.board().activity_failed(failed);
         }
         tokio::time::sleep(STATUS_EVERY).await;
     }

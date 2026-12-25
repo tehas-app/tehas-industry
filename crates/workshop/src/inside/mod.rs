@@ -59,10 +59,10 @@ use serde::Serialize;
 
 pub use door::{DESCRIPTORS, serve_annexes, serve_annexes_for};
 pub use handed::{
-    AGENT_USER, ANNEX_SOCKET, AnnexSocket, HandedSockets, MILL_SOCKET, MillSocket, PROGRAM_SOCKET,
-    PROGRAM_USER, ProgramSocket, ServedBy, sockets_to_serve,
+    ANNEX_SOCKET, AnnexSocket, HandedSockets, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
+    ProgramSocket, ServedBy, mill_socket, mill_sockets, sockets_to_serve,
 };
-pub use mill::{MILL_PATH, mill_queue, serve_mill};
+pub use mill::{mill_path, mill_queue, serve_mill};
 pub use who::{Handles, handles_of};
 
 use workshop_sync::Failure;

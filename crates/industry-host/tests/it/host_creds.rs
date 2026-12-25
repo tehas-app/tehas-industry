@@ -1773,6 +1773,8 @@ fn a_copy_that_cannot_be_taken_away_is_an_error() {
 }
 
 const SECRETS: &str = "/var/lib/industry-workshop/secrets";
+/// The key of acme-web's own user, and where every session's keys were.
+const MILL_KEYS: &str = "/var/lib/industry-mills/96de3724/keys";
 const AGENT_KEYS: &str = "/var/lib/industry-workshop-agent/keys";
 const RELAY_KEY: &str = "/var/lib/industry-workshop-relay/gateway-key";
 const WORKSHOP_UNIT: &str = "industry-workshop.service";
@@ -1793,7 +1795,11 @@ fn copied() -> Vec<(&'static str, Vec<String>, &'static str)> {
     vec![
         (
             mcp,
-            vec![in_secrets(mcp), format!("{AGENT_KEYS}/{mcp}")],
+            vec![
+                in_secrets(mcp),
+                format!("{MILL_KEYS}/{mcp}"),
+                format!("{AGENT_KEYS}/{mcp}"),
+            ],
             WORKSHOP_UNIT,
         ),
         (

@@ -45,6 +45,7 @@ command industry pool
 command industry pool set
 command industry secrets
 command industry secrets list
+command industry secrets renew
 command industry secrets set
 command industry secrets unset
 command industry settings
@@ -726,6 +727,7 @@ flag industry usage reconcile --from
 flag industry usage reconcile --repo
 flag industry usage reconcile --state
 flag industry usage reconcile --tokens
+flag industry workshop create --new-gate-key
 flag industry workshop create --repo
 flag industry workshop create --secrets
 flag industry workshop create --skills

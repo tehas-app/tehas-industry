@@ -105,6 +105,76 @@ async fn the_key_is_added_here_and_the_answer_streams() {
     assert!(!answer.contains(KEY), "{answer}");
 }
 
+/// The relay passes on what pi asks a model for and nothing else: what a
+/// model server keeps of an earlier answer is no session's to ask for. The
+/// gateway hears nothing of the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_question_to_a_model_and_the_list_of_models_pass() {
+    let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = gateway.local_addr().unwrap();
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = gateway.accept().await.unwrap();
+            let got = request(&mut s).await;
+            let line = got.lines().next().unwrap_or_default().to_owned();
+            seen_tx.send(line).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+    });
+    let relay = relay_to(&format!("http://{at}")).await;
+    let ask = async |line: &str| {
+        let mut pi = TcpStream::connect(relay).await.unwrap();
+        let head = "Host: 127.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        let text = format!("{line} HTTP/1.1\r\n{head}");
+        pi.write_all(text.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        pi.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    for line in [
+        "POST /main/v1/chat/completions",
+        "POST /v1/completions",
+        "GET /main/v1/models",
+    ] {
+        let answer = ask(line).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{line}: {answer}");
+        let passed = seen.recv().await.unwrap();
+        assert!(passed.starts_with(line), "{passed}");
+    }
+    for line in [
+        "POST /main/v1/responses",
+        "GET /main/v1/responses/resp_1",
+        "DELETE /main/v1/responses/resp_1",
+        "GET /main/v1/chat/completions",
+        "GET /main/v1/chat/completions/chatcmpl-1",
+        "POST /main/v1/chat/completions/chatcmpl-1",
+        "GET /main/v1/files",
+        "POST /main/v1/files",
+        "GET /main/v1/batches",
+        "GET /main/v1/models/../responses/resp_1",
+        "GET /main/v1/models/%2e%2e/files",
+        "GET /main/v1//files",
+        "POST /main/v1/models",
+        "GET /",
+    ] {
+        let answer = ask(line).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{line}: {answer}");
+        assert!(seen.try_recv().is_err(), "{line} reached the gateway");
+    }
+    // Who set such a model reads why, and what to set.
+    let answer = ask("POST /main/v1/responses").await;
+    for word in [
+        "may keep what is asked",
+        "models.json",
+        "openai-completions",
+    ] {
+        assert!(answer.contains(word), "{word}: {answer}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hop_headers_on_the_answer_are_not_passed_on() {
     let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();

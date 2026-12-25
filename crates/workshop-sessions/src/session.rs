@@ -273,7 +273,7 @@ pub fn agent_told_line(why: &str) -> String {
 const AGENT_TELLS: &str = "industry-workshop";
 
 /// What the agent tells, where `raw` is its line.
-fn agent_told(raw: &str) -> Option<String> {
+pub fn agent_told(raw: &str) -> Option<String> {
     if !raw.starts_with("{\"industry-workshop\":") {
         return None;
     }

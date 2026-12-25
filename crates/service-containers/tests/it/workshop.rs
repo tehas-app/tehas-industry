@@ -163,6 +163,8 @@ pub(crate) struct World {
     /// The skills repositories main.rs would pass in, read from the host's
     /// record; none until [`with_repo_skill`] puts one there.
     pub(crate) installed: std::cell::RefCell<Vec<settings::InstalledSkillRepo>>,
+    /// Whether the run is asked for a new key pair of the gate.
+    new_gate_key: std::cell::Cell<bool>,
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -215,6 +217,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         secrets: dir,
         skills,
         installed: std::cell::RefCell::default(),
+        new_gate_key: std::cell::Cell::new(false),
     }
 }
 
@@ -250,6 +253,7 @@ pub(crate) fn fresh(f: &Fake) {
     );
     f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     f.answer(&["for f; do if [ -e"], 0, "");
+    f.answer(&["for d; do if [ -d"], 0, "");
     host_answers(f);
 }
 
@@ -266,6 +270,17 @@ pub(crate) fn host_answers(f: &Fake) {
         0,
         "workshop-agent:x:991:991::/var/lib/industry-workshop-agent/home:/usr/sbin/nologin\n",
     );
+    let mut all = "root:x:0:0:root:/root:/bin/bash\n\
+                   workshop-agent:x:991:991::/nonexistent:/usr/sbin/nologin\n"
+        .to_owned();
+    for (id, uid) in [("96de3724", 3001), ("e3ac557f", 3002)] {
+        let row = format!(
+            "mill-{id}:x:{uid}:{uid}::/var/lib/industry-mills/{id}/home:/usr/sbin/nologin\n"
+        );
+        f.answer(&[&format!("getent passwd mill-{id}")], 0, &row);
+        all.push_str(&row);
+    }
+    f.answer(&["getent passwd"], 0, &all);
     f.answer(
         &["exec workshop: getent ahostsv4"],
         0,
@@ -359,6 +374,7 @@ fn create(
         repo: &w.repo,
         keys: workshop::Keys::under(&alone, &read),
         skills,
+        new_gate_key: w.new_gate_key.get(),
     };
     workshop::create(f, &host, say)
 }
@@ -970,6 +986,106 @@ fn second_run_changes_nothing() {
     changed_nothing(&again.ran());
 }
 
+/// `--new-gate-key`, where nothing else changed: the pair goes in the
+/// container, then the old key's line on the host, and the pair made anew is
+/// let in alone. Stopped at any place, the run says so where the old key still
+/// opens the gate. Once the old pair is gone every later run, without the word
+/// too, makes what is missing and lets the new key in, and never the old one.
+#[test]
+fn a_new_gate_key_ends_the_old_one_wherever_the_run_stops() {
+    const NEW: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAnotherKeyMadeAfterIt";
+    let w = full_world();
+    let first = fake();
+    fresh(&first);
+    fix_repo_answers(&first, &w);
+    run(&first, &w).unwrap();
+    let applied = first
+        .input_of("/var/lib/industry-workshop.applied")
+        .unwrap();
+    written_on_the_host(&first, &w);
+    let line = w.l.gate_home().join(".ssh/authorized_keys");
+    let old = std::fs::read_to_string(&line).unwrap();
+    let at = line.display().to_string();
+    let key = "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY";
+    let new_pair = |f: &Fake| {
+        let public = format!("ssh-ed25519 {NEW} industry-workshop-gate\n");
+        f.seed(ON, &format!("{key}.pub"), &public);
+    };
+    // The host at the next run: the old pair in the container, none, so that
+    // this run makes one, or the new one.
+    let next = |pair: &str| {
+        let f = fake();
+        host_answers(&f);
+        fix_repo_answers(&f, &w);
+        made(&f);
+        applied_is(&f, &applied);
+        if pair != "old" {
+            new_pair(&f);
+        }
+        if pair == "none" {
+            f.answer(&["test -s", "INDUSTRY_WORKSHOP_GATE_KEY"], 1, "");
+        }
+        f
+    };
+    let let_in = |f: &Fake| f.input_of(&format!("put {at} "));
+    let is_new = |f: &Fake| {
+        let text = let_in(f).unwrap();
+        assert!(text.contains(NEW) && text.lines().count() == 1, "{text}");
+    };
+    let pair_goes = format!("rm -f -- {key} {key}.pub");
+    let line_goes = format!("rm -f -- {at}");
+
+    w.new_gate_key.set(true);
+    let f = next("none");
+    run(&f, &w).unwrap();
+    let ran = f.ran();
+    let steps = [&pair_goes, &line_goes, "ssh-keygen", &format!("put {at} ")];
+    let places = steps.map(|step| position(&ran, step));
+    assert!(places.is_sorted(), "{places:?}: {ran:#?}");
+    is_new(&f);
+    assert!(!ran.iter().any(|l| l.contains("systemctl")), "{ran:#?}");
+
+    // Each step the run may stop at; whether the old key opens the gate then,
+    // and the pair and whether the line stand after it.
+    for (stops_at, opens, pair, line_there) in [
+        (pair_goes.as_str(), true, "old", true),
+        (&line_goes, true, "none", true),
+        ("ssh-keygen", false, "none", false),
+        (&format!("put {at} "), false, "new", false),
+    ] {
+        std::fs::write(&line, &old).unwrap();
+        w.new_gate_key.set(true);
+        let f = next("none");
+        f.fail(stops_at);
+        let Err(Stop::Failed(why)) = run(&f, &w) else {
+            panic!("{stops_at}: the run did not stop");
+        };
+        for word in ["old key still opens the gate", "create --new-gate-key"] {
+            assert_eq!(why.contains(word), opens, "{stops_at}: {why}");
+        }
+        let gone = f.ran().iter().any(|l| l.contains(&line_goes));
+        assert_eq!(gone, stops_at != pair_goes, "{stops_at}");
+
+        for word in [false, true] {
+            w.new_gate_key.set(word);
+            std::fs::write(&line, &old).unwrap();
+            if !line_there {
+                std::fs::remove_file(&line).unwrap();
+            }
+            // With the word the pair that stands goes, whichever it is.
+            let f = next(if word { "none" } else { pair });
+            run(&f, &w).unwrap();
+            if pair == "old" && !word {
+                assert_eq!(let_in(&f), None, "{stops_at}: nothing was changed");
+                continue;
+            }
+            is_new(&f);
+            let makes = f.ran().iter().any(|l| l.contains("ssh-keygen"));
+            assert_eq!(makes, word || pair == "none", "{stops_at}");
+        }
+    }
+}
+
 /// The service does not start beside a sign-in file in the secrets, so the
 /// same digest does not count as applied then: the run writes everything
 /// again, and takes the file away with the name a put writes first.
@@ -1546,7 +1662,7 @@ fn only_the_relays_user_gets_the_gateway_key() {
 
 /// pi runs as a user of its own, in a unit of its own: the workshop asks
 /// the agent's socket, which its user alone may open, and systemd starts
-/// `industry-workshop agent` on the connection as `workshop-agent`, which
+/// `industry-workshop agent` on the connection as `mill-96de3724`, which
 /// is in no group of the workshop's. The unit's fences are said again in a
 /// drop-in that sorts after the image's, and pi's key is a copy of its own.
 #[test]
@@ -1560,19 +1676,19 @@ fn pi_runs_as_its_own_user() {
     let has = |part: &str| ran.iter().any(|l| l.contains(part));
     assert!(
         has("useradd --system --user-group --no-create-home \
-             --home-dir /var/lib/industry-workshop-agent/home --shell /usr/sbin/nologin workshop-agent"),
+             --home-dir /var/lib/industry-mills/96de3724/home --shell /usr/sbin/nologin mill-96de3724"),
         "{ran:#?}"
     );
     assert!(
-        !ran.iter().any(|l| l.contains("workshop-agent")
+        !ran.iter().any(|l| l.contains("mill-96de3724")
             && (l.contains("usermod") || l.contains(" -G ") || l.contains("--groups"))),
         "{ran:#?}"
     );
     for dir in [
-        "install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/home",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/tmp",
-        "install -d -m 0700 -o workshop-agent -g workshop-agent /var/lib/industry-workshop-agent/keys",
+        "install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/home",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/tmp",
+        "install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys",
     ] {
         assert!(has(dir), "{dir}: {ran:#?}");
     }
@@ -1583,9 +1699,9 @@ fn pi_runs_as_its_own_user() {
             .map(str::to_owned)
             .collect()
     };
-    let socket = lines("/etc/systemd/system/industry-agent.socket");
+    let socket = lines("/etc/systemd/system/industry-agent-96de3724.socket");
     for line in [
-        "ListenStream=/run/industry-agent.sock",
+        "ListenStream=/run/industry-agent-96de3724.sock",
         "SocketUser=millwright",
         "SocketGroup=millwright",
         "SocketMode=0600",
@@ -1593,19 +1709,19 @@ fn pi_runs_as_its_own_user() {
     ] {
         assert!(socket.iter().any(|l| l == line), "{line}: {socket:#?}");
     }
-    let unit = lines("/etc/systemd/system/industry-agent@.service");
+    let unit = lines("/etc/systemd/system/industry-agent-96de3724@.service");
     for line in [
-        "User=workshop-agent",
-        "Group=workshop-agent",
+        "User=mill-96de3724",
+        "Group=mill-96de3724",
         "StandardInput=socket",
         "StandardOutput=socket",
         "NoNewPrivileges=yes",
         "ProtectProc=invisible",
         "KillMode=control-group",
-        "ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi \
-         --home /var/lib/industry-workshop-agent/home --scratch /var/lib/industry-workshop-agent/tmp \
-         --keys /var/lib/industry-workshop-agent/keys --shared /home/millwright/.pi/agent \
-         --memory /var/lib/industry-workshop-agent/memory/memory.db --refused 192.0.2.1",
+        "ExecStart=/usr/local/bin/industry-workshop agent --factory acme-web --pi /usr/local/bin/pi \
+         --home /var/lib/industry-mills/96de3724/home --scratch /var/lib/industry-mills/96de3724/tmp \
+         --keys /var/lib/industry-mills/96de3724/keys --shared /home/millwright/.pi/agent \
+         --memory /var/lib/industry-mills/96de3724/memory/memory.db --refused 192.0.2.1",
     ] {
         assert!(unit.iter().any(|l| l == line), "{line}: {unit:#?}");
     }
@@ -1621,7 +1737,7 @@ fn pi_runs_as_its_own_user() {
         "{hidden}"
     );
     assert!(!hidden.contains("/etc/industry"), "{hidden}");
-    let again = lines("/etc/systemd/system/industry-agent@.service.d/zzzz-agent.conf");
+    let again = lines("/etc/systemd/system/industry-agent-96de3724@.service.d/zzzz-agent.conf");
     for line in ["NoNewPrivileges=yes", "ProtectProc=invisible"] {
         assert!(again.iter().any(|l| l == line), "{line}: {again:#?}");
     }
@@ -1629,20 +1745,20 @@ fn pi_runs_as_its_own_user() {
         .input_of("/etc/systemd/system/industry-workshop.service")
         .unwrap();
     assert!(
-        serve.contains(" --agent /run/industry-agent.sock"),
+        serve.contains(" --agent /run/industry-agent-{mill}.sock"),
         "{serve}"
     );
     for put in [
-        "put workshop:/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB \
-         workshop-agent:workshop-agent 0600",
-        "put workshop:/var/lib/industry-workshop-agent/home/.pi/agent/models.json \
-         workshop-agent:workshop-agent 0600",
+        "put workshop:/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB \
+         mill-96de3724:mill-96de3724 0600",
+        "put workshop:/var/lib/industry-mills/96de3724/home/.pi/agent/models.json \
+         mill-96de3724:mill-96de3724 0600",
     ] {
         assert!(has(put), "{put}: {ran:#?}");
     }
     let listen = ran
         .iter()
-        .position(|l| l.contains("systemctl restart industry-agent.socket"))
+        .position(|l| l.contains("systemctl restart industry-agent-96de3724.socket"))
         .expect("the agent's socket listens");
     let serves = ran
         .iter()
@@ -1662,8 +1778,8 @@ fn the_agents_unit_lets_no_session_make_a_user_namespace() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     for name in [
-        "industry-agent@.service",
-        "industry-agent@.service.d/zzzz-agent.conf",
+        "industry-agent-96de3724@.service",
+        "industry-agent-96de3724@.service.d/zzzz-agent.conf",
     ] {
         let text = f.input_of(&format!("/etc/systemd/system/{name}")).unwrap();
         let last = text
@@ -1691,46 +1807,50 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
     run(&f, &w).unwrap();
     let ran = f.ran();
     let has = |part: &str| ran.iter().any(|l| l.contains(part));
-    let path = "/var/lib/industry-workshop-agent/home/.config/millwright/acme-web.env";
+    let path = "/var/lib/industry-mills/96de3724/home/.config/millwright/acme-web.env";
     assert!(
         has(&format!(
-            "put workshop:{path} workshop-agent:workshop-agent 0600"
+            "put workshop:{path} mill-96de3724:mill-96de3724 0600"
         )),
         "{ran:#?}"
     );
     let text = f.input_of(&format!("put workshop:{path} ")).unwrap();
     assert_eq!(
         text,
-        workshop::agent_factory_env("acme-web", workshop::AGENT_SETTINGS, workshop::AGENT_KEYS)
+        workshop::agent_factory_env(
+            "acme-web",
+            "/var/lib/industry-mills/96de3724/settings",
+            "/var/lib/industry-mills/96de3724/keys"
+        )
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(
         lines,
         [
-            "MW_SETTINGS_DIR=/var/lib/industry-workshop-agent/settings/acme-web",
+            "MW_SETTINGS_DIR=/var/lib/industry-mills/96de3724/settings/acme-web",
             "MW_REACH=mcp",
-            "MW_MCP_KEY_FILE=/var/lib/industry-workshop-agent/keys/INDUSTRY_MCP_KEY_ACME_WEB",
+            "MW_MCP_KEY_FILE=/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB",
             "MW_GATE=",
         ]
     );
     let ends = |tail: &str| ran.iter().any(|l| l.ends_with(tail));
     for folder in [".config", ".config/millwright"] {
         let made = format!(
-            "with USER=workshop-agent: install -d -m 0700 -- /var/lib/industry-workshop-agent/home/{folder}"
+            "with USER=mill-96de3724: install -d -m 0700 -- /var/lib/industry-mills/96de3724/home/{folder}"
         );
         assert!(ends(&made), "{made}: {ran:#?}");
     }
     assert!(
-        ends(": install -d -m 0755 -o root -g root /var/lib/industry-workshop-agent/settings"),
+        ends(": install -d -m 0755 -o root -g root /var/lib/industry-mills/96de3724/settings"),
         "{ran:#?}"
     );
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service.d/settings.conf")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service.d/settings.conf")
         .unwrap();
     assert!(
         unit.lines().any(|l| l
             == "BindReadOnlyPaths=-/var/lib/industry-workshop/settings/factories/acme-web:\
-                /var/lib/industry-workshop-agent/settings/acme-web"),
+                /var/lib/industry-mills/96de3724/settings/acme-web"),
         "{unit}"
     );
 }
@@ -1752,7 +1872,7 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
         "{ran:#?}"
     );
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service")
         .unwrap();
     let said = |key: &str| -> Vec<String> {
         unit.lines()
@@ -1767,6 +1887,8 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "/home/millwright/.pi/agent/skills",
             "-/home/millwright/.pi/agent/extensions",
             "-/home/millwright/pi-rukas",
+            "-/etc/industry-mills/96de3724/rows.json:/etc/industry/adapter/rows.json",
+            "/etc/industry-mills/96de3724/hosts:/etc/hosts",
         ],
         "{unit}"
     );
@@ -1776,14 +1898,17 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "-/var/lib/industry-workshop",
             "-/var/lib/industry-workshop-keys",
             "-/var/lib/industry-workshop-relay",
+            "-/var/lib/industry-workshop-agent",
             "-/run/systemd/resolve",
             "-/run/dbus",
+            "-/etc/systemd/system",
+            "-/run/systemd/io.systemd.Manager",
         ],
         "{unit}"
     );
     assert_eq!(
         said("ReadWritePaths="),
-        ["/var/lib/industry-workshop-agent"]
+        ["/var/lib/industry-mills/96de3724"]
     );
 }
 
@@ -1851,7 +1976,9 @@ fn the_millwrights_memory_is_the_agents_and_the_workshop_reads_it() {
         .filter(|(_, l)| l.contains(&carried))
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(probes.len(), 4, "each step of the carry asks it: {ran:#?}");
+    // The run asks it once before its steps, for the keys that are to be renewed.
+    assert_eq!(probes.len(), 5, "each step of the carry asks it: {ran:#?}");
+    let (_, probes) = probes.split_first().unwrap();
     let stop = at("systemctl stop industry-workshop.service");
     let hand = at(&format!(
         "with USER=millwright: sh -c {} hand {} {} {}",
@@ -1890,16 +2017,16 @@ fn the_millwrights_memory_is_the_agents_and_the_workshop_reads_it() {
         "{ran:#?}"
     );
     assert!(
-        marked < at("systemctl restart industry-agent.socket"),
+        marked < at("systemctl restart industry-agent-96de3724.socket"),
         "{ran:#?}"
     );
-    let memory = "--memory /var/lib/industry-workshop-agent/memory/memory.db";
-    for unit in ["industry-agent@.service", "industry-workshop.service"] {
-        let text = f.input_of(&format!("/etc/systemd/system/{unit}")).unwrap();
-        assert!(text.contains(memory), "{unit}: {text}");
-    }
+    let serve = f
+        .input_of("/etc/systemd/system/industry-workshop.service")
+        .unwrap();
+    let memory = "--memory /var/lib/industry-mills/{mill}/memory/memory.db";
+    assert!(serve.contains(memory), "{serve}");
     let unit = f
-        .input_of("/etc/systemd/system/industry-agent@.service")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service")
         .unwrap();
     assert!(unit.lines().any(|l| l == "UMask=0027"), "{unit}");
 }
@@ -2428,12 +2555,12 @@ fn the_settings_directory_follows_the_checkout_prefix() {
     // The agent's sessions are shown the same settings, from the settings
     // folder in the clone, not from the clone's root.
     let agent = f
-        .input_of("/etc/systemd/system/industry-agent@.service.d/settings.conf")
+        .input_of("/etc/systemd/system/industry-agent-96de3724@.service.d/settings.conf")
         .unwrap();
     assert!(
         agent.lines().any(|l| l
             == "BindReadOnlyPaths=-/var/lib/industry-workshop/settings/industry/factories/acme-web:\
-                /var/lib/industry-workshop-agent/settings/acme-web"),
+                /var/lib/industry-mills/96de3724/settings/acme-web"),
         "{agent}"
     );
 }
@@ -2726,6 +2853,7 @@ fn the_unit_runs_serve_as_millwright() {
         "http://192.0.2.1:8480",
         "https://code.example",
         [192, 0, 2, 1].into(),
+        &[workshop::Mill::of("acme-web")],
     );
     let (_, serve) = units
         .iter()
@@ -2749,8 +2877,8 @@ fn the_unit_runs_serve_as_millwright() {
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
              --keys /var/lib/industry-workshop-keys --user millwright \
              --pi /usr/local/bin/pi --gate gate \
-             --agent /run/industry-agent.sock \
-             --memory /var/lib/industry-workshop-agent/memory/memory.db\n"
+             --agent /run/industry-agent-{mill}.sock \
+             --memory /var/lib/industry-mills/{mill}/memory/memory.db\n"
         ),
         "{serve}"
     );
@@ -4541,6 +4669,7 @@ fn the_mark_counts_while_the_word_stands() {
 }
 
 mod fence;
+mod mills;
 
 /// What the workshop's container writes into the machine's rows file, where
 /// the gateway reads whom it takes (tehas-app/tehas-industry#3113).
@@ -4830,10 +4959,10 @@ mod rows {
         }
     }
 
-    /// The host of each project's row is told the uid of the agent, and finds
-    /// the folder it binds the agent's socket in when it starts: its own, that
-    /// others pass through and can not list. The settings repository's row has
-    /// neither.
+    /// The host of each project's row is told the uid of that factory's
+    /// sessions, and finds the folder it binds their socket in when it starts:
+    /// its own, that their group alone passes through and can not list. The
+    /// settings repository's row has neither.
     #[test]
     fn the_rows_of_the_projects_bind_the_agents_socket_and_the_settings_row_does_not() {
         let w = rows_world();
@@ -4842,7 +4971,12 @@ mod rows {
         origin_is(&f, &w, "https://github.com/Acme/Settings.git");
         run(&f, &w).unwrap();
         let ran = f.ran();
-        for (repository, agent) in [(WEB, true), (API, true), (SETTINGS, false)] {
+        for (repository, uid, mill) in [
+            (WEB, 3001, "mill-96de3724"),
+            (API, 3002, "mill-e3ac557f"),
+            (SETTINGS, 0, ""),
+        ] {
+            let agent = !mill.is_empty();
             let id = id(repository);
             let unit = format!("industry-adapter@{id}.service");
             let text = f
@@ -4850,13 +4984,13 @@ mod rows {
                 .unwrap();
             for line in [
                 format!("\nReadWritePaths=/var/lib/tehas/{id}/agent\n"),
-                "\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n".to_owned(),
+                format!("\nEnvironment=TEHAS_ADAPTER_AGENT_UID={uid}\n"),
             ] {
                 assert_eq!(text.contains(&line), agent, "{repository}: {text}");
             }
             let user = format!("tehas-ad-{id}");
             let make = format!(
-                "exec workshop: install -d -m 0711 -o {user} -g {user} /var/lib/tehas/{id}/agent"
+                "exec workshop: install -d -m 0710 -o {user} -g {mill} /var/lib/tehas/{id}/agent"
             );
             let made = ran.iter().position(|l| *l == make);
             assert_eq!(made.is_some(), agent, "{repository}: {ran:#?}");
@@ -4869,22 +5003,22 @@ mod rows {
         }
     }
 
-    /// The hosts of the project rows admit the agent's own user on the
-    /// agent's socket, never the workshop's: the login stays the workshop's
-    /// user, whose sockets the agent's user can not open.
+    /// The hosts of the project rows admit the user of that factory's sessions
+    /// on the agent's socket, never the workshop's: the login stays the
+    /// workshop's user, whose sockets no session's user can open.
     #[test]
     fn the_agents_uid_opens_no_other_socket() {
         let w = rows_world();
         let f = first(&w);
         origin_is(&f, &w, "https://github.com/Acme/Settings.git");
         run(&f, &w).unwrap();
-        for repository in [WEB, API] {
+        for (repository, uid) in [(WEB, 3001), (API, 3002)] {
             let unit = format!("industry-adapter@{}.service", id(repository));
             let text = f
                 .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
                 .unwrap();
             assert!(
-                text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"),
+                text.contains(&format!("\nEnvironment=TEHAS_ADAPTER_AGENT_UID={uid}\n")),
                 "{text}"
             );
             assert!(
@@ -4921,29 +5055,36 @@ mod rows {
         }
     }
 
-    /// The agent's unit shows a session the settings of the factories that
-    /// `[workshop] factories` names, read only, each folder by itself, and
-    /// nothing else of the settings. The folder they are shown in is empty
-    /// otherwise. A factory taken off the list goes with the next create, and
-    /// one put on it comes with it.
+    /// The unit of each factory that `[workshop] factories` names shows a
+    /// session that factory's settings, read only, and nothing else of the
+    /// settings. The folder they are shown in is empty otherwise. The units of
+    /// a factory taken off the list go with the next create, and come with it
+    /// for one put on it.
     #[test]
     fn a_session_is_shown_the_settings_of_its_workshops_own_factories() {
-        const SHOWN: &str = "/var/lib/industry-workshop-agent/settings";
         const CLONE: &str = "/var/lib/industry-workshop/settings/factories";
         let shows = |f: &Fake| -> Vec<String> {
-            let dir = "put workshop:/etc/systemd/system/industry-agent@.service";
-            let unit = f.input_of(&format!("{dir} ")).unwrap();
-            let own = f.input_of(&format!("{dir}.d/settings.conf "));
-            let text = format!("{unit}{}", own.unwrap_or_default());
-            let empty = format!("TemporaryFileSystem={SHOWN}:ro");
-            assert!(text.lines().any(|l| l == empty), "{text}");
-            let of_settings = |l: &&str| !l.starts_with('#') && l.contains(CLONE);
-            text.lines()
-                .filter(of_settings)
-                .map(str::to_owned)
-                .collect()
+            let of = |id: &str| {
+                let unit = format!("put workshop:/etc/systemd/system/industry-agent-{id}@.service");
+                let text = f.input_of(&format!("{unit} "))?;
+                let own = f.input_of(&format!("{unit}.d/settings.conf "));
+                let text = format!("{text}{}", own.unwrap_or_default());
+                let empty = format!("TemporaryFileSystem=/var/lib/industry-mills/{id}/settings:ro");
+                assert!(text.lines().any(|l| l == empty), "{text}");
+                let of_settings = |l: &&str| !l.starts_with('#') && l.contains(CLONE);
+                let lines = text.lines().filter(of_settings);
+                Some(lines.map(str::to_owned).collect::<Vec<_>>())
+            };
+            let both = ["96de3724", "e3ac557f"].into_iter();
+            both.filter_map(of).flatten().collect()
         };
-        let line = |f: &str| format!("BindReadOnlyPaths=-{CLONE}/{f}:{SHOWN}/{f}");
+        let line = |f: &str| {
+            let shown = format!(
+                "/var/lib/industry-mills/{}/settings",
+                port_site::sites::mill_id(f)
+            );
+            format!("BindReadOnlyPaths=-{CLONE}/{f}:{shown}/{f}")
+        };
         let w = rows_world();
         let before = first(&w);
         run(&before, &w).unwrap();
@@ -4987,7 +5128,8 @@ mod rows {
         let down = format!("systemctl disable --now industry-adapter@{gone}.service");
         assert_eq!(told(&f), [down]);
         let ran = f.ran();
-        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
+        let clear = ran.iter().find(|l| l.contains(rows));
         for path in [
             format!("/etc/systemd/system/industry-adapter@{gone}.service"),
             format!("/etc/industry/adapter/{gone}"),
@@ -5035,7 +5177,10 @@ mod rows {
                 .input_of(&format!("put workshop:/etc/systemd/system/{unit} "))
                 .unwrap();
             assert!(text.contains(&format!("\nEnvironment=TEHAS_REPO={repository}\n")));
-            assert!(text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=991\n"));
+            // The backlog is both factories', so its host lets in no session.
+            let lets_in = text.contains("\nEnvironment=TEHAS_ADAPTER_AGENT_UID=3001\n");
+            assert_eq!(lets_in, repository == PARTS, "{repository}: {text}");
+            assert_eq!(text.contains("AGENT_UID"), lets_in, "{repository}: {text}");
             assert!(!text.contains("TEHAS_ADAPTER_FOR"), "{repository}: {text}");
             assert!(told(&f).contains(&format!("systemctl enable --now {unit}")));
         }
@@ -5068,7 +5213,8 @@ mod rows {
         let down = format!("systemctl disable --now industry-adapter@{gone}.service");
         assert_eq!(told(&f), [down]);
         let ran = f.ran();
-        let clear = ran.iter().find(|l| l.contains("rm -rf -- /etc/systemd"));
+        let rows = "rm -rf -- /etc/systemd/system/industry-adapter@";
+        let clear = ran.iter().find(|l| l.contains(rows));
         for path in [
             format!("/etc/systemd/system/industry-adapter@{gone}.service"),
             format!("/etc/industry/adapter/{gone}"),
@@ -5650,10 +5796,13 @@ mod rows {
             "/var/lib/industry-workshop-relay".to_owned(),
             "/var/lib/industry-workshop-agent/home".to_owned(),
             "/var/lib/industry-workshop-agent/tmp".to_owned(),
-            "/var/lib/industry-workshop-agent/keys".to_owned(),
             "/var/lib/industry-workshop-agent/memory".to_owned(),
             "/var/lib/industry-workshop-agent/carry".to_owned(),
         ];
+        for id in ["96de3724", "e3ac557f"] {
+            let own = |name| format!("/var/lib/industry-mills/{id}/{name}");
+            want.extend(["home", "tmp", "keys", "memory"].map(own));
+        }
         want.extend(socks);
         want.extend(agents);
         owned.sort();

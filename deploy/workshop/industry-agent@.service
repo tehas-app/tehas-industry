@@ -1,8 +1,8 @@
-# One agent session of the workshop, as its own user: pi, started by
-# industry-workshop agent on the connection the workshop opened on the agent's
-# socket. The agent's user is in no group of the workshop's: it opens no
+# One agent session of one factory, as the factory's own user: pi, started by
+# industry-workshop agent on the connection the workshop opened on the socket
+# of that factory's sessions. The user is in no group but its own: it opens no
 # socket of the workshop's projects and reads no file of the workshop's but
-# pi's skills and extensions and the factories' settings, each shown to it
+# pi's skills and extensions and its factory's settings, each shown to it
 # read only, and it reaches the projects by their agent's socket alone. Over
 # the network it reaches the model's relay, the queue and the factories'
 # records, as the fence of industry-fence.service lets it: the program asks
@@ -11,42 +11,49 @@
 # which sorts after the one a container's image writes for every service.
 # Written by industry workshop create: an edit here is lost.
 [Unit]
-Description=industry-workshop: one agent session, as its own user
+Description=industry-workshop: one agent session of @FACTORY@
 CollectMode=inactive-or-failed
 After=industry-fence.service
 Wants=industry-fence.service
 
 [Service]
 Type=simple
-User=@AGENT_USER@
-Group=@AGENT_USER@
-ExecStart=/usr/local/bin/industry-workshop agent --pi /usr/local/bin/pi --home @AGENT_HOME@ --scratch @AGENT_SCRATCH@ --keys @AGENT_KEYS@ --shared @SHARED@ --memory @AGENT_MEMORY@ --refused @BRIDGE@
+User=@MILL_USER@
+Group=@MILL_USER@
+ExecStart=/usr/local/bin/industry-workshop agent --factory @FACTORY@ --pi /usr/local/bin/pi --home @MILL_FOLDER@/home --scratch @MILL_FOLDER@/tmp --keys @MILL_FOLDER@/keys --shared @SHARED@ --memory @MILL_FOLDER@/memory/memory.db --refused @BRIDGE@@UNREACHED@
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 KillMode=control-group
 # The memory's folder gives the workshop's user its group, which reads it
-# for the landing page: no other group of the agent's is anyone's but its
+# for the landing page: no other group of this user's is anyone's but its
 # own.
 UMask=0027
 NoNewPrivileges=yes
 ProtectProc=invisible
 ProtectSystem=strict
-ReadWritePaths=@AGENT_ROOT@
+ReadWritePaths=@MILL_FOLDER@
 # The workshop's home is hidden whole. Of it pi sees its skills and
 # extensions alone, read only, and the pi-rukas checkout they point into.
 ProtectHome=tmpfs
 BindReadOnlyPaths=@SHARED@/skills -@SHARED@/extensions -@PI_RUKAS@
-# The settings of the workshop's own factories, from its clone, which stays
-# hidden: the millwright skill's scripts read them where the agent's own
-# settings file says. The drop-in settings.conf names each, and this folder
-# holds nothing else.
-TemporaryFileSystem=@AGENT_SETTINGS@:ro
-# The rows file in /etc/industry stays readable: the chat's verbs find the
-# agent's socket of each project by it. The rows' keys there are root's.
+# The settings of its factory, from the workshop's clone, which stays hidden:
+# the millwright skill's scripts read them where the session's own settings
+# file says. The drop-in settings.conf shows them, and this folder holds
+# nothing else.
+TemporaryFileSystem=@MILL_FOLDER@/settings:ro
+# The chat's verbs find the agent's socket of each project by the rows file,
+# and the project's records by a name in the hosts file. Each tells of every
+# factory, so this one's own stands over it. A container with no rows has
+# neither rows file.
+BindReadOnlyPaths=-@SHOWN@/rows.json:@ROWS@ @SHOWN@/hosts:@HOSTS@
 InaccessiblePaths=-@STATE@ -@KEYS@ -@RELAY_HOME@
+# The folders the sessions of every factory had before.
+InaccessiblePaths=-@AGENT_ROOT@
 # The resolver answers on sockets too, which no packet filter sees.
 InaccessiblePaths=-/run/systemd/resolve -/run/dbus
+# The units are named and written for every factory, and systemd tells of them.
+InaccessiblePaths=-/etc/systemd/system -/run/systemd/io.systemd.Manager
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes
 PrivateTmp=yes

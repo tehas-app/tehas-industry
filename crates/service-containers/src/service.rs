@@ -339,26 +339,26 @@ pub(crate) fn puts(
         .into_iter()
         .map(|(name, value)| Put {
             path: format!("{}/{name}", r.secrets),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0640",
             text: format!("{}\n", value.trim_end()),
         })
         .collect();
     out.push(Put {
         path: r.key_file.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0600",
         text: format!("{}={key}\n", r.key_env),
     });
     out.push(Put {
         path: r.config.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0640",
         text: config,
     });
     out.extend(units.into_iter().map(|(name, text)| Put {
         path: format!("/etc/systemd/system/{name}"),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0644",
         text,
     }));
@@ -531,7 +531,7 @@ pub(crate) fn bring_up<R: Runner>(
         }
         let done = Put {
             path: applied(r),
-            owner: "root",
+            owner: "root".to_owned(),
             mode: "0600",
             text: format!("{digest}\n"),
         };

@@ -586,7 +586,7 @@ fn workshop_pins<R: HostRunner>(
 }
 
 /// What is wrong with the network fence of the workshop's container, asked as
-/// each user behind it: the chat's agent, and the adapter host of each row.
+/// each user behind it: that of each factory's sessions, and the adapter host of each row.
 /// Then each factory whose records its session does not reach through it. A
 /// container that is stopped, or whose `[workshop]` is taken out of the
 /// settings, is not asked.
@@ -601,11 +601,23 @@ fn workshop_fence<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String>
     // What of the rows does not read is said with the adapter hosts' pins.
     let rows = provision::workshop_rows(s, &settings_repo(l), &mut |_| {}).unwrap_or_default();
     let hosts = rows.iter().map(|row| row.id.as_str());
-    let mut users = vec![service_containers::workshop::AGENT_USER.to_owned()];
+    let shown = s.workshop.iter().flat_map(|w| &w.factories);
+    let mills = shown.map(|f| service_containers::workshop::Mill::of(f).user());
+    let mut users: Vec<String> = mills.collect();
     users.extend(hosts.map(service_containers::workshop::adapter_user));
     let mut out = service_containers::fence_problem(r, &users, bridge);
     out.extend(service_containers::records_shut(r, s, bridge));
     out
+}
+
+/// The factories of the chat whose MCP key is still to be renewed
+/// ([`service_containers::chat_keys_left`]).
+fn chat_keys<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String> {
+    let layers = creds::layers(s);
+    let read = layers.iter().map(|layer| creds::read(r, l, layer));
+    let secrets = read.collect::<Result<Vec<_>, _>>().map(|t| t.join("\n"));
+    let secrets = secrets.as_ref().map(String::as_str).map_err(String::as_str);
+    service_containers::chat_keys_left(r, l, s, secrets)
 }
 
 /// The settings' own repository, or no name on a host with no answers.
@@ -865,6 +877,12 @@ fn check<R: HostRunner>(
     if matches!(last, LastRun::Fails) {
         failed.extend(workshop_fence(r, l, s));
         super::archives::check(r, l, s, &mut failed, say);
+        let chats = s.workshop.iter().flat_map(|w| w.factories.clone());
+        failed.extend(service_containers::workshop::chats_shut(
+            r,
+            &chats.collect::<Vec<_>>(),
+        ));
+        failed.extend(chat_keys(r, l, s));
     }
     adapter_hosts(r, l, s, &mut failed, say);
     let amiss = s.workshop.as_ref().and_then(|chat| {

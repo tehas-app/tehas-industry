@@ -16,7 +16,7 @@ use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::Loaded;
-use service_containers::workshop::{SERVED_BY, ServedBy, annexes_unreached};
+use service_containers::workshop::{SERVED_BY, ServedBy, annexes_unreached, chats_refused};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -26,6 +26,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets unset --line N [--factory PROJECT]
+       industry secrets renew PROJECT
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
@@ -66,7 +67,10 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   layer sets none of them, it takes out the copies an
                   earlier unset left in the workshop's container. list
                   tells a line that is refused, or may be a value with no
-                  name, by its number: unset --line takes that one out
+                  name, by its number: unset --line takes that one out.
+                  renew sets a new MCP key for one factory of the chat and
+                  shows it nowhere: the factory has it from its next
+                  upgrade, the chat from the next workshop create
   github setup    make the industry's one app for the adapter from a
                   manifest (one link to open, one code to paste back), or
                   take one with --existing; its key, client ID and secret
@@ -185,6 +189,7 @@ fn root() -> Result<(), ExitCode> {
 }
 
 /// `workshop create` on a host init set up: run as root, without `--repo`.
+/// `--new-gate-key` goes on to that run.
 /// `workshop lock` prints the file of the lock that a run of it takes, by which
 /// an upgrade knows that this release takes one.
 fn workshop(rest: &[String]) -> Option<ExitCode> {
@@ -193,7 +198,16 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
         println!("{}", at.display());
         return code(0);
     }
-    as_root(rest, elevate_workshop)
+    let (command, more) = rest.split_first()?;
+    if command != "create" || !(more.is_empty() || more == ["--new-gate-key"]) {
+        return None;
+    }
+    let elevate = |l: &Layout, dir: &Path, layer: bool| {
+        let mut line = elevate_workshop(l, dir, layer);
+        line.extend_from_slice(more);
+        line
+    };
+    elevated(elevate, "workshop create")
 }
 
 /// What `industry wizard create` answers, whatever follows it: 2.1 removed
@@ -240,13 +254,6 @@ fn annex(rest: &[String]) -> Option<ExitCode> {
         None => "annex apply".to_owned(),
     };
     elevated(|l, dir, layer| elevate_annex(l, dir, layer, name), &command)
-}
-
-fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
-    if rest != ["create"] {
-        return None;
-    }
-    elevated(elevate, "workshop create")
 }
 
 /// Run what `elevate` names through `systemd-run` as root, on a host init
@@ -573,7 +580,9 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
             "--factory" => factory = Some(it.next()?.clone()),
             "--line" if sub == "unset" && line.is_none() => line = Some(it.next()?.parse().ok()?),
             n if sub == "unset" => unset_names.push(n.to_owned()),
-            n if name.is_none() && sub == "set" => name = Some(n.to_owned()),
+            n if name.is_none() && (sub == "set" || sub == "renew" && factory.is_none()) => {
+                name = Some(n.to_owned())
+            }
             _ => return None,
         }
     }
@@ -595,6 +604,28 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
             }
             let value = value.strip_suffix('\n').unwrap_or(&value);
             match creds::set(&r, &l, factory.as_deref(), &name, value, &mut say) {
+                Ok(()) => code(0),
+                Err(e) => {
+                    say(&e);
+                    code(1)
+                }
+            }
+        }
+        "renew" => {
+            let name = name.filter(|_| factory.is_none())?;
+            let loaded = host_settings(&l)
+                .and_then(|s| s.ok_or_else(|| "init has not run on this host".to_owned()));
+            let done = loaded.and_then(|loaded| {
+                let s = &loaded.settings;
+                creds::renew(
+                    &OnProject::new(want_project(None, Some(s))),
+                    &l,
+                    s,
+                    &name,
+                    &mut say,
+                )
+            });
+            match done {
                 Ok(()) => code(0),
                 Err(e) => {
                     say(&e);
@@ -1040,7 +1071,13 @@ fn no_lock(path: &Path, what: &str) -> String {
 pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
     let name = format!("{CHECK}{}", std::process::id());
     if !is_root(status) {
-        return Ok(std::env::temp_dir().join(name));
+        // The tests of one process check at the same time. The program's own
+        // folder keeps the name that the next check knows it by.
+        let own = match cfg!(test) {
+            true => format!("{name}-{:?}", std::thread::current().id()),
+            false => name,
+        };
+        return Ok(std::env::temp_dir().join(own));
     }
     let dir = l.upgrade();
     upgrade::root_only(&dir)?;
@@ -1208,6 +1245,7 @@ pub fn host_secrets_refused_on<R: Runner>(
         Ok(line) => line.into_iter().collect(),
         Err(e) => vec![e],
     };
+    let [mut shared, mut own] = [String::new(), String::new()];
     for layer in creds::layers(s) {
         match creds::read(r, l, &layer) {
             Ok(text) => {
@@ -1221,11 +1259,17 @@ pub fn host_secrets_refused_on<R: Runner>(
                 );
                 if layer == creds::layer(None) {
                     out.extend(unmoved_app_id(dir, &text));
+                    shared = text;
+                } else if layer == creds::layer(Some(settings::MILLWRIGHT)) {
+                    own = text;
                 }
             }
             Err(e) => out.push(e),
         }
     }
+    // The two layers that the workshop's create reads, as it reads them.
+    let secrets = provision::create::merge_tokens(&shared, &own);
+    out.extend(chats_refused(s, &secrets, say));
     out
 }
 
@@ -1899,6 +1943,9 @@ mod tests {
             &["unset", "--line", "2", "--line", "3"],
             &["list", "--line", "2"],
             &["set", "--line", "2"],
+            &["renew"],
+            &["renew", "acme-web", "acme-api"],
+            &["renew", "acme-web", "--factory", "acme-web"],
         ] {
             let (code, said) = on_linked_host(|_| secrets(&args(bad)));
             assert!(code.is_none(), "{bad:?}");

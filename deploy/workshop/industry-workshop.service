@@ -13,8 +13,8 @@
 # the agent's user.
 [Unit]
 Description=industry-workshop: a millwright per factory, the chat and the landing page
-After=network-online.target industry-workshop-relay.service industry-agent.socket
-Wants=network-online.target industry-workshop-relay.service industry-agent.socket
+After=network-online.target industry-workshop-relay.service
+Wants=network-online.target industry-workshop-relay.service
 
 [Service]
 # serve starts as root, reads the sign-in from @KEYS@, and becomes

@@ -17,9 +17,7 @@ use provision::{Fault, GuestPath, MachineState as _, Machines as _, Presence, Ta
 
 use argv_owners::systemd_argv;
 
-use super::{
-    AGENT_KEYS, AGENT_USER, APPLIED, Alone, KEYS, ON, RELAY_KEY, RELAY_USER, SECRETS, USER,
-};
+use super::{AGENT_KEYS, APPLIED, Alone, KEYS, ON, RELAY_KEY, RELAY_USER, SECRETS, USER};
 use super::{Put, UNSET, exec, is_sign_in, put, standing};
 use crate::machine::{self, root};
 
@@ -111,13 +109,11 @@ impl Given {
             // becomes the user before anything else runs.
             Given::SignIn => vec![(format!("{KEYS}/{name}"), "root")],
             Given::Gateway => vec![(RELAY_KEY.to_owned(), RELAY_USER)],
-            // pi's own copy of each factory's MCP key is the one secret it
-            // is given.
-            Given::Mcp => vec![
-                (format!("{SECRETS}/{name}"), USER),
-                (format!("{AGENT_KEYS}/{name}"), AGENT_USER),
-            ],
-            Given::Annex | Given::Sender => vec![(format!("{SECRETS}/{name}"), USER)],
+            // A factory's own user gets a copy of its MCP key beside this one
+            // ([`super::mills::puts`]).
+            Given::Mcp | Given::Annex | Given::Sender => {
+                vec![(format!("{SECRETS}/{name}"), USER)]
+            }
             Given::Earlier => Vec::new(),
         }
     }
@@ -138,8 +134,14 @@ impl Given {
     fn places(self, name: &str) -> Vec<String> {
         let mut out: Vec<String> = self.written(name).into_iter().map(|(p, _)| p).collect();
         let mut earlier = vec![format!("{SECRETS}/{name}")];
-        if self == Given::Earlier {
-            earlier.push(format!("{KEYS}/{name}"));
+        match self {
+            Given::Earlier => earlier.push(format!("{KEYS}/{name}")),
+            Given::Mcp => {
+                let own = super::Mill::of_key(name).map(|m| format!("{}/{name}", m.keys()));
+                earlier.extend(own);
+                earlier.push(format!("{AGENT_KEYS}/{name}"));
+            }
+            _ => {}
         }
         for path in earlier {
             if !out.contains(&path) {
@@ -604,7 +606,7 @@ fn forget<'a, R: Runner>(
 fn say_unset<R: Runner>(r: &R) -> Result<(), String> {
     let word = put(&Put {
         path: APPLIED.to_owned(),
-        owner: "root",
+        owner: "root".to_owned(),
         mode: "0600",
         text: format!("{UNSET}\n"),
     })?;
