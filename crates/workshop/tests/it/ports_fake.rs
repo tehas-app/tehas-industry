@@ -643,7 +643,7 @@ pub struct PersonSite {
     me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     facts: Arc<Mutex<Option<tehas_ports::Outcome>>>,
     after: Arc<Mutex<Option<After>>>,
-    asked: Arc<Mutex<Option<After>>>,
+    asked: Arc<Mutex<Option<Asked>>>,
     logins: Arc<std::sync::atomic::AtomicU32>,
     /// Whether the facts wait, and how often they were asked.
     held: Arc<(Mutex<(bool, u32)>, std::sync::Condvar)>,
@@ -653,6 +653,9 @@ pub struct PersonSite {
 /// What runs once after the next read of a ticket: a test's way to change
 /// the World between a press's read and its write.
 type After = Box<dyn FnOnce() + Send>;
+/// The same before the answer to a person's question, and what that one alone is
+/// refused with.
+type Asked = Box<dyn FnOnce() -> Option<tehas_ports::Outcome> + Send>;
 
 impl PersonSite {
     pub fn new(inner: Arc<dyn Site>) -> PersonSite {
@@ -661,7 +664,7 @@ impl PersonSite {
         let me_fails: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let facts: Arc<Mutex<Option<tehas_ports::Outcome>>> = Arc::default();
         let after: Arc<Mutex<Option<After>>> = Arc::default();
-        let asked: Arc<Mutex<Option<After>>> = Arc::default();
+        let asked: Arc<Mutex<Option<Asked>>> = Arc::default();
         let logins: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let standings: Arc<std::sync::atomic::AtomicU32> = Arc::default();
         let mut hooks = crate::ports_forward::Hooks::default();
@@ -673,8 +676,8 @@ impl PersonSite {
             hooks.code_host = Some(Arc::new(move |site: &dyn Site, by, c| {
                 if matches!(by, Actor::Person(_)) {
                     let once = asked.lock().unwrap().take();
-                    if let Some(f) = once {
-                        f();
+                    if let Some(refused) = once.and_then(|f| f()) {
+                        return Err(refused);
                     }
                 }
                 let mut now = held.0.lock().unwrap();
@@ -766,7 +769,19 @@ impl PersonSite {
     /// Runs `f` once, when a person next asks for the repository, before the
     /// answer.
     pub fn when_asked(&self, f: impl FnOnce() + Send + 'static) {
-        *self.asked.lock().unwrap() = Some(Box::new(f));
+        *self.asked.lock().unwrap() = Some(Box::new(|| {
+            f();
+            None
+        }));
+    }
+
+    /// The same, and that one question is refused with `o`. Those after it are
+    /// answered.
+    pub fn refuses_once(&self, o: tehas_ports::Outcome, f: impl FnOnce() + Send + 'static) {
+        *self.asked.lock().unwrap() = Some(Box::new(|| {
+            f();
+            Some(o)
+        }));
     }
 
     /// Every account's standing, as GitHub would say it; None: the World's.

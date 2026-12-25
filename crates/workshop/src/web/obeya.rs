@@ -339,6 +339,7 @@ impl App {
             access: o,
             now: now(),
         };
+        // No wait between the look-up and this note; one that comes in needs a test.
         let person = &person.looked_up();
         match ticket_acts::triage(&env, person, f).await {
             Ok(Some(_)) => Ok(()),

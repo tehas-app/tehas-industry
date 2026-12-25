@@ -16,6 +16,7 @@ use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::Loaded;
+use service_containers::workshop::{SERVED_BY, ServedBy, annexes_unreached};
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -870,7 +871,7 @@ pub fn check_settings_on(
         None
     };
     let _ = std::fs::remove_dir_all(&scratch);
-    let checked = check_rewritten(given, &scratch, secrets);
+    let checked = check_rewritten(given, &scratch, secrets, SERVED_BY);
     let _ = std::fs::remove_dir_all(&scratch);
     checked
 }
@@ -1006,8 +1007,14 @@ fn settings_judged(l: &Layout, given: &Path) -> PathBuf {
     }
 }
 
-/// Judge the settings in `given` on a copy under `dir`, rewritten.
-fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
+/// Judge the settings in `given` on a copy under `dir`, rewritten, for a host
+/// where `served_by` has the people's address.
+fn check_rewritten(
+    given: &Path,
+    dir: &Path,
+    secrets: Option<&Path>,
+    served_by: ServedBy,
+) -> Option<ExitCode> {
     // Said after what is refused: `industry upgrade` reads the first line
     // alone of what this check writes on stderr.
     let mut later: Vec<String> = match settings::copy(given, dir, true) {
@@ -1030,6 +1037,7 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::annex_refused(s));
+            refused.extend(annexes_unreached(served_by, s));
             let mut notes = Vec::new();
             refused.extend(provision::plugin_versions_refused(
                 &provision::create::System,
@@ -1945,6 +1953,48 @@ mod tests {
         embedded: &[&str],
         tampered: bool,
     ) -> (Option<ExitCode>, Vec<String>) {
+        let root = testing::TestDir::new("industry-check-plugin");
+        let l = Layout::under(&root);
+        let given = annex_settings(&root, plugins);
+        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let kept: Vec<String> = embedded
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
+                    "0".repeat(40),
+                    format!("{:02x}", i + 1).repeat(32)
+                )
+            })
+            .collect();
+        std::fs::write(
+            at.join("vouched.json"),
+            format!(
+                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
+                settings::view::annex::NAME,
+                "a".repeat(64),
+                kept.join(",")
+            ),
+        )
+        .unwrap();
+        if tampered {
+            std::fs::write(at.join("vouched.json"), "{").unwrap();
+        }
+        let dir = root.join("copy");
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = check_rewritten(&given, &dir, Some(&secrets), SERVED_BY);
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// The example's settings under `root`, with Obeya registered and one
+    /// `[[plugin]]` entry per name of `plugins`.
+    fn annex_settings(root: &Path, plugins: &[&str]) -> PathBuf {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for e in std::fs::read_dir(from).unwrap() {
@@ -1957,8 +2007,6 @@ mod tests {
                 }
             }
         }
-        let root = testing::TestDir::new("industry-check-plugin");
-        let l = Layout::under(&root);
         let given = root.join("given");
         copy(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
@@ -1993,40 +2041,7 @@ mod tests {
             "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
         )
         .unwrap();
-        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
-        std::fs::create_dir_all(&at).unwrap();
-        let kept: Vec<String> = embedded
-            .iter()
-            .enumerate()
-            .map(|(i, n)| {
-                format!(
-                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
-                    "0".repeat(40),
-                    format!("{:02x}", i + 1).repeat(32)
-                )
-            })
-            .collect();
-        std::fs::write(
-            at.join("vouched.json"),
-            format!(
-                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
-                settings::view::annex::NAME,
-                "a".repeat(64),
-                kept.join(",")
-            ),
-        )
-        .unwrap();
-        if tampered {
-            std::fs::write(at.join("vouched.json"), "{").unwrap();
-        }
-        let dir = root.join("copy");
-        let secrets = root.join("secrets");
-        std::fs::create_dir_all(&secrets).unwrap();
-        HOST.with(|h| *h.borrow_mut() = Some(l));
-        SAID.with(|s| s.borrow_mut().clear());
-        let code = check_rewritten(&given, &dir, Some(&secrets));
-        HOST.with(|h| *h.borrow_mut() = None);
-        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+        given
     }
 
     /// The settings check refuses a `[[plugin]]` entry naming a plugin the
@@ -2065,6 +2080,107 @@ mod tests {
             said.iter().any(|l| l == "the settings are good"),
             "{said:#?}"
         );
+    }
+
+    /// An annex is registered and there is no `[gateway]`: with the
+    /// Interface's program at the people's address nobody would reach the
+    /// annex, which the check refuses. With the workshop there it is answered
+    /// at that address, and nothing is said.
+    #[test]
+    fn annexes_that_nobody_would_reach_are_said_where_the_program_serves() {
+        let root = testing::TestDir::new("industry-check-unreached");
+        let given = annex_settings(&root, &[]);
+        let loaded = provision::layout::load_settings(&Layout::under(&root), &given);
+        let s = loaded.unwrap().settings;
+        assert_eq!(annexes_unreached(ServedBy::Program, &s), None);
+        let at = |listen: Option<&str>| {
+            let mut s = s.clone();
+            match (listen, s.gateway.as_mut()) {
+                (Some(at), Some(g)) => g.listen = at.parse().unwrap(),
+                _ => s.gateway = None,
+            }
+            s
+        };
+        let named = format!("annex {:?}", settings::view::annex::NAME);
+        for (listen, why) in [
+            (None, "no [gateway]"),
+            (Some("[2001:db8::1]:8480"), "must be an IPv4 address"),
+            (
+                Some("127.0.0.1:8480"),
+                "127.0.0.1 is no address of a bridge",
+            ),
+            (Some("0.0.0.0:8480"), "0.0.0.0 is no address of a bridge"),
+        ] {
+            let s = at(listen);
+            assert_eq!(annexes_unreached(ServedBy::Workshop, &s), None);
+            let said = annexes_unreached(ServedBy::Program, &s).unwrap();
+            assert!(said.contains(&named) && said.contains(why), "{said}");
+            assert!(!said.contains("workshop sender"), "{said}");
+        }
+    }
+
+    /// The whole check stops on it with 78 and says it, where the program
+    /// serves, and passes the same settings where the workshop does. The verb
+    /// goes by who has the address in this release.
+    #[test]
+    fn the_check_stops_on_an_annex_that_nobody_would_reach() {
+        for (by, code, says) in [
+            (ServedBy::Program, EX_CONFIG, "nobody would reach annex "),
+            (ServedBy::Workshop, 0, "the settings are good"),
+        ] {
+            let root = testing::TestDir::new("industry-check-reach");
+            let given = annex_settings(&root, &[]);
+            let toml = given.join(Path::new("industry").with_extension("toml"));
+            let text = std::fs::read_to_string(&toml).unwrap();
+            let text = text.replace("listen = \"192.0.2.1:8480\"", "listen = \"127.0.0.1:8480\"");
+            std::fs::write(&toml, text).unwrap();
+            let (dir, secrets) = (root.join("copy"), root.join("secrets"));
+            std::fs::create_dir_all(&secrets).unwrap();
+            let l = Layout::under(&root);
+            let is = |check: &dyn Fn() -> Option<ExitCode>| {
+                HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+                SAID.with(|s| s.borrow_mut().clear());
+                let got = check();
+                HOST.with(|h| *h.borrow_mut() = None);
+                let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+                let want = Some(ExitCode::from(code));
+                assert_eq!(format!("{got:?}"), format!("{want:?}"), "{said:#?}");
+                assert!(said.iter().any(|l| l.contains(says)), "{said:#?}");
+            };
+            is(&|| check_rewritten(&given, &dir, Some(&secrets), by));
+            if by == SERVED_BY {
+                let user = "Uid:\t1000\t1000\t1000\t1000\n";
+                is(&|| check_settings_on(user, &l, &given, Some(&secrets)));
+            }
+        }
+    }
+
+    /// The same of a sender alone; with neither there is nobody to come, and
+    /// with no workshop nobody to answer.
+    #[test]
+    fn senders_that_nobody_would_reach_are_said_too() {
+        let root = testing::TestDir::new("industry-check-senders");
+        let given = annex_settings(&root, &[]);
+        let toml = given.join(Path::new("industry").with_extension("toml"));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let (text, _) = text.split_once("\n[annex.obeya]").unwrap();
+        let text = text.replace("annexes = [\"obeya\"]\n", "");
+        std::fs::write(&toml, text).unwrap();
+        let loaded = provision::layout::load_settings(&Layout::under(&root), &given);
+        let mut s = loaded.unwrap().settings;
+        s.gateway = None;
+        assert_eq!(annexes_unreached(ServedBy::Program, &s), None);
+        let factories = vec!["acme-web".to_owned()];
+        let senders = &mut s.workshop.as_mut().unwrap().senders;
+        senders.insert("work-session".into(), settings::Sender { factories });
+        let said = annexes_unreached(ServedBy::Program, &s).unwrap();
+        assert!(
+            said.contains("reach workshop sender \"work-session\": "),
+            "{said}"
+        );
+        assert_eq!(annexes_unreached(ServedBy::Workshop, &s), None);
+        s.workshop = None;
+        assert_eq!(annexes_unreached(ServedBy::Program, &s), None);
     }
 
     /// A kept set that does not read refuses the check only when the list

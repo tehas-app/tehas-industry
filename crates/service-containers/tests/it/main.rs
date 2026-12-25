@@ -7,6 +7,7 @@ mod annex_machine;
 mod annex_names;
 mod argv_pins;
 mod common;
+mod cuts;
 
 mod names;
 mod obeya;

@@ -38,6 +38,8 @@ tar.workspace = true
 # The scope of the token that the settings are fetched with, and the one
 # reader of a checkout's address.
 tehas-ports.workspace = true
+# The one check of what hides in a text or steers a terminal.
+wire = { path = "../wire" }
 
 [dev-dependencies]
 # The machine port's fake world.

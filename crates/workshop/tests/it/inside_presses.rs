@@ -4,7 +4,7 @@
 //! one that is refused did nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -27,6 +27,7 @@ use workshop_sync::{AnswerFault, Answering, Floor, Known};
 use crate::inside::{Workshop, own_uid};
 use crate::inside_public::send;
 use crate::ports_fake::PersonSite;
+use crate::ports_forward::{Hooks, PassSite};
 use crate::route_snapshots::raw;
 use crate::route_snapshots::{hand_off, take_hand_off};
 use crate::support::{FACTORY, LANDING, REPO, item, post_late};
@@ -1076,6 +1077,33 @@ async fn a_call_is_asked_again_when_its_body_is_whole() {
         assert!(!r.woken().await, "{}", p.n);
         assert_eq!(r.all(), before, "{}", p.n);
     }
+}
+
+/// A call of the program's whose body stays away is let go after its time, and
+/// nothing is done.
+#[tokio::test]
+async fn a_call_whose_body_stays_away_is_let_go() {
+    let r = rig().await;
+    let before = r.all();
+    let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
+    let mut waiting = Vec::new();
+    for p in presses().into_iter().chain([hold]) {
+        let (mut stream, _) = r.begun(&p).await;
+        waiting.push(tokio::spawn(async move {
+            let mut got = [0; 12];
+            let read = stream.read_exact(&mut got);
+            // The text of a ticket has 30 seconds to come, any other 10.
+            let time = Duration::from_secs(if p.n == 20 { 35 } else { 15 });
+            let read = tokio::time::timeout(time, read).await;
+            (p.n, read.is_ok(), got)
+        }));
+    }
+    for w in waiting {
+        let (n, came, got) = w.await.unwrap();
+        assert!(came, "{n}: nothing came");
+        assert_eq!(&got, b"HTTP/1.1 408", "{n}");
+    }
+    assert_eq!(r.all(), before);
 }
 
 /// An operator of the factory whom the repository is hidden from, or of whom it
@@ -2597,5 +2625,62 @@ async fn a_refusal_after_a_late_body_counts_from_the_question_after_it() {
             let all = [&own, &older, &between, &newer].map(|s| lives(s));
             assert_eq!(all, [false, false, false, true], "{web} {p:?}");
         }
+    }
+}
+
+/// What a test does once, at a moment the workshop comes to.
+type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// The same of what a press on the milestones asks for itself, once the person
+/// may read the repository: a sign-in that opened while it asks stays.
+#[tokio::test]
+async fn a_refused_press_on_the_milestones_spares_the_sign_in_after_it() {
+    for web in [true, false] {
+        // What runs when the press first writes as the person.
+        let asked = Once::default();
+        let once = Arc::clone(&asked);
+        let r = rig_on(false, |site| {
+            let set = Op::Tickets(TicketsOp::SetTarget);
+            let site = Faulty::new(site).on(set, Fault::SignedOut);
+            let hooks = Hooks {
+                ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
+                    let once = once.lock().unwrap().take();
+                    if let Some(f) = once {
+                        f();
+                    }
+                    site.ticket_writes(by, c)
+                })),
+                until: Some(Arc::new(|pass, _until| Arc::new(pass.clone()))),
+                ..Hooks::default()
+            };
+            Arc::new(PassSite::with(Arc::new(site), hooks))
+        })
+        .await;
+        let opens = {
+            let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
+            move || {
+                let person = Person::new(PERSON.to_owned(), "made-up".into());
+                if web {
+                    let id = auth.session_for(person, net::now()).unwrap();
+                    return format!("industry_session={id}");
+                }
+                let handle = people.open(person, Moment::now()).unwrap();
+                handle.expose().to_owned()
+            }
+        };
+        let older = opens();
+        let (tell, told) = std::sync::mpsc::channel();
+        *asked.lock().unwrap() = Some(Box::new(move || tell.send(opens()).unwrap()));
+        let (status, said) = r.by(web, &press(18)).await;
+        assert_eq!(status, 401, "{web}: {said}");
+        let lives = |s: &str| match web {
+            true => r.auth.person(Some(s), net::now()).is_some(),
+            false => r.w.app.people().person(s, Moment::now()).is_some(),
+        };
+        let own = &r.people[PERSON];
+        let own = if web { &own.1 } else { &own.0 };
+        let newer = told.try_recv().expect("it wrote as the person");
+        let all = [own, &older, &newer].map(|s| lives(s));
+        assert_eq!(all, [false, false, true], "{web}");
     }
 }

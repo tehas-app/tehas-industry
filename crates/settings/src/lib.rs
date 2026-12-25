@@ -6565,6 +6565,16 @@ fn workshop(
             c.listen
         ));
     }
+    if listen
+        .as_ref()
+        .is_ok_and(|l| l.port() == bridge::ANNEXES_PORT)
+    {
+        problems.push(format!(
+            "industry.toml: workshop listen {:?}: port {} is kept for the annexes and the senders; use another",
+            c.listen,
+            bridge::ANNEXES_PORT
+        ));
+    }
     let pass_minutes = c.pass_minutes.unwrap_or(PASS_MINUTES_DEFAULT);
     if !(1..=PASS_MINUTES_MAX).contains(&pass_minutes) {
         problems.push(format!(

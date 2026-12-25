@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX};
-use workshop::{MillSocket, ProgramSocket, serve_mill, serve_program};
+use workshop::{MILL_SOCKET, MillSocket, ProgramSocket, serve_mill, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Kind, Sink};
 use workshop_sync::Store;
@@ -72,7 +72,14 @@ impl Workshop {
         }
         if let Some(uid) = agent {
             let listener = bind("mill.sock");
-            tokio::spawn(serve_mill(Arc::clone(&app), MillSocket { listener, uid }));
+            tokio::spawn(serve_mill(
+                Arc::clone(&app),
+                MillSocket {
+                    name: MILL_SOCKET.to_owned(),
+                    listener,
+                    uid,
+                },
+            ));
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let people = listener.local_addr().unwrap();
@@ -345,7 +352,14 @@ async fn the_people_s_address_asks_for_a_window_once_serve_mill_is_called() {
     let w = Workshop::with(None, None).await;
     let listener = std::os::unix::net::UnixListener::bind(w.at("mill.sock")).unwrap();
     let uid = own_uid();
-    let _never_polled = serve_mill(Arc::clone(&w.app), MillSocket { listener, uid });
+    let _never_polled = serve_mill(
+        Arc::clone(&w.app),
+        MillSocket {
+            name: MILL_SOCKET.to_owned(),
+            listener,
+            uid,
+        },
+    );
     let (status, body) = w.people(FACTORY, "POST", None, &pin(10)).await;
     assert_eq!(
         (status, &body["title"]),

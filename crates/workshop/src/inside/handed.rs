@@ -7,6 +7,7 @@
 //! these were not meant for, as any other start of the workshop, takes
 //! nothing.
 
+use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
 
 use listenfd::ListenFd;
@@ -23,6 +24,9 @@ pub const PROGRAM_SOCKET: &str = "ui";
 /// [`AGENT_USER`].
 pub const MILL_SOCKET: &str = "mill";
 
+/// The name of the descriptor of the port for the annexes and the senders.
+pub const ANNEX_SOCKET: &str = "annex";
+
 /// The user the Interface's program runs as, the only one answered.
 pub const PROGRAM_USER: &str = "interface";
 
@@ -32,46 +36,77 @@ pub struct ProgramSocket {
     pub uid: u32,
 }
 
-/// The socket of the agent's way to the queue, listening, and the uid that
-/// may ask on it. A type of its own, so neither is served for the other.
+/// A socket of the way to the queue, listening, and the uid that may ask on
+/// it. A type of its own, so neither is served for the other.
 pub struct MillSocket {
+    /// Its descriptor's name, by which it was asked for.
+    pub name: String,
     pub listener: UnixListener,
     pub uid: u32,
 }
 
-/// What systemd handed this process. The workshop starts with both sockets or
-/// with none ([`HandedSockets::served_by`]).
+/// The port for the annexes and the senders, listening. Who may ask on it is
+/// known by the address a call comes from ([`super::serve_annexes`]).
+pub struct AnnexSocket {
+    pub listener: TcpListener,
+}
+
+/// What systemd handed this process. Which of them go together is said in
+/// [`HandedSockets::served_by`].
 #[derive(Default)]
 pub struct HandedSockets {
     pub program: Option<ProgramSocket>,
-    pub mill: Option<MillSocket>,
+    /// Each has a user of its own, in the order they were asked for.
+    pub mills: Vec<MillSocket>,
+    pub annex: Option<AnnexSocket>,
 }
 
 /// Who answers people at `[workshop] listen`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServedBy {
-    /// The workshop, which was handed no socket.
+    /// The workshop, which was handed no socket but the queue's, or none.
     Workshop,
     /// The Interface's program, which asks the workshop on its socket.
     Program,
 }
 
 impl HandedSockets {
-    /// Who has the people's address, which these sockets alone say. Err: one
-    /// of the two is missing. They go together: with the program at the
-    /// address, the agent's one way to the queue is its own socket.
-    fn served_by(&self) -> Result<ServedBy, String> {
-        let alone = |here, missing| {
-            Err(format!(
-                "the socket {here:?} was handed over without {missing:?}: both or none"
-            ))
-        };
-        match (&self.program, &self.mill) {
-            (None, None) => Ok(ServedBy::Workshop),
-            (Some(_), Some(_)) => Ok(ServedBy::Program),
-            (Some(_), None) => alone(PROGRAM_SOCKET, MILL_SOCKET),
-            (None, Some(_)) => alone(MILL_SOCKET, PROGRAM_SOCKET),
+    /// Who has the people's address, which the program's socket alone says.
+    /// Err: one is missing that goes with another. `mills` are the queue's
+    /// sockets of this workshop: all of them or none, since a session whose
+    /// own is missing would have no way to its queue. With the program at the
+    /// address they are the sessions' one way there, and the annexes' and the
+    /// senders' one way in is their port, so then none may be missing.
+    fn served_by(&self, mills: &[(&str, &str)]) -> Result<ServedBy, String> {
+        let program = self.program.is_some();
+        let mut all = vec![
+            (PROGRAM_SOCKET, program),
+            (ANNEX_SOCKET, self.annex.is_some()),
+        ];
+        let of_mills = mills
+            .iter()
+            .map(|(name, _)| (*name, self.mills.iter().any(|m| m.name == *name)));
+        if program || self.annex.is_some() {
+            all.extend(of_mills);
+        } else {
+            all = of_mills.collect();
         }
+        let (here, missing): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, handed)| *handed);
+        if !here.is_empty() && !missing.is_empty() {
+            let called = |of: &[(&str, bool)]| {
+                let of: Vec<_> = of.iter().map(|(name, _)| format!("{name:?}")).collect();
+                of.join(" and ")
+            };
+            return Err(format!(
+                "the socket {} was handed over without {}, which goes with it",
+                called(&here),
+                called(&missing)
+            ));
+        }
+        Ok(match program {
+            true => ServedBy::Program,
+            false => ServedBy::Workshop,
+        })
     }
 }
 
@@ -112,24 +147,28 @@ fn names(pid: u32, var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, 
 /// Called first of all, while nothing else has a descriptor open.
 pub fn sockets_to_serve(
     program: &str,
-    agent: &str,
+    mills: &[(&str, &str)],
     own: Option<&str>,
 ) -> Result<(ServedBy, HandedSockets), String> {
-    let handed = handed_sockets(program, agent, own)?;
-    Ok((handed.served_by()?, handed))
+    let handed = handed_sockets(program, mills, own)?;
+    Ok((handed.served_by(mills)?, handed))
 }
 
-/// The sockets named [`PROGRAM_SOCKET`], for the user `program`, and
-/// [`MILL_SOCKET`], for the user `agent`, each when systemd handed this
-/// process one. A descriptor of another name is closed, and these are
-/// marked, so no program the workshop starts inherits any. Err: what was
+/// The sockets named [`PROGRAM_SOCKET`], for the user `program`, those of the
+/// queue, each of `mills` by its name and for its user, and [`ANNEX_SOCKET`],
+/// each when systemd handed this process one. A descriptor of another name is closed,
+/// and these are marked, so no program the workshop starts inherits any. Err: what was
 /// handed over cannot be served, or not to its user alone, and the start
 /// must stop.
 ///
 /// `own` is the user the workshop becomes, or none where it stays who it is.
-/// It, `program` and `agent` are to be users apart: of two with one uid, each
+/// It, `program` and those of `mills` are to be users apart: of two with one uid, each
 /// could ask as the other.
-fn handed_sockets(program: &str, agent: &str, own: Option<&str>) -> Result<HandedSockets, String> {
+fn handed_sockets(
+    program: &str,
+    mills: &[(&str, &str)],
+    own: Option<&str>,
+) -> Result<HandedSockets, String> {
     let names = names(std::process::id(), |k| std::env::var(k).ok())?;
     if names.is_empty() {
         return Ok(HandedSockets::default());
@@ -138,12 +177,32 @@ fn handed_sockets(program: &str, agent: &str, own: Option<&str>) -> Result<Hande
     if fds.len() != names.len() {
         return Err("the descriptors handed over cannot be read".to_owned());
     }
-    let (mut ui, mut mill) = (None, None);
+    let (mut ui, mut annex) = (None, None);
+    let mut of_mills: Vec<Option<UnixListener>> = mills.iter().map(|_| None).collect();
     for (at, name) in names.iter().enumerate() {
         let found = match name.as_str() {
             PROGRAM_SOCKET => &mut ui,
-            MILL_SOCKET => &mut mill,
-            _ => {
+            ANNEX_SOCKET => {
+                let listener = fds
+                    .take_tcp_listener(at)
+                    .map_err(|e| format!("the descriptor {name:?}: {e}"))?;
+                if annex.is_some() {
+                    return Err(format!("two descriptors are called {name:?}"));
+                }
+                annex = listener.map(|listener| AnnexSocket { listener });
+                continue;
+            }
+            name => {
+                if let Some(n) = mills.iter().position(|(mill, _)| *mill == name) {
+                    let listener = fds
+                        .take_unix_listener(at)
+                        .map_err(|e| format!("the descriptor {name:?}: {e}"))?;
+                    if of_mills[n].is_some() {
+                        return Err(format!("two descriptors are called {name:?}"));
+                    }
+                    of_mills[n] = listener;
+                    continue;
+                }
                 eprintln!("industry-workshop: closed the descriptor {name:?}: it is not for us");
                 if let Ok(Some(fd)) = fds.take_raw_fd(at) {
                     close(fd).map_err(|e| format!("the descriptor {name:?}: {e}"))?;
@@ -167,27 +226,37 @@ fn handed_sockets(program: &str, agent: &str, own: Option<&str>) -> Result<Hande
         }),
         None => None,
     };
-    let mill = match mill {
-        Some(listener) => Some(MillSocket {
-            listener,
-            uid: uid(MILL_SOCKET, agent)?,
-        }),
-        None => None,
+    let mut handed_mills = Vec::new();
+    for ((name, user), listener) in mills.iter().zip(of_mills) {
+        if let Some(listener) = listener {
+            handed_mills.push(MillSocket {
+                name: (*name).to_owned(),
+                listener,
+                uid: uid(name, user)?,
+            });
+        }
+    }
+    let handed = HandedSockets {
+        program,
+        mills: handed_mills,
+        annex,
     };
-    let handed = HandedSockets { program, mill };
     apart(&handed, own)?;
     Ok(handed)
 }
 
-/// Refuses two users of one uid among those of the sockets `handed` and the
+/// Refuses two users of one uid among those of all the sockets `handed` and the
 /// workshop's `own`.
 fn apart(handed: &HandedSockets, own: Option<&str>) -> Result<(), String> {
-    let program = handed.program.as_ref().map(|s| s.uid);
-    let mill = handed.mill.as_ref().map(|s| s.uid);
-    if let (Some(uid), true) = (program, program == mill) {
-        return Err(format!(
-            "the sockets {PROGRAM_SOCKET:?} and {MILL_SOCKET:?} are for one uid, {uid}"
-        ));
+    let program = handed.program.iter().map(|s| (PROGRAM_SOCKET, s.uid));
+    let mills = handed.mills.iter().map(|s| (s.name.as_str(), s.uid));
+    let all: Vec<(&str, u32)> = program.chain(mills).collect();
+    for (n, (socket, uid)) in all.iter().enumerate() {
+        if let Some((other, _)) = all[..n].iter().find(|(_, is)| is == uid) {
+            return Err(format!(
+                "the sockets {other:?} and {socket:?} are for one uid, {uid}"
+            ));
+        }
     }
     let own = match own.map(|name| (name, user_named(name))) {
         None => getuid(),
@@ -195,8 +264,8 @@ fn apart(handed: &HandedSockets, own: Option<&str>) -> Result<(), String> {
         Some((name, Ok(None))) => return Err(format!("no user {name:?}")),
         Some((name, Err(e))) => return Err(format!("the user {name:?}: {e}")),
     };
-    for (socket, uid) in [(PROGRAM_SOCKET, program), (MILL_SOCKET, mill)] {
-        if uid == Some(own.as_raw()) {
+    for (socket, uid) in all {
+        if uid == own.as_raw() {
             return Err(format!(
                 "the socket {socket:?} is for uid {own}, the workshop's own"
             ));
@@ -265,25 +334,50 @@ mod tests {
         named: &str,
         users: &str,
     ) -> (bool, String) {
+        again_with(me, listener, other, None, third, named, users)
+    }
+
+    /// [`again`] with `tcp` on descriptor 5, where there is one.
+    fn again_with(
+        me: &str,
+        listener: UnixListener,
+        other: Option<UnixListener>,
+        tcp: Option<TcpListener>,
+        third: &str,
+        named: &str,
+        users: &str,
+    ) -> (bool, String) {
+        let dir = testing::TestDir::new("inside-again");
+        let says = dir.path().join("says");
         let mut child = std::process::Command::new("timeout");
+        // The shell has the port as its 1, and all that is said goes to a file.
+        let (count, fifth) = match tcp {
+            Some(tcp) => {
+                child.stdout(std::os::fd::OwnedFd::from(tcp));
+                ("3", "5<&1")
+            }
+            None => ("2", ""),
+        };
         if let Some(other) = other {
             child.stderr(std::os::fd::OwnedFd::from(other));
         }
         let out = child
             .args(["-k", "1", "20", "sh", "-c"])
             .arg(format!(
-                "exec 4<&0 3<{third} 2>&1 </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
+                "exec {fifth} 4<&0 3<{third} >\"$2\" 2>&1 </dev/null; LISTEN_PID=$$; export LISTEN_PID; \
                  exec \"$0\" --exact \"$1\" --nocapture"
             ))
             .arg(std::env::current_exe().unwrap())
             .arg(format!("inside::handed::tests::{me}"))
-            .env("LISTEN_FDS", "2")
+            .arg(&says)
+            .env("LISTEN_FDS", count)
             .env("LISTEN_FDNAMES", named)
             .env(CHILD, users)
             .stdin(std::os::fd::OwnedFd::from(listener))
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        let said = std::fs::read(&says).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
         let ran = said.contains("1 passed");
         (
             out.status.success() && ran,
@@ -311,8 +405,9 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             assert_eq!((marked(3), marked(4)), (Some(false), Some(false)));
             // The other socket's user is looked up only for its own.
-            let handed = handed_sockets(&own.name, "no-such-user-here", WORKSHOP).unwrap();
-            assert!(handed.mill.is_none());
+            let mill = [(MILL_SOCKET, "no-such-user-here")];
+            let handed = handed_sockets(&own.name, &mill, WORKSHOP).unwrap();
+            assert!(handed.mills.is_empty());
             let got = handed.program.expect("the socket");
             assert_eq!(got.uid, own.uid.as_raw());
             assert_eq!((marked(3), marked(4)), (None, Some(true)));
@@ -342,8 +437,12 @@ mod tests {
 
         let own = User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
         if std::env::var_os(CHILD).is_some() {
-            let got = handed_sockets(&own.name, OTHER, WORKSHOP).unwrap();
-            let (ui, mill) = (got.program.unwrap(), got.mill.unwrap());
+            let got = handed_sockets(&own.name, &[(MILL_SOCKET, OTHER)], WORKSHOP).unwrap();
+            let [mill] = &got.mills[..] else {
+                panic!("one")
+            };
+            let ui = got.program.unwrap();
+            assert_eq!(mill.name, MILL_SOCKET);
             let other = User::from_name(OTHER).unwrap().unwrap();
             assert_eq!((ui.uid, mill.uid), (own.uid.as_raw(), other.uid.as_raw()));
             let end = |l: &UnixListener| {
@@ -368,6 +467,9 @@ mod tests {
         assert!(passed, "{said}");
     }
 
+    /// A second socket of the queue's.
+    const SECOND: &str = "mill-second";
+
     /// The child of a test of refusals: takes the sockets for the users in
     /// [`CHILD`], the program's, the agent's and the workshop's own, the last
     /// empty where it stays who it is, and says what came of it. False where
@@ -378,11 +480,14 @@ mod tests {
         };
         let users: Vec<&str> = users.split(':').collect();
         let own = Some(users[2]).filter(|own| !own.is_empty());
-        match handed_sockets(users[0], users[1], own) {
+        // A second one of the queue's for the user beside, where one is named.
+        let mut mills = vec![(MILL_SOCKET, users[1])];
+        mills.extend(users.get(3).map(|user| (SECOND, *user)));
+        match handed_sockets(users[0], &mills, own) {
             Ok(got) => println!(
                 "taken for uids {:?} {:?}",
                 got.program.map(|s| s.uid),
-                got.mill.map(|s| s.uid)
+                got.mills.iter().map(|s| s.uid).collect::<Vec<_>>()
             ),
             Err(why) => println!("refused: {why}"),
         }
@@ -440,6 +545,7 @@ mod tests {
         }
         let own = User::from_uid(getuid()).unwrap().unwrap().name;
         let both = format!("{PROGRAM_SOCKET}:{MILL_SOCKET}");
+        let queues = format!("{MILL_SOCKET}:{SECOND}");
         let ui = format!("other:{PROGRAM_SOCKET}");
         let mill = format!("other:{MILL_SOCKET}");
         let own_of = |socket| format!("the socket {socket:?} is for uid");
@@ -449,6 +555,19 @@ mod tests {
                 &both,
                 format!("{own}:{own}:root"),
                 "are for one uid".to_owned(),
+            ),
+            // Two of the queue's, though the program's is not among them.
+            (
+                "&2",
+                &queues,
+                format!("{OTHER}:{own}:root:{own}"),
+                format!("the sockets {MILL_SOCKET:?} and {SECOND:?} are for one uid"),
+            ),
+            (
+                "&2",
+                &queues,
+                format!("{own}:{OTHER}:{own}:{own}"),
+                own_of(SECOND),
             ),
             (
                 "/dev/null",
@@ -489,38 +608,165 @@ mod tests {
         }
     }
 
-    /// The sockets alone say who has the people's address, as they come from
-    /// systemd: none, both in either order, and one, which is refused.
+    /// Every two of the users are apart, however many sockets the queue has, and
+    /// each is apart from the workshop's own.
     #[test]
-    fn both_sockets_or_none_say_who_has_the_people_s_address() {
+    fn every_user_is_compared_with_every_other() {
+        let dir = testing::TestDir::new("inside-apart");
+        let own = getuid().as_raw();
+        let names = [PROGRAM_SOCKET, MILL_SOCKET, SECOND, "mill-third"];
+        let handed = |uids: [u32; 4], round: usize| {
+            let bind = |n: usize| {
+                let at = dir.path().join(format!("{round}-{n}.sock"));
+                UnixListener::bind(at).unwrap()
+            };
+            HandedSockets {
+                program: Some(ProgramSocket {
+                    listener: bind(0),
+                    uid: uids[0],
+                }),
+                mills: (1..4)
+                    .map(|n| MillSocket {
+                        name: names[n].to_owned(),
+                        listener: bind(n),
+                        uid: uids[n],
+                    })
+                    .collect(),
+                annex: None,
+            }
+        };
+        let uids = [1, 2, 3, 4].map(|n| own + n);
+        apart(&handed(uids, 0), None).unwrap();
+        let mut round = 0;
+        for (n, name) in names.iter().enumerate() {
+            let mut of = uids;
+            of[n] = own;
+            round += 1;
+            let said = apart(&handed(of, round), None).unwrap_err();
+            assert!(said.contains(&format!("{name:?}")), "{said}");
+            assert!(said.contains("the workshop's own"), "{said}");
+            for (m, other) in names.iter().enumerate().take(n) {
+                let mut of = uids;
+                of[n] = of[m];
+                round += 1;
+                let said = apart(&handed(of, round), None).unwrap_err();
+                let both = format!("the sockets {other:?} and {name:?} are for one uid");
+                assert!(said.contains(&both), "{said}");
+            }
+        }
+    }
+
+    /// The sockets alone say who has the people's address, as they come from
+    /// systemd: none, the queue's alone, all in any order, and some, which is
+    /// refused and says which are missing.
+    #[test]
+    fn the_sockets_say_who_has_the_people_s_address() {
         if let Ok(own) = std::env::var(CHILD) {
-            match sockets_to_serve(&own, OTHER, WORKSHOP) {
+            let users: Vec<&str> = own.split(':').collect();
+            let mut mills = vec![(MILL_SOCKET, OTHER)];
+            mills.extend(users.get(1).map(|user| (SECOND, *user)));
+            match sockets_to_serve(users[0], &mills, WORKSHOP) {
                 Ok((by, got)) => println!(
-                    "served by {by:?} {} {}",
+                    "served by {by:?} {} {} {}",
                     got.program.is_some(),
-                    got.mill.is_some()
+                    got.mills.len(),
+                    got.annex.is_some()
                 ),
                 Err(why) => println!("refused: {why}"),
             }
             return;
         }
         let own = User::from_uid(getuid()).unwrap().unwrap().name;
-        let (ui, mill) = (PROGRAM_SOCKET, MILL_SOCKET);
-        for (third, named, says) in [
-            ("/dev/null", "one:other".to_owned(), "Workshop false false"),
-            ("&2", format!("{ui}:{mill}"), "Program true true"),
-            ("&2", format!("{mill}:{ui}"), "Program true true"),
-            ("/dev/null", format!("other:{ui}"), "without \"mill\""),
-            ("/dev/null", format!("other:{mill}"), "without \"ui\""),
+        let (ui, mill, annex) = (PROGRAM_SOCKET, MILL_SOCKET, ANNEX_SOCKET);
+        for (named, says) in [
+            (["one", "two", "three"], "served by Workshop false 0 false"),
+            ([ui, mill, annex], "served by Program true 1 true"),
+            ([mill, ui, annex], "served by Program true 1 true"),
+            (
+                ["one", mill, annex],
+                "\"annex\" and \"mill\" was handed over without \"ui\"",
+            ),
+            (
+                [ui, "two", annex],
+                "\"ui\" and \"annex\" was handed over without \"mill\"",
+            ),
+            (
+                [ui, mill, "three"],
+                "\"ui\" and \"mill\" was handed over without \"annex\"",
+            ),
+            (
+                [ui, "two", "three"],
+                "\"ui\" was handed over without \"annex\" and \"mill\"",
+            ),
+            (["one", mill, "three"], "served by Workshop false 1 false"),
+            (
+                ["one", "two", annex],
+                "\"annex\" was handed over without \"ui\" and \"mill\"",
+            ),
+            // A socket of the other kind under a name is not taken for it.
+            ([ui, annex, mill], "refused: the descriptor \"annex\": "),
         ] {
             let dir = testing::TestDir::new("inside-served-by");
             let bind = |name| UnixListener::bind(dir.path().join(name)).unwrap();
-            let me = "both_sockets_or_none_say_who_has_the_people_s_address";
+            let me = "the_sockets_say_who_has_the_people_s_address";
             let (first, second) = (bind("first.sock"), bind("second.sock"));
-            let (passed, said) = again(me, second, Some(first), third, &named, &own);
+            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            let named = named.join(":");
+            let (passed, said) = again_with(me, second, Some(first), Some(tcp), "&2", &named, &own);
             assert!(passed, "{said}");
             assert!(said.contains(says), "{named}: {said}");
         }
+        // Where the workshop has two of the queue's, one alone stops the start
+        // by the name of the other, with the program's and without.
+        let nobody = "no-such-user-here";
+        for (named, says) in [
+            (["one", mill, "three"], "\"mill\" was handed over without"),
+            ([ui, mill, annex], "\"mill\" was handed over without"),
+        ] {
+            let dir = testing::TestDir::new("inside-served-by-two");
+            let bind = |name| UnixListener::bind(dir.path().join(name)).unwrap();
+            let me = "the_sockets_say_who_has_the_people_s_address";
+            let (first, second) = (bind("first.sock"), bind("second.sock"));
+            let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+            let (named, users) = (named.join(":"), format!("{own}:{nobody}"));
+            let (passed, said) =
+                again_with(me, second, Some(first), Some(tcp), "&2", &named, &users);
+            assert!(passed, "{said}");
+            assert!(said.contains(says), "{named}: {said}");
+            assert!(said.contains(&format!("without {SECOND:?}")), "{said}");
+        }
+    }
+
+    /// The port is the very socket that was handed over, and is kept from
+    /// children; a second of its name is refused.
+    #[test]
+    fn the_annexes_port_is_taken_by_its_name_and_kept_from_children() {
+        if let Ok(at) = std::env::var(CHILD) {
+            match handed_sockets(OTHER, &[(MILL_SOCKET, "no-such-user-here")], WORKSHOP) {
+                Ok(got) => {
+                    let port = got.annex.expect("the port").listener;
+                    assert_eq!(port.local_addr().unwrap().to_string(), at);
+                    assert_eq!(marked(5), Some(true));
+                    println!("taken");
+                }
+                Err(why) => println!("refused: {why}"),
+            }
+            return;
+        }
+        let me = "the_annexes_port_is_taken_by_its_name_and_kept_from_children";
+        let dir = testing::TestDir::new("inside-port");
+        let unix = || UnixListener::bind(dir.path().join("other.sock")).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = tcp.local_addr().unwrap().to_string();
+        let named = format!("one:two:{ANNEX_SOCKET}");
+        let (passed, said) = again_with(me, unix(), None, Some(tcp), "/dev/null", &named, &at);
+        assert!(passed && said.contains("taken"), "{said}");
+
+        std::fs::remove_file(dir.path().join("other.sock")).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let named = format!("{ANNEX_SOCKET}:other:{ANNEX_SOCKET}");
+        let got = again_with(me, unix(), None, Some(tcp), "&1", &named, &at);
+        is_refused(got, "two descriptors are called \"annex\"");
     }
 
     /// Each is a refusal, and so an end with 78: a lookup that says `ENOENT`

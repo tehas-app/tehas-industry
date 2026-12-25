@@ -5159,38 +5159,239 @@ fn program_taken_down(h: &Host) -> usize {
     told.count()
 }
 
-/// An older release's `workshop create` knows nothing of the Interface's
-/// program: on the way back to one without it, it is taken out of the
-/// container first. Forward, and where there is no container, nothing is.
+/// An older release's `workshop create` does not know all that this one makes
+/// for the Interface's program: on the way back it is taken out of the
+/// container first, whether that release has the program or not. Forward, and
+/// where there is no container, nothing is.
 #[test]
 fn the_way_back_takes_the_program_out_of_the_container() {
-    for (tag, there, times) in [
-        ("v1.0.0", &["workshop"][..], 1),
-        ("v1.0.0", &[][..], 0),
-        ("v9.0.0", &["workshop"][..], 0),
+    for (tag, has_it, there, times) in [
+        ("v1.0.0", false, &["workshop"][..], 1),
+        ("v1.0.0", true, &["workshop"][..], 1),
+        ("v1.0.0", false, &[][..], 0),
+        ("v9.0.0", true, &["workshop"][..], 0),
     ] {
         let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, there);
-        if tag == "v1.0.0" {
+        if !has_it {
             release_without_the_program(&h, tag);
         }
         run(&h, &l, CURRENT, Some(tag), true, signed, &mut quiet()).unwrap();
-        assert_eq!(program_taken_down(&h), times, "{tag} {there:?}");
+        assert_eq!(program_taken_down(&h), times, "{tag} {has_it} {there:?}");
         let made = workshop_create_line(&h).is_some();
         assert_eq!(made, !there.is_empty(), "{tag} {there:?}");
     }
 }
 
-/// A release that has the program takes it away or keeps it by itself.
+/// The host's check, `industry doctor`'s too, says that people's requests wait
+/// for nobody, which a `workshop create` that was cut off leaves.
 #[test]
-fn the_way_back_to_a_release_with_the_program_leaves_it_to_that_release() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["workshop"]);
-    run(&h, &l, CURRENT, Some("v1.0.0"), true, signed, &mut quiet()).unwrap();
-    assert_eq!(program_taken_down(&h), 0);
-    assert!(workshop_create_line(&h).is_some());
+fn the_check_says_that_people_wait_for_nobody() {
+    for (code, waits) in [(0, true), (1, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+        h.port().answer(
+            &workshop(),
+            &provision::Who::Root,
+            &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+            &[provision::Ran {
+                ended: provision::Ended::Exit(code),
+                stdout: Vec::new(),
+                said: String::new(),
+            }],
+        );
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let says = said
+            .iter()
+            .any(|l| l.contains("requests wait: ") && l.contains("sudo industry workshop create"));
+        assert_eq!(says, waits, "{said:#?}");
+    }
+}
+
+/// The same check says that Caddy sends the annexes to a port that the workshop
+/// was not handed yet, and only then.
+#[test]
+fn the_check_says_that_nobody_hears_the_annexes() {
+    let to = |port: u16| format!("reverse_proxy {{\n name workshop.incus\n port {port}\n}}\n");
+    for (names, handed, unheard) in [
+        (Some(to(811)), false, true),
+        (Some(to(811)), true, false),
+        (Some(to(8490)), false, false),
+        (None, false, false),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        if let Some(names) = &names {
+            let at = l.root.join("etc/caddy/Caddyfile");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, names).unwrap();
+        }
+        for (file, there) in [
+            (
+                "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                false,
+            ),
+            (
+                "/etc/systemd/system/industry-workshop.service.d/interface.conf",
+                handed,
+            ),
+        ] {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new("test", &["-e", file]).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(i32::from(!there)),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                }],
+            );
+        }
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let says = said.iter().any(|l| {
+            l.starts_with("nobody hears the annexes")
+                && l.ends_with("sudo industry workshop create")
+        });
+        assert_eq!(says, unheard, "{names:?} {handed}: {said:#?}");
+    }
+}
+
+/// The same check names a program that does not answer, with systemd's word
+/// for it.
+#[test]
+fn the_check_names_a_program_that_does_not_answer() {
+    use service_containers::workshop::AILS_SH;
+    for (code, says) in [(1, true), (0, false)] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        let answer = |cmd: &str, args: &[&str], code: i32, said: &str| {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(cmd, args).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(code),
+                    stdout: Vec::new(),
+                    said: said.to_owned(),
+                }],
+            );
+        };
+        let waits = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
+        answer("test", &["-e", waits], 1, "");
+        let port = provision::layout::load_settings(&l, &l.settings())
+            .unwrap()
+            .settings
+            .workshop
+            .as_ref()
+            .unwrap()
+            .listen
+            .port();
+        let url = format!("http://127.0.0.1:{port}/health");
+        let ask = ["-c", AILS_SH, "ails", &url];
+        answer("sh", &ask, code, "the Interface's program does not answer");
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let named = said
+            .iter()
+            .any(|l| l.contains("program does not answer; it"));
+        assert_eq!(named, says, "{said:#?}");
+    }
+}
+
+/// The same check says that the workshop does not run, with the command that
+/// starts it, also where nothing of the program is there.
+#[test]
+fn the_check_says_that_the_workshop_does_not_run() {
+    use service_containers::workshop::{SERVED_BY, ServedBy};
+    let create = "this starts it: sudo industry workshop create";
+    // Where the program has the people's address, `create` alone starts all.
+    let applied = match SERVED_BY {
+        ServedBy::Workshop => "exec workshop -- systemctl start industry-workshop.service",
+        ServedBy::Program => create,
+    };
+    for (runs, marked, command) in [
+        (3, true, Some(applied)),
+        (3, false, Some(create)),
+        (0, true, None),
+    ] {
+        let (_r, l, h) = host();
+        with_workshop_settings(&l);
+        containers(&h, &["workshop"]);
+        for (cmd, args, code) in [
+            (
+                "test",
+                &[
+                    "-e",
+                    "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf",
+                ][..],
+                1,
+            ),
+            (
+                "test",
+                &[
+                    "-e",
+                    "/etc/systemd/system/industry-workshop.service.d/interface.conf",
+                ],
+                1,
+            ),
+            (
+                "test",
+                &["-e", "/var/lib/industry-workshop.applied"],
+                i32::from(!marked),
+            ),
+            (
+                "systemctl",
+                &["is-active", "--quiet", "industry-workshop.service"],
+                runs,
+            ),
+        ] {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(cmd, args).unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(code),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                }],
+            );
+        }
+        // systemd could not open the workshop's third socket, a run cut off.
+        if !marked {
+            h.port().answer(
+                &workshop(),
+                &provision::Who::Root,
+                &provision::GuestCommand::new(
+                    "systemctl",
+                    &["is-failed", "industry-workshop-annex.socket"],
+                )
+                .unwrap(),
+                &[provision::Ran {
+                    ended: provision::Ended::Exit(0),
+                    stdout: b"failed\n".to_vec(),
+                    said: String::new(),
+                }],
+            );
+        }
+        let (done, said) = said_by(&h, &l, "v9.0.0");
+        done.unwrap();
+        let line = said.iter().find(|l| l.contains("nobody answers people"));
+        match command {
+            Some(command) => assert!(line.unwrap().ends_with(command), "{line:?}"),
+            None => assert_eq!(line, None),
+        }
+        let not_open = line.is_some_and(|l| {
+            l.contains("; systemd could not open industry-workshop-annex.socket (its log: ")
+        });
+        assert_eq!(not_open, !marked, "{line:?}");
+    }
 }
 
 /// Where it cannot be taken out, the older release's create does not run,
@@ -5216,7 +5417,7 @@ fn a_program_that_stays_in_the_container_stops_before_the_create() {
     assert!(
         e.contains(
             "' take-down /etc/systemd/system /usr/local/bin/industry-interface \
-             /var/lib/industry-workshop.applied\n"
+             /var/lib/industry-workshop.applied /run/systemd/system\n"
         ),
         "{e}"
     );

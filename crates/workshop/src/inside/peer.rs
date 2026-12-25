@@ -10,7 +10,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 /// How long a failed accept waits before the next: a process with no
 /// descriptor left would else spin.
-const PAUSE: Duration = Duration::from_secs(1);
+pub(super) const PAUSE: Duration = Duration::from_secs(1);
 
 /// The socket, letting in the peers of one uid alone. Root is no exception.
 pub(super) struct Vetted {

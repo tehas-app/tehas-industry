@@ -13,7 +13,7 @@ use provision::{Op, Service, Times};
 use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
-use service_containers::workshop::{ANNEX_VIEW_SET, ANNEX_VIEWS, Stop};
+use service_containers::workshop::{ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
 use service_containers::{
     AnnexPair, annex_clear_view, annex_create, annex_names_problems, annex_releases,
 };
@@ -1617,6 +1617,25 @@ fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
     let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
     assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
     assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
+    let on = SERVED_BY == ServedBy::Program;
+    assert_eq!(caddy.contains("port 811\n"), on, "{caddy}");
+}
+
+/// The workshop is asked whom it serves where it answers annexes in this
+/// release: on their own port where the program has the people's address.
+#[test]
+fn the_workshop_is_asked_where_it_answers_annexes() {
+    let w = world();
+    let f = fake();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let port = match SERVED_BY {
+        ServedBy::Workshop => 8490,
+        ServedBy::Program => 811,
+    };
+    let asked = format!("http://127.0.0.1:{port}/annex/obeya/");
+    let lines = f.every_line();
+    assert!(lines.iter().any(|l| l.contains(&asked)), "{lines:#?}");
 }
 
 #[test]

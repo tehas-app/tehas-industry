@@ -311,7 +311,7 @@ fn main() -> ExitCode {
             // a descriptor systemd handed over.
             let sockets = workshop::sockets_to_serve(
                 workshop::PROGRAM_USER,
-                workshop::AGENT_USER,
+                &[(workshop::MILL_SOCKET, workshop::AGENT_USER)],
                 s.user.as_deref(),
             );
             let (served_by, sockets) = match sockets {
@@ -423,6 +423,9 @@ async fn bot_id(
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
+    /// Where Caddy's calls come from, the bridge's own address, or why the
+    /// settings do not say it.
+    asked_from: Result<Ipv4Addr, String>,
     known: Known,
     chatless: Vec<web::Chatless>,
     factories: Vec<ReadyFactory>,
@@ -746,6 +749,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         origin: workshop.url.clone().unwrap_or_default(),
     };
     Ok(Ready {
+        asked_from: settings::bridge::bridge(&settings).map(|(at, _)| at),
         senders,
         milestones,
         sites,
@@ -770,13 +774,16 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     })
 }
 
-/// Answers the Interface's program and the agent from now on, each where
-/// systemd handed its socket over; else nothing asks there. Each is answered
-/// for ever: one that ends gives its reason to [`a_socket_ended`].
+/// Answers the Interface's program, the agent, and the annexes with the
+/// senders from now on, each where systemd handed its socket over; else
+/// nothing asks there. The last come from `bridge`, where there is one. Each
+/// is answered for ever: one that ends gives its reason to
+/// [`a_socket_ended`].
 fn answer_sockets(
     app: &Arc<App>,
     sockets: workshop::HandedSockets,
     listen: SocketAddr,
+    bridge: Option<Ipv4Addr>,
 ) -> JoinSet<String> {
     let why = |socket: &str, ended: std::io::Result<()>| match ended {
         Ok(()) => format!("{socket} is answered no more"),
@@ -791,9 +798,13 @@ fn answer_sockets(
             why("the program's socket", ended)
         });
     }
-    if let Some(mill) = sockets.mill {
+    for mill in sockets.mills {
         let serving = workshop::serve_mill(Arc::clone(app), mill);
         answering.spawn(async move { why("the queue's socket", serving.await) });
+    }
+    if let Some(annex) = sockets.annex {
+        let serving = workshop::serve_annexes(Arc::clone(app), annex, bridge);
+        answering.spawn(async move { why("the annexes' port", serving.await) });
     }
     answering
 }
@@ -1268,7 +1279,11 @@ async fn serve(
         workshop_sync::memory_path(&PathBuf::from(std::env::var_os("HOME").unwrap_or_default()))
     });
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory));
-    let mut answering = answer_sockets(&app, sockets, r.workshop.listen);
+    let bridge = r.asked_from.as_ref().ok().copied();
+    if let Some(said) = root_alone(served_by, &r.asked_from) {
+        eprintln!("industry-workshop: {said}");
+    }
+    let mut answering = answer_sockets(&app, sockets, r.workshop.listen, bridge);
     match served_by {
         ServedBy::Workshop => eprintln!("industry-workshop: listening on {}", r.workshop.listen),
         ServedBy::Program => eprintln!(
@@ -1292,6 +1307,14 @@ async fn serve(
         shut_down,
     )
     .await
+}
+
+/// What the log says where the annexes' port is served and has no bridge to be
+/// asked from.
+fn root_alone(by: ServedBy, asked_from: &Result<Ipv4Addr, String>) -> Option<String> {
+    let why = asked_from.as_ref().err()?;
+    let said = || format!("only root here may ask on the annexes' port: {why}");
+    (by == ServedBy::Program).then(said)
 }
 
 /// Waits for the end of `people`, the people's address, of systemd's word to
@@ -1525,7 +1548,7 @@ async fn stop_signal() -> &'static str {
 mod tests {
     use super::{
         ServedBy, a_socket_ended, answer_people, answer_sockets, gone_flag_notices, people_of,
-        people_s_listener, serve_refusal, until_the_end,
+        people_s_listener, root_alone, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
 
@@ -1555,6 +1578,18 @@ mod tests {
         assert_eq!(home.home_row(), HomeRow::Starting);
     }
 
+    /// That there is no bridge is said where the port is served, and not where
+    /// the workshop has the people's address.
+    #[test]
+    fn root_alone_is_said_only_with_the_port() {
+        let none = Err("no [gateway]".to_owned());
+        let said = root_alone(ServedBy::Program, &none).unwrap();
+        assert!(said.ends_with("may ask on the annexes' port: no [gateway]"));
+        assert_eq!(root_alone(ServedBy::Workshop, &none), None);
+        let bridge = Ok([192, 0, 2, 1].into());
+        assert_eq!(root_alone(ServedBy::Program, &bridge), None);
+    }
+
     /// A socket that was handed over is answered, each as its own. The whole
     /// program cannot show it here: it serves two users a test is not.
     #[tokio::test]
@@ -1568,21 +1603,35 @@ mod tests {
         let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
         let bind = |name| std::os::unix::net::UnixListener::bind(dir.path().join(name)).unwrap();
         let uid = nix::unistd::getuid().as_raw();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = port.local_addr().unwrap();
         let sockets = workshop::HandedSockets {
             program: Some(workshop::ProgramSocket {
                 listener: bind("ui.sock"),
                 uid,
             }),
-            mill: Some(workshop::MillSocket {
-                listener: bind("mill.sock"),
-                uid,
-            }),
+            mills: ["mill.sock", "second.sock"]
+                .map(|name| workshop::MillSocket {
+                    name: name.to_owned(),
+                    listener: bind(name),
+                    uid,
+                })
+                .into(),
+            annex: Some(workshop::AnnexSocket { listener: port }),
         };
-        let mut answering = answer_sockets(&app, sockets, ([127, 0, 0, 1], 1).into());
+        let mut answering = answer_sockets(&app, sockets, ([127, 0, 0, 1], 1).into(), None);
+        // Who asks from here is no root, which the port says before it reads.
+        let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+        let mut got = String::new();
+        let limit = std::time::Duration::from_secs(10);
+        let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
+        end.await.expect("an answer").unwrap();
+        assert!(got.starts_with("HTTP/1.1 403 "), "{got}");
         // No factory is here, which the queue's socket says in its own words.
         for (name, path, says) in [
             ("ui.sock", "/v1/known", "HTTP/1.1 200 "),
             ("mill.sock", "/v1/f/x/queue", "nothing here by that name"),
+            ("second.sock", "/v1/f/x/queue", "nothing here by that name"),
         ] {
             let mut stream = tokio::net::UnixStream::connect(dir.path().join(name)).await;
             let stream = stream.as_mut().unwrap();
@@ -1656,35 +1705,45 @@ mod tests {
         let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
         let file = || {
             let file = std::fs::File::create(dir.path().join("no-socket")).unwrap();
-            std::os::unix::net::UnixListener::from(std::os::fd::OwnedFd::from(file))
+            std::os::fd::OwnedFd::from(file)
         };
         let at = ([127, 0, 0, 1], 1).into();
         let program = workshop::HandedSockets {
             program: Some(workshop::ProgramSocket {
-                listener: file(),
+                listener: file().into(),
                 uid: 1,
             }),
-            mill: None,
+            mills: Vec::new(),
+            annex: None,
         };
         let mill = workshop::HandedSockets {
             program: None,
-            mill: Some(workshop::MillSocket {
-                listener: file(),
+            mills: vec![workshop::MillSocket {
+                name: workshop::MILL_SOCKET.to_owned(),
+                listener: file().into(),
                 uid: 1,
+            }],
+            annex: None,
+        };
+        let annex = workshop::HandedSockets {
+            annex: Some(workshop::AnnexSocket {
+                listener: file().into(),
             }),
+            ..Default::default()
         };
         let limit = std::time::Duration::from_secs(10);
         for (sockets, says) in [
             (program, "the program's socket: "),
             (mill, "the queue's socket: "),
+            (annex, "the annexes' port: "),
         ] {
-            let mut answering = answer_sockets(&app, sockets, at);
+            let mut answering = answer_sockets(&app, sockets, at, None);
             let why = tokio::time::timeout(limit, a_socket_ended(&mut answering)).await;
             let why = why.expect("it goes on with nobody answering");
             assert!(why.starts_with(says), "{why}");
         }
 
-        let mut none = answer_sockets(&app, workshop::HandedSockets::default(), at);
+        let mut none = answer_sockets(&app, workshop::HandedSockets::default(), at, None);
         let limit = std::time::Duration::from_millis(200);
         let ended = tokio::time::timeout(limit, a_socket_ended(&mut none)).await;
         assert!(ended.is_err(), "{ended:?}");

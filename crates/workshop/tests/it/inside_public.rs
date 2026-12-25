@@ -1,7 +1,8 @@
-//! `ANY /v1/public/...` on the program's socket (`src/inside/public.rs`):
-//! the public addresses it passes on are answered as at the people's
-//! address, by the same checks, and nothing else is reached that way. The
-//! real program stands in front of it where the test is of both.
+//! `ANY /v1/public/...` on the program's socket (`src/inside/public.rs`), and
+//! the port for the annexes and the senders (`src/inside/door.rs`): the
+//! public addresses each has are answered as at the people's address, by the
+//! same checks, and nothing else is reached that way. The real program stands
+//! in front of the socket where the test is of both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,8 +22,8 @@ use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{AccountKind, Site, Standing};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
-use workshop::AnnexAccess;
 use workshop::web::{BODY_MAX, Sender};
+use workshop::{AnnexAccess, AnnexSocket, serve_annexes};
 use workshop_auth::challenge;
 
 use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
@@ -68,10 +69,14 @@ const KEPT: [(&str, &str); 5] = [
 /// is for people alone.
 const NOT_FOR_PROGRAMS: &str = "interface.tehas/problems/not-for-programs";
 
-/// Whether the route of `path` is one that a program calls with a key: the
-/// workshop has it, and the Interface's program does not pass it on.
-fn of_programs(path: &str) -> bool {
-    path.starts_with("/annex/") || (path.starts_with("/api/") && path.contains("/messages"))
+/// The header each answer of the port has, and the people's address has under
+/// Obeya's door.
+const APIS: &str = "x-industry-apis";
+
+/// Whether the route of `path` is one of the annexes' and the senders' port,
+/// and not of the program's socket.
+fn on_the_port(path: &str) -> bool {
+    path.starts_with("/annex/") || path.starts_with("/api/")
 }
 
 /// A workshop whose public routes all have what they ask for, and the
@@ -135,7 +140,9 @@ where
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    tx.send_request(req.body(body).unwrap()).await.unwrap()
+    let answer = tx.send_request(req.body(body).unwrap());
+    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await;
+    answer.expect("no answer").unwrap()
 }
 
 /// The host bridge's answer says in its `time` when it was made, to the second,
@@ -181,6 +188,12 @@ impl Said {
         }
     }
 
+    /// The answer without [`APIS`], which the port says of every call.
+    fn less_apis(mut self) -> Said {
+        self.headers.retain(|(name, _)| name != APIS);
+        self
+    }
+
     fn is_no_call(&self) -> bool {
         let v: Value = serde_json::from_slice(&self.body).unwrap_or_default();
         let said = (&v["type"], &v["title"]);
@@ -210,6 +223,27 @@ pub(crate) async fn passed(
         headers,
         got.into_body().collect().await.unwrap().to_bytes(),
     ))
+}
+
+/// `ask` on the port for the annexes and the senders. Each answer there names
+/// the versions the door serves, whatever it is: looked at here, and left out.
+pub(crate) async fn keyed(
+    w: &Workshop,
+    ask: Ask<'_>,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Said {
+    let got = at(w.annexes, ask, headers, body).await;
+    let apis: Vec<_> = got.headers.iter().filter(|(k, _)| k == APIS).collect();
+    assert_eq!(apis.len(), 1, "{ask:?}: {got:?}");
+    let said = String::from_utf8_lossy(&apis[0].1).into_owned();
+    assert!(said.starts_with("obeya="), "{ask:?}: {said}");
+    got.less_apis()
+}
+
+/// `ask` at the people's address, to compare with [`keyed`].
+async fn direct(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &str) -> Said {
+    at(w.addr, ask, headers, body).await.less_apis()
 }
 
 /// `ask` at the people's address, the workshop's or the program's.
@@ -288,12 +322,12 @@ fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
     (at, kept)
 }
 
-/// The three lists are one: the public routes of the web server's table, the
-/// ones open on the socket, and the ones the program passes on. A route that
-/// is passed on is answered to the byte as at the people's address, asked
-/// with nothing, so each one's own check is met, and with Obeya's key, which
-/// takes its routes past that check; one that is not is no call of the
-/// socket.
+/// The lists are one: the public routes of the web server's table, and the
+/// ones open on the socket and on the port, of which none is open on both. A
+/// route is answered there to the byte as at the people's address, asked with
+/// nothing, so each one's own check is met, and with Obeya's key, which takes
+/// its routes past that check; one that is not there is no call. The program
+/// passes on what the socket has.
 #[tokio::test]
 async fn every_public_route_is_passed_on_or_says_why_not() {
     let (mut w, _) = workshop().await;
@@ -310,26 +344,36 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
         let ask = (method.as_str(), *host, path.as_str());
         let kept = KEPT.iter().any(|(l, _)| l == line);
         let got = passed(&w, ask, &[], "").await;
-        assert_eq!(got.is_no_call(), kept, "{line}: {got:?}");
+        let door = on_the_port(path);
+        assert_eq!(got.is_no_call(), kept || door, "{line}: {got:?}");
+        let own = keyed(&w, ask, &[], "").await;
+        assert_eq!(own.is_no_call(), !door, "{line}: on the port: {own:?}");
+        if door {
+            assert_eq!(own, direct(&w, ask, &[], "").await, "{line}");
+            let known = direct(&w, ask, &KEY, "").await;
+            assert_eq!(keyed(&w, ask, &KEY, "").await, known, "{line}: a key");
+            for key in [&[][..], &KEY] {
+                sent.lock().unwrap().clear();
+                let through = at(program.addr, ask, key, "").await;
+                assert_eq!(through.status, 404, "{line}: {through:?}");
+                let said = String::from_utf8_lossy(&through.body);
+                assert!(said.contains(NOT_FOR_PROGRAMS), "{line}: {said}");
+                assert!(sent.lock().unwrap().is_empty(), "{line}: it went on");
+            }
+            continue;
+        }
         sent.lock().unwrap().clear();
         let through = at(program.addr, ask, &[], "").await;
         let head = format!("{method} /v1/public{path} HTTP/1.1\r\n");
         let bytes = sent.lock().unwrap().clone();
         let went = String::from_utf8_lossy(&bytes).contains(&head);
-        let programs = of_programs(path);
-        assert_eq!(went, !kept && !programs, "{line}: what the program sends");
+        assert_eq!(went, !kept, "{line}: what the program sends");
         if !kept {
-            let direct = at(w.addr, ask, &[], "").await;
-            assert_eq!(got, direct, "{line}");
-            if programs {
-                assert_eq!(through.status, 404, "{line}: {through:?}");
-                let said = String::from_utf8_lossy(&through.body);
-                assert!(said.contains(NOT_FOR_PROGRAMS), "{line}: {said}");
-            } else {
-                assert_eq!(through, direct, "{line}: through the program");
-            }
-            let direct = at(w.addr, ask, &KEY, "").await;
-            assert_eq!(passed(&w, ask, &KEY, "").await, direct, "{line}: a key");
+            let own = at(w.addr, ask, &[], "").await;
+            assert_eq!(got, own, "{line}");
+            assert_eq!(through, own, "{line}: through the program");
+            let own = at(w.addr, ask, &KEY, "").await;
+            assert_eq!(passed(&w, ask, &KEY, "").await, own, "{line}: a key");
         }
     }
     program.stop().await;
@@ -412,8 +456,71 @@ async fn nothing_that_wants_a_person_is_reached() {
                 assert_eq!(got.status, 404, "{method} {host}{path}: {got:?}");
                 let no_call = got.is_no_call() || method == "HEAD";
                 assert!(no_call, "{method} {host}{path}: {got:?}");
+                let own = keyed(&w, (method, host, path), &who, "").await;
+                assert_eq!(own, got, "{method} {host}{path}: on the port");
             }
         }
+    }
+}
+
+/// Every road of the web sign-in, as the web server's own table has them.
+fn sign_in_roads() -> Vec<String> {
+    let at = xtask::root().join("crates/workshop/src/web.rs");
+    let web = std::fs::read_to_string(at).unwrap();
+    let (_, table) = web.split_once("fn auth_router()").expect("the table");
+    let (table, _) = table.split_once("\n}").expect("its end");
+    let named = table.split('"').filter(|w| w.starts_with("/auth"));
+    named.map(|w| w.replace("{*rest}", "more")).collect()
+}
+
+/// A workshop with its three sockets is asked at them alone, and by none of
+/// them does anybody come to the web sign-in: neither at the port, nor at the
+/// program's socket, as a call of its own or as one passed on.
+#[tokio::test]
+async fn no_socket_has_a_road_to_the_web_sign_in() {
+    let (w, _) = workshop().await;
+    let roads = sign_in_roads();
+    assert_eq!(roads.len(), 8, "a road came or went: {roads:?}");
+    let nonce = [("cookie", "industry_nonce=made-up")];
+    let sites = [LANDING, CHAT, HOST_SITE, FACTORY_SITE, VIEW_SITE, ""];
+    for road in &roads {
+        for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+            for host in sites {
+                let path = format!("{road}?code=good&state=made-up");
+                let ask = (method, host, path.as_str());
+                let mut got = vec![
+                    ("the port", keyed(&w, ask, &nonce, "").await),
+                    ("passed on", passed(&w, ask, &nonce, "").await),
+                ];
+                for own in [path.clone(), format!("/v1{path}")] {
+                    let stream = UnixStream::connect(&w.socket).await.unwrap();
+                    let body = Full::new(Bytes::new());
+                    let said = send(stream, (method, host, &own), &nonce, body).await;
+                    let (status, headers) = (said.status().as_u16(), said.headers().clone());
+                    let body = said.into_body().collect().await.unwrap().to_bytes();
+                    got.push(("the socket", Said::of((status, headers, body))));
+                }
+                for (by, said) in got {
+                    // A path that is none of the socket's own calls has a kind of its own.
+                    let v: Value = serde_json::from_slice(&said.body).unwrap_or_default();
+                    let own = by == "the socket" && v["type"] == "urn:tehas:industry:no-such-call";
+                    let none = said.is_no_call() || own || method == "HEAD";
+                    assert!(
+                        none && said.status == 404,
+                        "{by}: {method} {host}{road}: {said:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `ask` where its path is answered: on the port or on the socket.
+async fn open_at(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &str) -> Said {
+    if on_the_port(ask.2) {
+        keyed(w, ask, headers, body).await
+    } else {
+        passed(w, ask, headers, body).await
     }
 }
 
@@ -440,7 +547,7 @@ async fn a_public_route_is_open_on_its_own_site_alone() {
         ("POST", CHAT, "/api/acme-web/messages"),
     ] {
         for host in hosts {
-            let got = passed(&w, (method, host, path), &with, "{}").await;
+            let got = open_at(&w, (method, host, path), &with, "{}").await;
             assert_eq!(
                 got.is_no_call(),
                 host != own,
@@ -466,7 +573,7 @@ async fn a_public_route_is_open_on_its_own_site_alone() {
             (format!("{own}:x"), false),
             (format!("person-1@{own}"), false),
         ] {
-            let got = passed(&w, ("GET", &host, path), &with, "").await;
+            let got = open_at(&w, ("GET", &host, path), &with, "").await;
             assert_eq!(!got.is_no_call(), is_it, "{host}{path}: {got:?}");
         }
     }
@@ -475,16 +582,16 @@ async fn a_public_route_is_open_on_its_own_site_alone() {
         ("DELETE", CHAT, "/api/acme-web/messages/1"),
         ("PUT", CHAT, "/api/acme-web/messages"),
     ] {
-        let got = passed(&w, (method, host, path), &with, "{}").await;
+        let got = open_at(&w, (method, host, path), &with, "{}").await;
         assert!(got.is_no_call(), "{method} {path}: {got:?}");
     }
 }
 
-/// Every annex's door is passed on, not the first one's alone, and each
+/// Every annex's door is on the port, not the first one's alone, and each
 /// opens to its own key: another's, and a name with no door, are refused
 /// alike.
 #[tokio::test]
-async fn every_annex_s_door_is_passed_on() {
+async fn every_annex_s_door_is_on_the_port() {
     let (w, _) = workshop().await;
     let served = json!({"factories": [FACTORY]}).to_string();
     for (name, key, want) in [
@@ -496,10 +603,10 @@ async fn every_annex_s_door_is_passed_on() {
     ] {
         let path = format!("/annex/{name}/serves");
         let ask = ("GET", LANDING, path.as_str());
-        let got = passed(&w, ask, &key, "").await;
+        let got = keyed(&w, ask, &key, "").await;
         assert_eq!(got.status, want, "{path}: {got:?}");
         assert_eq!(got.body == served, want == 200, "{path}: {got:?}");
-        assert_eq!(got, at(w.addr, ask, &key, "").await, "{path}");
+        assert_eq!(got, direct(&w, ask, &key, "").await, "{path}");
     }
 }
 
@@ -518,11 +625,11 @@ async fn a_path_that_is_not_plain_is_refused() {
         (CHAT, "/api/acme-web/messages/%2e%2e"),
     ] {
         let ask = ("GET", host, path);
-        let got = passed(&w, ask, &with, "").await;
+        let got = open_at(&w, ask, &with, "").await;
         assert_eq!(got.status, 400, "{path}: {got:?}");
         // At the people's address the cookie would sign somebody in, whose
         // answers are marked as theirs.
-        assert_eq!(got, at(w.addr, ask, &KEY, "").await, "{path}");
+        assert_eq!(got, direct(&w, ask, &KEY, "").await, "{path}");
     }
 }
 
@@ -543,9 +650,9 @@ async fn an_odd_path_reaches_no_route() {
     ] {
         let path = format!("/annex/obeya/{rest}");
         let ask = ("GET", LANDING, path.as_str());
-        let got = passed(&w, ask, &KEY, "").await;
+        let got = keyed(&w, ask, &KEY, "").await;
         assert!(matches!(got.status, 400 | 401 | 404), "{path}: {got:?}");
-        assert_eq!(got, at(w.addr, ask, &KEY, "").await, "{path}");
+        assert_eq!(got, direct(&w, ask, &KEY, "").await, "{path}");
     }
 }
 
@@ -564,8 +671,7 @@ async fn an_annex_s_door_answers_with_data_alone() {
             continue;
         }
         for with in [&[][..], &KEY, &with] {
-            let stream = UnixStream::connect(&w.socket).await.unwrap();
-            let path = format!("/v1/public{path}");
+            let stream = TcpStream::connect(w.annexes).await.unwrap();
             let nothing = Full::new(Bytes::new());
             let got = send(stream, (&method, host, &path), with, nothing).await;
             let h = got.headers();
@@ -607,22 +713,22 @@ async fn a_senders_message_meets_every_check() {
         (post, Some(good), &large, 413),
     ] {
         let with: Vec<_> = key.into_iter().collect();
-        let got = passed(&w, ask, &with, body).await;
+        let got = keyed(&w, ask, &with, body).await;
         assert_eq!(got.status, want, "{got:?}");
-        assert_eq!(got, at(w.addr, ask, &with, body).await, "{want}");
+        assert_eq!(got, direct(&w, ask, &with, body).await, "{want}");
     }
     // A session is no sender's key.
     let person = [("cookie", cookie.as_str()), ("x-industry-person", PERSON)];
-    assert_eq!(passed(&w, post, &person, text).await.status, 401);
-    let got = passed(&w, post, &[good], text).await;
+    assert_eq!(keyed(&w, post, &person, text).await.status, 401);
+    let got = keyed(&w, post, &[good], text).await;
     assert_eq!(got.status, 202, "{got:?}");
     let v: Value = serde_json::from_slice(&got.body).unwrap();
     let answer = format!("/api/acme-web/messages/{}", v["id"]);
-    let got = passed(&w, ("GET", CHAT, &answer), &[good], "").await;
+    let got = keyed(&w, ("GET", CHAT, &answer), &[good], "").await;
     assert_eq!(&got.body[..], br#"{"state":"waiting"}"#);
 }
 
-/// A cookie that comes over the socket signs nobody in, also where the
+/// A cookie that comes on the port signs nobody in, also where the
 /// people's address looks at who is signed in: a press made as somebody else
 /// is refused there, and here there is nobody to be another than.
 #[tokio::test]
@@ -637,7 +743,7 @@ async fn a_cookie_signs_nobody_in() {
     let post = ("POST", CHAT, "/api/acme-web/messages");
     let text = r#"{"text":"hold #9"}"#;
     assert_eq!(at(w.addr, post, &with, text).await.status, 409);
-    assert_eq!(passed(&w, post, &with, text).await.status, 202);
+    assert_eq!(keyed(&w, post, &with, text).await.status, 202);
 }
 
 /// The program names the person of its own calls with a handle. On a call it
@@ -698,11 +804,11 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
         (("GET", CHAT, "/api/factories"), &[], 404),
         (("GET", LANDING, "/usage.json"), &[], 404),
     ] {
-        let without = passed(&w, ask, with, "").await;
+        let without = open_at(&w, ask, with, "").await;
         assert_eq!(without.status, want, "{ask:?}: {without:?}");
         for named in [&handle[..], &two] {
             let with = [with, named].concat();
-            assert_eq!(passed(&w, ask, &with, "").await, without, "{ask:?}");
+            assert_eq!(open_at(&w, ask, &with, "").await, without, "{ask:?}");
         }
     }
     // Said to be another's press, which is refused of somebody signed in.
@@ -713,7 +819,7 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
         ("x-industry-login", "person-2"),
     ];
     let post = ("POST", CHAT, "/api/acme-web/messages");
-    let got = passed(&w, post, &with, r#"{"text":"hold #9"}"#).await;
+    let got = keyed(&w, post, &with, r#"{"text":"hold #9"}"#).await;
     assert_eq!(got.status, 202, "{got:?}");
 }
 
@@ -727,9 +833,11 @@ async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
     let socket = std::mem::replace(&mut w.socket, tap);
     let program = Program::start(&w).await;
     w.socket = socket;
+    let bearer = format!("Bearer {SENDER_KEY}");
     let with = [
         ("x-industry-press", "made-up-id"),
         ("x-of-the-call", "stays"),
+        ("authorization", bearer.as_str()),
     ];
     let ask = ("GET", FACTORY_SITE, "/host/bridge.json");
     sent.lock().unwrap().clear();
@@ -739,6 +847,7 @@ async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
     let went = String::from_utf8_lossy(&bytes).to_lowercase();
     assert!(went.contains("get /v1/public/host/bridge.json "), "{went}");
     assert!(went.contains("x-of-the-call: "), "{went}");
+    assert!(went.contains("authorization: "), "{went}");
     assert!(!went.contains("x-industry-press"), "{went}");
     assert!(!went.contains("made-up-id"), "{went}");
     program.stop().await;
@@ -771,8 +880,8 @@ async fn a_body_over_the_limit_is_refused_before_its_end() {
     let body = Pieces(rx);
     let bearer = format!("Bearer {SENDER_KEY}");
     let with = [("authorization", bearer.as_str())];
-    let stream = UnixStream::connect(&w.socket).await.unwrap();
-    let ask = ("POST", CHAT, "/v1/public/api/acme-web/messages");
+    let stream = TcpStream::connect(w.annexes).await.unwrap();
+    let ask = ("POST", CHAT, "/api/acme-web/messages");
     let got = tokio::time::timeout(Duration::from_secs(20), send(stream, ask, &with, body)).await;
     let got = got.expect("an answer with the body still open");
     assert_eq!(got.status(), 413);
@@ -830,27 +939,27 @@ async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
         }
         let path = format!("/annex/obeya/{path}");
         let ask = (method, LANDING, path.as_str());
-        let got = passed(&w, ask, &with, "").await;
+        let got = keyed(&w, ask, &with, "").await;
         let body = String::from_utf8_lossy(&got.body);
         assert_eq!(got.status, want, "{method} {path}: {body}");
         assert!(body.contains(says), "{method} {path}: {body}");
-        assert_eq!(got, at(w.addr, ask, &with, "").await, "{method} {path}");
+        assert_eq!(got, direct(&w, ask, &with, "").await, "{method} {path}");
     }
 }
 
-/// A whole visit of an annex, over the program's socket: the code of its frame
-/// is traded by its key, its calls carry its session, and its stream comes
+/// A whole visit of an annex on its port: the code of its frame is
+/// traded by its key, its calls carry its session, and its stream comes
 /// event by event while it stays open.
 #[tokio::test]
-async fn an_annex_s_stream_comes_event_by_event_over_the_socket() {
+async fn an_annex_s_stream_comes_event_by_event() {
     let (w, cookie) = workshop().await;
-    let session = frame_session(&w, &cookie, w.addr).await;
+    let session = frame_session(&w, &cookie, w.annexes).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
-    let who = passed(&w, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
+    let who = at(w.annexes, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
     assert_eq!(&who.body[..], br#"{"login":"person-1"}"#);
 
-    let events = format!("/v1/public/annex/obeya/f/{FACTORY}/events");
-    let stream = UnixStream::connect(&w.socket).await.unwrap();
+    let events = format!("/annex/obeya/f/{FACTORY}/events");
+    let stream = TcpStream::connect(w.annexes).await.unwrap();
     let nothing = Full::new(Bytes::new());
     let got = send(stream, ("GET", LANDING, &events), &with, nothing);
     let got = tokio::time::timeout(Duration::from_secs(20), got).await;
@@ -868,6 +977,280 @@ async fn an_annex_s_stream_comes_event_by_event_over_the_socket() {
     );
     // Hints of what else changed come on the same stream.
     while !piece(&mut body).await.starts_with("event: refill\n") {}
+}
+
+/// How many connections the port keeps for those with no good key yet, one
+/// annex, its event streams, all the annexes, and the senders, in a process of
+/// 1024 descriptors as a test is.
+const NEW: usize = 32;
+const ONE_ANNEX: usize = 128;
+const STREAMS: usize = 96;
+const ANNEXES: usize = 256;
+const SENDERS: usize = 16;
+
+/// The head of a call on the port, which a body of nine bytes follows when it
+/// is a POST.
+fn head((method, host, path): (&str, &str, &str), headers: &[(&str, &str)]) -> String {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\n");
+    for (name, value) in headers {
+        head += &format!("{name}: {value}\r\n");
+    }
+    if method == "POST" {
+        head += "content-type: application/json\r\ncontent-length: 9\r\n";
+    }
+    head + "\r\n"
+}
+
+const BEARER: [(&str, &str); 1] = [("authorization", "Bearer sender-key-made-up")];
+
+/// What an annex, or a sender, asks that is answered with a good key alone.
+fn serves(key: &[(&str, &str); 2]) -> String {
+    head(
+        ("GET", LANDING, &format!("/annex/{}/serves", key[0].1)),
+        key,
+    )
+}
+
+fn message() -> String {
+    let path = format!("/api/{FACTORY}/messages/nobody-sent-it");
+    head(("GET", CHAT, &path), &BEARER)
+}
+
+/// The status of the next answer on `stream`, whose body comes with it, or
+/// None when it is closed. Each names the versions the door serves.
+async fn status(stream: &mut TcpStream) -> Option<u16> {
+    let mut said = vec![0; 8192];
+    let some = tokio::time::timeout(Duration::from_secs(20), stream.read(&mut said)).await;
+    let some = some.expect("no answer").unwrap_or(0);
+    let said = String::from_utf8_lossy(&said[..some]).into_owned();
+    let status = said.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok();
+    assert!(said.contains(&format!("\r\n{APIS}: ")), "{said}");
+    status
+}
+
+/// The status of `call`, asked on a connection of its own, and that.
+async fn called(w: &Workshop, call: &str) -> (Option<u16>, TcpStream) {
+    let mut stream = TcpStream::connect(w.annexes).await.unwrap();
+    // One that is closed again hears nothing.
+    let _ = stream.write_all(call.as_bytes()).await;
+    (status(&mut stream).await, stream)
+}
+
+/// A call of the annex with `key` whose body does not come to its end, on a
+/// connection that has its place.
+async fn unfinished(w: &Workshop, key: &[(&str, &str); 2]) -> TcpStream {
+    let mut stream = TcpStream::connect(w.annexes).await.unwrap();
+    stream.write_all(serves(key).as_bytes()).await.unwrap();
+    assert_eq!(status(&mut stream).await, Some(200));
+    let path = format!("/annex/{}/take", key[0].1);
+    let call = head(("POST", LANDING, &path), key) + "{";
+    stream.write_all(call.as_bytes()).await.unwrap();
+    stream
+}
+
+/// An annex has its places and all of them theirs, whatever they send, and the
+/// senders have their own. Of an annex's, its event streams leave some for its
+/// other calls. A place is free once its call and its connection end.
+#[tokio::test]
+async fn no_annex_takes_the_places_of_others() {
+    let (w, cookie) = workshop().await;
+    let mut memo = Vec::new();
+    for _ in 0..ONE_ANNEX {
+        memo.push(unfinished(&w, &MEMO_KEY).await);
+    }
+    assert_eq!(called(&w, &serves(&MEMO_KEY)).await.0, Some(503));
+    assert_eq!(called(&w, &serves(&KEY)).await.0, Some(200));
+    assert_eq!(called(&w, &message()).await.0, Some(404));
+
+    let session = frame_session(&w, &cookie, w.addr).await;
+    let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
+    let events = format!("/annex/obeya/f/{FACTORY}/events");
+    let mut obeya = Vec::new();
+    let events = head(("GET", LANDING, &events), &with);
+    for _ in 0..STREAMS {
+        let (said, stream) = called(&w, &events).await;
+        assert_eq!(said, Some(200), "{}", obeya.len());
+        obeya.push(stream);
+    }
+    let stream = TcpStream::connect(w.annexes).await.unwrap();
+    let nothing = Full::new(Bytes::new());
+    let path = format!("/annex/obeya/f/{FACTORY}/events");
+    let got = send(stream, ("GET", LANDING, &path), &with, nothing).await;
+    assert_eq!(got.status(), 503);
+    let said = got.into_body().collect().await.unwrap().to_bytes();
+    let said = String::from_utf8(said.to_vec()).unwrap();
+    assert!(said.contains("Too many of your event streams"), "{said}");
+    for _ in ONE_ANNEX + STREAMS..ANNEXES {
+        let (said, stream) = called(&w, &serves(&KEY)).await;
+        assert_eq!(said, Some(200), "{}", obeya.len());
+        obeya.push(stream);
+    }
+    assert_eq!(called(&w, &serves(&KEY)).await.0, Some(503));
+    let mut senders = Vec::new();
+    for _ in 0..SENDERS {
+        let (said, stream) = called(&w, &message()).await;
+        assert_eq!(said, Some(404), "{}", senders.len());
+        senders.push(stream);
+    }
+    let (said, mut one_more) = called(&w, &message()).await;
+    assert_eq!(said, Some(503));
+    // Each of theirs is answered on, and the one refused once there is room.
+    for stream in &mut senders {
+        stream.write_all(message().as_bytes()).await.unwrap();
+        assert_eq!(status(stream).await, Some(404));
+    }
+    drop(senders);
+    drop(obeya.pop());
+    let free = async {
+        loop {
+            one_more.write_all(message().as_bytes()).await.unwrap();
+            if status(&mut one_more).await == Some(404) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        while called(&w, &serves(&KEY)).await.0 != Some(200) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let free = tokio::time::timeout(Duration::from_secs(20), free).await;
+    free.expect("the places are not free again");
+    assert_eq!(memo.len(), ONE_ANNEX);
+}
+
+/// A body of which nothing comes for half a minute is one that cannot be read,
+/// and its call ends.
+#[tokio::test]
+async fn a_body_that_stops_coming_ends_the_call() {
+    let (w, _) = workshop().await;
+    let from = std::time::Instant::now();
+    let mut stream = unfinished(&w, &MEMO_KEY).await;
+    let mut said = [0; 12];
+    let limit = Duration::from_secs(60);
+    let first = tokio::time::timeout(limit, stream.read_exact(&mut said)).await;
+    first.expect("it is waited for").unwrap();
+    assert_eq!(&said, b"HTTP/1.1 400");
+    assert!(from.elapsed().as_secs() >= 30, "{:?}", from.elapsed());
+}
+
+/// Connections that say nothing, and those whose head never ends, make no room
+/// scarce for a call with a good key; nor is one that had such a call closed
+/// for them while it rests.
+#[tokio::test]
+async fn those_with_no_key_shut_nobody_out() {
+    let (w, _) = workshop().await;
+    let mut rests = Vec::new();
+    for call in [serves(&KEY), serves(&MEMO_KEY), message()] {
+        let (said, stream) = called(&w, &call).await;
+        assert!(matches!(said, Some(200 | 404)), "{said:?}");
+        rests.push((call, said, stream));
+    }
+    let mut others = Vec::new();
+    for n in 0..NEW * 6 {
+        let mut other = TcpStream::connect(w.annexes).await.unwrap();
+        if n % 2 == 0 {
+            let some = b"GET / HTTP/1.1\r\nhost: x\r\nx-long: ";
+            other.write_all(some).await.unwrap();
+        }
+        // Those that are open still go on.
+        for other in others.iter_mut().rev().step_by(2) {
+            let _ = TcpStream::try_write(other, b"a");
+        }
+        others.push(other);
+        if n % 8 == 0 {
+            assert_eq!(called(&w, &serves(&KEY)).await.0, Some(200), "{n}");
+            assert_eq!(called(&w, &message()).await.0, Some(404), "{n}");
+        }
+    }
+    for (call, was, mut stream) in rests {
+        stream.write_all(call.as_bytes()).await.unwrap();
+        assert_eq!(status(&mut stream).await, was);
+    }
+}
+
+/// A call with a wrong key, or for what the port has not, takes no place of
+/// the annexes or the senders, however many there are.
+#[tokio::test]
+async fn a_wrong_key_takes_no_place() {
+    let (w, _) = workshop().await;
+    let wrong = [KEY[0], ("x-industry-annex-key", "wrong")];
+    let of_another = [MEMO_KEY[0], KEY[1]];
+    let (first, _) = LANDING.split_once('.').unwrap();
+    let elsewhere = format!("{first}.example.net");
+    let mut kept = Vec::new();
+    for n in 0..ANNEXES + SENDERS + NEW {
+        let call = match n % 5 {
+            0 => serves(&wrong),
+            1 => serves(&of_another),
+            2 => message().replace("Bearer sender", "Bearer no-sender"),
+            3 => head(("GET", LANDING, "/annex/nobody/serves"), &KEY),
+            // A good key, at a site the workshop has not.
+            _ => serves(&KEY).replace(LANDING, &elsewhere),
+        };
+        let (said, stream) = called(&w, &call).await;
+        assert_eq!(said, Some(if n % 5 == 4 { 404 } else { 401 }), "{n}");
+        kept.push(stream);
+    }
+    let mut obeya = Vec::new();
+    for n in 0..ONE_ANNEX {
+        let (said, stream) = called(&w, &serves(&KEY)).await;
+        assert_eq!(said, Some(200), "{n}");
+        obeya.push(stream);
+    }
+}
+
+/// Many calls at once, each on a connection of its own as Caddy opens them,
+/// are all answered.
+#[tokio::test]
+async fn many_calls_at_once_are_all_answered() {
+    let (w, _) = workshop().await;
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..200 {
+        let (at, call) = (w.annexes, serves(if n % 2 == 0 { &KEY } else { &MEMO_KEY }));
+        calls.spawn(async move {
+            let mut stream = TcpStream::connect(at).await.unwrap();
+            let _ = stream.write_all(call.as_bytes()).await;
+            (status(&mut stream).await, stream)
+        });
+    }
+    let said = calls.join_all().await;
+    let good = said.iter().filter(|(said, _)| *said == Some(200)).count();
+    assert_eq!(good, 200);
+}
+
+/// The port as the workshop serves it takes nobody from here, who is on
+/// loopback and no root, not with a good key, and not where the bridge is
+/// said to be there.
+#[tokio::test]
+async fn a_good_key_does_not_let_a_stranger_in() {
+    let (w, _) = workshop().await;
+    for bridge in [
+        None,
+        Some([192, 0, 2, 1].into()),
+        Some([127, 0, 0, 1].into()),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Arc::clone(&w.app);
+        tokio::spawn(serve_annexes(app, AnnexSocket { listener }, bridge));
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut said = [0; 12];
+        let limit = Duration::from_secs(20);
+        let first = tokio::time::timeout(limit, stream.read_exact(&mut said)).await;
+        first.expect("it waits for a call").unwrap();
+        assert_eq!(&said, b"HTTP/1.1 403", "{bridge:?}");
+        let [(annex, name), (header, key)] = KEY;
+        let ask = format!(
+            "GET /annex/obeya/serves HTTP/1.1\r\nhost: {LANDING}\r\n{annex}: {name}\r\n{header}: {key}\r\n\r\n"
+        );
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // It may be closed already.
+        let _ = stream.write_all(ask.as_bytes()).await;
+        let mut said = Vec::new();
+        let _ = tokio::time::timeout(limit, stream.read_to_end(&mut said)).await;
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(!said.contains(" 200 ") && !said.contains(FACTORY), "{said}");
+    }
 }
 
 /// The next piece of an open answer.

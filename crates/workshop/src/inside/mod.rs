@@ -23,15 +23,18 @@
 //! with what its person may read ([`board`]).
 //!
 //! The agent has a socket of its own beside it, for the queue alone
-//! ([`mill`]).
+//! ([`mill`]), and the annexes and the senders a port ([`door`]).
 
 mod annexes;
 mod board;
 mod chat;
+mod connections;
+mod door;
 mod frame;
 mod handed;
 mod live;
 mod mill;
+mod paced;
 mod peer;
 mod people;
 mod plans;
@@ -52,9 +55,10 @@ use axum::response::Response;
 use axum::routing::{any, delete, get, post};
 use serde::Serialize;
 
+pub use door::{DESCRIPTORS, serve_annexes, serve_annexes_for};
 pub use handed::{
-    AGENT_USER, HandedSockets, MILL_SOCKET, MillSocket, PROGRAM_SOCKET, PROGRAM_USER,
-    ProgramSocket, ServedBy, sockets_to_serve,
+    AGENT_USER, ANNEX_SOCKET, AnnexSocket, HandedSockets, MILL_SOCKET, MillSocket, PROGRAM_SOCKET,
+    PROGRAM_USER, ProgramSocket, ServedBy, sockets_to_serve,
 };
 pub use mill::{MILL_PATH, mill_queue, serve_mill};
 pub use who::{Handles, handles_of};

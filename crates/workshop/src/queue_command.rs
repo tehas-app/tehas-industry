@@ -4,8 +4,8 @@
 //!
 //! Where there is none it asks the people's address, as before the socket.
 //! Only a socket that is not there leads there: one that refuses, or does
-//! not answer, is an error that is said. This second way goes with the
-//! switch to the Interface's program, which takes the people's address.
+//! not answer, is an error that is said. Where the Interface's program has the
+//! people's address the socket is there, so this second way is not taken.
 
 use std::fmt;
 use std::io;
@@ -236,7 +236,12 @@ mod tests {
         app.synced(FACTORY, view, vec![9]).await.unwrap();
         if let Some(uid) = agent {
             let listener = UnixListener::bind(dir.path().join("mill.sock")).unwrap();
-            let socket = MillSocket { listener, uid };
+            let name = workshop::MILL_SOCKET.to_owned();
+            let socket = MillSocket {
+                name,
+                listener,
+                uid,
+            };
             tokio::spawn(workshop::serve_mill(Arc::clone(&app), socket));
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,6 +1,6 @@
 # Made by industry workshop create in the workshop's container, and only by a
 # release whose Interface's program has the people's address. An edit here is lost.
-# Not enabled at boot: the workshop's drop-in interface.conf pulls it in.
+# Not enabled at boot: the workshop's drop-in mills.conf pulls it in.
 [Unit]
 Description=industry-workshop: the agent's socket for the queue
 PartOf=industry-workshop.service
@@ -14,4 +14,6 @@ SocketGroup=@AGENT_USER@
 SocketMode=0660
 DirectoryMode=0755
 Accept=no
+# As many as the kernel lets wait (net.core.somaxconn).
+Backlog=4096
 RemoveOnStop=yes

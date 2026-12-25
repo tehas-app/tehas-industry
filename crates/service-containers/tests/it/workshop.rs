@@ -12,7 +12,9 @@ use base64::Engine;
 use provision::layout::Layout;
 use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times, times_out};
 use service_containers::toolchain;
-use service_containers::workshop::{self, Stop};
+use service_containers::workshop::{
+    self, AGENT_USER, PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, Stop, USERS_APART_SH,
+};
 
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -190,7 +192,8 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
-    for p in service_containers::workshop::PROGRAMS {
+    let programs = service_containers::workshop::PROGRAMS;
+    for p in programs.into_iter().chain([PROGRAM]) {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
@@ -359,6 +362,19 @@ pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         Err(p) => panic!("{p}"),
     };
     create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
+}
+
+/// The run made and changed nothing. Where the program has the people's
+/// address it asked, once, whether the users are apart, which writes nothing.
+fn changed_nothing(ran: &[String]) {
+    let asks = format!(
+        "exec workshop: sh -c {USERS_APART_SH} apart {PROGRAM_USER} {AGENT_USER} millwright"
+    );
+    let looks = match SERVED_BY {
+        ServedBy::Workshop => vec![],
+        ServedBy::Program => vec![asks],
+    };
+    assert_eq!(ran, looks, "a run made or changed");
 }
 
 pub(crate) fn position(lines: &[String], contains: &str) -> usize {
@@ -815,7 +831,7 @@ fn steps_in_order() {
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
         "rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_CLIENT_ID",
         "as workshop:/usr/local/bin/industry-workshop",
-        "/etc/systemd/system/industry-workshop.service",
+        "put workshop:/etc/systemd/system/industry-workshop.service root:root 0644",
         "systemctl daemon-reload",
         "systemctl enable industry-fence.service",
         "systemctl restart industry-fence.service",
@@ -828,7 +844,12 @@ fn steps_in_order() {
         "systemctl restart industry-workshop.service",
         "put workshop:/var/lib/industry-workshop.applied",
     ];
-    let at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
+    let mut at: Vec<usize> = order.iter().map(|o| position(&ran, o)).collect();
+    // The mark is out before the secrets are written, whatever took it out
+    // earlier in the run.
+    let mark = "rm -f -- /var/lib/industry-workshop.applied";
+    let there = order.iter().position(|o| *o == mark).unwrap();
+    at[there] = ran.iter().rposition(|l| l.contains(mark)).unwrap();
     for (i, pair) in at.windows(2).enumerate() {
         assert!(
             pair[0] < pair[1],
@@ -926,7 +947,7 @@ fn a_changed_url_restarts_the_chat() {
     let hosts = again.input_of("put workshop:/etc/hosts").unwrap();
     third.seed(ON, "/etc/hosts", &hosts);
     run(&third, &w).unwrap();
-    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+    changed_nothing(&third.ran());
 }
 
 #[test]
@@ -951,8 +972,7 @@ fn second_run_changes_nothing() {
         said.iter().any(|l| l.contains("already applied")),
         "{said:#?}"
     );
-    let ran = again.ran();
-    assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
+    changed_nothing(&again.ran());
 }
 
 /// The service does not start beside a sign-in file in the secrets, so the
@@ -1027,7 +1047,7 @@ fn secrets_that_do_not_answer_stop_the_run() {
         panic!("the run went on");
     };
     assert!(e.contains("/var/lib/industry-workshop/secrets"), "{e}");
-    assert!(again.ran().is_empty(), "{:#?}", again.ran());
+    changed_nothing(&again.ran());
 }
 
 #[test]
@@ -1249,7 +1269,7 @@ fn unreadable(f: &Fake, w: &World, fault: provision::Fault) -> String {
         panic!("the run must stop");
     };
     assert!(e.contains("/var/lib/industry-workshop.applied"), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    changed_nothing(&f.ran());
     assert!(f.input_of("/var/lib/industry-workshop.applied").is_none());
     e
 }
@@ -4446,7 +4466,7 @@ fn a_container_with_the_mark_of_before_is_applied_once_more() {
     made(&third);
     applied_is(&third, &digest);
     run(&third, &w).unwrap();
-    assert!(third.ran().is_empty(), "{:#?}", third.ran());
+    changed_nothing(&third.ran());
 }
 
 /// A run with the same settings over a container that a whole run left, and
@@ -4514,7 +4534,7 @@ fn the_mark_counts_while_the_word_stands() {
         said.iter().any(|l| l.contains("already applied")),
         "{said:#?}"
     );
-    assert!(ran.is_empty(), "{ran:#?}");
+    changed_nothing(&ran);
     let w = full_world();
     let f = fake();
     host_answers(&f);
@@ -4526,7 +4546,7 @@ fn the_mark_counts_while_the_word_stands() {
         panic!("the run went on");
     };
     assert!(e.contains(APPLIED_BEFORE), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    changed_nothing(&f.ran());
 }
 
 mod fence;
@@ -5285,7 +5305,7 @@ mod rows {
         run(&again, &w).unwrap();
         assert_eq!(pair.pin(), new);
         assert_eq!(bytes(&w), stood);
-        assert!(again.ran().is_empty(), "{:#?}", again.ran());
+        changed_nothing(&again.ran());
     }
 
     /// A making cut between its two files is made again, and a run cut

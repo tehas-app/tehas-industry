@@ -73,6 +73,12 @@ pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
 /// The port Caddy serves the sites on, on the bridge's address.
 pub(crate) const CADDY_PORT: u16 = 80;
 
+/// The port of the workshop's container where the annexes and the senders are
+/// answered, once the Interface's program has `[workshop] listen`
+/// (`inside/door.rs` of the workshop). It is below 1024.
+pub const ANNEXES_PORT: u16 = 811;
+const _: () = assert!(ANNEXES_PORT < 1024);
+
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
 /// the bridge's own: the 1.x concierge's, the 2.0 ticket wizard's, then
 /// Obeya's. The first two stay held, so Obeya's does not move and no new

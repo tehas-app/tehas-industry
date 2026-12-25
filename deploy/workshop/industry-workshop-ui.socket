@@ -14,4 +14,6 @@ SocketGroup=@PROGRAM_USER@
 SocketMode=0660
 DirectoryMode=0755
 Accept=no
+# As many as the kernel lets wait (net.core.somaxconn).
+Backlog=4096
 RemoveOnStop=yes
