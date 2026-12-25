@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Account, At, AttachmentId, BlueprintNo, Body, Bound, Cites, CommentId, Cursor, Depth, Did, Got,
-    Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, WebLink, Whole, Within,
+    Marker, MarkerEdit, Posted, Relation, Reports, Revision, Took, Untold, WebLink, Whole, Within,
 };
 
 /// A blueprint, read to the depth asked.
@@ -237,6 +237,21 @@ new!(BlueprintDelta { next: Cursor }, blueprints, comments, more);
 /// The blueprints port's reads. A handle is bound to one project, one
 /// actor and one caller name.
 pub trait Blueprints: Reports + Cites {
+    /// What the reads of this handle do not tell, for the actor it was
+    /// opened by, with no request: the same answer as long as the handle
+    /// lives. A field named here says nothing where it stands empty: a
+    /// caller tells it as not known, never as none, and takes no text for
+    /// unedited by it. Empty when the reads tell all their records hold. A
+    /// handle of the factory's own account, `ours` or `given`, answers
+    /// empty: a site whose reads cannot tell such a handle all of it has no
+    /// reads for it. Where one names anything, the host refuses its reads,
+    /// `refused` of `unsupported`, so no decision stands on a field that is
+    /// not told. For a component without this function, the host takes a
+    /// person's handle as one that names both `text-edits` and `closes`.
+    /// Added 2026-12-24.
+    fn untold(&self) -> Vec<Untold> {
+        Untold::unsaid()
+    }
     /// One blueprint, to the depth asked. A number that names a change,
     /// where they share one number space, is `not-found`, never a
     /// blueprint: a caller that must tell the two apart asks the

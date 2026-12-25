@@ -18,7 +18,7 @@ use super::{as_number, at_most, from, site_func, to, w, Entry, Given, Handle};
 /// The runs resource's open, its two reads and its reports, as the
 /// site's interface names them.
 pub(super) const OPEN: &str = "[static]runs.open";
-const LIST: &str = "[method]runs.list-runs";
+const LIST: &str = "[method]runs.recent";
 const RUN: &str = "[method]runs.run";
 const REPORTS: &str = "[method]runs.take-reports";
 
@@ -59,9 +59,9 @@ pub(super) fn open<T>(
 
 /// A page of the runs: how many, beside the filter's three words, each
 /// none where the filter names none.
-pub(super) fn en_list_runs(filter: &RunFilter, first: NonZeroU32) -> Entry {
+pub(super) fn en_recent(filter: &RunFilter, first: NonZeroU32) -> Entry {
     Entry::of(
-        "runs.list_runs",
+        "runs.recent",
         vec![
             ("first", as_number(first.get())),
             (
@@ -116,8 +116,8 @@ impl<T: Given + Send + 'static> Reports for RunsHandle<T> {
 }
 
 impl<T: Given + Send + 'static> Runs for RunsHandle<T> {
-    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
-        let entry = en_list_runs(filter, first);
+    fn recent(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
+        let entry = en_recent(filter, first);
         let asked = to::run_filter(filter);
         let until = self.0.until;
         self.0.ask_export(
@@ -209,8 +209,8 @@ mod tests {
     #[test]
     fn the_entries_name_the_runs_as_the_shim_names_its_methods() {
         let first = NonZeroU32::new(5).unwrap();
-        let e = en_list_runs(&RunFilter::default(), first);
-        assert_eq!(e.method, "runs.list_runs");
+        let e = en_recent(&RunFilter::default(), first);
+        assert_eq!(e.method, "runs.recent");
         assert_eq!(e.value("first"), Some(vec!["5".to_string()]));
         for none in ["head_commit", "branch", "workflow"] {
             assert_eq!(e.value(none), Some(Vec::new()), "{none}");

@@ -1,10 +1,11 @@
 # The commands of tehas-forge's own face, one row each: the noun, the verb
-# and its flags. They are not public yet and may change: no host and no image
-# has the program. console/forge/tests/laws/commands.rs holds the rows to the
-# program's own table, so a command is here when it exists and not before.
-# Run as gh, the program does not answer `label list` yet: it ends 10. ticket
-# marks gives tehas's own labels by what they mean, and leaves out a label
-# whose name no mark can have.
+# and its flags. They are not public yet and may change: the release and the
+# image have the program, and a container's gh is still the plugin's.
+# console/forge/tests/laws/commands.rs holds the rows to the program's own
+# table, so a command is here when it exists and not before.
+# ticket marks gives tehas's own labels by what they mean, and leaves out a
+# label whose name no mark can have; run as gh, the program gives every
+# label's own name with `label list`.
 blueprint comment --body-file --json
 blueprint comments --json --limit --mine
 blueprint create --body-file --json --title

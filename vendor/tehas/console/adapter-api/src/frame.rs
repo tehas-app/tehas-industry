@@ -4,7 +4,8 @@
 //! it is a pure function over bytes with no dependency and nothing the
 //! fuzz workspace (#3351, #3352) cannot drive from a corpus.
 //!
-//! A frame is at most `MAX_FRAME`. A duplicate `seq`, a gap, a bigger
+//! A frame is at most `MAX_FRAME`, but for the `end` of a call that names
+//! a longer one it takes (`MAX_END`). A duplicate `seq`, a gap, a bigger
 //! frame or a wrong `v` closes the connection. A `chunk` is at most
 //! `MAX_CHUNK` and at most `MAX_UNACKED` may wait for their `ack`; the
 //! `ack` is the credit, and a sender with no credit waits. `seq` counts
@@ -16,6 +17,14 @@ use std::collections::BTreeSet;
 pub const PROTOCOL_V: i64 = 2;
 /// The most bytes of one frame's CBOR, 10.2.
 pub const MAX_FRAME: usize = 1 << 20;
+/// The most bytes of the CBOR of an `end` frame, 10.2, where the call names
+/// that many under [`MOST`] and its socket allows them. Every other frame is
+/// at most [`MAX_FRAME`].
+pub const MAX_END: usize = 16 << 20;
+/// The word of a `call` body under which the caller names the most bytes of
+/// the `end` it takes. A host that does not know it answers within
+/// [`MAX_FRAME`], as it does where a call has none.
+pub(crate) const MOST: &str = "most";
 /// The most bytes of one chunk of a stream, 10.2.
 pub const MAX_CHUNK: usize = 64 << 10;
 /// The most chunks that may wait for their `ack`, 10.2.
@@ -283,7 +292,7 @@ impl Value {
     }
 
     /// The frame this value holds, or why it is not a frame.
-    fn to_frame(&self) -> Result<Frame, Bad> {
+    fn into_frame(self) -> Result<Frame, Bad> {
         let Self::Map(entries) = self else {
             return Err(Bad::Shape);
         };
@@ -316,14 +325,12 @@ impl Value {
             seq: u64::try_from(seq.int().ok_or(Bad::Shape)?).map_err(|_| Bad::Shape)?,
             call: u64::try_from(call.int().ok_or(Bad::Shape)?).map_err(|_| Bad::Shape)?,
             kind,
-            body: Body {
-                value: body.clone(),
-            },
+            body: Body { value: body },
         })
     }
 
     /// This value's CBOR under the subset's rules, appended to `out`.
-    fn write(&self, out: &mut Vec<u8>) {
+    fn write(&self, out: &mut impl Out) {
         match self {
             Value::Int(n) => {
                 if *n >= 0 {
@@ -334,16 +341,13 @@ impl Value {
                     write_head(out, 1, (-1 - *n as i128) as usize);
                 }
             }
-            Value::Bool(b) => out.push(0xe0 | if *b { 21 } else { 20 }),
-            Value::Null => out.push(0xf6),
+            Value::Bool(b) => out.put(&[0xe0 | if *b { 21 } else { 20 }]),
+            Value::Null => out.put(&[0xf6]),
             Value::Bytes(b) => {
                 write_head(out, 2, b.len());
-                out.extend_from_slice(b);
+                out.put(b);
             }
-            Value::Text(s) => {
-                write_head(out, 3, s.len());
-                out.extend_from_slice(s.as_bytes());
-            }
+            Value::Text(s) => write_text(out, s),
             Value::List(items) => {
                 write_head(out, 4, items.len());
                 for item in items {
@@ -353,7 +357,7 @@ impl Value {
             Value::Map(entries) => {
                 write_head(out, 5, entries.len());
                 for (key, value) in entries {
-                    Value::Text(key.clone()).write(out);
+                    write_text(out, key);
                     value.write(out);
                 }
             }
@@ -524,7 +528,7 @@ pub struct Frame {
 pub enum Bad {
     /// Fewer bytes than the frame named, or fewer than its 4-byte length.
     Truncated,
-    /// A length past `MAX_FRAME`: the frame is refused before its bytes are read.
+    /// A length past the reader's bound: the frame is refused before its bytes are read.
     TooLong,
     /// CBOR the subset does not hold: an unknown simple value, a float, a
     /// tag, an indefinite length, a non-minimal head, bytes that are not
@@ -542,28 +546,38 @@ pub enum Bad {
 /// The frame `bytes` names with its 4-byte big-endian length, followed by
 /// the CBOR map, encoded under the subset's rules.
 pub fn encode(frame: &Frame) -> Vec<u8> {
-    let mut body = Vec::new();
-    let map = vec![
-        ("v".to_string(), Value::Int(frame.v)),
-        (
-            "seq".to_string(),
-            Value::Int(i64::try_from(frame.seq).unwrap_or(i64::MAX)),
-        ),
-        (
-            "call".to_string(),
-            Value::Int(i64::try_from(frame.call).unwrap_or(i64::MAX)),
-        ),
-        (
-            "kind".to_string(),
-            Value::Text(frame.kind.name().to_string()),
-        ),
-        ("body".to_string(), frame.body.value.clone()),
-    ];
-    Value::Map(map).write(&mut body);
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    out.extend_from_slice(&body);
+    let len = frame.size();
+    let mut out = Vec::with_capacity(4 + len);
+    out.extend_from_slice(&(len as u32).to_be_bytes());
+    frame.write(&mut out);
     out
+}
+
+impl Frame {
+    /// The CBOR map of the frame, appended to `out`.
+    fn write(&self, out: &mut impl Out) {
+        let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        write_head(out, 5, 5);
+        for (key, value) in [
+            ("v", Value::Int(self.v)),
+            ("seq", int(self.seq)),
+            ("call", int(self.call)),
+            ("kind", Value::Text(self.kind.name().to_string())),
+        ] {
+            write_text(out, key);
+            value.write(out);
+        }
+        write_text(out, "body");
+        self.body.value.write(out);
+    }
+
+    /// The bytes of the frame's CBOR, counted and not written: what
+    /// `MAX_FRAME` and `MAX_END` bound.
+    pub(crate) fn size(&self) -> usize {
+        let mut size = Size(0);
+        self.write(&mut size);
+        size.0
+    }
 }
 
 /// The frame the bytes hold: the 4-byte length, then exactly that many
@@ -571,9 +585,15 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
 /// the broken-input corpus drives (the `adapter_frame` target of the fuzz
 /// workspace, tehas-app/tehas-factory#3352).
 pub fn decode(bytes: &[u8]) -> Result<Frame, Bad> {
+    decode_within(bytes, MAX_FRAME)
+}
+
+/// [`decode`] for the caller of a call that named `most` bytes for its
+/// `end`: a longer frame of any other kind is refused as `decode` does.
+pub(crate) fn decode_within(bytes: &[u8], most: usize) -> Result<Frame, Bad> {
     let head = bytes.get(..4).ok_or(Bad::Truncated)?;
     let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    if len > MAX_FRAME {
+    if len > most.max(MAX_FRAME) {
         return Err(Bad::TooLong);
     }
     let body = bytes.get(4..).ok_or(Bad::Truncated)?;
@@ -584,7 +604,11 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, Bad> {
     if read != len {
         return Err(Bad::Malformed);
     }
-    value.to_frame()
+    let frame = value.into_frame()?;
+    if len > MAX_FRAME && frame.kind != Kind::End {
+        return Err(Bad::TooLong);
+    }
+    Ok(frame)
 }
 
 /// Why a frame closes its connection, 10.2: "a duplicate, a gap, or a
@@ -758,27 +782,53 @@ fn read_u64(bytes: &[u8], at: &mut usize) -> Result<u64, ()> {
 
 // --- encoding -----------------------------------------------------------------
 
-fn write_head(out: &mut Vec<u8>, major: u8, n: usize) {
+fn write_head(out: &mut impl Out, major: u8, n: usize) {
     let low = if (n as u64) <= 23 {
-        out.push(major << 5 | n as u8);
+        out.put(&[major << 5 | n as u8]);
         return;
     } else if n <= u8::MAX as usize {
-        out.push(major << 5 | 24);
-        out.push(n as u8);
+        out.put(&[major << 5 | 24]);
+        out.put(&[n as u8]);
         return;
     } else if n <= u16::MAX as usize {
-        out.push(major << 5 | 25);
-        out.extend_from_slice(&(n as u16).to_be_bytes());
+        out.put(&[major << 5 | 25]);
+        out.put(&(n as u16).to_be_bytes());
         return;
     } else if u32::try_from(n).is_ok() {
-        out.push(major << 5 | 26);
-        out.extend_from_slice(&(n as u32).to_be_bytes());
+        out.put(&[major << 5 | 26]);
+        out.put(&(n as u32).to_be_bytes());
         return;
     } else {
-        out.push(major << 5 | 27);
+        out.put(&[major << 5 | 27]);
         n as u64
     };
-    out.extend_from_slice(&low.to_be_bytes());
+    out.put(&low.to_be_bytes());
+}
+
+/// A text under the subset's rules, appended to `out`.
+fn write_text(out: &mut impl Out, text: &str) {
+    write_head(out, 3, text.len());
+    out.put(text.as_bytes());
+}
+
+/// Where CBOR goes as it is written: its bytes, or their count alone.
+trait Out {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Out for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// The count of the bytes put.
+struct Size(usize);
+
+impl Out for Size {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
 }
 
 #[cfg(test)]

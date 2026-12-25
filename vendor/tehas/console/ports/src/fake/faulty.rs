@@ -18,14 +18,14 @@ use crate::{
     ChangeEvent, ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangedFile, Checks, Cite,
     Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
     CommitId, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind,
-    HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld,
-    MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
-    NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Run, RunFilter, RunId, Runs, Sent, Site, SiteId, Standing, Step,
-    StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
-    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Whose,
-    Window, WithCloser, Within, WorkItem, Write,
+    HealthState, Holder, HolderId, HostId, Identity, Item, Kind, LabelNames, Ledger, Login, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow,
+    NewBlueprint, NewChange, NewTicket, OpenWork, Outcome, Part, PartSince, Passing, Pool,
+    PortName, Posted, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath,
+    Report, Reports, Rev, ReviewComment, Revision, Run, RunFilter, RunId, Runs, Sent, Site, SiteId,
+    Standing, Step, StepPart, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
+    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, Untold,
+    WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem, Write,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -57,6 +57,8 @@ pub enum TicketsOp {
     Blockers,
     /// `Tickets::parts`.
     Parts,
+    /// `Tickets::parts_since`.
+    PartsSince,
     /// `Tickets::closed_since`.
     ClosedSince,
     /// `Tickets::recent`.
@@ -73,6 +75,8 @@ pub enum TicketsOp {
     Kinds,
     /// `Tickets::marks`.
     Marks,
+    /// `Tickets::label_names`.
+    LabelNames,
     /// `Tickets::targets`.
     Targets,
     /// `Tickets::delta`.
@@ -247,6 +251,8 @@ pub enum BoardOp {
     OpenWork,
     /// `Board::work_item`.
     WorkItem,
+    /// `Board::work_items`.
+    WorkItems,
     /// `Board::closed_work`.
     ClosedWork,
     /// `Board::target_work`.
@@ -260,14 +266,14 @@ pub enum BoardOp {
 /// A method of the runs port, which reads alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RunsOp {
-    /// `Runs::runs`.
-    Runs,
+    /// `Runs::recent`.
+    Recent,
     /// `Runs::run`.
     Run,
 }
 
 /// Every method of every port that answers an outcome. A method that
-/// makes no request (`cite`, `link`, `new_ticket_link`) has no outcome to
+/// makes no request (`cite`, `link`, `untold`, `new_ticket_link`) has no outcome to
 /// inject and no `Op`; `attachments_in` and `take_reports` answer results
 /// now, and their faults stand apart, on `on_attachments_in` and
 /// `on_take_reports`.
@@ -1470,6 +1476,10 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
             h.parts(key)
         })
     }
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        let fail = |o: Outcome| keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        self.call(Op::Tickets(T::PartsSince), fail, |h| h.parts_since(keys))
+    }
     fn closed_since(
         &mut self,
         filter: &Filter,
@@ -1515,6 +1525,9 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     }
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>> {
         self.call(Op::Tickets(T::Marks), Err, |h| h.marks(bound))
+    }
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        self.call(Op::Tickets(T::LabelNames), Err, |h| h.label_names(bound))
     }
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>> {
         self.call(Op::Tickets(T::Targets), Err, |h| h.targets(bound))
@@ -1712,6 +1725,9 @@ impl<H: TicketWrites + ?Sized> TicketWrites for Wrap<H> {
 }
 
 impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
+    }
     fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
         self.call(Op::Blueprints(B::Blueprint), Err, |h| {
             h.blueprint(no, depth)
@@ -1851,6 +1867,9 @@ impl<H: BlueprintWrites + ?Sized> BlueprintWrites for Wrap<H> {
 }
 
 impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
+    }
     fn facts(&mut self) -> Got<Facts> {
         self.call(Op::CodeHost(C::Facts), Err, |h| h.facts())
     }
@@ -2117,8 +2136,8 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
 }
 
 impl<H: Runs + ?Sized> Runs for Wrap<H> {
-    fn runs(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
-        self.call(Op::Runs(RunsOp::Runs), Err, |h| h.runs(filter, first))
+    fn recent(&mut self, filter: &RunFilter, first: NonZeroU32) -> Got<Took<Run>> {
+        self.call(Op::Runs(RunsOp::Recent), Err, |h| h.recent(filter, first))
     }
     fn run(&mut self, id: RunId) -> Got<Run> {
         self.call(Op::Runs(RunsOp::Run), Err, |h| h.run(id))
@@ -2134,6 +2153,16 @@ impl<H: Board + ?Sized> Board for Wrap<H> {
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem> {
         self.call_about(Op::Board(BoardOp::WorkItem), About::ticket(key), Err, |h| {
             h.work_item(key, ask)
+        })
+    }
+    fn work_items(
+        &mut self,
+        keys: &[TicketKey],
+        ask: &BoardAsk,
+    ) -> Vec<(TicketKey, Got<WorkItem>)> {
+        let fail = |o: Outcome| keys.iter().map(|k| (k.clone(), Err(o.clone()))).collect();
+        self.call(Op::Board(BoardOp::WorkItems), fail, |h| {
+            h.work_items(keys, ask)
         })
     }
     fn closed_work(

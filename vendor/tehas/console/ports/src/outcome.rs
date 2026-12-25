@@ -180,8 +180,25 @@ pub enum Passing {
 pub enum Sent {
     /// It did not go out.
     No,
-    /// The request went out and no answer came. Never sent again on this
-    /// answer; a read settles it.
+    /// The request went out and no answer came: the write may be made, or may
+    /// still land. Never sent again on this answer, but for the writes named
+    /// below; a read settles it. A read that finds the write settles it at
+    /// any time. A whole read that does not find it settles it as not made
+    /// only if it began after the adapter's settle time: how long, counted
+    /// from the end of the call's time, a write of its site may still land or
+    /// stay out of its reads. Before that, "not there" proves nothing. A
+    /// write that only sets a state may go again at once, the same write to
+    /// the same item: a mark put on or taken off, a ticket or a change
+    /// closed, a change made a draft or ready, a ticket's type, target,
+    /// assignee, wait or part. Made twice, it leaves what it leaves made
+    /// once. Until it is settled, a write that sets that state otherwise
+    /// waits, for the first may still land after it. Once it was sent again,
+    /// a read that finds it settles it only after the settle time too, as
+    /// either of the two may be the one found. A write that makes something
+    /// new, an edit and a merge never go again before they are settled. A
+    /// merge that was sent, its answer lost, and its change then found merged
+    /// into another base is this, never `conflict`: a `conflict` says that
+    /// nothing was merged, and this merge may be the one found.
     Maybe,
 }
 

@@ -39,6 +39,11 @@ pub fn is_repo(s: &str) -> bool {
     matches!(s.split_once('/'), Some((o, n)) if all(o, class("_.-")) && all(n, class("_.-")))
 }
 
+/// The longest settle time an adapter may say, in seconds, and the one a
+/// reader takes for an adapter that says none: too long keeps a row open a
+/// while, too short makes a write twice.
+pub const SETTLE_SECONDS_MOST: u64 = 600;
+
 /// One shape of the adapter's tokens: what a token begins with, what it
 /// goes on with, and how long it is at the least. The gateway reads a
 /// token's shape to tell the adapter's own from the host's.

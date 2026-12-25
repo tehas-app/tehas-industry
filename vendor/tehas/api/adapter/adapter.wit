@@ -946,7 +946,14 @@ interface outcome {
     closed(happened-closed),
     /// It was reopened.
     reopened,
-    /// An event this copy does not know.
+    /// An event this copy does not know, and a ticket's move into this
+    /// project. A caller takes every event given as this for such a move: an
+    /// approval given before it, or in the same second, counts no longer,
+    /// and where the event has no time no approval counts. So an adapter
+    /// gives as this the move, once the site shows it, and an event of a
+    /// case above that it cannot read whole, and nothing else. It leaves out
+    /// an event of a sort no case here is about, such as a mention, and one
+    /// of a mark that no `mark` can be.
     unknown,
   }
 
@@ -985,8 +992,13 @@ interface outcome {
     closed,
     /// It was reopened.
     reopened,
-    /// An event this copy does not know: it takes the events read as
-    /// happened unknown.
+    /// An event this copy does not know: it takes every event given as
+    /// happened `unknown`, a ticket's move into this project among them,
+    /// each of which ends the approvals before it. An adapter whose site
+    /// moves tickets but does not show the move refuses a read that names
+    /// this kind, `refused` of `unsupported`: it never answers as if there
+    /// was none. One whose site moves no ticket, or files a moved one as new
+    /// with nothing from before, has none to give.
     unknown,
   }
 
@@ -1041,6 +1053,42 @@ interface outcome {
     /// Another type, by the site's name.
     other(mark-name),
     /// A type this copy does not know.
+    unknown,
+  }
+
+  /// How many labels a list of names leaves out for one reason.
+  record label-left-out {
+    /// Why.
+    why: label-unfit,
+    /// How many labels, one or more.
+    count: u32,
+  }
+
+  /// A label's name, as the site spells it: text a person wrote, for display
+  /// alone. Checked when made: 1 to 256 characters, no control character.
+  /// Wider than `mark-name`, so it holds a name no mark can have.
+  type label-name = string;
+
+  /// The names of a project's labels, and what the list leaves out. Every
+  /// label the site holds is in one of the two.
+  record label-names {
+    /// The names, each once, in the site's order.
+    names: list<label-name>,
+    /// The labels whose name is not in `names`, counted by reason, each
+    /// reason once. Empty when `names` holds every label. A caller that
+    /// shows the names says this beside them.
+    left-out: list<label-left-out>,
+  }
+
+  /// Why a label's name is not in a list of names.
+  enum label-unfit {
+    /// The site gives the label no name.
+    empty,
+    /// The name is longer than a `label-name`.
+    too-long,
+    /// The name holds a control character, a line end among them.
+    control,
+    /// A reason this copy does not know.
     unknown,
   }
 
@@ -1625,6 +1673,21 @@ interface outcome {
     link: option<web-link>,
   }
 
+  /// Since when a ticket is a part of the parent it has now.
+  record part-since {
+    /// The ticket it is a part of now, as its digest's `parent` says, from
+    /// the same answer as `since`. None when it is a part of none: then
+    /// `since` and `by` are none too.
+    parent: option<ref-ticket-key>,
+    /// When its newest link to that parent was made or, if later, when it
+    /// moved into this project. None where the site shows no such link or
+    /// gives it no time: no proof that the link is an old one.
+    since: option<at>,
+    /// Who made that link or that move. None where `since` is none, and
+    /// where the site names nobody.
+    by: option<account>,
+  }
+
   /// A failure that passes.
   enum passing {
     /// No answer in time.
@@ -2010,7 +2073,7 @@ interface outcome {
     /// site names none.
     workflow: string,
     /// Where a person opens it; None where the site gives no page.
-    url: option<web-link>,
+    link: option<web-link>,
   }
 
   /// Which runs a list takes. Every field narrows; the empty filter takes
@@ -2063,8 +2126,25 @@ interface outcome {
   enum sent {
     /// It did not go out.
     no,
-    /// The request went out and no answer came. Never sent again on this
-    /// answer; a read settles it.
+    /// The request went out and no answer came: the write may be made, or may
+    /// still land. Never sent again on this answer, but for the writes named
+    /// below; a read settles it. A read that finds the write settles it at
+    /// any time. A whole read that does not find it settles it as not made
+    /// only if it began after the adapter's settle time: how long, counted
+    /// from the end of the call's time, a write of its site may still land or
+    /// stay out of its reads. Before that, "not there" proves nothing. A
+    /// write that only sets a state may go again at once, the same write to
+    /// the same item: a mark put on or taken off, a ticket or a change
+    /// closed, a change made a draft or ready, a ticket's type, target,
+    /// assignee, wait or part. Made twice, it leaves what it leaves made
+    /// once. Until it is settled, a write that sets that state otherwise
+    /// waits, for the first may still land after it. Once it was sent again,
+    /// a read that finds it settles it only after the settle time too, as
+    /// either of the two may be the one found. A write that makes something
+    /// new, an edit and a merge never go again before they are settled. A
+    /// merge that was sent, its answer lost, and its change then found merged
+    /// into another base is this, never `conflict`: a `conflict` says that
+    /// nothing was merged, and this merge may be the one found.
     maybe,
   }
 
@@ -2586,6 +2666,17 @@ interface outcome {
     unknown,
   }
 
+  /// What the reads of a handle may be unable to tell.
+  enum untold {
+    /// When the item's own text was last edited, and by whom: `edited` and
+    /// `editor` of a blueprint and of a change. Comments tell theirs.
+    text-edits,
+    /// The blueprints a change closes, as the site records it: `closes`.
+    closes,
+    /// Something this copy does not know.
+    unknown,
+  }
+
   /// What a review says.
   enum verdict {
     /// It approves the change.
@@ -2719,7 +2810,7 @@ interface outcome {
 /// What an adapter implements: the site's own answers, and one
 /// resource for each handle it makes.
 interface site {
-  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, merge-ways, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, run, run-filter, run-id, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-run, took-tag, took-ticket-digest, took-ticket-event, unprepared, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
+  use outcome.{access, account, account-id, actor, applied-proposal-part, applied-step-part, at, attachment, attachment-id, blocker, blueprint, blueprint-delta, blueprint-hit, blueprint-no, board-ask, bound, branch, caller, change, change-ask, change-delta, change-digest, change-event, change-filter, change-item, change-no, change-review, changed-file, checks, cite, close-reason, closed-ticket, comment, comment-id, commit-id, cursor, depth, edit, facts, file-name, filed, filter, git-remote, happened-kind, instance-words, item, kind, label-names, login, mark, mark-held, mark-spec, marker, marker-edit, marker-key, marker-kind, merge-how, merge-ways, meter-row, named, new-blueprint, new-change, new-ticket, open-work, outcome, part, part-since, posted-blueprint-no, posted-change-no, posted-comment-id, posted-ticket-key, project-name, proposal, proposal-part, proposed, realm, release, repo-path, report, rev, review-comment, revision, run, run-filter, run-id, site-page, standing, step, step-part, tag, tag-name, target, target-edit, target-id, ticket, ticket-delta, ticket-digest, ticket-event, ticket-key, took-blueprint-hit, took-change-event, took-comment, took-release, took-run, took-tag, took-ticket-digest, took-ticket-event, unprepared, untold, web-link, whole-attachment, whole-blocker, whole-change-digest, whole-change-item, whole-change-review, whole-changed-file, whole-closed-ticket, whole-comment, whole-edit, whole-filed, whole-kind, whole-mark-held, whole-part, whole-release, whole-review-comment, whole-tag, whole-target, whole-ticket-digest, whole-ticket-key, whole-tuple-ticket-key-result-work-item-outcome, window, with-closer, within, work-item};
   use http.{outbound};
 
   /// The words of the one project this copy serves, named by the host
@@ -2774,8 +2865,10 @@ interface site {
   /// remote of any other host.
   project-of: func(remote: git-remote) -> option<project-name>;
 
-  /// The address of a page; None for a page the site has not, or a
-  /// filter its page cannot say.
+  /// The address of a page; None for a page the site has not, or a filter
+  /// its page cannot say. Made from what the adapter is set to, never from
+  /// an answer of the site or from a text. None where it cannot be made
+  /// without a request: the adapter never sends one.
   page: func(page: site-page) -> option<web-link>;
 
   /// Whether `text` holds a marker of ours in any form, so it may not
@@ -2814,10 +2907,12 @@ interface site {
     take-reports: func() -> list<report>;
     /// The text that names `what` in a body written through this handle.
     cite: func(what: cite) -> string;
-    /// Where a person opens what `what` names, the same link the item's
-    /// own read gives, with no request: an item of this project or an
-    /// account. None for a marker, a mark and an item of another project,
-    /// even where the site could build its link.
+    /// Where a person opens what `what` names, the same link the item's own
+    /// read gives, with no request: an item of this project or an account.
+    /// None for a marker, a mark and an item of another project, even where
+    /// the site could build its link. Made from what the adapter is set to,
+    /// never from an answer of the site or from a text. None where it cannot
+    /// be made without a request: the adapter never sends one.
     link: func(what: cite) -> option<web-link>;
     /// One ticket, to the depth asked, in one read. Its history is the
     /// window `depth` gives, or `history` when given.
@@ -2871,6 +2966,24 @@ interface site {
     blockers: func(key: ticket-key) -> result<whole-blocker, outcome>;
     /// A ticket's parts.
     parts: func(key: ticket-key) -> result<whole-part, outcome>;
+    /// Since when each of these tickets is a part of the parent it has now,
+    /// by the site's own record of its links: one answer for each key, in
+    /// the order asked, and one that fails, fails alone. A ticket that is a
+    /// part of none is an answer, never a failure. The newest event of a
+    /// link decides: a ticket taken off and linked again is linked since the
+    /// last time, and a link to another parent says nothing of this one.
+    /// Where the newest event is not the link to the present parent, as
+    /// between the two steps of a change of parent, or the site shows no
+    /// event yet, as just after a move, `since` is none: never an older
+    /// link's time. An adapter that cannot tell that it saw the newest event
+    /// answers `unread` of `cut` for that ticket. A key that names nothing,
+    /// or a change where they share one number space, is `not-found`; a
+    /// ticket that moved to another project is `conflict` of `elsewhere`
+    /// where the site says so, else `not-found`. A site that does not record
+    /// when a link was made answers each key `refused` of `unsupported`,
+    /// with no request. The host asks for at most ten keys in one call and
+    /// splits a longer list. Added 2026-12-24.
+    parts-since: func(keys: list<ticket-key>) -> list<tuple<ticket-key, result<part-since, outcome>>>;
     /// The tickets closed since a time, in list order. The filter narrows
     /// the read: `open` must not ask for open tickets (this read is of
     /// closed ones: `refused` of `invalid`), a kind or a target is `refused` of
@@ -2903,6 +3016,20 @@ interface site {
     /// rename keeps it: never one made from the name. Each mark once; a
     /// site word this copy does not know is not listed.
     marks: func(bound: bound) -> result<whole-mark-held, outcome>;
+    /// The names of the labels a ticket of the project can carry, as the
+    /// site has them now: those of our marks in the site's own spelling, the
+    /// project's own, those it takes from a group above it, and those no
+    /// mark can have. For display alone, never a decision input: a caller
+    /// decides on marks. A name that breaks the rule of `label-name` is
+    /// never cut or mended: it is left out and counted in `left-out`. A
+    /// project with no label is an answer with both lists empty. More labels
+    /// than `bound`, those left out counted too, are `unread` of `cut`,
+    /// never a short list: a caller that wants the first few asks for all
+    /// and shows the first few. A list that changes while it is read, so
+    /// that its pages do not add up, is `unread` of `inconsistent`. A site
+    /// that cannot list its labels answers `refused` of `unsupported`. Added
+    /// 2026-12-24.
+    label-names: func(bound: bound) -> result<label-names, outcome>;
     /// The project's targets, open and closed, whole.
     targets: func(bound: bound) -> result<whole-target, outcome>;
     /// Tickets and notes changed since the cursor, with their text and
@@ -3002,11 +3129,26 @@ interface site {
     take-reports: func() -> list<report>;
     /// The text that names `what` in a body written through this handle.
     cite: func(what: cite) -> string;
-    /// Where a person opens what `what` names, the same link the item's
-    /// own read gives, with no request: an item of this project or an
-    /// account. None for a marker, a mark and an item of another project,
-    /// even where the site could build its link.
+    /// Where a person opens what `what` names, the same link the item's own
+    /// read gives, with no request: an item of this project or an account.
+    /// None for a marker, a mark and an item of another project, even where
+    /// the site could build its link. Made from what the adapter is set to,
+    /// never from an answer of the site or from a text. None where it cannot
+    /// be made without a request: the adapter never sends one.
     link: func(what: cite) -> option<web-link>;
+    /// What the reads of this handle do not tell, for the actor it was
+    /// opened by, with no request: the same answer as long as the handle
+    /// lives. A field named here says nothing where it stands empty: a
+    /// caller tells it as not known, never as none, and takes no text for
+    /// unedited by it. Empty when the reads tell all their records hold. A
+    /// handle of the factory's own account, `ours` or `given`, answers
+    /// empty: a site whose reads cannot tell such a handle all of it has no
+    /// reads for it. Where one names anything, the host refuses its reads,
+    /// `refused` of `unsupported`, so no decision stands on a field that is
+    /// not told. For a component without this function, the host takes a
+    /// person's handle as one that names both `text-edits` and `closes`.
+    /// Added 2026-12-24.
+    untold: func() -> list<untold>;
     /// One blueprint, to the depth asked. A number that names a change,
     /// where they share one number space, is `not-found`, never a
     /// blueprint: a caller that must tell the two apart asks the
@@ -3104,11 +3246,26 @@ interface site {
     take-reports: func() -> list<report>;
     /// The text that names `what` in a body written through this handle.
     cite: func(what: cite) -> string;
-    /// Where a person opens what `what` names, the same link the item's
-    /// own read gives, with no request: an item of this project or an
-    /// account. None for a marker, a mark and an item of another project,
-    /// even where the site could build its link.
+    /// Where a person opens what `what` names, the same link the item's own
+    /// read gives, with no request: an item of this project or an account.
+    /// None for a marker, a mark and an item of another project, even where
+    /// the site could build its link. Made from what the adapter is set to,
+    /// never from an answer of the site or from a text. None where it cannot
+    /// be made without a request: the adapter never sends one.
     link: func(what: cite) -> option<web-link>;
+    /// What the reads of this handle do not tell, for the actor it was
+    /// opened by, with no request: the same answer as long as the handle
+    /// lives. A field named here says nothing where it stands empty: a
+    /// caller tells it as not known, never as none, and takes no text for
+    /// unedited by it. Empty when the reads tell all their records hold. A
+    /// handle of the factory's own account, `ours` or `given`, answers
+    /// empty: a site whose reads cannot tell such a handle all of it has no
+    /// reads for it. Where one names anything, the host refuses its reads,
+    /// `refused` of `unsupported`, so no decision stands on a field that is
+    /// not told. For a component without this function, the host takes a
+    /// person's handle as one that names both `text-edits` and `closes`.
+    /// Added 2026-12-24.
+    untold: func() -> list<untold>;
     /// What the code host says of the project.
     facts: func() -> result<facts, outcome>;
     /// The commit a branch points at; None when there is no such branch.
@@ -3254,7 +3411,9 @@ interface site {
     close-change: func(no: change-no) -> result<_, outcome>;
     /// Merge only if the head is still `head`: `conflict` of `head-moved` if
     /// not. A change already merged at `head` is done: nothing more is
-    /// merged. It is not held to a base: `merge-as` is.
+    /// merged. It is not held to a base: `merge-as` is. Retiring: a caller
+    /// asks `merge-as` where the site serves it, and `merge` leaves with the
+    /// world's next major.
     merge: func(no: change-no, head: commit-id, how: merge-how) -> result<_, outcome>;
     /// The whole bump, idempotent by its inputs while its change is open
     /// or merged (see `proposal`). A branch already there is handled by
@@ -3329,6 +3488,25 @@ interface site {
     /// One ticket whole, as the ask names: its parts and blockers whole at
     /// every depth, or the item `unread` of `cut`.
     work-item: func(key: ticket-key, ask: board-ask) -> result<work-item, outcome>;
+    /// Several tickets, each as `work-item` answers it for this ask, in one
+    /// question where the site allows. One answer for each key, in the order
+    /// asked, not in the list order; one that fails, or is past a bound,
+    /// fails alone. The ask's filter and its `control` are not applied: a
+    /// closed ticket is answered, as closed. A key that names nothing, or a
+    /// change where they share one number space, is `not-found`; a ticket
+    /// that moved to another project is `conflict` of `elsewhere` where the
+    /// site says so, else `not-found`. One part is not read here: each
+    /// ticket's `mentioned-by` stands empty, which does not say that no
+    /// change names it. A caller that needs it asks `work-item`. The keys
+    /// share the requests of the one call: a ticket they did not reach is
+    /// `unread` of `cut`, never one with a short list, and a caller asks for
+    /// it again with fewer keys, or alone. A ticket too large to read whole
+    /// is `unread` of `too-large`, alone; where all of them together are too
+    /// large to give, every key is, and a caller does the same. An ask the
+    /// adapter does not serve is `refused` of `unsupported` for every key,
+    /// with no request. The host asks for at most ten keys in one call and
+    /// splits a longer list. Added 2026-12-24.
+    work-items: func(keys: list<ticket-key>, ask: board-ask) -> list<tuple<ticket-key, result<work-item, outcome>>>;
     /// The tickets closed since a time. Per item, as the `items` of open-work.
     /// The ask's filter is not applied: every ticket closed since then.
     closed-work: func(ask: board-ask, since: at, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;
@@ -3361,7 +3539,7 @@ interface site {
     /// site made each, with `more` when it holds more: one page, as a
     /// site's own list of runs reads it. A caller that wants older runs
     /// asks a larger `first`.
-    list-runs: func(filter: run-filter, first: u32) -> result<took-run, outcome>;
+    recent: func(filter: run-filter, first: u32) -> result<took-run, outcome>;
     /// One run, by its number. `not-found` when the project has none of
     /// that number.
     run: func(id: run-id) -> result<run, outcome>;

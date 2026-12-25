@@ -13,6 +13,7 @@ use crate::{
     Token, WebLink,
 };
 
+use super::part_links::PartRecord;
 use super::world::Status;
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
@@ -69,6 +70,8 @@ pub(crate) struct ItemRec {
     pub comments: Vec<CommentId>,
     pub body_edits: Vec<Edit>,
     pub parts: Vec<TicketKey>,
+    /// What the site records of its own links to its parents.
+    pub part_record: PartRecord,
     pub blockers: Vec<Item>,
     pub assignees: Vec<Account>,
     pub mentioned_by: Vec<ChangeNo>,
@@ -203,11 +206,19 @@ pub(crate) struct State {
     /// Issues whose comments the site refuses to give: the read of
     /// them fails, as a refused read of one issue fails.
     pub broken_comments: Vec<u64>,
+    /// The numbers whose own reads cannot be read (`World::unread_item`).
+    pub unread_items: Vec<u64>,
     /// Whether a same-item ticket answers its notes as the item's
     /// comments, as the site that wires both faces of one issue does.
     /// Off by default: a same-item ticket answers none.
     pub same_item_notes: bool,
     pub changes: Vec<ChangeRec>,
+    /// Whether a list of changes gives bodies only where its filter names
+    /// the changes. Off by default.
+    pub bodies_by_number: bool,
+    /// Whether a list of changes without bodies gives no size and does not
+    /// say whether a change can merge. Off by default.
+    pub lean_lists: bool,
     pub accounts: Vec<AccountRec>,
     pub targets: Vec<Target>,
     pub kinds: Vec<Kind>,
@@ -269,6 +280,15 @@ pub(crate) struct State {
     /// The ways the project lets a change merge: every way, unless a test
     /// turned some off.
     pub merge_ways: crate::MergeWays,
+    /// The site records when a ticket became a part of its parent.
+    pub part_events_on: bool,
+    /// Labels of the project by the site's own name, whatever a ticket
+    /// carries.
+    pub project_labels: Vec<String>,
+    /// What the reads do not tell a handle that is not the factory's own.
+    pub untold: Vec<crate::Untold>,
+    /// The same for the factory's own handles: empty on a sound site.
+    pub untold_ours: Vec<crate::Untold>,
     pub grant_projects: Vec<ProjectName>,
     pub wrote: Vec<Wrote>,
     /// The actor of each request a `FakeSite` sent, oldest first.
@@ -508,6 +528,15 @@ impl State {
         }
     }
 
+    /// The answer of a read of `n` alone, or of several with it, where the
+    /// world was told it cannot be read.
+    pub(crate) fn readable(&self, n: u64) -> crate::Got<()> {
+        match self.unread_items.contains(&n) {
+            true => Err(crate::Outcome::Unread(crate::Unread::TooLarge)),
+            false => Ok(()),
+        }
+    }
+
     pub(crate) fn new(layout: Layout) -> Self {
         let (blueprints, changes) = match layout {
             Layout::SameItem => (1, 1),
@@ -524,8 +553,11 @@ impl State {
             items: Vec::new(),
             comments: Vec::new(),
             broken_comments: Vec::new(),
+            unread_items: Vec::new(),
             same_item_notes: false,
             changes: Vec::new(),
+            bodies_by_number: false,
+            lean_lists: false,
             accounts: Vec::new(),
             targets: Vec::new(),
             kinds: vec![Kind::Feature, Kind::Bug, Kind::Task, Kind::Epic],
@@ -560,6 +592,10 @@ impl State {
                 squash: true,
                 rebase: true,
             },
+            part_events_on: true,
+            project_labels: Vec::new(),
+            untold: Vec::new(),
+            untold_ours: Vec::new(),
             grant_projects: Vec::new(),
             wrote: Vec::new(),
             sent: Vec::new(),
@@ -862,6 +898,11 @@ impl State {
                     *p = to.clone();
                 }
             }
+            for e in item.part_record.events.iter_mut() {
+                if e.parent == *from {
+                    e.parent = to.clone();
+                }
+            }
             for b in item.blockers.iter_mut() {
                 if let Item::Ticket(k) = b {
                     if *k == *from {
@@ -1066,6 +1107,7 @@ impl State {
             comments: Vec::new(),
             body_edits: Vec::new(),
             parts: Vec::new(),
+            part_record: PartRecord::default(),
             blockers: Vec::new(),
             assignees: Vec::new(),
             mentioned_by: Vec::new(),

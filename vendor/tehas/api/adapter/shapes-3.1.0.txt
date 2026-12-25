@@ -53,6 +53,10 @@ interface outcome, grows
   outcome.instance-words record
   outcome.item-name = string
   outcome.key-text = string
+  outcome.label-name = string
+  outcome.label-unfit enum
+  outcome.label-left-out record
+  outcome.label-names record
   outcome.login = string
   outcome.lost enum
   outcome.mark-id = string
@@ -154,6 +158,7 @@ interface outcome, grows
   outcome.marker-edit record
   outcome.new-blueprint record
   outcome.new-ticket record
+  outcome.part-since record
   outcome.site-page variant
   outcome.step record
   outcome.ticket-state variant
@@ -166,6 +171,7 @@ interface outcome, grows
   outcome.applied-step-part record
   outcome.report record
   outcome.unprepared record
+  outcome.untold enum
   outcome.verdict enum
   outcome.review record
   outcome.web-link = string
@@ -322,6 +328,17 @@ outcome.happened-retitled record, closed
 outcome.instance-words record, closed
   outcome.instance-words.owner: string
   outcome.instance-words.name: string
+outcome.label-unfit enum, appends
+  outcome.label-unfit.empty
+  outcome.label-unfit.too-long
+  outcome.label-unfit.control
+  outcome.label-unfit.unknown
+outcome.label-left-out record, closed
+  outcome.label-left-out.why: outcome.label-unfit
+  outcome.label-left-out.count: u32
+outcome.label-names record, closed
+  outcome.label-names.names: list<outcome.label-name>
+  outcome.label-names.left-out: list<outcome.label-left-out>
 outcome.lost enum, closed
   outcome.lost.changed
   outcome.lost.gone
@@ -763,6 +780,10 @@ outcome.new-ticket record, closed
   outcome.new-ticket.priority: outcome.priority
   outcome.new-ticket.target: option<outcome.target-id>
   outcome.new-ticket.parent: option<outcome.ticket-key>
+outcome.part-since record, closed
+  outcome.part-since.parent: option<outcome.ref-ticket-key>
+  outcome.part-since.since: option<outcome.at>
+  outcome.part-since.by: option<outcome.account>
 outcome.site-page variant, closed
   outcome.site-page.project
   outcome.site-page.tickets(outcome.filter)
@@ -813,6 +834,10 @@ outcome.report record, closed
 outcome.unprepared record, closed
   outcome.unprepared.mark: option<outcome.mark-name>
   outcome.unprepared.why: outcome.outcome
+outcome.untold enum, appends
+  outcome.untold.text-edits
+  outcome.untold.closes
+  outcome.untold.unknown
 outcome.verdict enum, appends
   outcome.verdict.approved
   outcome.verdict.changes-asked
@@ -968,7 +993,7 @@ outcome.run record, closed
   outcome.run.head-commit: outcome.commit-id
   outcome.run.branch: option<outcome.branch>
   outcome.run.workflow: string
-  outcome.run.url: option<outcome.web-link>
+  outcome.run.link: option<outcome.web-link>
 outcome.ticket-digest record, closed
   outcome.ticket-digest.key: outcome.ticket-key
   outcome.ticket-digest.title: string
@@ -1201,6 +1226,7 @@ interface site, closed
   site.instance-words = outcome.instance-words
   site.item = outcome.item
   site.kind = outcome.kind
+  site.label-names = outcome.label-names
   site.login = outcome.login
   site.mark = outcome.mark
   site.mark-held = outcome.mark-held
@@ -1219,6 +1245,7 @@ interface site, closed
   site.open-work = outcome.open-work
   site.outcome = outcome.outcome
   site.part = outcome.part
+  site.part-since = outcome.part-since
   site.posted-blueprint-no = outcome.posted-blueprint-no
   site.posted-change-no = outcome.posted-change-no
   site.posted-comment-id = outcome.posted-comment-id
@@ -1260,6 +1287,7 @@ interface site, closed
   site.took-ticket-digest = outcome.took-ticket-digest
   site.took-ticket-event = outcome.took-ticket-event
   site.unprepared = outcome.unprepared
+  site.untold = outcome.untold
   site.web-link = outcome.web-link
   site.whole-attachment = outcome.whole-attachment
   site.whole-blocker = outcome.whole-blocker
@@ -1328,12 +1356,14 @@ interface site, closed
   site.tickets.note-edits: method(self: borrow<site.tickets>, id: site.comment-id, bound: site.bound) -> result<site.whole-edit, site.outcome>
   site.tickets.blockers: method(self: borrow<site.tickets>, key: site.ticket-key) -> result<site.whole-blocker, site.outcome>
   site.tickets.parts: method(self: borrow<site.tickets>, key: site.ticket-key) -> result<site.whole-part, site.outcome>
+  site.tickets.parts-since: method(self: borrow<site.tickets>, keys: list<site.ticket-key>) -> list<tuple<site.ticket-key, result<site.part-since, site.outcome>>>
   site.tickets.closed-since: method(self: borrow<site.tickets>, filter: site.filter, since: site.at, bound: site.bound) -> result<site.whole-closed-ticket, site.outcome>
   site.tickets.search: method(self: borrow<site.tickets>, words: string, within: site.within, open: option<bool>, first: u32) -> result<site.took-ticket-digest, site.outcome>
   site.tickets.filed-by: method(self: borrow<site.tickets>, by: site.account-id, since: site.at, bound: site.bound) -> result<site.whole-filed, site.outcome>
   site.tickets.find-marked: method(self: borrow<site.tickets>, mark: site.mark, kind: site.marker-kind, key: site.marker-key, open: option<bool>) -> result<site.whole-ticket-key, site.outcome>
   site.tickets.kinds: method(self: borrow<site.tickets>) -> result<site.whole-kind, site.outcome>
   site.tickets.marks: method(self: borrow<site.tickets>, bound: site.bound) -> result<site.whole-mark-held, site.outcome>
+  site.tickets.label-names: method(self: borrow<site.tickets>, bound: site.bound) -> result<site.label-names, site.outcome>
   site.tickets.targets: method(self: borrow<site.tickets>, bound: site.bound) -> result<site.whole-target, site.outcome>
   site.tickets.delta: method(self: borrow<site.tickets>, from: option<site.cursor>, bound: site.bound) -> result<site.ticket-delta, site.outcome>
   site.tickets.new-ticket-link: method(self: borrow<site.tickets>, title: string, text: string) -> site.web-link
@@ -1362,6 +1392,7 @@ interface site, closed
   site.blueprints.take-reports: method(self: borrow<site.blueprints>) -> list<site.report>
   site.blueprints.cite: method(self: borrow<site.blueprints>, what: site.cite) -> string
   site.blueprints.link: method(self: borrow<site.blueprints>, what: site.cite) -> option<site.web-link>
+  site.blueprints.untold: method(self: borrow<site.blueprints>) -> list<site.untold>
   site.blueprints.blueprint: method(self: borrow<site.blueprints>, no: site.blueprint-no, depth: site.depth) -> result<site.blueprint, site.outcome>
   site.blueprints.several: method(self: borrow<site.blueprints>, nos: list<site.blueprint-no>, depth: site.depth) -> list<tuple<site.blueprint-no, result<site.blueprint, site.outcome>>>
   site.blueprints.comments: method(self: borrow<site.blueprints>, no: site.blueprint-no, bound: site.bound) -> result<site.whole-comment, site.outcome>
@@ -1384,6 +1415,7 @@ interface site, closed
   site.code-host.take-reports: method(self: borrow<site.code-host>) -> list<site.report>
   site.code-host.cite: method(self: borrow<site.code-host>, what: site.cite) -> string
   site.code-host.link: method(self: borrow<site.code-host>, what: site.cite) -> option<site.web-link>
+  site.code-host.untold: method(self: borrow<site.code-host>) -> list<site.untold>
   site.code-host.facts: method(self: borrow<site.code-host>) -> result<site.facts, site.outcome>
   site.code-host.branch: method(self: borrow<site.code-host>, name: site.branch) -> result<option<site.commit-id>, site.outcome>
   site.code-host.file: method(self: borrow<site.code-host>, path: site.repo-path, at: site.rev, limit: string) -> result<list<u8>, site.outcome>
@@ -1427,13 +1459,14 @@ interface site, closed
   site.board.take-reports: method(self: borrow<site.board>) -> list<site.report>
   site.board.open-work: method(self: borrow<site.board>, ask: site.board-ask, bound: site.bound) -> result<site.open-work, site.outcome>
   site.board.work-item: method(self: borrow<site.board>, key: site.ticket-key, ask: site.board-ask) -> result<site.work-item, site.outcome>
+  site.board.work-items: method(self: borrow<site.board>, keys: list<site.ticket-key>, ask: site.board-ask) -> list<tuple<site.ticket-key, result<site.work-item, site.outcome>>>
   site.board.closed-work: method(self: borrow<site.board>, ask: site.board-ask, since: site.at, bound: site.bound) -> result<site.whole-tuple-ticket-key-result-work-item-outcome, site.outcome>
   site.board.target-work: method(self: borrow<site.board>, ask: site.board-ask, target: site.target-id, bound: site.bound) -> result<site.whole-tuple-ticket-key-result-work-item-outcome, site.outcome>
   site.board.open-changes: method(self: borrow<site.board>, ask: site.change-ask, bound: site.bound) -> result<site.whole-change-item, site.outcome>
   site.board.as-blockers: method(self: borrow<site.board>, numbers: list<string>) -> list<tuple<string, result<site.blocker, site.outcome>>>
   site.runs.open: static(by: site.actor, caller: site.caller) -> result<own<site.runs>, site.outcome>
   site.runs.take-reports: method(self: borrow<site.runs>) -> list<site.report>
-  site.runs.list-runs: method(self: borrow<site.runs>, filter: site.run-filter, first: u32) -> result<site.took-run, site.outcome>
+  site.runs.recent: method(self: borrow<site.runs>, filter: site.run-filter, first: u32) -> result<site.took-run, site.outcome>
   site.runs.run: method(self: borrow<site.runs>, id: site.run-id) -> result<site.run, site.outcome>
 interface log, grows
   log.log: func(line: string)

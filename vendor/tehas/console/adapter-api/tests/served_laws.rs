@@ -398,36 +398,47 @@ fn the_dispatcher_on_its_socket_reaches_the_write_answer() {
     );
 }
 
-/// An answer past the one frame that carries it is cut, in the ports' word
-/// and over the shim as over the fake: an issue whose comment was edited
-/// with long texts holds by that word alone, where a broken line would be a
-/// failed read. The connection stays, so the call after it is answered.
+/// An answer longer than one frame arrives whole, and one past the longest
+/// `end` is cut, in the ports' word, over the shim as over the fake: the
+/// caller holds by that word alone, where a broken line would be a failed read. The connection stays, so the
+/// call after it is answered.
 #[test]
-fn an_answer_past_one_frame_is_cut_and_the_connection_stays() {
+fn an_answer_past_the_longest_end_is_cut_and_the_connection_stays() {
     probe_built();
     let w = World::same_item().ticket(7, |t| t.title("seven"));
     let seven = std::num::NonZeroU64::new(7).unwrap();
-    let note = w.add_comment(7, "alice", "first").expect("the ticket");
     let direct = FakeSite::new(&w);
     let mut own = direct.tickets(&full(), C).unwrap();
-    for n in 0..20 {
-        w.edit_comment_elsewhere(&note, &format!("{n}{}", "x".repeat(60_000)), "alice");
-    }
-    let edits = own.note_edits(&note, ALL_MAX).unwrap().into_items();
-    assert!(
-        edits.iter().map(|e| e.after.len()).sum::<usize>() > frame::MAX_FRAME,
-        "the history is longer than one frame"
-    );
+    let edited = |times: usize| {
+        let note = w.add_comment(7, "alice", "first").expect("the ticket");
+        for n in 0..times {
+            w.edit_comment_elsewhere(&note, &format!("{n}{}", "x".repeat(60_000)), "alice");
+        }
+        note
+    };
+    let long = edited(20);
+    let past = edited(300);
+    let mut bytes = |note| -> usize {
+        let edits = own.note_edits(note, ALL_MAX).unwrap().into_items();
+        edits.iter().map(|e| e.after.len()).sum()
+    };
+    assert!(bytes(&long) > frame::MAX_FRAME, "longer than one frame");
+    assert!(bytes(&past) > frame::MAX_END, "past the longest end");
     let world = w.clone();
     let shim = Served::start_with(&dir(), move |_| {
-        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+        // Room for the component to hold what the host then cuts.
+        let (site, lie) = (FakeSite::new(&world), probe::Lie::None);
+        let kind = probe::Kind::Forward;
+        let made = probe::made(site, lie, Arc::default(), 128 << 20, kind);
+        Arc::new(made.expect("the probe answers the world"))
     })
     .expect("the sockets bind");
     let (fake, over_fake) = served(&w, Socket::Dispatch);
     for site in [shim.site(Socket::Dispatch), over_fake] {
         let mut h = site.tickets(&full(), C).expect("a handle");
+        assert_eq!(h.note_edits(&long, ALL_MAX), own.note_edits(&long, ALL_MAX));
         assert_eq!(
-            h.note_edits(&note, ALL_MAX),
+            h.note_edits(&past, ALL_MAX),
             Err(Outcome::Unread(Unread::Cut)),
             "the answer is cut, and no broken line"
         );
@@ -2499,4 +2510,87 @@ fn a_component_that_traps_in_its_readings_fails_the_far_client() {
     };
     assert_eq!(site.read_names("read ticket 1 here"), Err(trapped.clone()));
     assert_eq!(site.read_page(&SitePage::Project), Err(trapped));
+}
+
+/// The reads the world's minor 3.1.0 added to the tickets, the board, the
+/// blueprints and the code host answer over the socket as the site does.
+/// What a handle does not tell is the site's own word, not the host's
+/// default for one that does not say.
+#[test]
+fn the_new_reads_are_answered_over_the_socket() {
+    let w = World::same_item()
+        .ticket(1, |t| t.title("the parent"))
+        .ticket(2, |t| t.title("a part"))
+        .project_label("won't fix")
+        .project_label("")
+        .untold_ours(&[Untold::Closes]);
+    w.link_part(&w.key(1), &w.key(2), tehas_ports::fake::OPERATOR);
+    let direct = FakeSite::new(&w);
+    let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+    let site = AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("it connects");
+    let keys = [w.key(2), w.key(77), w.key(1)];
+    let mut far = site.tickets(&full(), C).expect("the tickets open");
+    let mut near = direct.tickets(&full(), C).unwrap();
+    let parts = far.parts_since(&keys);
+    assert_eq!(parts, near.parts_since(&keys));
+    assert!(matches!(&parts[0].1, Ok(p) if p.since.is_some() && p.by.is_some()));
+    let labels = far.label_names(ALL_MAX);
+    assert_eq!(labels, near.label_names(ALL_MAX));
+    assert_eq!(labels.expect("the labels read").left_out.len(), 1);
+    let ask = BoardAsk::new(Depth::All);
+    let items = site
+        .board(&full(), C)
+        .expect("the board opens")
+        .work_items(&keys, &ask);
+    let mut near = direct.board(&full(), C).unwrap();
+    assert!(items == near.work_items(&keys, &ask));
+    assert!(items[0].1.is_ok());
+    let b = site.blueprints(&full(), C).expect("the blueprints open");
+    let c = site.code_host(&full(), C).expect("the code host opens");
+    assert_eq!(b.untold(), [Untold::Closes]);
+    assert_eq!(c.untold(), [Untold::Closes]);
+}
+
+/// `untold` over the socket, of a component that names one thing twice, and
+/// of one that answers a row more than there are names: all counts as
+/// untold, and the factory's own read is refused. Each name once is passed
+/// on as it is.
+#[test]
+fn an_untold_that_breaks_its_rule_is_malformed_over_the_socket() {
+    use Untold::{Closes, TextEdits, Unknown};
+    probe_built();
+    let no = tehas_ports::BlueprintNo::new(1).unwrap();
+    let all = [TextEdits, Closes, Unknown];
+    let malformed = Outcome::Unread(Unread::Malformed);
+    let refused = Outcome::Refused(Refusal::Unsupported);
+    let cases: [(&[Untold], Vec<Untold>, Outcome); 3] = [
+        (&[Closes, Closes], Untold::unsaid(), malformed.clone()),
+        (
+            &[TextEdits, Closes, Unknown, TextEdits],
+            Untold::unsaid(),
+            malformed,
+        ),
+        (&all, all.to_vec(), refused),
+    ];
+    for (rows, said, end) in cases {
+        let world = World::same_item().untold_ours(rows);
+        let served = Served::start_with(&dir(), move |desk| {
+            let made = probe::made_linked(
+                FakeSite::new(&world),
+                probe::Lie::None,
+                Arc::default(),
+                probe::MEMORY,
+                probe::Kind::Forward,
+                probe::HostGives::new(desk.links()),
+            );
+            Arc::new(made.expect("the component instantiates under this host"))
+        })
+        .expect("the sockets bind");
+        let site =
+            AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("it connects");
+        let mut b = site.blueprints(&full(), C).expect("the blueprints open");
+        assert_eq!(b.untold(), said, "{rows:?}");
+        let read = b.blueprint(no, Depth::Cut { notes: 0 });
+        assert_eq!(read, Err(end), "{rows:?}");
+    }
 }

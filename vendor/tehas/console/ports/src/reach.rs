@@ -28,6 +28,9 @@ pub mod edge;
 mod laws;
 pub mod pages;
 mod search;
+mod segment;
+
+pub use segment::{label_segment, segment_of};
 
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -990,14 +993,23 @@ impl Reach {
     }
 
     /// The gateway's question: the fits of that class alone, none of
-    /// them a refusal. The path is decoded once, its dot segments are
-    /// taken at their word, and a path that lies about either fits
-    /// nothing. A row is a fit for its class alone, takes a key no row
-    /// names not, and holds each bound word of the path to the type of
-    /// its row.
+    /// them a refusal. The path is decoded once, and one with an empty
+    /// or a dot part fits nothing. A row is a fit for its class alone,
+    /// takes a key no row names not, and holds each bound word of the
+    /// path to the type of its row. A path with an escaped slash fits a
+    /// label row alone.
     pub fn filled<'a>(&'a self, repo: &str, class: Class, asked: &Asked<'_>) -> Vec<Fit<'a>> {
         if asked.path.contains(';') || !wire_free(asked.path) {
             return Vec::new();
+        }
+        // A path with an escaped slash fits a label row alone, under its
+        // root (tehas-app/tehas-factory#5752).
+        if segment::escapes_a_slash(asked.path) {
+            return if self.is_label_row(repo, class, asked) {
+                vec![Fit::Root]
+            } else {
+                Vec::new()
+            };
         }
         let Some(raw) = percent(asked.path) else {
             return Vec::new();
@@ -1005,9 +1017,15 @@ impl Reach {
         if !decoded_free(&raw) {
             return Vec::new();
         }
-        let Some(path) = dots(&raw) else {
+        // A path is asked in its whole segments, for a row, the document
+        // and a root alike: an empty or a dot part fits no route. One
+        // slash may close a path on a root, never a row's or the
+        // document's.
+        let path = raw;
+        if !whole_segments(path.strip_suffix('/').unwrap_or(&path)) {
             return Vec::new();
-        };
+        }
+        let closed = path.ends_with('/');
         // The query is told apart at its ampersands first: each key is
         // decoded and judged, and each value too, keeping its
         // semicolon as data, so an escape can never forge a key out of
@@ -1035,7 +1053,8 @@ impl Reach {
         }
         let mut out = Vec::new();
         for row in &self.exact {
-            if row.origin != asked.origin
+            if closed
+                || row.origin != asked.origin
                 || row.method != asked.method
                 || row.credential != class
                 || !row_matches(&row.path, &path)
@@ -1056,34 +1075,19 @@ impl Reach {
         {
             out.push(Fit::Persisted);
         }
-        // A path stands on a root whole: an empty or dot segment, or a
-        // slash an escape let in, keeps it off the root though, and the
-        // root is judged in the decoded form, taken at its word. Rows
-        // and the document keep the path as its dots speak. The root
+        // The root is judged in the decoded form, taken at its word. It
         // reads no method, and that is the rule: the root says WHERE a
         // request may go and the token says WHAT it may do. A factory
         // must comment, label and open its pull requests, and its token
         // is made for its one repository, its list fixed and no
         // administration in it, so a write under the root is the tokens
         // own to carry, never a wider door opened by the root.
-        let rootable = {
-            let body = raw.strip_prefix('/').unwrap_or(&raw);
-            let mut segs: Vec<&str> = body.split('/').collect();
-            if segs.last() == Some(&"") {
-                segs.pop();
+        for root in &self.roots {
+            if root.origin != asked.origin || !root_fills(root, &path, repo) {
+                continue;
             }
-            segs.iter()
-                .all(|s| !s.is_empty() && *s != "." && *s != "..")
-                && raw.matches('/').count() == asked.path.matches('/').count()
-        };
-        if rootable {
-            for root in &self.roots {
-                if root.origin != asked.origin || !root_fills(root, &raw, repo) {
-                    continue;
-                }
-                if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
-                    out.push(Fit::Root);
-                }
+            if !keys.iter().any(|k| self.key_is_scoped(k, root)) {
+                out.push(Fit::Root);
             }
         }
         out
@@ -2434,27 +2438,9 @@ fn value_free(s: &str) -> bool {
     s.chars().all(|c| !c.is_control())
 }
 
-/// The path with its dot segments taken at their word: `.` gone, `..`
-/// back one, none going above the top. None for a path that tries.
-fn dots(path: &str) -> Option<String> {
-    let mut held: Vec<&str> = Vec::new();
-    let trailing = path.ends_with('/');
-    for s in path.split('/') {
-        match s {
-            "" | "." => {}
-            ".." => {
-                held.pop()?;
-            }
-            s => held.push(s),
-        }
-    }
-    let mut out = String::new();
-    for s in held {
-        out.push('/');
-        out.push_str(s);
-    }
-    if trailing && !out.is_empty() {
-        out.push('/');
-    }
-    Some(if out.is_empty() { "/".to_string() } else { out })
+/// Whether a decoded path begins with a slash and holds no empty part
+/// and no part that is a dot or two.
+fn whole_segments(path: &str) -> bool {
+    path.strip_prefix('/')
+        .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }

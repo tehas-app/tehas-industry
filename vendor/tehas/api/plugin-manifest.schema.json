@@ -1651,6 +1651,12 @@
             }
           },
           "description": "The shapes of the adapter's tokens: what a token begins with, what it goes on with, and how long it is at the least. Where a shape is the user token of an App that expires, the one kind a person may bring, the entry marks it with person true; absent means no."
+        },
+        "settle_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600,
+          "description": "How long, in whole seconds from the end of a write's call, a write of the site may still land or stay out of its reads. The host takes a write whose answer was lost as not made only after a whole read that began later than that. Absent, the host takes 600. The number is the author's own, with a margin: a site that promises no such time has none to measure."
         }
       },
       "description": "{world, component, realms, ports, credential}: needed for an adapter only (spec 2.2 table :433; part 10). SPEC GAP: the table names the five keys as the object's shape; each key's needed-ness is read from the one full example at :1338-1346."

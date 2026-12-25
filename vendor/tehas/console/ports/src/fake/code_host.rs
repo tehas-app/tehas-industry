@@ -4,6 +4,7 @@ use std::io::Read as _;
 use std::num::NonZeroU32;
 
 use super::faulty::{CodeHostOp, Op};
+use super::part_links::told_change;
 use super::site::{
     comments_of, edit_markers, first, known_mark, text_of, web, whole, window, writable, Ctx,
     Handle,
@@ -18,7 +19,7 @@ use crate::{
     Did, Facts, FileName, GitCredential, GitRemote, Got, Login, Lost, Mark, Marker, MarkerEdit,
     MergeHow, MergeWays, Mergeable, NewChange, Outcome, Overall, Pool, Posted, Proposal,
     ProposalPart, Proposed, Ref, Refusal, Release, Remote, RepoPath, Rev, ReviewComment, Secret,
-    Sum, Tag, TagName, Takeover, Token, Took, Unread, WebLink, Whole, Window, Write,
+    Sum, Tag, TagName, Takeover, Token, Took, Unread, Untold, WebLink, Whole, Window, Write,
 };
 use crate::{Author, Bound, Check, CheckStatus, Conclusion};
 
@@ -176,6 +177,10 @@ fn same_message(a: &str, b: &str) -> bool {
 }
 
 impl CodeHost for Handle {
+    fn untold(&self) -> Vec<Untold> {
+        self.world.lock().untold_of(&self.actor)
+    }
+
     fn facts(&mut self) -> Got<Facts> {
         self.run(Pool::Calls, |s, _| {
             Ok(Facts {
@@ -211,26 +216,33 @@ impl CodeHost for Handle {
     /// In the order of their numbers.
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
         self.run(Pool::Calls, |s, ctx| {
+            if s.bodies_by_number && filter.bodies && filter.numbers.is_empty() {
+                return Err(Outcome::Unread(Unread::Malformed));
+            }
             let mut all: Vec<&ChangeRec> = s
                 .changes
                 .iter()
                 .filter(|c| taken(s, ctx, c, filter))
                 .collect();
             all.sort_by_key(|c| c.no);
-            whole(
-                all.into_iter()
-                    .map(|c| change_digest(s, c, filter.bodies))
-                    .collect(),
-                bound,
-            )
+            let lean = s.lean_lists && !filter.bodies && filter.numbers.is_empty();
+            let digest = |c: &ChangeRec| {
+                let mut d = change_digest(s, c, filter.bodies);
+                if lean {
+                    (d.merge_state, d.size) = (Mergeable::Unknown, None);
+                }
+                told_change(&ctx.untold, d)
+            };
+            whole(all.into_iter().map(digest).collect(), bound)
         })
     }
 
     fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
-        self.run(Pool::Calls, |s, _| {
+        self.run(Pool::Calls, |s, ctx| {
             let c = &s.changes[at_change(s, no)?];
+            s.readable(no.get())?;
             Ok(Change {
-                digest: change_digest(s, c, true),
+                digest: told_change(&ctx.untold, change_digest(s, c, true)),
                 body: c.body.clone(),
                 files: whole(c.files.clone(), bound)?.into_items(),
                 reviews: whole(c.reviews.clone(), bound)?.into_items(),
@@ -449,13 +461,14 @@ impl CodeHost for Handle {
     }
 
     fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta> {
-        self.run(Pool::Calls, |s, _| {
+        self.run(Pool::Calls, |s, ctx| {
             let after = since(from);
             let mut changes = Vec::new();
             let mut comments = Vec::new();
             for c in &s.changes {
                 if c.seq > after {
-                    changes.push((c.seq, change_digest(s, c, true)));
+                    let digest = change_digest(s, c, true);
+                    changes.push((c.seq, told_change(&ctx.untold, digest)));
                 }
                 for id in &c.comments {
                     if let Some(at) = s.comment_at(id) {

@@ -12,6 +12,7 @@ mod code_host;
 mod faulty;
 mod ledger;
 mod notices;
+mod part_links;
 mod runs;
 mod site;
 mod spec;

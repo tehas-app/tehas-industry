@@ -2,18 +2,22 @@
 //! each text of the manifest already safe to print. No network, no files.
 //!
 //! [`Ask::grantable`] speaks for the release this crate comes from. A
-//! factory on an older release may grant less: ask that factory, or refuse.
+//! factory on an older release may take fewer words: ask [`taken_since`].
 //!
 //! This module is the one a caller outside this repository builds on. Its
-//! types may grow: a [`Fit`] the caller does not know is to be refused.
+//! types may grow: a [`Fit`] or a [`Kind`] the caller does not know is to be
+//! refused, and a [`Body`] it does not know is never shown as none.
 
 use std::collections::BTreeSet;
+
+use tehas_ports::{Class, Exact, Source, Var};
 
 use crate::grant::check;
 use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
+use crate::shapes::git_host;
 use crate::shown::{printed, shown};
-use crate::{ask_v2, grants, held, is_name, Cap, Grants};
+use crate::{ask_v2, grants, held, is_action_id, is_name, Cap, Grants};
 
 /// One ask of a manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +38,47 @@ pub struct Ask {
     pub grantable: bool,
 }
 
+/// What a manifest is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    Plugin,
+    /// What a factory reaches a code host or a tracker through. It comes
+    /// with a release or an entry of its own, not with a grants line.
+    Adapter,
+}
+
+/// The body that an origin declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Body {
+    None,
+    /// At most so many bytes.
+    Bounded(u64),
+}
+
+/// A place in the network that a manifest declares. It gives nothing: an
+/// origin is granted by its name, never by these bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Origin {
+    /// The manifest's own word for it.
+    pub id: String,
+    /// `https://` and the host, as a grant names it: lowercase ASCII, so a
+    /// name of other letters stands in its `xn--` form.
+    pub url: String,
+    /// Whether a credential may go there: with the origin itself, with a row
+    /// of the adapter's reach alone, or with git. Of two origins with one
+    /// address both say the same.
+    pub credential: bool,
+    /// The methods that it declares, each once and in the order of the
+    /// alphabet, so two manifests can be held against each other. Its own
+    /// word alone, as its body is: a row of an adapter's reach, or git, may
+    /// send more there, and so may another origin with the same address.
+    pub methods: Vec<String>,
+    pub body: Body,
+}
+
 /// What a manifest asks and is, to show a person before a yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -44,6 +89,9 @@ pub struct Face {
     pub version: Option<String>,
     pub asks: Vec<Ask>,
     pub warnings: Vec<String>,
+    pub kind: Kind,
+    /// Each origin that it declares, asked for or not.
+    pub origins: Vec<Origin>,
 }
 
 /// What changed from one manifest to the next.
@@ -83,8 +131,13 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         _ => (name.to_string(), Vec::new()),
     };
     match manifest::read(bytes, &own) {
-        Ok(m) if why.is_empty() => return Ok(face(&m)),
-        Ok(_) => {}
+        Ok(m) => {
+            why.extend(m.origins.iter().filter_map(too_long));
+            why.extend(m.origins.iter().filter_map(odd_methods));
+            if why.is_empty() {
+                return Ok(face(&m));
+            }
+        }
         Err(more) => why.extend(more.iter().map(|w| line(w))),
     }
     let mut why = once(why);
@@ -94,6 +147,48 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         why.push(format!("and {rest} more"));
     }
     Err(why)
+}
+
+/// The longest a host's name can be.
+const HOST_MAX: usize = 253;
+
+/// Why an origin is not shown: the manifest's reader holds each label of its
+/// host and not the whole, and no name of the network is longer than this.
+fn too_long(o: &manifest::Origin) -> Option<String> {
+    let host = o.url.strip_prefix("https://").unwrap_or(&o.url);
+    (host.len() > HOST_MAX).then(|| {
+        line(&format!(
+            "origins[{}].url: its host is over {HOST_MAX} characters, longer than a name can be",
+            shown(&o.id, true)
+        ))
+    })
+}
+
+/// The longest method that is shown, and the most of one origin: over all that
+/// are registered for HTTP.
+const METHOD_MAX: usize = 32;
+const METHODS_MAX: usize = 64;
+
+/// Why the methods of an origin are not shown: the manifest's reader takes any
+/// word in capitals and any number of them.
+fn odd_methods(o: &manifest::Origin) -> Option<String> {
+    let why = if o.methods.iter().any(|m| m.len() > METHOD_MAX) {
+        format!("a method is over {METHOD_MAX} characters")
+    } else if methods(o).len() > METHODS_MAX {
+        format!("more than {METHODS_MAX} methods")
+    } else {
+        return None;
+    };
+    Some(line(&format!(
+        "origins[{}].methods: {why}",
+        shown(&o.id, true)
+    )))
+}
+
+/// The methods of an origin, each once and in order.
+fn methods(o: &manifest::Origin) -> Vec<String> {
+    let each: BTreeSet<&String> = o.methods.iter().collect();
+    each.into_iter().map(|m| plain(m)).collect()
 }
 
 /// The most lines of one refusal.
@@ -129,6 +224,59 @@ fn face(m: &Manifest) -> Face {
         version: m.version.map(|v| v.to_string()),
         asks,
         warnings: review::warnings(&m.asks),
+        kind: match m.kind {
+            manifest::Kind::Plugin => Kind::Plugin,
+            manifest::Kind::Adapter => Kind::Adapter,
+        },
+        origins: m
+            .origins
+            .iter()
+            .map(|o| Origin {
+                id: plain(&o.id),
+                url: plain(&o.url),
+                credential: signed(m, o),
+                methods: methods(o),
+                body: match o.body {
+                    manifest::Body::None => Body::None,
+                    manifest::Body::Bounded(most) => Body::Bounded(most),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// Whether a credential may go to the address of `o`, whichever origin of the
+/// manifest names it: an origin says so; git signs in there; or a row of the
+/// reach sends one, by its class, whatever its origin says (#5515), or in its
+/// path or body, where the host fills in a secret ([`secret`]) and the row's
+/// class is `none`.
+fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
+    let sends =
+        |r: &&Exact| r.credential != Class::None || r.vars.iter().any(|(name, v)| secret(name, v));
+    let reach = m.adapter.iter().flat_map(|a| &a.reach);
+    let sent: Vec<&str> = reach
+        .flat_map(|r| &r.exact)
+        .filter(sends)
+        .map(|r| r.origin.as_str())
+        .collect();
+    let git = m.adapter.as_ref().and_then(|a| a.git_root.as_deref());
+    m.origins
+        .iter()
+        .filter(|x| x.url == o.url)
+        .any(|x| x.credential || sent.contains(&x.id.as_str()))
+        || git.and_then(git_host) == o.url.strip_prefix("https://")
+}
+
+/// Whether the host fills the variable `name` of a row with a secret: what it
+/// holds, what it took from an answer, or the one-time code of a sign-in or of
+/// a new app, which stands for the credential it is traded for. Its other
+/// arguments are a callback, an account's id and a group's name.
+fn secret(name: &str, v: &Var) -> bool {
+    // Each source by its name, so that a new one is decided here.
+    match v.source {
+        Source::Holder | Source::Taken => true,
+        Source::Argument => name == "code",
+        Source::Instance | Source::Intent | Source::Adapter => false,
     }
 }
 
@@ -137,6 +285,45 @@ fn face(m: &Manifest) -> Face {
 fn grant_line(words: &[&str]) -> Result<Grants, String> {
     let line = [&["0".repeat(40).as_str()], words].concat().join(" ");
     grants(&line)
+}
+
+/// The first tehas release whose plugins run. Earlier betas read a grants line
+/// too, but refuse `TEHAS_PLUGIN=on`.
+const FIRST: &str = "2.1.0-beta.5";
+/// The first that takes a skill's id by the Agent Skills specification.
+const LONG_SKILL_IDS: &str = "2.3.0-alpha.3";
+
+/// The first release of tehas whose plugins run and whose grants line takes
+/// `word`. An older one refuses its settings, and with them every command.
+/// None: no release is known to take it, so none may be given it.
+///
+/// It says nothing of a line as a whole, which may be refused for more than
+/// one word: one given twice, or one that wants another setting beside it.
+///
+/// It stands beside the grammar it tells of. A change of what a grants line
+/// takes is a change here, with a word of that form in the test.
+#[must_use]
+pub fn taken_since(word: &str) -> Option<&'static str> {
+    // Each kind by its name, so that a new one is not taken for an old one.
+    let line = grant_line(&[word]).ok()?;
+    let [cap] = line.caps.as_slice() else {
+        return None;
+    };
+    match cap {
+        Cap::Skill(id) if !is_action_id(id) => Some(LONG_SKILL_IDS),
+        Cap::View
+        | Cap::Product
+        | Cap::Model
+        | Cap::Action(_)
+        | Cap::Skill(_)
+        | Cap::Needs(_)
+        | Cap::ViewOf(_)
+        | Cap::Menu
+        | Cap::ModelImages
+        | Cap::Tool(_) => Some(FIRST),
+        // The one event there is. A new one gets its own release.
+        Cap::Hook { .. } => (*cap == Cap::HOOK).then_some(FIRST),
+    }
 }
 
 /// The longest granted word, as it prints: over any a grants line takes, and

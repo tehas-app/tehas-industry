@@ -15,18 +15,32 @@ pub const BASE: &str = "3.0.0";
 
 /// The methods 3.1.0 added to resources 3.0.0 had: the resource and the
 /// method, as the WIT names them.
-pub const METHODS: [(&str, &str); 4] = [
+pub const METHODS: [(&str, &str); 9] = [
+    ("tickets", "parts-since"),
+    ("tickets", "label-names"),
+    ("blueprints", "untold"),
+    ("code-host", "untold"),
     ("code-host", "diff"),
     ("code-host", "merge-ways"),
     ("code-host-writes", "set-draft"),
     ("code-host-writes", "merge-as"),
+    ("board", "work-items"),
 ];
 
 /// The resources 3.1.0 added to the site.
 pub const RESOURCES: [&str; 1] = ["runs"];
 
 /// The types of the outcome interface 3.1.0 added to the site's `use`.
-pub const TYPES: [&str; 5] = ["merge-ways", "run", "run-filter", "run-id", "took-run"];
+pub const TYPES: [&str; 8] = [
+    "label-names",
+    "merge-ways",
+    "part-since",
+    "run",
+    "run-filter",
+    "run-id",
+    "took-run",
+    "untold",
+];
 
 /// The interface the pieces stand in.
 const SITE: &str = "interface site {";

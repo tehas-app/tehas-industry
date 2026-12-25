@@ -1003,6 +1003,7 @@ fn each_cause_says_its_10_7_words() {
         Cause::ScopeNotServed,
         Cause::ScopeCut,
         Cause::NotServed,
+        Cause::Query,
         Cause::Busy,
         Cause::Supplier,
         Cause::MintFailed,

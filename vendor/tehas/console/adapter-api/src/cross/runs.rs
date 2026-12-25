@@ -28,7 +28,7 @@ pub mod to {
             head_commit: v.head_commit.as_str().to_string(),
             branch: v.branch.as_ref().map(|b| b.as_str().to_string()),
             workflow: v.workflow.clone(),
-            url: v.url.as_ref().map(|l| l.as_str().to_string()),
+            link: v.link.as_ref().map(|l| l.as_str().to_string()),
         }
     }
 
@@ -76,7 +76,7 @@ pub mod from {
         );
         out.branch = v.branch.map(branch).transpose()?;
         out.workflow = v.workflow;
-        out.url = v.url.map(web_link).transpose()?;
+        out.link = v.link.map(web_link).transpose()?;
         Ok(out)
     }
 
@@ -101,7 +101,7 @@ mod tests {
         );
         r.branch = branch.map(|b| p::Branch::new(b).unwrap());
         r.workflow = "ci".into();
-        r.url = Some(p::WebLink::new("https://fake.test/runs/7").unwrap());
+        r.link = Some(p::WebLink::new("https://fake.test/runs/7").unwrap());
         r
     }
 
@@ -111,7 +111,7 @@ mod tests {
             assert_eq!(from::run(to::run(&r)), Ok(r.clone()));
         }
         let mut bare = run(1, None);
-        (bare.workflow, bare.url, bare.status) = (String::new(), None, p::CheckStatus::Queued);
+        (bare.workflow, bare.link, bare.status) = (String::new(), None, p::CheckStatus::Queued);
         assert_eq!(from::run(to::run(&bare)), Ok(bare));
         let mut page = p::Took::<p::Run>::default();
         page.items = vec![run(9, Some("main")), run(8, None)];

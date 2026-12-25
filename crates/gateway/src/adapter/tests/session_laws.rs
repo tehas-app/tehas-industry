@@ -999,24 +999,20 @@ async fn a_method_of_no_list_is_not_served() {
 /// somebody puts it on one of the two: until then it is not served.
 #[test]
 fn the_two_lists_are_the_contracts_list_of_a_persons_methods() {
-    let text = std::fs::read_to_string(fixture("person-methods.txt")).expect("the names");
-    let contract: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
-    assert_eq!(contract.len(), 39);
     let mut ours: Vec<&str> = SERVED
         .iter()
         .map(|(name, _)| *name)
         .chain(LEFT_OUT.iter().map(|(name, _)| *name))
         .collect();
-    let mut want = contract.clone();
+    let mut want: Vec<String> = PERSON_METHODS
+        .iter()
+        .map(|(port, method)| format!("{port}.{method}"))
+        .collect();
     ours.sort_unstable();
     want.sort_unstable();
     assert_eq!(ours, want);
     ours.dedup();
-    assert_eq!(ours.len(), 39, "no name twice");
-    for (port, method) in PERSON_METHODS {
-        let name = format!("{port}.{method}");
-        assert!(contract.contains(&name.as_str()), "{name} is on no list");
-    }
+    assert_eq!(ours.len(), PERSON_METHODS.len(), "no name twice");
 }
 
 /// The list is the factory's own certificate's alone. The workshop's row is

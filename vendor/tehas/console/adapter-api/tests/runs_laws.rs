@@ -44,7 +44,7 @@ fn run(n: u64, workflow: &str, branch: Option<&str>, at: char) -> Run {
     let mut r = Run::new(id(n), CheckStatus::Done(Conclusion::Passed), commit(at));
     r.branch = branch.map(|b| Branch::new(b).unwrap());
     r.workflow = workflow.to_string();
-    r.url = Some(WebLink::new(format!("https://example.test/runs/{n}")).unwrap());
+    r.link = Some(WebLink::new(format!("https://example.test/runs/{n}")).unwrap());
     r
 }
 
@@ -131,8 +131,8 @@ fn the_runs_over_the_socket_are_the_fakes_own() {
         ));
         for n in 1..=5 {
             assert_eq!(
-                over.runs(&RunFilter::default(), first(n)),
-                direct.runs(&RunFilter::default(), first(n)),
+                over.recent(&RunFilter::default(), first(n)),
+                direct.recent(&RunFilter::default(), first(n)),
                 "{socket:?} a page of {n}"
             );
         }
@@ -186,7 +186,7 @@ fn the_runs_refuse_a_page_of_none_and_a_word_they_do_not_have() {
     let sent = w.sent();
     let none = encode(&(RunFilter::default(), 0u32)).expect("the arguments cross");
     assert_eq!(
-        call(&mut conn, "list-runs", on(h, none)),
+        call(&mut conn, "recent", on(h, none)),
         Err(Outcome::Refused(Refusal::Invalid))
     );
     let zero = encode(&(0u64,)).expect("the arguments cross");
@@ -195,7 +195,7 @@ fn the_runs_refuse_a_page_of_none_and_a_word_they_do_not_have() {
         Err(Outcome::Refused(Refusal::Invalid))
     );
     assert_eq!(w.sent(), sent, "nothing of them was asked");
-    for word in ["runs", "list_runs", "cancel", "rerun", ""] {
+    for word in ["runs", "recent_runs", "cancel", "rerun", ""] {
         let args = encode(&()).expect("the arguments cross");
         assert_eq!(
             call(&mut conn, word, on(h, args)),
@@ -253,7 +253,7 @@ fn the_agents_socket_opens_the_runs_for_its_two_words_alone() {
         let args = encode(&(on_main(), first(1))).expect("the arguments cross");
         let mut args = on(h, args);
         args.push(("scope".to_string(), Item::Text(word.to_string())));
-        let page = call(&mut conn, "list-runs", args).expect("the page is answered");
+        let page = call(&mut conn, "recent", args).expect("the page is answered");
         let page: Got<Took<Run>> = tehas_adapter_api::typed::decode(&page).expect("a page");
         let page = page.expect("the page reads");
         assert_eq!(
@@ -300,7 +300,7 @@ fn the_wrappers_of_a_site_hand_the_runs_on() {
     let mut h = site
         .runs(&Actor::Ours(Scope::Cycle), C)
         .expect("the runs open");
-    let page = h.runs(&on_main(), first(5)).expect("the page reads");
+    let page = h.recent(&on_main(), first(5)).expect("the page reads");
     assert_eq!(
         page.items.iter().map(|r| r.id).collect::<Vec<_>>(),
         [id(14), id(11)]

@@ -9,7 +9,7 @@ use crate::{Got, Outcome, Pool, Run, RunFilter, RunId, Runs, Took};
 impl Runs for Handle {
     /// The newest `n` of the world's runs the filter takes, the last given
     /// first.
-    fn runs(&mut self, filter: &RunFilter, n: NonZeroU32) -> Got<Took<Run>> {
+    fn recent(&mut self, filter: &RunFilter, n: NonZeroU32) -> Got<Took<Run>> {
         Handle::run(self, Pool::Calls, |s, _| {
             let taken = s.runs.iter().rev().filter(|r| filter.takes(r));
             Ok(first(taken.cloned().collect(), n.get()))

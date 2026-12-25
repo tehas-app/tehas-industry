@@ -91,6 +91,107 @@ impl Mark {
     }
 }
 
+checked!(
+    /// A label's name, as the site spells it: text a person wrote, for display
+    /// alone. Checked when made: 1 to 256 characters, no control character.
+    /// Wider than `mark-name`, so it holds a name no mark can have.
+    LabelName,
+    "label name",
+    label_name_ok
+);
+
+/// The most characters of a label's name.
+const LABEL_NAME_MAX: usize = 256;
+
+fn label_name_ok(s: &str) -> bool {
+    LabelName::unfit(s).is_none()
+}
+
+impl LabelName {
+    /// Why this text is no label's name; None where it is one.
+    pub fn unfit(text: &str) -> Option<LabelUnfit> {
+        if text.is_empty() {
+            Some(LabelUnfit::Empty)
+        } else if text.chars().count() > LABEL_NAME_MAX {
+            Some(LabelUnfit::TooLong)
+        } else if text.chars().any(char::is_control) {
+            Some(LabelUnfit::Control)
+        } else {
+            None
+        }
+    }
+}
+
+/// Why a label's name is not in a list of names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LabelUnfit {
+    /// The site gives the label no name.
+    Empty,
+    /// The name is longer than a `label-name`.
+    TooLong,
+    /// The name holds a control character, a line end among them.
+    Control,
+    /// A reason this copy does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How many labels a list of names leaves out for one reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LabelLeftOut {
+    /// Why.
+    pub why: LabelUnfit,
+    /// How many labels, one or more.
+    pub count: u32,
+}
+
+new!(LabelLeftOut {
+    why: LabelUnfit,
+    count: u32
+});
+
+/// The names of a project's labels, and what the list leaves out. Every
+/// label the site holds is in one of the two.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LabelNames {
+    /// The names, each once, in the site's order.
+    pub names: Vec<LabelName>,
+    /// The labels whose name is not in `names`, counted by reason, each
+    /// reason once. Empty when `names` holds every label. A caller that
+    /// shows the names says this beside them.
+    #[serde(default)]
+    pub left_out: Vec<LabelLeftOut>,
+}
+
+new!(LabelNames {}, names, left_out);
+
+impl LabelNames {
+    /// A site's list of labels, read without failing: each name that keeps
+    /// the rule once, in the order given, and the others counted by reason.
+    pub fn read_list<S: Into<String>>(labels: impl IntoIterator<Item = S>) -> LabelNames {
+        let mut read = LabelNames::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for text in labels {
+            let text = text.into();
+            let Some(why) = LabelName::unfit(&text) else {
+                let name = LabelName(text);
+                if seen.insert(name.clone()) {
+                    read.names.push(name);
+                }
+                continue;
+            };
+            match read.left_out.iter_mut().find(|l| l.why == why) {
+                Some(row) => row.count = row.count.saturating_add(1),
+                None => read.left_out.push(LabelLeftOut { why, count: 1 }),
+            }
+        }
+        read
+    }
+}
+
 /// The word to mark map the host builds at a site open: the site's
 /// `mark-name` inverted over [`Mark::closed`] (#3325). The host
 /// keeps no word table of its own: every word comes from the site that

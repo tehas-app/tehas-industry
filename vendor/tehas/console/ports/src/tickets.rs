@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::mark::unknown_tag;
 use crate::{
     unknown, Account, AccountId, Applied, At, Body, Bound, ChangeDigest, ChangeNo, Cites, Closed,
-    Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName, Kind, Mark,
-    MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome, Posted,
-    Priority, ProjectName, Ref, Relation, Reports, Revision, StableId, TargetId, TicketKey, Took,
-    WebLink, Whole, Window, Within,
+    Comment, CommentId, CommitId, Cursor, Depth, Did, Edit, Got, Item, ItemName, Kind, LabelNames,
+    Mark, MarkId, MarkName, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, Outcome, Posted,
+    Priority, ProjectName, Ref, Refusal, Relation, Reports, Revision, StableId, TargetId,
+    TicketKey, Took, WebLink, Whole, Window, Within,
 };
 
 /// Whether a ticket is open, and why it closed.
@@ -244,6 +244,27 @@ new!(
     link
 );
 
+/// Since when a ticket is a part of the parent it has now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PartSince {
+    /// The ticket it is a part of now, as its digest's `parent` says, from
+    /// the same answer as `since`. None when it is a part of none: then
+    /// `since` and `by` are none too.
+    pub parent: Option<Ref<TicketKey>>,
+    /// When its newest link to that parent was made or, if later, when it
+    /// moved into this project. None where the site shows no such link or
+    /// gives it no time: no proof that the link is an old one.
+    #[serde(default)]
+    pub since: Option<At>,
+    /// Who made that link or that move. None where `since` is none, and
+    /// where the site names nobody.
+    #[serde(default)]
+    pub by: Option<Account>,
+}
+
+new!(PartSince {}, parent, since, by);
+
 /// A blocker may be a change where the site lets a ticket wait on one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -387,7 +408,14 @@ pub enum Happened {
     },
     /// It was reopened.
     Reopened,
-    /// An event this copy does not know.
+    /// An event this copy does not know, and a ticket's move into this
+    /// project. A caller takes every event given as this for such a move: an
+    /// approval given before it, or in the same second, counts no longer,
+    /// and where the event has no time no approval counts. So an adapter
+    /// gives as this the move, once the site shows it, and an event of a
+    /// case above that it cannot read whole, and nothing else. It leaves out
+    /// an event of a sort no case here is about, such as a mention, and one
+    /// of a mark that no `mark` can be.
     #[serde(
         untagged,
         deserialize_with = "unknown::read_any",
@@ -446,8 +474,13 @@ pub enum HappenedKind {
     Closed,
     /// It was reopened.
     Reopened,
-    /// An event this copy does not know: it takes the events read as
-    /// happened unknown.
+    /// An event this copy does not know: it takes every event given as
+    /// happened `unknown`, a ticket's move into this project among them,
+    /// each of which ends the approvals before it. An adapter whose site
+    /// moves tickets but does not show the move refuses a read that names
+    /// this kind, `refused` of `unsupported`: it never answers as if there
+    /// was none. One whose site moves no ticket, or files a moved one as new
+    /// with nothing from before, has none to give.
     #[serde(other)]
     Unknown,
 }
@@ -777,6 +810,27 @@ pub trait Tickets: Reports + Cites {
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>>;
     /// A ticket's parts.
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>>;
+    /// Since when each of these tickets is a part of the parent it has now,
+    /// by the site's own record of its links: one answer for each key, in
+    /// the order asked, and one that fails, fails alone. A ticket that is a
+    /// part of none is an answer, never a failure. The newest event of a
+    /// link decides: a ticket taken off and linked again is linked since the
+    /// last time, and a link to another parent says nothing of this one.
+    /// Where the newest event is not the link to the present parent, as
+    /// between the two steps of a change of parent, or the site shows no
+    /// event yet, as just after a move, `since` is none: never an older
+    /// link's time. An adapter that cannot tell that it saw the newest event
+    /// answers `unread` of `cut` for that ticket. A key that names nothing,
+    /// or a change where they share one number space, is `not-found`; a
+    /// ticket that moved to another project is `conflict` of `elsewhere`
+    /// where the site says so, else `not-found`. A site that does not record
+    /// when a link was made answers each key `refused` of `unsupported`,
+    /// with no request. The host asks for at most ten keys in one call and
+    /// splits a longer list. Added 2026-12-24.
+    fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)> {
+        let no = Outcome::Refused(Refusal::Unsupported);
+        keys.iter().map(|k| (k.clone(), Err(no.clone()))).collect()
+    }
     /// The tickets closed since a time, in list order. The filter narrows
     /// the read: `open` must not ask for open tickets (this read is of
     /// closed ones: `refused` of `invalid`), a kind or a target is `refused` of
@@ -826,6 +880,23 @@ pub trait Tickets: Reports + Cites {
     /// rename keeps it: never one made from the name. Each mark once; a
     /// site word this copy does not know is not listed.
     fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>>;
+    /// The names of the labels a ticket of the project can carry, as the
+    /// site has them now: those of our marks in the site's own spelling, the
+    /// project's own, those it takes from a group above it, and those no
+    /// mark can have. For display alone, never a decision input: a caller
+    /// decides on marks. A name that breaks the rule of `label-name` is
+    /// never cut or mended: it is left out and counted in `left-out`. A
+    /// project with no label is an answer with both lists empty. More labels
+    /// than `bound`, those left out counted too, are `unread` of `cut`,
+    /// never a short list: a caller that wants the first few asks for all
+    /// and shows the first few. A list that changes while it is read, so
+    /// that its pages do not add up, is `unread` of `inconsistent`. A site
+    /// that cannot list its labels answers `refused` of `unsupported`. Added
+    /// 2026-12-24.
+    fn label_names(&mut self, bound: Bound) -> Got<LabelNames> {
+        let _ = bound;
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
     /// The project's targets, open and closed, whole.
     fn targets(&mut self, bound: Bound) -> Got<Whole<Target>>;
     /// Tickets and notes changed since the cursor, with their text and

@@ -87,3 +87,34 @@ update --accept-id --check --pending --to
 version
 wake --json
 work --driver --restart
+# No commands of tehas: what a container is to have, not public until one is
+# given it. TEHAS_GH is the variable that says which program `gh` is in a
+# container (host/sandbox/forge-switch): `forge` is tehas-forge. Each `gh`
+# row is a command that tehas-forge is to answer under that name, with its
+# flags, as the lines of phase 1 in api/forge/subset.toml have them (-R is
+# --repo). One that is not built yet is refused, and so is a line outside that
+# file. console/forge/tests/laws/commands.rs holds these rows to that file, and
+# their mark to what a container is given.
+TEHAS_GH building=tehas-forge
+gh --version building=tehas-forge
+gh api --jq building=tehas-forge
+gh api graphql --hostname -F -f building=tehas-forge
+gh issue comment --body-file building=tehas-forge
+gh issue create --body-file --label --title building=tehas-forge
+gh issue edit --add-label --body-file --remove-label building=tehas-forge
+gh issue list --json --limit --search --state building=tehas-forge
+gh issue view --json building=tehas-forge
+gh label create --color --description --force building=tehas-forge
+gh label list --json --limit building=tehas-forge
+gh pr checks --json --repo -R building=tehas-forge
+gh pr comment --body-file building=tehas-forge
+gh pr create --base --body --body-file --draft --head --title building=tehas-forge
+gh pr diff building=tehas-forge
+gh pr edit --add-label --body-file --remove-label building=tehas-forge
+gh pr list --head --json --limit --state building=tehas-forge
+gh pr merge --delete-branch --match-head-commit --merge --rebase --squash --subject building=tehas-forge
+gh pr ready --undo building=tehas-forge
+gh pr view --jq --json --repo -R building=tehas-forge
+gh repo view --jq --json building=tehas-forge
+gh run list --branch --json --limit building=tehas-forge
+gh run view --json building=tehas-forge

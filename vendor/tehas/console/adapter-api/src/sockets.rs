@@ -26,6 +26,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::frame::{MAX_END, MAX_FRAME};
+
 /// The five socket files, by name, in the order the host binds them.
 pub const NAMES: [&str; 5] = [
     "dispatch.sock",
@@ -37,7 +39,7 @@ pub const NAMES: [&str; 5] = [
 
 /// The agent's socket file, bound not in the socket folder but in the
 /// folder of the agent's own beside it, and only where the unit names
-/// the agent's uid: the host admits that uid and root there alone.
+/// the agent's uids: the host admits those and root there alone.
 pub const AGENT_NAME: &str = "agent.sock";
 
 /// The folder of the MCP server's socket of its own, beside the socket
@@ -56,7 +58,8 @@ pub const MCP_DIR: &str = "mcp";
 /// login user and root before it reads a frame.
 const MCP_MODE: u32 = 0o666;
 
-/// The mode of the agent's socket: the agent's uid dials it as other.
+/// The mode of the agent's socket: each of the agent's uids dials it as
+/// other.
 const AGENT_MODE: u32 = 0o606;
 
 /// The scope words the agent's socket knows, and no others. A frame on
@@ -289,6 +292,16 @@ impl Serve {
         match self {
             Serve::Caller(socket) => socket.name(),
             Serve::Agent => AGENT_NAME,
+        }
+    }
+
+    /// The most bytes of one `end` on this socket (10.2). The dispatcher,
+    /// a cycle and the console read whole lists and may ask for a long one;
+    /// the others are answered within one frame, whatever their call names.
+    pub fn most(self) -> usize {
+        match self {
+            Serve::Caller(Socket::Dispatch | Socket::Cycle | Socket::Console) => MAX_END,
+            Serve::Caller(Socket::Mcp | Socket::PluginGate) | Serve::Agent => MAX_FRAME,
         }
     }
 
@@ -712,7 +725,7 @@ fn bind_staged(dir: &Path, stage: &Path, owner: u32) -> io::Result<Listeners> {
 /// Binds the agent's socket in the folder of the agent's own, `dir`, the
 /// folder the host holds beside the socket folder, making the folder
 /// when the unit first names the agent ([`bind_sole`]). The host's peer
-/// check admits the agent's uid and root alone on it.
+/// check admits the agent's uids and root alone on it.
 pub fn bind_agent(dir: &Path) -> io::Result<std::os::unix::net::UnixListener> {
     bind_sole(dir, AGENT_NAME, true, AGENT_MODE)
         .map(|bound| bound.expect("the folder was made above when it was absent"))
@@ -1158,7 +1171,7 @@ mod tests {
             assert_eq!(port.name(), word);
         }
         assert_eq!(Port::parse("runs"), Some(Port::Runs));
-        for word in ["run", "Runs", "runs ", "list-runs", "runs.list_runs"] {
+        for word in ["run", "Runs", "runs ", "recent", "runs.recent"] {
             assert_eq!(Port::parse(word), None, "{word:?}");
         }
     }

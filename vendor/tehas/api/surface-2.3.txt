@@ -41,3 +41,5 @@ command plugin enable
 flag plugin enable --tokens
 flag plugin enable --yes
 command version
+field plugin-manifest.adapter.settle_seconds
+field vetted-list.plugins[].vetted.settle_seconds

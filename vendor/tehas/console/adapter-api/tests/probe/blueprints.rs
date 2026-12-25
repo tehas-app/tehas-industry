@@ -56,6 +56,9 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[static]blueprints.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
+            if matches!(s.data_mut().lie(), super::Lie::NoReads) {
+                return Ok((Err(w::Outcome::Refused(w::Refusal::Unsupported)),));
+            }
             let opened =
                 s.data_mut()
                     .open::<HeldBlueprints, Handles>(by, caller, |site, by, caller| {

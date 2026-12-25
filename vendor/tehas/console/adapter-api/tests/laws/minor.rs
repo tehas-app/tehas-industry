@@ -274,8 +274,8 @@ fn a_component_of_3_1_0_serves_the_runs_through_the_host() {
     let fake = FakeSite::new(&w);
     let mut direct = fake.runs(&full(), C).expect("the runs open");
     for n in 1..=5 {
-        let page = h.runs(&RunFilter::default(), first(n));
-        assert_eq!(page, direct.runs(&RunFilter::default(), first(n)), "{n}");
+        let page = h.recent(&RunFilter::default(), first(n));
+        assert_eq!(page, direct.recent(&RunFilter::default(), first(n)), "{n}");
         let page = page.expect("the page reads");
         assert!(page.items.len() <= n as usize, "{n}");
         assert_eq!(page.more, n < 4, "{n}");
@@ -290,7 +290,7 @@ fn the_runs_enter_as_their_port_methods() {
     let entered = probe::Entered::default();
     let adapter = probe::adapter_entered(FakeSite::new(&runs_world()), Lie::None, entered.clone());
     let mut h = adapter.runs(&full(), C).expect("the runs open");
-    h.runs(&on("main"), first(1)).expect("the page reads");
+    h.recent(&on("main"), first(1)).expect("the page reads");
     h.run(id(13)).expect("the run reads");
     let names: Vec<String> = entered
         .lock()
@@ -298,7 +298,7 @@ fn the_runs_enter_as_their_port_methods() {
         .iter()
         .filter_map(|(m, _)| m.clone())
         .collect();
-    assert_eq!(names, ["runs.list_runs", "runs.run"]);
+    assert_eq!(names, ["runs.recent", "runs.run"]);
 }
 
 /// A page no site could have given is never a page: more runs than were
@@ -320,21 +320,21 @@ fn a_page_a_component_lies_about_is_refused() {
         run(11, Some("main"), 'a'),
     ];
     assert_eq!(
-        lying(three.clone()).runs(&on("main"), first(2)),
+        lying(three.clone()).recent(&on("main"), first(2)),
         Err(Outcome::Unread(Unread::Cut))
     );
     assert!(
-        lying(three).runs(&on("main"), first(3)).is_ok(),
+        lying(three).recent(&on("main"), first(3)).is_ok(),
         "the page of three reads"
     );
     let stray = vec![run(14, Some("main"), 'c'), run(13, Some("feature"), 'b')];
     assert_eq!(
-        lying(stray).runs(&on("main"), first(5)),
+        lying(stray).recent(&on("main"), first(5)),
         Err(Outcome::Unread(Unread::Inconsistent))
     );
     let twice = vec![run(14, Some("main"), 'c'), run(14, Some("main"), 'c')];
     assert_eq!(
-        lying(twice).runs(&RunFilter::default(), first(5)),
+        lying(twice).recent(&RunFilter::default(), first(5)),
         Err(Outcome::Unread(Unread::Inconsistent))
     );
     let mut zero = to::run(&run(14, Some("main"), 'c'));
@@ -342,7 +342,7 @@ fn a_page_a_component_lies_about_is_refused() {
     let adapter = forward(FakeSite::new(&w), Lie::Runs(vec![zero]));
     let mut h = adapter.runs(&full(), C).expect("the runs open");
     assert_eq!(
-        h.runs(&RunFilter::default(), first(5)),
+        h.recent(&RunFilter::default(), first(5)),
         Err(Outcome::Unread(Unread::Malformed))
     );
     assert!(w.wrote().is_empty(), "nothing was written");
@@ -357,7 +357,7 @@ fn the_runs_calls_are_metered_and_reported_as_the_runs() {
     let w = runs_world();
     let adapter = forward(FakeSite::new(&w), Lie::None);
     let mut h = adapter.runs(&full(), C).expect("the runs open");
-    h.runs(&on("main"), first(1)).expect("the page reads");
+    h.recent(&on("main"), first(1)).expect("the page reads");
     let rows = adapter.meter();
     assert!(
         rows.iter()
@@ -367,10 +367,10 @@ fn the_runs_calls_are_metered_and_reported_as_the_runs() {
     assert!(rows.iter().all(|r| r.port != PortName::Unknown), "{rows:?}");
     // The world's crossing still names no runs: the host names them.
     assert_eq!(to::port_name(PortName::Runs), w::PortName::Unknown);
-    let down = Faulty::new(FakeSite::new(&w)).on(Op::Runs(RunsOp::Runs), Fault::Timeout);
+    let down = Faulty::new(FakeSite::new(&w)).on(Op::Runs(RunsOp::Recent), Fault::Timeout);
     let adapter = forward(down, Lie::None);
     let mut h = adapter.runs(&full(), C).expect("the runs open");
-    assert!(h.runs(&RunFilter::default(), first(1)).is_err());
+    assert!(h.recent(&RunFilter::default(), first(1)).is_err());
     let reports = h.take_reports().expect("the reports are taken");
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert_eq!(reports[0].port, PortName::Runs, "{reports:?}");
