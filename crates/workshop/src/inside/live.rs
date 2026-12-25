@@ -11,7 +11,7 @@ use axum::response::Response;
 
 use super::board::marked;
 use super::{Inside, refuse, signed_out};
-use crate::web::{Reads, UNSURE};
+use crate::web::{Reads, To, UNSURE};
 
 /// One event for each line, the last one first. They have no id: each line
 /// is the whole of the last seconds, so there is nothing to catch up on.
@@ -65,7 +65,8 @@ pub(super) async fn h_live(
         }
     }
     let name = f.clone();
-    Arc::clone(&s.app).live_lines(f, move |app| {
+    let to = To::caller(person.as_ref());
+    Arc::clone(&s.app).live_lines(f, to, move |app| {
         again().is_some_and(|person| app.readable_now(person.as_ref()).has(&name))
     })
 }

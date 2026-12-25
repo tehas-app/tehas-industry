@@ -68,6 +68,18 @@ pub(crate) async fn rig_of(read: (Workshop, String), public: bool) -> Rig {
 /// ahead of the calls, or never yet, and whose factory takes work from
 /// `markers`.
 pub(crate) async fn rig_with(
+    read: (Workshop, String),
+    public: bool,
+    heard: bool,
+    markers: BTreeSet<String>,
+) -> Rig {
+    let r = rig_unread(read, public, heard, markers).await;
+    r.w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    r
+}
+
+/// [`rig_with`], whose milestones were not read yet.
+pub(crate) async fn rig_unread(
     (w, cookie): (Workshop, String),
     public: bool,
     heard: bool,
@@ -117,7 +129,6 @@ pub(crate) async fn rig_with(
     if heard {
         w.app.read_public_words(&ahead).await;
     }
-    w.app.milestones_read(FACTORY, Ok(milestone_view(true)));
     w.app.note(FACTORY, "one");
     w.app.note(FACTORY, "two");
     let mut held = w.store.waits(FACTORY).unwrap();

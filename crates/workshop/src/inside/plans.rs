@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 
 use super::{Inside, said};
+use crate::web::To;
 
 pub(super) async fn h_milestones(
     State(s): State<Arc<Inside>>,
@@ -15,7 +16,11 @@ pub(super) async fn h_milestones(
     headers: HeaderMap,
 ) -> Response {
     let may = s.may_read(&headers, &f).await;
-    said(may.map(|()| s.app.milestones_json(&f)))
+    let read = may.and_then(|()| {
+        let person = s.asker(&headers)?;
+        Ok(s.app.milestones_json(&f, To::caller(person.as_ref())))
+    });
+    said(read)
 }
 
 pub(super) async fn h_releases(

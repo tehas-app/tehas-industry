@@ -20,9 +20,11 @@ use crate::inside::{
     ACCOUNT, NOW, PERSON, Program, Workshop, cookie_of, cut_run, cut_seen, fixture,
 };
 use crate::inside_public::send;
-use crate::inside_reads::{Rig, SECOND, rig_with};
+use crate::inside_reads::{Rig, SECOND, rig_unread};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
+
+mod nobody;
 
 const CHAT: &str = "chat.example.org";
 /// A name that is no factory.
@@ -406,8 +408,16 @@ struct Both {
 
 impl Both {
     async fn of(who: Who) -> Both {
+        let both = Both::unread(who).await;
+        let view = crate::web::milestone_view(true);
+        both.r.w.app.milestones_read(FACTORY, Ok(view));
+        both
+    }
+
+    /// The two, where the milestones were not read yet.
+    async fn unread(who: Who) -> Both {
         let markers = BTreeSet::from([PERSON.to_owned()]);
-        let r = rig_with(Workshop::read().await, who == Who::Visitor, true, markers).await;
+        let r = rig_unread(Workshop::read().await, who == Who::Visitor, true, markers).await;
         r.w.app.sign_in_via("client-id".into());
         r.persons.hide(who == Who::Stranger);
         if who == Who::Operator {
@@ -452,13 +462,24 @@ impl Both {
     /// The cookies of who asks on `site`, of the one and the other. None for
     /// nobody.
     async fn cookies(&self, site: Site) -> [Option<String>; 2] {
-        let mut all = [None, None];
-        if !matches!(self.who, Who::Operator | Who::Stranger) {
-            return all;
+        match self.who {
+            Who::Operator | Who::Stranger => self.sessions(site).await,
+            Who::Nobody | Who::Visitor => [None, None],
         }
+    }
+
+    /// The cookies of [`PERSON`] on `site`, of the one and the other.
+    async fn sessions(&self, site: Site) -> [Option<String>; 2] {
+        let mut all = [None, None];
         for (n, addr) in self.addrs().into_iter().enumerate() {
             let landing = &self.landing[n];
-            let path = if site == Site::Host { "/ticket/9" } else { "/" };
+            // One that wants a sign-in: a ticket's page is anybody's where the
+            // repository is public.
+            let private = self.who != Who::Visitor;
+            let path = match site {
+                Site::Host if private => "/ticket/9",
+                _ => "/",
+            };
             all[n] = Some(match site {
                 Site::Landing => landing.clone(),
                 _ => session_on(addr, &host(site, FACTORY), landing, path).await,

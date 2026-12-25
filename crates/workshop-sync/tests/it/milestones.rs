@@ -3750,7 +3750,14 @@ async fn the_chat_is_told_why_a_pending_release_was_dropped() {
     r.merge(no);
     let (notify, mut told) = tokio::sync::broadcast::channel(16);
     let hub = Hubbed::new(Arc::clone(&s), notify, Vec::new());
-    let pass = keep_milestones(hub, Arc::clone(&s), r.sites(), setup(true), d.path().into());
+    let pass = keep_milestones(
+        hub,
+        Arc::clone(&s),
+        r.sites(),
+        setup(true),
+        d.path().into(),
+        Default::default(),
+    );
     tokio::select! {
         () = pass => panic!("the loop ended"),
         got = tokio::time::timeout(std::time::Duration::from_secs(20), told.recv()) => {
@@ -3760,6 +3767,40 @@ async fn the_chat_is_told_why_a_pending_release_was_dropped() {
     let lines = s.since("acme-web", 0, 10).unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(ends(&lines[0].1.text, why), "{lines:?}");
+}
+
+/// Why a pass failed is told without a secret, and in a line that a page has
+/// room for.
+#[tokio::test]
+async fn why_the_milestones_did_not_read_is_told_short_and_without_a_secret() {
+    use tehas_ports::fake::TicketsOp;
+    let d = dir("no-read");
+    let s = Arc::new(store(&d));
+    let r = Repo::of(tehas_ports::fake::World::new(), |w| {
+        let cut = Op::Tickets(TicketsOp::Targets);
+        Arc::new(Faulty::new(FakeSite::new(w)).on(cut, Fault::Cut))
+    });
+    let why = keep(&r.sites(), &setup(true), &s, 1000).await.unwrap_err();
+    let secret: String = why.chars().take(12).collect();
+    let scrub = redact::Known::default();
+    scrub.add(&secret);
+    let hub = Hubbed::new(Arc::clone(&s), tokio::sync::broadcast::channel(4).0, vec![]);
+    let told = async {
+        loop {
+            if let Some(why) = hub.unread.lock().unwrap().take() {
+                return why;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let state = d.path().into();
+    let pass = keep_milestones(Arc::clone(&hub), s, r.sites(), setup(true), state, scrub);
+    let told = tokio::select! {
+        () = pass => panic!("the loop ended"),
+        told = tokio::time::timeout(std::time::Duration::from_secs(20), told) => told.unwrap(),
+    };
+    assert!(!told.contains(&secret), "{told} of {why}");
+    assert!(told.chars().count() <= 121 && !told.is_empty(), "{told}");
 }
 
 /// What one pass asks of the site, by port, for an idle factory and for

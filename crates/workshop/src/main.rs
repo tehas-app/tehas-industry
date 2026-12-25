@@ -1293,6 +1293,7 @@ async fn serve(
             sites,
             setup,
             s.state.clone(),
+            r.scrub.clone(),
         ));
     }
     for (w, session) in watched {

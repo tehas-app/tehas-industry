@@ -90,6 +90,8 @@ pub fn people_lender(
     lender::Sessions::new(auth, people)
 }
 mod labellers;
+mod nobody;
+pub(crate) use nobody::To;
 mod obeya;
 mod passed_on;
 pub use labellers::{Chatless, NOT_A_LABELLER};
@@ -2750,7 +2752,7 @@ async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Res
     let Some(name) = landing_shape(req.uri().path(), P_MILESTONES_JSON) else {
         return not_found();
     };
-    app.milestones_json(name)
+    app.milestones_json(name, app.to(app.person(&req).as_ref()))
 }
 
 /// A factory's releases page, which follows its repository: public for a
@@ -4221,6 +4223,14 @@ impl App {
         }
     }
 
+    /// Whether an answer of the workshop's own pages to `person` is for somebody.
+    fn to(&self, person: Option<&auth::Person>) -> To {
+        match self.open_to_all() {
+            true => To::Somebody,
+            false => To::caller(person),
+        }
+    }
+
     /// `then`, on the panel of every factory as it stands, drawn from what
     /// `part` takes, and when its last read failed: [`Seen::usage_view`] is
     /// what may be shown of it.
@@ -4247,12 +4257,12 @@ impl App {
         }
     }
 
-    /// `then`, on the panel of `factory` alone: the kept answer narrowed,
+    /// `then`, on the panel of `factory` alone, as `to` may see it: the kept answer narrowed,
     /// with a copy of the colours, so a model looks as it does on the landing
     /// page, a factory with few models never gets `other`, and nothing is
     /// stored. If the narrowed answer does not read it is not available: the
     /// whole answer is never the way out.
-    fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
+    fn factory_view<T>(&self, factory: &str, to: To, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let kept = self.usage_kept();
         let failed = kept.failed.is_some();
         let Some((read, age)) = kept.read else {
@@ -4262,9 +4272,13 @@ impl App {
             });
         };
         let read = read.whole.narrow(factory);
+        // Its times were read before.
+        let Ok(read) = ui::spent::Usage::read(to.usage(read.answer())) else {
+            return then(&Panel::Unavailable);
+        };
         let mut book = kept.book;
         usage::keep_colours(&mut book, &read);
-        let live = kept.live.map(|l| usage::live_of(&l, factory));
+        let live = kept.live.map(|l| to.live(usage::live_of(&l, factory)));
         then(&Panel::Read {
             usage: &read,
             book: &book,
@@ -4520,7 +4534,9 @@ impl App {
                     let name = (*name).to_owned();
                     self.press_milestone(&name, req).await
                 }
-                ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                ["factory", name, "usage.json"] if get => {
+                    self.factory_usage(name, self.to(self.person(&req).as_ref()))
+                }
                 // The relay of the annexes' framed views: a read, a
                 // stream, or a write that names its method (spec 7.4).
                 ["relay", annex, p @ ..] if get => {
@@ -6579,7 +6595,7 @@ impl App {
             &shell_policy(&shell),
             pages::factory(
                 name,
-                &self.factory_view(name, usage::section),
+                &self.factory_view(name, To::of(who), usage::section),
                 self.milestone_setup(name).is_some(),
                 Some(&shell),
             ),
@@ -6587,7 +6603,7 @@ impl App {
     }
 
     /// `name`'s Milestones view as its pass read it last.
-    pub(crate) fn milestones_json(&self, name: &str) -> Response<Out> {
+    pub(crate) fn milestones_json(&self, name: &str, to: To) -> Response<Out> {
         let Some(m) = self
             .milestones
             .get()
@@ -6595,11 +6611,10 @@ impl App {
         else {
             return not_found();
         };
-        match lock(&m.read).get(name) {
-            Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": v })),
-            Some(Err(why)) => json_answer(StatusCode::OK, &json!({ "error": why })),
-            None => json_answer(StatusCode::OK, &json!({ "error": not_read_yet() })),
-        }
+        json_answer(
+            StatusCode::OK,
+            &json!(to.milestones(lock(&m.read).get(name))),
+        )
     }
 
     /// A press on `name`'s Milestones view, written to GitHub as the person
@@ -6714,11 +6729,11 @@ impl App {
     }
 
     /// What `name`'s page polls: the panel, and no rows.
-    fn factory_usage(&self, name: &str) -> Response<Out> {
+    fn factory_usage(&self, name: &str, to: To) -> Response<Out> {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
-        let panel = self.factory_view(name, usage::body);
+        let panel = self.factory_view(name, to, usage::body);
         json_answer(StatusCode::OK, &json!({ "panel": panel }))
     }
 
@@ -6748,19 +6763,21 @@ impl App {
             Ok(place) => place,
             Err(r) => return *r,
         };
+        let to = self.to(self.person(req).as_ref());
         self.each_second(place, move |app, came| match came {
-            true => Tick::of(app.factory_view(&name, usage::live_parts).map(second)),
+            true => Tick::of(app.factory_view(&name, to, usage::live_parts).map(second)),
             false => Tick::Quiet,
         })
     }
 
     /// The gate's live lines as they come, each as the pages read it, with the
-    /// rows of `factory` alone, for as long as `goes_on`. It is for the
+    /// rows of `factory` alone as `to` may see them, for as long as `goes_on`. It is for the
     /// Interface's program, which counts its own callers, so it takes none of
     /// [`STREAMS_SIGNED_OUT`].
     pub(crate) fn live_lines(
         self: Arc<Self>,
         factory: String,
+        to: To,
         goes_on: impl Fn(&Arc<App>) -> bool + Send + Sync + 'static,
     ) -> Response<Out> {
         self.each_second(None, move |app, came| {
@@ -6770,7 +6787,7 @@ impl App {
             let line = || {
                 let line = lock(&app.board.usage).live().cloned()?;
                 let line = app.drawn.live(&line)?;
-                serde_json::to_string(&usage::live_of(&line, &factory)).ok()
+                serde_json::to_string(&to.live(usage::live_of(&line, &factory))).ok()
             };
             match came {
                 true => Tick::of(line().map(|said| event("second", None, &said))),

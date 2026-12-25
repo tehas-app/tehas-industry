@@ -4987,6 +4987,15 @@ read the factory. Skills, and an answer's press, are 503 there too.
 
 No `factory-api` item changes.
 
+### What the milestones say to somebody not signed in
+
+The workshop leaves the names of people, and what only a reader of the factory
+is told, out of the milestones it answers without a sign-in.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `/factory/<f>/milestones.json` for nobody | page | Whoever reads it of a factory with a public repository without a sign-in, where the workshop has one. In `view.pending`, `pressed_by` is empty where a person pressed it, `auto` and `url` are always there, and `head` and `changes` are left out; in `view.bump`, `head` is left out. Where there is no view, `error` is `There are no milestones to show now. They are read every few minutes.`, whether the milestones have not been read yet or did not read. Who is signed in reads every key, and why there is no view |
+
 ### A sender's message has a key
 
 A sender that got no answer can post its message again without having it in the

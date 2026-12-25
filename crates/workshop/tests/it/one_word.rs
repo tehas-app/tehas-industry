@@ -314,7 +314,7 @@ async fn the_chat_of_a_public_repository_reaches_who_is_signed_in_alone() {
     let sites = BTreeMap::from([(OPEN.to_owned(), public)]);
     r.app.read_public_words(&sites).await;
     let page = format!("{LANDING}/factory/{OPEN}");
-    let shown = ["", "/milestones.json", "/releases.json", "/usage.json"];
+    let shown = ["/milestones.json", "/releases.json"];
     let shown = shown.map(|rest| format!("{page}{rest}"));
     let all = answers(&r, OPEN, None).await;
     let found = all.iter().filter(|(_, _, said)| said.contains(&w));

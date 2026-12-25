@@ -2,7 +2,8 @@
 //! factory is made from a [`Seen`] and never from the board: [`Seen::of`]
 //! joins the two, and what somebody may not read is left out here, in one
 //! place. Each part is taken apart field by field, so that a new field is
-//! looked at before it is shown.
+//! looked at before it is shown. What is left goes to somebody not signed in
+//! by way of [`nobody`].
 
 use std::collections::BTreeSet;
 
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use wire::view_list::{PlaceKind, SourceKind, View as ListedView};
 use workshop_sync::{ActivityKept, Failure};
 
+use super::nobody::{self, To};
 use super::readable::{Readable, Reader, SignedOut};
 use super::relay::decode_once;
 use super::{App, Arc, Known, auth, lock};
@@ -170,6 +172,10 @@ impl Seen {
             && !known.factories.iter().any(|f| self.may().has(f))
     }
 
+    fn to(&self) -> To {
+        To::of(&self.who)
+    }
+
     pub(super) fn login(&self) -> Option<String> {
         self.who.login.clone()
     }
@@ -315,6 +321,10 @@ impl Seen {
             events: Vec::new(),
             apis: Default::default(),
         };
+        let view = match self.to() {
+            To::Somebody => view,
+            To::Nobody => nobody::status(view),
+        };
         Some(Status {
             view,
             running,
@@ -453,13 +463,17 @@ impl Seen {
                     verb,
                     detail,
                 } = a;
-                workshop_sync::Act {
+                let act = workshop_sync::Act {
                     seq,
                     at,
                     factory,
                     issue,
                     verb: self.text(verb),
                     detail: self.text(detail),
+                };
+                match self.to() {
+                    To::Somebody => act,
+                    To::Nobody => nobody::act(act),
                 }
             });
             (acts.collect(), at)
@@ -581,23 +595,17 @@ impl Seen {
         tests::ROWS.with(|n| n.set(n.get() + rows.len()));
         let (mine, others): (Vec<&R>, Vec<&R>) =
             rows.iter().partition(|r| self.may().has(r.factory()));
-        let mut out: Vec<R> = mine.iter().map(|r| (*r).clone()).collect();
         let status = self.status.iter().flat_map(|s| &s.pools);
         let theirs = status.filter(|p| p.factories.iter().any(|f| self.may().has(&f.name)));
         let mut pools: BTreeSet<&str> = theirs.map(|p| p.name.as_str()).collect();
         pools.extend(mine.iter().map(|r| r.pool()));
-        let mut at = std::collections::HashMap::new();
-        for row in others {
-            let row = row.nobodys(pools.contains(row.pool()));
-            match at.entry(row.key()) {
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(out.len());
-                    out.push(row);
-                }
-                std::collections::hash_map::Entry::Occupied(e) => out[*e.get()].add(&row),
-            }
+        let others = others.into_iter();
+        let others = nobody::added(others.map(|r| r.nobodys(pools.contains(r.pool()))));
+        let out: Vec<R> = mine.into_iter().cloned().chain(others).collect();
+        match self.to() {
+            To::Somebody => out,
+            To::Nobody => nobody::rows(&out),
         }
-        out
     }
 
     /// The tabs of the chat, each with what waits in it, its site and where
@@ -762,10 +770,13 @@ fn others(person: &str) -> String {
 }
 
 /// A row of the token use.
-trait Row: Clone {
+pub(super) trait Row: Clone {
     type Key: Eq + std::hash::Hash;
     fn factory(&self) -> &str;
     fn pool(&self) -> &str;
+    fn person(&self) -> &str;
+    /// The same, `person`'s.
+    fn by(&self, person: &str) -> Self;
     /// The same with no factory and no ticket, [`OTHERS`] for its person, and
     /// with its pool's name where that is `named`.
     fn nobodys(&self, named: bool) -> Self;
@@ -785,12 +796,20 @@ fn sums(into: &mut [&mut u64], from: &[u64]) {
 macro_rules! row {
     ($row:ident, [$($key:ident),*], [$($whose:ident = $nobody:expr),*], [$($sum:ident),*]) => {
         impl Row for $row {
-            type Key = (String, $(row!(@key $key),)*);
+            type Key = (String, String, $(row!(@key $key),)* $(row!(@whose $whose),)*);
             fn factory(&self) -> &str {
                 &self.factory
             }
             fn pool(&self) -> &str {
                 &self.pool
+            }
+            fn person(&self) -> &str {
+                &self.person
+            }
+            fn by(&self, person: &str) -> Self {
+                let mut row = self.clone();
+                row.person = person.to_owned();
+                row
             }
             fn nobodys(&self, named: bool) -> Self {
                 let $row { factory: _, person, $($key,)* $($whose: _,)* $($sum),* } = self;
@@ -807,7 +826,12 @@ macro_rules! row {
                 row
             }
             fn key(&self) -> Self::Key {
-                (self.person.clone(), $(self.$key.clone(),)*)
+                (
+                    self.factory.clone(),
+                    self.person.clone(),
+                    $(self.$key.clone(),)*
+                    $(self.$whose,)*
+                )
             }
             fn add(&mut self, other: &Self) {
                 sums(&mut [$(&mut self.$sum),*], &[$(other.$sum),*]);
@@ -815,6 +839,7 @@ macro_rules! row {
         }
     };
     (@key $key:ident) => { String };
+    (@whose issue) => { Option<u64> };
 }
 
 row!(
@@ -832,12 +857,22 @@ row!(
 row!(Flight, [pool, model], [], [requests]);
 
 impl Row for SecondsRow {
-    type Key = (String, String, String);
+    type Key = (String, String, String, String);
     fn factory(&self) -> &str {
         &self.factory
     }
     fn pool(&self) -> &str {
         &self.pool
+    }
+    fn person(&self) -> &str {
+        &self.person
+    }
+    fn by(&self, person: &str) -> SecondsRow {
+        let person = person.to_owned();
+        SecondsRow {
+            person,
+            ..self.clone()
+        }
     }
     fn nobodys(&self, named: bool) -> SecondsRow {
         let SecondsRow {
@@ -857,12 +892,14 @@ impl Row for SecondsRow {
     }
     fn key(&self) -> Self::Key {
         let SecondsRow {
+            factory,
             person,
             pool,
             model,
             ..
         } = self;
-        (person.clone(), pool.clone(), model.clone())
+        let clone = String::clone;
+        (clone(factory), clone(person), clone(pool), clone(model))
     }
     fn add(&mut self, other: &SecondsRow) {
         for (into, from) in self.tokens.iter_mut().zip(&other.tokens) {
@@ -1237,6 +1274,6 @@ mod tests {
         let seen = Seen::of(Arc::clone(&app), None, Readable::all());
         assert!(seen.usage_view(|_, _| free()));
         assert!(seen.live_view(|_, _| free()));
-        assert!(app.factory_view("acme-web", |_| free()));
+        assert!(app.factory_view("acme-web", To::Nobody, |_| free()));
     }
 }

@@ -366,15 +366,39 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
     }
 }
 
+/// The most characters that a page shows of why a read failed.
+const WHY_MAX: usize = 120;
+
+/// `why`, cut to [`WHY_MAX`].
+fn why_short(why: &str) -> String {
+    match why.char_indices().nth(WHY_MAX) {
+        Some((end, _)) => format!("{}…", &why[..end]),
+        None => why.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_why_is_cut_between_two_letters() {
+    assert_eq!(why_short("it is locked"), "it is locked");
+    let long = why_short(&"ä".repeat(500));
+    assert_eq!(
+        (long.chars().count(), long.ends_with("ä…")),
+        (WHY_MAX + 1, true)
+    );
+}
+
 /// Keeps a managed factory's milestones, and its view on the page, once a
 /// [`MILESTONES_EVERY`] and after each press, through the factory's
-/// `sites` (tehas's ports, I4 slice 19).
+/// `sites` (tehas's ports, I4 slice 19). Why a pass failed goes to the page
+/// and the log without the secrets `scrub` knows, and short.
 pub async fn keep_milestones(
     app: Arc<impl Hub>,
     store: Arc<Store>,
     sites: crate::milestones::Sites,
     setup: crate::milestones::Setup,
     state: std::path::PathBuf,
+    scrub: Known,
 ) {
     let Some(wanted) = app.milestones_wanted(&setup.factory) else {
         return;
@@ -398,7 +422,8 @@ pub async fn keep_milestones(
                     eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
                 view
-            });
+            })
+            .map_err(|why| why_short(&scrub.clean_and_mask(&why)));
         let said = match &read {
             Ok(_) => notice.worked().map(str::to_owned),
             Err(why) => notice.failed(why),
